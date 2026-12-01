@@ -165,6 +165,32 @@ export function packageStage(p: WoPackage | undefined) {
   };
 }
 
+/** Where a work order's package stands, as one word to find it by: no
+ *  package yet, a draft, approved, printed (no forms back yet), some forms
+ *  back, every form back (ready to file), filed. A package the list or a
+ *  file says is drafted or approved counts as that. */
+export type PackageState = "none" | "draft" | "approved" | "printed" | "partial" | "back" | "filed";
+export const PACKAGE_STATES: PackageState[] = ["none", "draft", "approved", "printed", "partial", "back", "filed"];
+export const PACKAGE_STATE_WORDS: Record<PackageState, string> = {
+  none: "No package", draft: "Draft", approved: "Approved", printed: "Printed",
+  partial: "Some forms back", back: "All forms back", filed: "Filed",
+};
+export function packageState(x: Pick<ScopeWO, "pkg" | "approved" | "drafted">, pkg?: WoPackage): PackageState {
+  if (pkg) {
+    if (pkg.status === "filed") return "filed";
+    if (pkg.status === "draft") return "draft";
+    if (pkg.status === "approved") return "approved";
+    const s = packageStage(pkg);
+    return !s.forms || !s.signed ? "printed" : s.signed < s.forms ? "partial" : "back";
+  }
+  if (x.approved) return "approved";
+  return x.pkg || x.drafted ? "draft" : "none";
+}
+
+/** The words a package can be found by: its equipment, description and
+ *  every item in it (forms, drawings, photos, files). */
+export const packageWords = (p: WoPackage) => [p.equipment, p.description, ...p.items.map((i) => i.title)].join(" ");
+
 /** Moving one item to another place in the list (drag and drop). */
 export function moveItem(items: PkgItem[], from: number, to: number): PkgItem[] {
   if (from === to || from < 0 || from >= items.length) return items;

@@ -6,8 +6,11 @@
 // other column the file had, whether the list says its package is drafted
 // or approved, and where its package and schedule stand. Grouped by
 // category (as the list is), by equipment (one package each), or not at
-// all; a search finds a WO, a tag, a name or words. Every row shows: no
-// "show all". A table where there's room, a card per WO on a phone.
+// all; a search finds a WO, a tag, a name or words (and what's in its
+// package), and tabs show the work orders whose package is at one stage
+// (no package, draft, approved, printed, some or all forms back, filed).
+// Every row shows: no "show all". A table where there's room, a card per
+// WO on a phone.
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
@@ -16,13 +19,20 @@ import { Button } from "@/components/ui/Button";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
 import { field as fieldCls } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
-import { byCategory, isTypedItem, packageGroup, type ScopeWO, type WoOnSchedule } from "@/lib/woIntake";
-import { packageStage, type WoPackage } from "@/lib/woPackages";
+import { SubTabs } from "@/components/projects/SubTabs";
+import { byCategory, isTypedItem, packageGroup, packageGroups, type ScopeWO, type WoOnSchedule } from "@/lib/woIntake";
+import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packageWords, type PackageState, type WoPackage } from "@/lib/woPackages";
 
 type GroupBy = "category" | "equipment" | "none";
 const GROUP_WORDS: Record<GroupBy, string> = { category: "Category", equipment: "Equipment", none: "None" };
 
 type Edit = { what: string; equipment: string; wo: string };
+
+/** "No work order with a printed package matches ...". */
+const STATE_PHRASE: Record<PackageState, string> = {
+  none: "without a package", draft: "with a draft package", approved: "with an approved package", printed: "with a printed package",
+  partial: "with some forms back", back: "with every form back", filed: "with a filed package",
+};
 
 export interface RegisterProps {
   projectId: string;
@@ -68,17 +78,46 @@ export default function WoRegister(p: RegisterProps) {
   const setGroupBy = (g: GroupBy) => { setGroupByState(g); try { window.localStorage.setItem(storeKey, g); } catch { /* a convenience */ } };
   const [q, setQ] = useState("");
   const [shut, setShut] = useState<Record<string, boolean>>({});
+  // Which packages are shown: kept while you're in the app (L3), said with
+  // "N of M" and a Clear whenever it hides any (L1).
+  const stateKey = `mfgos:scope-pkg:${projectId}`;
+  const [stateShown, setStateShownState] = useState<PackageState | "all">(() => {
+    try { const v = window.sessionStorage.getItem(stateKey) as PackageState | null; return v && PACKAGE_STATES.includes(v) ? v : "all"; } catch { return "all"; }
+  });
+  const setStateShown = (v: PackageState | "all") => { setStateShownState(v); try { window.sessionStorage.setItem(stateKey, v); } catch { /* a convenience */ } };
+
+  // Each work order's package (shared by the WOs on its equipment) and where it stands.
+  const byWo = useMemo(() => {
+    const m = new Map<string, { pkg?: WoPackage; state: PackageState }>();
+    for (const [key, group] of packageGroups(items)) {
+      const pkg = p.packages?.[key];
+      for (const x of group) m.set(x.wo, { pkg, state: packageState(x, pkg) });
+    }
+    return m;
+  }, [items, p.packages]);
+  const counts = useMemo(() => {
+    const c = Object.fromEntries(PACKAGE_STATES.map((k) => [k, 0])) as Record<PackageState, number>;
+    for (const x of items) c[byWo.get(x.wo)?.state ?? "none"]++;
+    return c;
+  }, [items, byWo]);
+  const filterOn = !p.noPkg && stateShown !== "all";
 
   const query = q.trim().toLowerCase();
   const words = query.split(/\s+/).filter(Boolean);
   const shown = useMemo(() => {
     const ws = query.split(/\s+/).filter(Boolean);
-    if (!ws.length) return items;
+    if (!ws.length && !filterOn) return items;
     return items.filter((x) => {
-      const hay = [x.wo, x.what, x.equipment, x.tag, x.equipmentName, x.category, x.notes, x.addedBy, x.added, ...Object.values(x.extra ?? {})].join(" ").toLowerCase();
+      const at = byWo.get(x.wo);
+      if (filterOn && (at?.state ?? "none") !== stateShown) return false;
+      if (!ws.length) return true;
+      const hay = [x.wo, x.what, x.equipment, x.tag, x.equipmentName, x.category, x.notes, x.addedBy, x.added, ...Object.values(x.extra ?? {}),
+        at?.pkg ? packageWords(at.pkg) : "", x.pkg?.label ?? "", p.noPkg ? "" : PACKAGE_STATE_WORDS[at?.state ?? "none"]].join(" ").toLowerCase();
       return ws.every((w) => hay.includes(w));
     });
-  }, [items, query]);
+  }, [items, query, filterOn, stateShown, byWo, p.noPkg]);
+  const narrowed = words.length > 0 || filterOn;
+  const clear = () => { setQ(""); setStateShown("all"); };
 
   const groups = useMemo(() => {
     if (groupBy === "none") return [{ key: "all", title: "", sub: "", items: shown }];
@@ -103,7 +142,7 @@ export default function WoRegister(p: RegisterProps) {
       <div className="px-5 pb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="relative flex-1 min-w-52 max-w-md">
           <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" />
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order" placeholder={typedOnly ? "Find a job, equipment or words" : "Find a WO, equipment, name or words"} className={`${fieldCls} pl-9`} />
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or package" placeholder={typedOnly ? "Find a job, equipment or words" : "Find a WO, equipment, package or words"} className={`${fieldCls} pl-9`} />
         </div>
         <div className="flex items-center gap-2">
           <span id="wr-group" className="text-body text-[var(--color-text-muted)]">Group by</span>
@@ -113,8 +152,24 @@ export default function WoRegister(p: RegisterProps) {
             ))}
           </div>
         </div>
-        {words.length > 0 && <span role="status" className="text-body tabular-nums text-[var(--color-text-muted)]">{shown.length} of {items.length} match</span>}
+        {narrowed && (
+          <span role="status" className="text-body tabular-nums text-[var(--color-text-muted)]">
+            {shown.length} of {items.length} shown{" "}
+            <button type="button" onClick={clear} className="min-h-9 pointer-coarse:min-h-11 px-1 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear</button>
+          </span>
+        )}
       </div>
+
+      {/* Where each package stands: a tab per stage that has any (and the one you're on). */}
+      {!p.noPkg && (
+        <div className="px-5">
+          <SubTabs label="Packages" size="sm" value={stateShown} onChange={setStateShown}
+            items={[
+              { id: "all" as const, label: "All", count: items.length },
+              ...PACKAGE_STATES.filter((k) => counts[k] > 0 || k === stateShown).map((k) => ({ id: k, label: PACKAGE_STATE_WORDS[k], count: counts[k] })),
+            ]} />
+        </div>
+      )}
 
       {/* The column headings, where it's a table. */}
       <div aria-hidden className={`hidden @4xl:grid ${ROW_GRID} px-5 py-2 border-t border-[var(--color-border)] text-caption font-semibold uppercase tracking-[0.06em] text-[var(--color-text-muted)]`}>
@@ -127,10 +182,13 @@ export default function WoRegister(p: RegisterProps) {
 
       <div className="border-t border-[var(--color-border)]">
         {!shown.length && (
-          <p className="px-5 py-4 text-body text-[var(--color-text-muted)]">No work order matches &ldquo;{q.trim()}&rdquo;. <button type="button" onClick={() => setQ("")} className="font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear the search</button></p>
+          <p className="px-5 py-4 text-body text-[var(--color-text-muted)]">
+            No work order{filterOn ? ` ${STATE_PHRASE[stateShown as PackageState]}` : ""}{words.length ? <> matches &ldquo;{q.trim()}&rdquo;</> : ""}.{" "}
+            <button type="button" onClick={clear} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Show all {items.length}</button>
+          </p>
         )}
         {groups.map((g) => {
-          const closed = !!shut[g.key] && !words.length;
+          const closed = !!shut[g.key] && !narrowed;
           return (
             <section key={g.key} aria-label={g.title || "Work orders"} className="border-b border-[var(--color-border)] last:border-b-0">
               {g.title && (
@@ -235,7 +293,7 @@ function Row({ x, p, groupBy }: { x: ScopeWO; p: RegisterProps; groupBy: GroupBy
           return (
             <>
               <button type="button" onClick={() => p.onBuild(key)} className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Package aria-hidden className="w-3.5 h-3.5" />Package</button>
-              <span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s.forms && pkg.status !== "draft" ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
+              <span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
               {others.length > 0 && <span>Shared with WO {others.join(", ")}</span>}
             </>
           );

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { coverPhotos, draftPackage, formsFor, joinPath, moveItem, packageStage, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
+import { coverPhotos, draftPackage, formsFor, joinPath, moveItem, packageStage, packageState, packageWords, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import type { ScopeWO } from "@/lib/woIntake";
 
 const wo = (o: Partial<ScopeWO>): ScopeWO => ({ wo: "400101", what: "Pull and clean bundle", equipment: "E-101", tag: "E-101", equipmentName: "Overhead Exchanger", category: "Exchanger", notes: "", conditional: false, drafted: false, approved: false, ...o });
@@ -98,5 +98,45 @@ describe("photos on the cover", () => {
   it("a photo borrowed from the registry is never deleted with the package", () => {
     const pkg = { key: "1", wos: ["1"], equipment: "X-2", description: "", status: "filed", items: [photo("a", { cover: true, shared: true, path: "orgs/o/assets/x/photos/1.jpg" }), photo("b", { cover: true })] } as WoPackage;
     expect(workingPaths(pkg)).toEqual(["orgs/o/p/b.jpg"]);
+  });
+});
+
+describe("finding packages by where they stand", () => {
+  const sig = { path: "s.pdf", pages: 1, at: "2026-12-01", by: "a", via: "app" as const };
+  const pkg = (o: Partial<WoPackage>): WoPackage => ({
+    key: "400101", wos: ["400101"], equipment: "E-101 Overhead Exchanger", description: "Pull and clean bundle", status: "draft", updatedAt: "2026-12-01",
+    items: [
+      { id: "a", kind: "form", title: "Flange log", formId: "f1" },
+      { id: "b", kind: "form", title: "Exchanger closure", formId: "f2" },
+      { id: "c", kind: "form", title: "Safety sheet", formId: "f5", ref: true },
+      { id: "d", kind: "drawing", title: "D-2030-114 Bundle" },
+    ], ...o,
+  });
+  it("no package, draft, approved, printed, some back, all back, filed", () => {
+    expect(packageState(wo({}))).toBe("none");
+    expect(packageState(wo({}), pkg({}))).toBe("draft");
+    expect(packageState(wo({}), pkg({ status: "approved" }))).toBe("approved");
+    expect(packageState(wo({}), pkg({ status: "issued" }))).toBe("printed");
+    const one = pkg({ status: "issued" });
+    one.items[0] = { ...one.items[0], signed: sig };
+    expect(packageState(wo({}), one)).toBe("partial");
+    one.items[1] = { ...one.items[1], signed: sig };
+    // The reference sheet never comes back, so both forms back is all of them.
+    expect(packageState(wo({}), one)).toBe("back");
+    expect(packageState(wo({}), pkg({ status: "filed" }))).toBe("filed");
+  });
+  it("a printed package with no forms to come back stays printed until filed", () => {
+    expect(packageState(wo({}), pkg({ status: "issued", items: [{ id: "d", kind: "drawing", title: "D-1" }] }))).toBe("printed");
+  });
+  it("without a package in the app, the list or an attached file says where it stands", () => {
+    expect(packageState(wo({ drafted: true }))).toBe("draft");
+    expect(packageState(wo({ approved: true }))).toBe("approved");
+    expect(packageState(wo({ pkg: { documentId: "d", label: "Package.pdf", href: "/d", at: "x" } }))).toBe("draft");
+    // The package in the app wins over what the list said.
+    expect(packageState(wo({ approved: true }), pkg({}))).toBe("draft");
+  });
+  it("a package is found by what's in it", () => {
+    expect(packageWords(pkg({}))).toContain("D-2030-114");
+    expect(packageWords(pkg({}))).toContain("Exchanger closure");
   });
 });
