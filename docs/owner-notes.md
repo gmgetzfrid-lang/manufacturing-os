@@ -110,6 +110,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 ## Mistakes log (newest first; add one line each time he corrects something)
 
+- Dec 1: Two work orders sharing one package showed as two separate rows, each with its own Package link ("no way of knowing... at a scan"). Fixed: they sit together under one heading (One package for these 2 work orders · equipment · status · Open the package), joined by a line down the left. Rule: show relationships in the layout, not in a line of small text.
+
 - Dec 1: "QR code to package still useless": his scan opened the live app's "Nothing here" page. The live app (master, Nov 25) has no /r page; the preview does (master is 33 commits behind, fast-forward). Only a push fixes it, and old prints then work with no reprint. Lead with the one thing that fixes it, not a list.
 
 - Dec 1: The markup SQL failed ("column updated_by does not exist"): document_markups was already in the live database (Sept 3 work on another branch, one row per document, revision and person), and I wrote a new table without looking. Fixed: Save uses the existing table; no SQL needed; the original migration is back in the repo. Rule 55: check the live database before any SQL.

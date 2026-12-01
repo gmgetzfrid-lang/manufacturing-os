@@ -88,10 +88,10 @@ export default function WoRegister(p: RegisterProps) {
 
   // Each work order's package (shared by the WOs on its equipment) and where it stands.
   const byWo = useMemo(() => {
-    const m = new Map<string, { pkg?: WoPackage; state: PackageState }>();
+    const m = new Map<string, { key: string; size: number; pkg?: WoPackage; state: PackageState }>();
     for (const [key, group] of packageGroups(items)) {
       const pkg = p.packages?.[key];
-      for (const x of group) m.set(x.wo, { pkg, state: packageState(x, pkg) });
+      for (const x of group) m.set(x.wo, { key, size: group.length, pkg, state: packageState(x, pkg) });
     }
     return m;
   }, [items, p.packages]);
@@ -201,7 +201,10 @@ export default function WoRegister(p: RegisterProps) {
               )}
               {!closed && (
                 <ul>
-                  {g.items.map((x) => <Row key={x.wo} x={x} p={p} groupBy={groupBy} />)}
+                  {/* Work orders that share a package sit together under it. */}
+                  {clusters(g.items, byWo).map((c) => c.items.length > 1 && !p.noPkg
+                    ? <PackageBlock key={`p:${c.key}`} pkgKey={c.key} items={c.items} p={p} groupBy={groupBy} />
+                    : c.items.map((x) => <Row key={x.wo} x={x} p={p} groupBy={groupBy} />))}
                 </ul>
               )}
             </section>
@@ -212,7 +215,63 @@ export default function WoRegister(p: RegisterProps) {
   );
 }
 
-function Row({ x, p, groupBy }: { x: ScopeWO; p: RegisterProps; groupBy: GroupBy }) {
+/** The rows in list order, with the work orders of one package pulled
+ *  together where the first of them is (only those shown). */
+function clusters(list: ScopeWO[], byWo: Map<string, { key: string }>): Array<{ key: string; items: ScopeWO[] }> {
+  const out: Array<{ key: string; items: ScopeWO[] }> = [];
+  const at = new Map<string, number>();
+  for (const x of list) {
+    const k = byWo.get(x.wo)?.key ?? x.wo;
+    const i = at.get(k);
+    if (i === undefined) { at.set(k, out.length); out.push({ key: k, items: [x] }); }
+    else out[i].items.push(x);
+  }
+  return out;
+}
+
+/** One package for several work orders: its heading (what it covers, where
+ *  it stands, open or build it), then its work orders joined by a line. */
+function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: ScopeWO[]; p: RegisterProps; groupBy: GroupBy }) {
+  const pkg = p.packages?.[pkgKey];
+  const first = items[0];
+  const all = packageGroup(p.items, first.wo);
+  const typedOnly = all.every((g) => isTypedItem(g.wo));
+  const what = typedOnly ? "jobs" : "work orders";
+  const eq = [first.tag, first.equipmentName].filter(Boolean).join(" ") || first.equipment;
+  const canPkg = p.canManage && !p.noPkg;
+  const s = pkg ? packageStage(pkg) : null;
+  const word = !pkg ? "" : pkg.status === "filed" ? "Filed" : pkg.status === "issued" ? "Printed" : pkg.status === "approved" ? "Approved" : "Draft";
+  const dot = !pkg ? "" : pkg.status === "filed" ? "bg-[var(--state-released)]" : pkg.status === "issued" ? "bg-[var(--state-held)]" : pkg.status === "approved" ? "bg-[var(--state-locked)]" : "bg-[var(--color-text-faint)]";
+  return (
+    <li className="border-t border-[var(--color-border)] first:border-t-0" aria-label={`One package for ${all.length} ${what}`}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 pt-3">
+        <span aria-hidden className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-md bg-[var(--color-surface-2)] text-[var(--color-text)]"><Package className="w-4 h-4" /></span>
+        <span className="min-w-0 text-body text-[var(--color-text)]">
+          <b className="font-semibold">One package</b> for {all.length === items.length ? `these ${all.length}` : `${all.length} (${items.length} shown)`} {what}
+          {eq && <span className="text-[var(--color-text-muted)]"> · {eq}</span>}
+        </span>
+        <span className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+          {pkg ? (
+            <>
+              <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s && s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
+              <button type="button" onClick={() => p.onBuild(pkgKey)} className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Package aria-hidden className="w-3.5 h-3.5" />Open the package</button>
+            </>
+          ) : canPkg ? (
+            <Button variant="secondary" onClick={() => p.onBuild(pkgKey)} loading={!!p.attaching && all.some((g) => g.wo === p.attaching)}><Package className="w-4 h-4" /> Build the package ({all.length} {typedOnly ? "jobs" : "WOs"})</Button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]"><span aria-hidden className="w-2 h-2 rounded-full bg-[var(--color-text-faint)]" />No package yet</span>
+          )}
+        </span>
+      </div>
+      {/* Its work orders, joined to the heading by a line down the left. */}
+      <ul className="ml-[2.1rem] mr-0 mb-2 border-l-2 border-[var(--color-border-strong)]">
+        {items.map((x) => <Row key={x.wo} x={x} p={p} groupBy={groupBy} inPackage />)}
+      </ul>
+    </li>
+  );
+}
+
+function Row({ x, p, groupBy, inPackage = false }: { x: ScopeWO; p: RegisterProps; groupBy: GroupBy; inPackage?: boolean }) {
   const [edit, setEdit] = useState<Edit | null>(null);
   const [editErr, setEditErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -236,7 +295,7 @@ function Row({ x, p, groupBy }: { x: ScopeWO; p: RegisterProps; groupBy: GroupBy
   ] : [];
 
   return (
-    <li id={`wo-${x.wo}`} className={`${ROW_GRID} px-5 py-3 border-t border-[var(--color-border)] first:border-t-0`}>
+    <li id={`wo-${x.wo}`} className={`${ROW_GRID} ${inPackage ? "pl-4 pr-5 py-2.5 border-t border-[var(--color-border)] first:border-t-0" : "px-5 py-3 border-t border-[var(--color-border)] first:border-t-0"}`}>
       {/* WO */}
       <div className="[grid-area:wo] min-w-0 self-center @4xl:self-start">
         <span className="text-body font-semibold tabular-nums text-[var(--color-text)]">{typed ? "No WO" : <><span className="@4xl:hidden">WO </span>{x.wo}</>}</span>
@@ -286,7 +345,12 @@ function Row({ x, p, groupBy }: { x: ScopeWO; p: RegisterProps; groupBy: GroupBy
 
       {/* Its package (shared with the other WOs on the equipment) and the schedule. */}
       <div className="[grid-area:status] min-w-0 grid gap-1 justify-items-start text-caption text-[var(--color-text-muted)]">
-        {p.noPkg && !x.pkg && !pkg ? null : pkg ? (() => {
+        {inPackage ? (
+          // The package is said once, on its block; here only what's this WO's own.
+          !pkg && !x.pkg && (x.approved || x.drafted)
+            ? <span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${x.approved ? "bg-[var(--state-released)]" : "bg-[var(--state-locked)]"}`} />{x.approved ? "Approved" : "Drafted"}, per the list</span>
+            : null
+        ) : p.noPkg && !x.pkg && !pkg ? null : pkg ? (() => {
           const s = packageStage(pkg);
           const word = pkg.status === "filed" ? "Filed" : pkg.status === "issued" ? "Printed" : pkg.status === "approved" ? "Approved" : "Draft";
           const dot = pkg.status === "filed" ? "bg-[var(--state-released)]" : pkg.status === "issued" ? "bg-[var(--state-held)]" : pkg.status === "approved" ? "bg-[var(--state-locked)]" : "bg-[var(--color-text-faint)]";
