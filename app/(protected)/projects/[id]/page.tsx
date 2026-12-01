@@ -1025,7 +1025,7 @@ function ProjectDetail() {
         )}
         {tab === "closeout" && !uid && <SkeletonRows rows={5} what="close-out" />}
         {tab === "materials" && project.id && project.orgId && uid && (
-          <MaterialsRegister orgId={project.orgId} projectId={project.id} phases={phases} canManage={!!canManage || access.canEdit || hasAnyRole(["Warehouse"])} actor={{ uid, email: userEmail }} />
+          <MaterialsRegister orgId={project.orgId} projectId={project.id} phases={phases} canManage={!!canManage || access.canEdit || hasAnyRole(["Warehouse"])} canEditKit={!!canManage || access.canEdit} projectName={project.name} actor={{ uid, email: userEmail }} />
         )}
         {tab === "quality" && project.id && project.orgId && uid && (
           <ScheduleTzProvider timeZone={project.timezone}>

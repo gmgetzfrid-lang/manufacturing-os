@@ -107,6 +107,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 ## Mistakes log (newest first; add one line each time he corrects something)
 
+- Dec 1: "I still can't find it" (the package kit). He was likely on the production address or an older preview link, which don't have it (each Vercel deploy has its own fixed link). Fixed: the kit is also on the Materials tab, where he'd look for a bill of materials. Rule: when he can't find something, give the exact link it's on and the clicks, and put it where he'd look for it.
+
 - Dec 1: Adding the BOM to the package kit wasn't findable: the kit was behind a "⋯" menu, a "Check the kit first" link that only shows before packages are built, and a small "The kit" link; inside, one "Add sheets" button asked what the sheet was after the upload. Now: a "Package kit" button on the scope list, a Bill of materials row in every package ("Add your BOM sheet"), a Bill of materials section in the kit with its own button, "Use your own" on cover and contents, "Add a form", drop PDFs on the kit, and "Add it to all N packages" for packages built before. Lesson 58.
 
 - Nov 25: "The cover sheet isn't the letterhead." His packages are on a project with no letterhead of its own; the letterhead was uploaded on two other projects, and I'd only looked at the package's project. The company letterhead is the same on every job: a project without one now uses the workspace's (the newest saved on any project), and the builder says where it came from. Lesson: check the change against his real data (which project his packages are on) before saying it works.

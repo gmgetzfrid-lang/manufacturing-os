@@ -35,6 +35,8 @@ import HelpTooltip from "@/components/ui/HelpTooltip";
 import { controlClass } from "@/components/ui/Field";
 import { listMembers } from "@/lib/projects";
 import { bomLinesFor, planImport, woNumbers, type ReadRow } from "@/lib/bom";
+import { kitItem, loadKit, loadPackages, sayPackagesChanged, updatePackages, type PackageKit, type ProjectPackages } from "@/lib/woPackages";
+import PackageKitDialog from "@/components/projects/packages/PackageKitDialog";
 
 const btn = "ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] whitespace-nowrap disabled:opacity-50";
 const pri = "ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-body font-medium whitespace-nowrap disabled:opacity-50";
@@ -58,9 +60,13 @@ const VERIFY_LINE = "Verify-by dates picked on a line aren’t saved until the d
 type Filter = "all" | "attention" | "offsite" | "received";
 type Step = { id: string; name: string; parent_id: string | null; is_summary: boolean | null; cancelled_at?: string | null; attributes?: Record<string, unknown> | null };
 
-export default function MaterialsRegister({ orgId, projectId, phases, canManage, actor }: {
+export default function MaterialsRegister({ orgId, projectId, phases, canManage, canEditKit, projectName, actor }: {
   orgId: string; projectId: string; phases: ProjectPhase[];
-  canManage: boolean; actor: { uid: string; email: string | null };
+  canManage: boolean;
+  /** May set up the package kit (its bill of materials): the project's editors, not the warehouse. */
+  canEditKit?: boolean;
+  projectName?: string;
+  actor: { uid: string; email: string | null };
 }) {
   // The work orders to pick from (the tasks the schedule's steps sit under),
   // and the phase each is in, so a line's phase fills itself.
@@ -393,6 +399,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
             <KindSwitch value={kind} onChange={setKind} />
           </div>
           <InlineAddRow wrap fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="line" draftKey={`materials-add:${projectId}`} />
+          {canEditKit && <BomOnPackages orgId={orgId} projectId={projectId} projectName={projectName} actorEmail={actor.email ?? undefined} />}
           <BomImport rows={rows ?? []} workOrders={workOrders} onApply={async (wo, plan) => {
             for (const a of plan.add) {
               const no = Number.parseInt(a.row.no, 10);
@@ -677,3 +684,50 @@ function BomImport({ rows, workOrders, onApply }: {
   );
 }
 
+/** The bill of materials on the work packages, from the register's side:
+ *  whether the package kit has the BOM sheet, and the kit one click away
+ *  (open at its Bill of materials section). */
+function BomOnPackages({ orgId, projectId, projectName, actorEmail }: { orgId: string; projectId: string; projectName?: string; actorEmail?: string }) {
+  const [kit, setKit] = useState<PackageKit | null>(null);
+  const [pkgs, setPkgs] = useState<ProjectPackages | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void Promise.all([loadKit(orgId), loadPackages(orgId, projectId).catch(() => null)]).then(([k, p]) => { if (live) { setKit(k); setPkgs(p); } }, () => undefined);
+    return () => { live = false; };
+  }, [orgId, projectId]);
+  if (!kit) return null;
+  const bom = kit.forms.find((f) => f.bom);
+  const all = Object.values(pkgs?.packages ?? {}).filter((p) => p.status !== "filed");
+  const without = bom ? all.filter((p) => !p.items.some((i) => i.formId === bom.id)).length : 0;
+  return (
+    <div className="mt-2 rounded-lg border border-[var(--color-border)] px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+      <p className="min-w-0 flex-1 basis-56 text-body text-[var(--color-text)]">
+        <b className="font-semibold">Bill of materials on the work packages:</b>{" "}
+        {!bom ? "not set up. Add your BOM sheet to the package kit and every package prints these lines for its work orders."
+          : without ? `${bom.title} is in the kit; ${without} package${without === 1 ? "" : "s"} on this project ${without === 1 ? "doesn't" : "don't"} have it yet.`
+          : `${bom.title}, filled from this register on every package when it's printed.`}
+      </p>
+      <button type="button" onClick={() => setOpen(true)} className={btn}>{!bom ? "Add your BOM sheet" : "Package kit"}</button>
+      {open && (
+        <PackageKitDialog orgId={orgId} kit={kit} actorEmail={actorEmail} projectName={projectName} focus="bom"
+          onClose={() => setOpen(false)} onSaved={setKit}
+          missingFrom={(id) => Object.values(pkgs?.packages ?? {}).filter((p) => p.status !== "filed" && !p.items.some((i) => i.formId === id)).length}
+          onAddToAll={async (f) => {
+            let n = 0;
+            const next = await updatePackages(orgId, projectId, (cur) => {
+              n = 0;
+              return { ...cur, packages: Object.fromEntries(Object.entries(cur.packages).map(([key, p]) => {
+                if (p.status === "filed" || p.items.some((i) => i.formId === f.id)) return [key, p];
+                n++;
+                return [key, { ...p, items: [...p.items, kitItem(f)] }];
+              })) };
+            });
+            setPkgs(next);
+            sayPackagesChanged(projectId);
+            return n;
+          }} />
+      )}
+    </div>
+  );
+}
