@@ -94,6 +94,8 @@ export const ORG_SCOPED_TABLES = [
   // Checkout redesign (publish contract + ambient signals)
   "document_intents",
   "revision_branches",
+  // Marks saved on a drawing's revision in the viewer (Edit, Save).
+  "document_markups",
 
   // Field distribution (work packages, acknowledged hand-offs)
   "work_packages",

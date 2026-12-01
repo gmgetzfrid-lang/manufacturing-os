@@ -33,6 +33,8 @@ import {
   Lock,
   Smartphone,
   Check,
+  PanelLeft,
+  Save,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -58,6 +60,7 @@ import { vDim, vPanel, vKicker, vTitle, vIcon, vTool, vQuiet, vGroup, vPrimary, 
 import type { DocumentRecord, DocumentVersion } from "@/types/schema";
 import { fileBlobIfStarted, fileLink } from "@/lib/docOpen";
 import { bakeMarkupIntoPdf } from "@/lib/markupExport";
+import { MARKS_TABLE_MISSING, loadDocumentMarks, saveDocumentMarks } from "@/lib/documentMarkups";
 import { stashDraft } from "@/lib/draftHandoff";
 import {
   downloadDocumentPdf,
@@ -152,6 +155,9 @@ interface FullScreenViewerProps {
    *  up (showing "applying…") until it resolves, so closing reveals the
    *  finished sheet with no flash of the un-marked original. */
   onCommit?: (states: Record<number, object>) => Promise<void>;
+  /** Where Save keeps the marks (a work package's own place). Without it a
+   *  document's marks are saved with its revision (lib/documentMarkups). */
+  onSave?: (marks: Record<number, object>) => Promise<void>;
   /** The file's name when `url` doesn't carry one (a blob, e.g. a work package). */
   fileName?: string;
   /** The file's bytes, when the caller already has them: nothing is fetched. */
@@ -174,7 +180,7 @@ export default function FullScreenViewer({
   isOpen, onClose, url, title, docNumber, rev, document: docRecord,
   userRole, currentUserId, currentUserEmail, onCheckout,
   orgId, customColumns, initialPageStates, onPageStatesChange, onCommit,
-  fileName, bytes, file,
+  fileName, bytes, file, onSave,
 }: FullScreenViewerProps) {
   const canManageAssets = userRole === 'Admin' || userRole === 'Manager' || userRole === 'Supervisor'
     || (userRole?.includes('Engineer') ?? false) || userRole === 'Drafter' || userRole === 'DocCtrl';
@@ -225,6 +231,8 @@ export default function FullScreenViewer({
   // react-pdf reloads when `file` changes identity, and pdf.js takes the
   // buffer it is given: one copy, made once.
   const fileSource = React.useMemo(() => (fileData ? { data: fileData.slice() } : null), [fileData]);
+  // The thumbnails open the file on their own (pdf.js takes the buffer it's given): their own copy.
+  const thumbSource = React.useMemo(() => (fileData ? { data: fileData.slice() } : null), [fileData]);
 
   // Ambient intent capture: opening the viewer records a VIEW intent (kind
   // 'view' decays in hours; it never triggers overlap advisories — only
@@ -402,6 +410,52 @@ export default function FullScreenViewer({
 
   // ─── Per-page Fabric state (normalized at scale 1.0) ──────────────────
   const [pageStates, setPageStates] = useState<Record<number, object>>(() => initialPageStates ?? {});
+
+  // ─── View or edit ─────────────────────────────────────────────────────
+  // It opens to look at. Edit shows the markup tools; Save keeps the marks
+  // (a work package's on the package; a document's with its revision, for
+  // everyone who opens it). Leaving with marks not saved asks first.
+  const [editing, setEditing] = useState(false);
+  const editingRef = useRef(false);
+  useEffect(() => { editingRef.current = editing; }, [editing]);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ at: string; by: string | null } | null>(null);
+  const [leaving, setLeaving] = useState<null | "view" | "close">(null);
+  // The marks as last saved (or as opened): Discard puts these back.
+  const savedStates = useRef<Record<number, object>>(initialPageStates ?? {});
+  // Marks being painted onto a page (not an edit).
+  const pageLoadingRef = useRef(false);
+  // Bumped to paint the page again with other marks (loaded, discarded).
+  const [paintKey, setPaintKey] = useState(0);
+  const marksDoc = !onSave && docRecord?.id && docRecord.currentVersionId && currentUserId ? String(docRecord.id) : null;
+  const marksVer = marksDoc ? String(docRecord!.currentVersionId) : null;
+  const canSave = !!onSave || !!marksDoc;
+  useEffect(() => {
+    if (!isOpen || !marksDoc || !marksVer) return;
+    let live = true;
+    void loadDocumentMarks(marksDoc, marksVer).then((r) => {
+      if (!live || !r || r === "missing") return;
+      savedStates.current = r.pages;
+      setPageStates(r.pages);
+      setSaved(r.at ? { at: r.at, by: r.byName } : null);
+      setPaintKey((k) => k + 1);
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [isOpen, marksDoc, marksVer]);
+
+  // ─── Page thumbnails ──────────────────────────────────────────────────
+  // A strip of the pages down the left, any size (the slider), remembered
+  // on this device. On a phone it opens over the page.
+  const [thumbsOpen, setThumbsOpenState] = useState<boolean | null>(() => {
+    try { const v = window.localStorage.getItem("mfgos:viewer-thumbs"); return v === "1" ? true : v === "0" ? false : null; } catch { return null; }
+  });
+  const setThumbsOpen = (v: boolean) => { setThumbsOpenState(v); try { window.localStorage.setItem("mfgos:viewer-thumbs", v ? "1" : "0"); } catch { /* a convenience */ } };
+  const [thumbW, setThumbWState] = useState<number>(() => {
+    try { const n = Number(window.localStorage.getItem("mfgos:viewer-thumb-w")); return n >= THUMB_MIN && n <= THUMB_MAX ? n : THUMB_DEFAULT; } catch { return THUMB_DEFAULT; }
+  });
+  const setThumbW = (n: number) => { setThumbWState(n); try { window.localStorage.setItem("mfgos:viewer-thumb-w", String(n)); } catch { /* a convenience */ } };
   // True while the parent bakes markups on close (keeps the editor up).
   const [committing, setCommitting] = useState(false);
   // True while we bake markups into the PDF for a "Send to Drafting" handoff.
@@ -438,6 +492,7 @@ export default function FullScreenViewer({
   const pushSnapshot = useCallback(() => {
     const canvas = fabricRef.current;
     if (!canvas || restoringRef.current) return;
+    if (editingRef.current && !pageLoadingRef.current) setDirty(true);
     const json = JSON.stringify(canvas.toJSON());
     const stack = undoRef.current[currentPage] ?? [];
     stack.push(json);
@@ -466,6 +521,7 @@ export default function FullScreenViewer({
     const canvas = fabricRef.current;
     const stack = undoRef.current[currentPage] ?? [];
     if (!canvas || stack.length < 2) return;
+    if (editingRef.current) setDirty(true);
     const current = stack.pop()!;
     redoRef.current[currentPage] = [...(redoRef.current[currentPage] ?? []), current];
     const prev = stack[stack.length - 1];
@@ -478,6 +534,7 @@ export default function FullScreenViewer({
     const canvas = fabricRef.current;
     const stack = redoRef.current[currentPage] ?? [];
     if (!canvas || stack.length === 0) return;
+    if (editingRef.current) setDirty(true);
     const next = stack.pop()!;
     undoRef.current[currentPage] = [...(undoRef.current[currentPage] ?? []), next];
     restoringRef.current = true;
@@ -560,15 +617,17 @@ export default function FullScreenViewer({
     const vp = page.getViewport({ scale });
     canvas.setDimensions({ width: vp.width, height: vp.height });
     canvas.calcOffset();
+    pageLoadingRef.current = true;
     canvas.clear();
-    const saved = pageStates[currentPage];
-    if (saved) {
-      canvas.loadFromJSON(denormalize(saved as CanvasJson, scale)).then(() => {
+    const kept = pageStates[currentPage];
+    if (kept) {
+      canvas.loadFromJSON(denormalize(kept as CanvasJson, scale)).then(() => {
         canvas.requestRenderAll();
         undoRef.current[currentPage] = [JSON.stringify(canvas.toJSON())];
         redoRef.current[currentPage] = [];
-      });
+      }).finally(() => { pageLoadingRef.current = false; });
     } else {
+      pageLoadingRef.current = false;
       undoRef.current[currentPage] = [JSON.stringify(canvas.toJSON())];
       redoRef.current[currentPage] = [];
     }
@@ -854,8 +913,9 @@ export default function FullScreenViewer({
   // phone code, and once nothing is open it closes the viewer (same as the X).
   // It shares the dialog stack, so a dialog opened over the viewer (the
   // stamped-copy question, a confirm) closes first.
-  const escState = useRef({ tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen });
-  useEffect(() => { escState.current = { tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen }; });
+  const escState = useRef({ tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen, editing });
+  useEffect(() => { escState.current = { tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen, editing }; });
+  const leaveRef = useRef<(to: "view" | "close") => void>(() => {});
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   // A menu open in the chrome closes itself on Escape; the viewer stays. The
   // menu is gone by the time the close below runs, so look before it goes.
@@ -874,6 +934,7 @@ export default function FullScreenViewer({
     if (menuOpenAtEsc.current) return;
     if (st.phoneQrOpen) { setPhoneQrOpen(false); return; }
     if (st.stampMenuOpen || st.tool !== "pan") { setStampMenuOpen(false); setTool("pan"); return; }
+    if (st.editing) { leaveRef.current("view"); return; }
     const active = document.activeElement;
     if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
     closeBtnRef.current?.click();
@@ -881,6 +942,8 @@ export default function FullScreenViewer({
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
+      // Looking, not editing: only the page keys.
+      if (!editingRef.current && !["ArrowLeft", "ArrowRight", "PageUp", "PageDown"].includes(e.key)) return;
       const meta = e.ctrlKey || e.metaKey;
       if (meta && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); void undo(); return; }
       if (meta && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) { e.preventDefault(); void redo(); return; }
@@ -927,6 +990,49 @@ export default function FullScreenViewer({
       setActionError(friendlyError(e));
     } finally { setActionBusy(false); }
   };
+  // ─── Save ─────────────────────────────────────────────────────────────
+  const currentStates = (): Record<number, object> => {
+    const states: Record<number, object> = { ...pageStates };
+    if (fabricRef.current) states[currentPage] = normalize(fabricRef.current.toJSON(), scale) as object;
+    return states;
+  };
+  const saveMarks = async (): Promise<boolean> => {
+    if (!canSave) return false;
+    setSaving(true); setSaveError(null);
+    try {
+      saveCurrentPage();
+      const states = currentStates();
+      let at = new Date().toISOString();
+      if (onSave) await onSave(states);
+      else if (marksDoc && marksVer && docRecord?.orgId && currentUserId) {
+        at = await saveDocumentMarks({ orgId: String(docRecord.orgId), documentId: marksDoc, versionId: marksVer, pages: states, uid: currentUserId, name: currentUserEmail ?? null });
+      }
+      savedStates.current = states;
+      setSaved({ at, by: currentUserEmail ?? null });
+      setDirty(false);
+      return true;
+    } catch (e) {
+      setSaveError(e instanceof Error && e.message === MARKS_TABLE_MISSING ? e.message : `Not saved: ${friendlyError(e)}`);
+      return false;
+    } finally { setSaving(false); }
+  };
+  const discardMarks = () => {
+    setPageStates(savedStates.current);
+    undoRef.current = {}; redoRef.current = {};
+    setDirty(false); setSaveError(null);
+    setPaintKey((k) => k + 1);
+  };
+  const stopEditing = () => { setEditing(false); setTool("pan"); setStampMenuOpen(false); };
+  // Leaving Edit, or the viewer: marks not saved are asked about first.
+  const requestLeave = (to: "view" | "close") => {
+    if (dirty) { setLeaving(to); return; }
+    if (to === "view") stopEditing(); else void handleClose();
+  };
+  leaveRef.current = requestLeave;
+  const savedWords = saving ? "Saving…" : dirty ? "Not saved yet"
+    : saved ? `Saved ${new Date(saved.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}${saved.by && saved.by !== currentUserEmail ? ` by ${saved.by}` : ""}`
+    : canSave ? "Nothing saved yet" : "Marks here aren't kept: Download with markups saves a copy";
+
   // A file that isn't a library document: the PDF with the marks drawn on
   // it, handed to the caller's Download, Print or main action.
   const runFile = async (fn: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>) => {
@@ -1231,6 +1337,9 @@ export default function FullScreenViewer({
   };
   const lockedByOther = !!(docRecord?.checkedOutBy && currentUserId && String(docRecord.checkedOutBy) !== String(currentUserId));
   const canDocAction = (!!docRecord && !!currentUserId) || !!file;
+  // Thumbnails: as last chosen, else on for a multi-page file on a big screen.
+  const thumbsShown = thumbsOpen ?? (!isMobile && numPages > 1);
+  const markedPages = new Set(Object.entries(pageStates).filter(([, st]) => ((st as { objects?: unknown[] }).objects?.length ?? 0) > 0).map(([k]) => Number(k)));
   // A copy as it is (no stamp): a checked-out document, or a file that isn't one.
   const plainCopy = isControlled || !!file;
 
@@ -1250,7 +1359,7 @@ export default function FullScreenViewer({
   const pendingBusy = actionBusy || markupBusy;
   // A failed download or print says so here, next to the drawing, unless the
   // stamped-copy question is open (then it says so in there).
-  const chromeError = !pending ? (actionError || markupError) : null;
+  const chromeError = !pending ? (actionError || markupError || saveError) : null;
 
   return (
     <div data-fullscreen-viewer role="dialog" aria-modal="true" aria-label={title}
@@ -1283,7 +1392,7 @@ export default function FullScreenViewer({
             </h2>
           </div>
 
-          <button ref={closeBtnRef} type="button" data-viewer-close onClick={() => void handleClose()} disabled={committing}
+          <button ref={closeBtnRef} type="button" data-viewer-close onClick={() => requestLeave("close")} disabled={committing || saving}
             title="Close (Esc)" aria-label="Close" className={`${vClose} lg:order-last`}>
             <X className="w-5 h-5" />
           </button>
@@ -1307,7 +1416,35 @@ export default function FullScreenViewer({
               <button type="button" onClick={() => setZoom(scale + 0.25)} aria-label="Zoom in" title="Zoom in" className={vIcon}><ZoomIn className="w-4 h-4" /></button>
             </div>
 
+            {/* The page thumbnails, on or off. */}
+            {numPages > 1 && (
+              <button type="button" onClick={() => setThumbsOpen(!thumbsShown)} aria-pressed={thumbsShown}
+                className={vQuiet} aria-label="Page thumbnails" title={thumbsShown ? "Hide the page thumbnails" : "Show the page thumbnails"}>
+                <PanelLeft className="w-4 h-4" /> <span className="hidden xl:inline">Pages</span>
+              </button>
+            )}
+
             <div className="flex-1" />
+
+            {editing ? (
+              <>
+                <span role="status" className={`min-w-0 truncate text-body max-sm:hidden ${dirty ? "text-[var(--on-dark-warn)] font-medium" : "text-[var(--color-text-muted)]"}`}>{savedWords}</span>
+                <button type="button" onClick={() => requestLeave("view")} disabled={saving} className={vQuiet} title="Stop editing (Esc)">Done</button>
+                {canSave && (
+                  <button type="button" onClick={() => void saveMarks()} disabled={!dirty || saving} className={vPrimary} aria-label="Save" title={dirty ? "Save your marks" : "Nothing to save"}>
+                    {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                    <span className="max-md:hidden">Save</span>
+                  </button>
+                )}
+              </>
+            ) : <>
+            {/* Mark it up: the tools, and Save. */}
+            {!notViewable && (
+              <button type="button" onClick={() => { setEditing(true); setSaveError(null); }} disabled={!resolvedUrl}
+                className={vQuiet} aria-label="Edit" title="Mark it up: pen, text, clouds, stamps. Save keeps the marks.">
+                <Pen className="w-4 h-4" /> <span className="max-sm:hidden">Edit</span>
+              </button>
+            )}
 
             {/* Download and print the original (stamped if uncontrolled) */}
             {!isMobile && (
@@ -1360,6 +1497,7 @@ export default function FullScreenViewer({
                 <span className="max-md:hidden">Send to drafting</span>
               </button>
             )}
+            </>}
           </div>
         </header>
 
@@ -1394,15 +1532,20 @@ export default function FullScreenViewer({
           <p role="alert" className={`${vNote} text-[var(--on-dark-bad)]`}>
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{chromeError}</span>
-            <button type="button" onClick={() => { setActionError(null); setMarkupError(null); }} aria-label="Dismiss"
+            <button type="button" onClick={() => { setActionError(null); setMarkupError(null); setSaveError(null); }} aria-label="Dismiss"
               className="ui-hit ml-auto shrink-0 w-7 h-7 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-ink-2)]"><X className="w-3.5 h-3.5" /></button>
           </p>
         )}
 
         {/* ─── BODY: Tool rail | Canvas ─────────────────────────────────── */}
-        <div className="flex-1 min-h-0 overflow-hidden flex">
-          {/* TOOL RAIL */}
-          <div className="relative z-[60] w-12 sm:w-14 border-r border-[var(--color-border)] flex flex-col items-center py-2 gap-1 shrink-0" role="toolbar" aria-label="Markup tools" aria-orientation="vertical">
+        <div className="relative flex-1 min-h-0 overflow-hidden flex">
+          {thumbsShown && (resolvedUrl || fileSource) && numPages > 1 && (
+            <PageThumbs file={thumbSource ?? resolvedUrl!} numPages={numPages} current={currentPage} width={thumbW} onWidth={setThumbW}
+              marked={markedPages} overlay={isMobile}
+              onPick={(n) => { goPage(n); if (isMobile) setThumbsOpen(false); }} onClose={() => setThumbsOpen(false)} />
+          )}
+          {/* TOOL RAIL (in Edit) */}
+          {editing && <div className="relative z-[60] w-12 sm:w-14 border-r border-[var(--color-border)] flex flex-col items-center py-2 gap-1 shrink-0" role="toolbar" aria-label="Markup tools" aria-orientation="vertical">
             {toolBtn("pan", Move, "Pan / move page (H or Esc)")}
             {toolBtn("select", MousePointer2, "Select markups (V)")}
             {railLine}
@@ -1481,11 +1624,11 @@ export default function FullScreenViewer({
             {railLine}
             <button type="button" onClick={() => void undo()} className={railBtn} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="w-5 h-5" /></button>
             <button type="button" onClick={() => void redo()} className={railBtn} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 className="w-5 h-5" /></button>
-          </div>
+          </div>}
 
           {/* PROPERTY BAR + CANVAS */}
           <div className="relative flex-1 min-w-0 flex flex-col">
-            <div className="h-10 border-b border-[var(--color-border)] flex items-center px-3 gap-3 shrink-0 overflow-x-auto">
+            {editing && <div className="h-10 border-b border-[var(--color-border)] flex items-center px-3 gap-3 shrink-0 overflow-x-auto">
               {/* Pen colors stay the markup colors drawn on the sheet. */}
               <div className="flex items-center gap-1.5 shrink-0" role="radiogroup" aria-label="Markup color">
                 {(Object.keys(COLOR_HEX) as ColorKey[]).map((c) => (
@@ -1501,7 +1644,9 @@ export default function FullScreenViewer({
                   className="w-24 h-1 rounded-lg accent-[var(--color-ink-fg)] cursor-pointer" />
                 <span className="text-body tabular-nums text-[var(--color-text)] w-5 text-right">{strokeWidth}</span>
               </label>
-            </div>
+              {/* Where things stand, on a phone (the header has no room). */}
+              <span role="status" className={`sm:hidden ml-auto shrink-0 text-body ${dirty ? "text-[var(--on-dark-warn)] font-medium" : "text-[var(--color-text-muted)]"}`}>{dirty ? "Not saved yet" : saved ? "Saved" : ""}</span>
+            </div>}
 
             {/* EQUIPMENT TAGS: pull up an item's photos while studying the
                 drawing, without closing it. Hide it to see more sheet. */}
@@ -1600,7 +1745,7 @@ export default function FullScreenViewer({
                         loading={null}
                         className="block"
                       >
-                        <Page
+                        <Page key={paintKey}
                           pageNumber={currentPage}
                           scale={scale}
                           onRenderSuccess={onPageLoaded}
@@ -1611,7 +1756,7 @@ export default function FullScreenViewer({
                       </Document>
                     )}
                   </div>
-                  <div className="absolute top-0 left-0 z-[50]" style={{ width: "100%", height: "100%" }}>
+                  <div className="absolute top-0 left-0 z-[50]" style={{ width: "100%", height: "100%", pointerEvents: editing ? undefined : "none" }}>
                     <canvas ref={canvasRef} />
                   </div>
                   {/* Snap point indicator — green dot, pointer-events-none */}
@@ -1637,6 +1782,27 @@ export default function FullScreenViewer({
           initialBaseVersionId={previousVersion?.id}
           initialCompareVersionId={currentVersion?.id}
         />
+      )}
+
+      {/* ─── Marks not saved: asked before leaving Edit or the viewer ───── */}
+      {leaving && (
+        <Modal onClose={() => setLeaving(null)} dismissable={!saving} size="sm" zIndex={400}>
+          <ModalHeader icon={Save} title={leaving === "close" ? "Save your marks before closing?" : "Save your marks?"}
+            subtitle={canSave ? "They aren't saved yet." : "Marks here can't be saved. Download with markups (under More) keeps a copy."}
+            onClose={saving ? undefined : () => setLeaving(null)} />
+          <ModalBody><p className="text-body text-[var(--color-text-muted)]">{canSave ? (onSave ? "Saved marks stay with it and print on every copy." : "Saved marks stay with this revision for everyone who opens it. They aren't part of the drawing.") : "Leaving drops them."}</p></ModalBody>
+          <ModalFooter>
+            <Button variant="ghost" onClick={() => setLeaving(null)} disabled={saving}>Keep editing</Button>
+            <Button variant="secondary" disabled={saving} onClick={() => { const to = leaving; setLeaving(null); discardMarks(); if (to === "view") stopEditing(); else void handleClose(); }}>
+              {leaving === "close" ? "Close without saving" : "Discard the changes"}
+            </Button>
+            {canSave && (
+              <Button loading={saving} onClick={async () => { const to = leaving; if (await saveMarks()) { setLeaving(null); if (to === "view") stopEditing(); else void handleClose(); } }}>
+                {leaving === "close" ? "Save and close" : "Save"}
+              </Button>
+            )}
+          </ModalFooter>
+        </Modal>
       )}
 
       {/* ─── Uncontrolled-copy question ─────────────────────────────── */}
@@ -1672,5 +1838,70 @@ export default function FullScreenViewer({
         </Modal>
       )}
     </div>
+  );
+}
+
+// ─── Page thumbnails ────────────────────────────────────────────────────
+const THUMB_MIN = 64;
+const THUMB_MAX = 280;
+const THUMB_DEFAULT = 112;
+
+/** The pages as thumbnails down the left: the one shown is outlined, a
+ *  page with marks on it has a dot, a click goes to it, and the slider sets
+ *  their size. Each draws once it comes near the strip's view. */
+function PageThumbs({ file, numPages, current, width, onWidth, marked, overlay, onPick, onClose }: {
+  file: string | { data: Uint8Array };
+  numPages: number; current: number; width: number; onWidth: (n: number) => void;
+  marked: Set<number>; overlay: boolean;
+  onPick: (n: number) => void; onClose: () => void;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => { list.current?.querySelector(`[data-thumb="${current}"]`)?.scrollIntoView({ block: "nearest" }); }, [current]);
+  return (
+    <aside aria-label="Page thumbnails" data-page-thumbs
+      className={`${overlay ? "absolute inset-y-0 left-0 z-[70] shadow-2xl max-w-[80vw]" : "relative"} shrink-0 border-r border-[var(--color-border)] bg-[var(--color-ink)] flex flex-col`}
+      style={{ width: width + 40 }}>
+      <div className="h-10 shrink-0 flex items-center gap-2 pl-3 pr-1 border-b border-[var(--color-border)]">
+        <label className="flex-1 min-w-0 flex items-center gap-2">
+          <span className="shrink-0 text-caption text-[var(--color-text-muted)]">Size</span>
+          <input type="range" min={THUMB_MIN} max={THUMB_MAX} step={8} value={width} onChange={(e) => onWidth(Number(e.target.value))}
+            aria-label="Thumbnail size" title="Thumbnail size" className="flex-1 min-w-0 h-1 rounded-lg accent-[var(--color-ink-fg)] cursor-pointer" />
+        </label>
+        <button type="button" onClick={onClose} aria-label="Hide the page thumbnails" title="Hide the page thumbnails"
+          className="shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-ink-2)]">
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+      <div ref={list} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 py-3">
+        <Document file={file} options={PDF_DOC_OPTIONS} loading={null} className="grid gap-3 justify-items-center">
+          {Array.from({ length: numPages }, (_, i) => (
+            <Thumb key={i + 1} n={i + 1} width={width} on={i + 1 === current} marked={marked.has(i + 1)} root={list} onPick={onPick} />
+          ))}
+        </Document>
+      </div>
+    </aside>
+  );
+}
+
+function Thumb({ n, width, on, marked, root, onPick }: { n: number; width: number; on: boolean; marked: boolean; root: React.RefObject<HTMLDivElement | null>; onPick: (n: number) => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  const [near, setNear] = useState(n <= 4);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || near) return;
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setNear(true); }, { root: root.current, rootMargin: "600px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near, root]);
+  return (
+    <button ref={ref} type="button" data-thumb={n} onClick={() => onPick(n)} aria-label={`Page ${n}${marked ? ", marked up" : ""}`} aria-current={on ? "page" : undefined}
+      className={`grid gap-1 justify-items-center rounded-md p-1 ${on ? "ring-2 ring-[var(--color-current)]" : "hover:ring-1 hover:ring-[var(--color-border-strong)]"}`}>
+      <span className="block bg-white shadow" style={{ width, minHeight: near ? undefined : Math.round(width * 1.29) }}>
+        {near && <Page pageNumber={n} width={width} renderTextLayer={false} renderAnnotationLayer={false} loading={<span className="block" style={{ width, height: Math.round(width * 1.29) }} />} />}
+      </span>
+      <span className={`inline-flex items-center gap-1 text-caption tabular-nums ${on ? "text-[var(--color-text)] font-semibold" : "text-[var(--color-text-muted)]"}`}>
+        {n}{marked && <span aria-hidden className="w-1.5 h-1.5 rounded-full bg-[var(--on-dark-bad)]" title="Marked up" />}
+      </span>
+    </button>
   );
 }

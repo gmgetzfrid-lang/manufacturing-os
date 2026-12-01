@@ -92,6 +92,29 @@ export async function packageCodes(projectId: string, keys: string[]): Promise<R
   if (!res.ok || !b?.codes) throw new Error(b?.error || "The packages' QR codes couldn't be made.");
   return b.codes;
 }
+/** Whether the address in a package's QR opens the package page for someone
+ *  who scans it (no account, no session): asked of it once a visit
+ *  (app/api/public/ping). Not reachable: it's behind a sign-in (Vercel's
+ *  deployment protection), it doesn't exist, or it's a version of the app
+ *  without the package page (production before the update). */
+export interface QrCheck { ok: boolean; host: string }
+let qrChecked: Promise<QrCheck> | null = null;
+export function checkQrLands(): Promise<QrCheck> {
+  if (typeof window === "undefined") return Promise.resolve({ ok: true, host: "" });
+  qrChecked ??= (async () => {
+    const origin = publicOrigin() || window.location.origin;
+    const host = origin.replace(/^https?:\/\//, "");
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 8000);
+    try {
+      const r = await fetch(`${origin}/api/public/ping`, { mode: "cors", credentials: "omit", cache: "no-store", signal: ctl.signal });
+      const b = (await r.json().catch(() => null)) as { packagePage?: boolean } | null;
+      return { ok: r.ok && !!b?.packagePage, host };
+    } catch { return { ok: false, host }; }
+    finally { clearTimeout(t); }
+  })();
+  return qrChecked;
+}
 export const packageUrl = (code: string) => `${publicOrigin() || (typeof window !== "undefined" ? window.location.origin : "")}/r/${code}`;
 
 export interface BuildInput {

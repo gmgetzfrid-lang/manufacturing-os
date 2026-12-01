@@ -1,10 +1,10 @@
 "use client";
 
 // PackagePdfView - a work package in the app's drawing viewer, the one every
-// document opens in: page by page, zoom, and its markup tools (pen, text,
-// clouds, stamps, notes). Marks drawn on a package are kept with it, on the
-// sheet they were drawn on, and print on every copy (lib/woPackagesCore
-// marksToPages / pagesToMarks). Nothing opens a browser tab or downloads
+// document opens in: page thumbnails, zoom, and Edit with its markup tools
+// (pen, text, clouds, stamps, notes). Save keeps the marks on the package,
+// on the sheet they were drawn on, and they print on every copy
+// (lib/woPackagesCore marksToPages / pagesToMarks). Nothing opens a browser tab or downloads
 // unless asked: Print opens the printer dialog, Download saves the file,
 // both with the marks on it. The main button is the package's next step.
 
@@ -33,7 +33,7 @@ export default function PackagePdfView({ shown, onClose, primary, onPrinted, onM
   primary?: { label: string; icon?: LucideIcon; run: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>; prints?: boolean };
   /** This copy went to the field (printed or downloaded): mark it printed. */
   onPrinted?: () => void | Promise<void>;
-  /** Keep the marks on the package (on closing, and before the next step). */
+  /** Save: keep the marks on the package (and before the next step). */
   onMarks?: (marks: Record<number, object>) => Promise<void>;
 }) {
   const url = useMemo(() => URL.createObjectURL(new Blob([shown.pdf as BlobPart], { type: "application/pdf" })), [shown.pdf]);
@@ -42,7 +42,7 @@ export default function PackagePdfView({ shown, onClose, primary, onPrinted, onM
     <FullScreenViewer isOpen onClose={close} url={url} bytes={shown.pdf} fileName={shown.fileName}
       title={shown.title} docNumber="" rev=""
       initialPageStates={shown.marks}
-      onCommit={onMarks}
+      onSave={onMarks}
       file={{
         kicker: shown.kicker,
         print: async (pdf) => { await printPdf(pdf); await onPrinted?.(); },

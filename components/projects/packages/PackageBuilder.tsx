@@ -35,7 +35,6 @@ import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/Pa
 import { useLetterheadFor } from "@/lib/letterheadStore";
 import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, changedSince } from "@/lib/bom";
-import { printsPointAtPreview } from "@/lib/publicOrigin";
 import { assetDocs, findPackageAsset, type PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
 import { contentsPages } from "@/lib/packagePdf";
@@ -46,7 +45,7 @@ import {
   updatePackage, updatePackages, type PackageKit, type PkgItem, type ProjectPackages, type WoPackage,
 } from "@/lib/woPackages";
 import {
-  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, download, drawingPages, packageCodes, packageUrl, printPdf, type Built,
+  buildPackagePdf, canWriteToFolder, checkQrLands, deleteWorkingCopies, download, drawingPages, packageCodes, packageUrl, printPdf, type Built, type QrCheck,
   pagesOf, projectFolder, rememberedFolderName, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -89,6 +88,9 @@ export default function PackageBuilder({
   // the drawings it was put together with (kept when it's printed).
   const [shown, setShown] = useState<(ShownPdf & { mode: "preview" | "print"; status: WoPackage["status"]; drawings: Built["drawings"]; anchors: string[] }) | null>(null);
   const [adding, setAdding] = useState<null | "forms" | "app">(null);
+  // Whether the cover's QR opens the package page for someone who scans it.
+  const [qr, setQr] = useState<QrCheck | null>(null);
+  useEffect(() => { let live = true; void checkQrLands().then((c) => { if (live) setQr(c); }); return () => { live = false; }; }, []);
   // The package's equipment in the registry, and what's on file for it.
   const [asset, setAsset] = useState<PackageAsset | null | undefined>(undefined);
   const [onFile, setOnFile] = useState<FindDoc[] | null>(null);
@@ -267,7 +269,7 @@ export default function PackageBuilder({
   // marks that can still change, not printed on (marks: false).
   const view = (b: Built, mode: "preview" | "print") => setShown({
     pdf: b.pdf, fileName: b.fileName, title, mode, status: pkg.status, drawings: b.drawings, anchors: b.anchors,
-    kicker: `Work package · ${STATUS[pkg.status].word} · ${mode === "preview" ? "preview, not marked printed" : "the copy for the field"}`,
+    kicker: `Work package · ${STATUS[pkg.status].word} · ${mode === "preview" ? "preview, not marked printed" : "the copy for the field"}${qr && !qr.ok && pkg.status !== "draft" ? " · its QR doesn't open yet (see the package)" : ""}`,
     marks: marksToPages(pkg.markups, b.anchors),
   });
   const preview = async () => {
@@ -279,16 +281,15 @@ export default function PackageBuilder({
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); setStep(null); }
   };
-  // Marks drawn in the viewer, kept on the package by the sheet they're on.
+  // Marks drawn in the viewer (Edit, then Save), kept on the package by the
+  // sheet they're on. A failure is said in the viewer, where Save was pressed.
   const saveMarks = async (states: Record<number, object>, anchors: string[]) => {
     const next = pagesToMarks(states, anchors, pkg.markups, pkg.items);
     if (JSON.stringify(next) === JSON.stringify(pkg.markups ?? {})) return;
-    try {
-      await updatePackage(orgId, projectId, key, (p) => ({ ...p, markups: pagesToMarks(states, anchors, p.markups, p.items) }));
-      sayPackagesChanged(projectId);
-      // (Kept marks are said under the package's heading; clearing them is said once here.)
-      if (!Object.keys(next).length) setNote("The marks are cleared from the package.");
-    } catch (e) { setError(`The marks weren't saved: ${sayError(e)}`); }
+    await updatePackage(orgId, projectId, key, (p) => ({ ...p, markups: pagesToMarks(states, anchors, p.markups, p.items) }));
+    sayPackagesChanged(projectId);
+    // (Kept marks are said under the package's heading; clearing them is said once here.)
+    if (!Object.keys(next).length) setNote("The marks are cleared from the package.");
   };
   const approve = async () => {
     await change("Approving", (p) => ({ ...p, status: "approved", approvedAt: new Date().toISOString(), approvedBy: actorEmail }));
@@ -404,8 +405,9 @@ export default function PackageBuilder({
           {canManage && !filed && <button type="button" onClick={() => void preview()} disabled={!!busy} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Open to change them</button>}
         </p>
       )}
-      {canManage && (pkg.status === "approved" || pkg.status === "issued") && printsPointAtPreview() && (
-        <p role="status" className="text-body text-[var(--state-held-text)]">This is a preview copy of the app: a QR printed from here opens the preview, which people outside can&apos;t reach. Print packages for the field from the live app.</p>
+      {/* Where the cover's QR lands, checked as someone scanning it would (no account). */}
+      {canManage && pkg.status !== "filed" && qr && !qr.ok && (
+        <p role="status" className="text-body text-[var(--state-held-text)]">The QR on the cover opens {qr.host}/r/…, and right now that address doesn&apos;t open the package page for someone who scans it: it&apos;s behind Vercel&apos;s sign-in, or it doesn&apos;t have this update yet. Copies printed now still carry it, and it starts working once that&apos;s fixed, with no reprint.</p>
       )}
 
       {/* What's on file for its equipment and not in the package yet: asked up front. */}
