@@ -18,14 +18,17 @@ import type { Letterhead } from "@/lib/letterhead";
 
 const link = "min-h-9 pointer-coarse:min-h-11 inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2";
 
-export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, letterhead, letterheadFrom, withQr, canEdit, change }: {
+export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, letterhead, letterheadFrom, withQr, contents = false, canEdit, change }: {
   orgId: string; projectId: string; pkgKey: string; items: PkgItem[]; kit: PackageKit;
   asset: PackageAsset | null | undefined;
   /** The project's letterhead (undefined while it's read). */
   letterhead: Letterhead | null | undefined;
   /** The project it was saved on, when it's the workspace's (this project has none of its own). */
   letterheadFrom?: string | null;
-  withQr: boolean; canEdit: boolean;
+  withQr: boolean;
+  /** The contents print on the cover (they fit: one page). */
+  contents?: boolean;
+  canEdit: boolean;
   change: (words: string, fn: (p: WoPackage) => WoPackage) => Promise<void>;
 }) {
   const on = coverPhotos(items);
@@ -45,10 +48,18 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
   useEffect(() => { if (full) setPicking(false); }, [full]);
 
   const own = !kit.cover;
+  // What's on it, in order: the job, the photos, the contents, the QR.
+  const parts = [
+    ...(on.length ? [on.length === 1 ? "a photo" : "two photos"] : []),
+    ...(contents && !kit.cover ? ["the contents"] : []),
+    ...(withQr ? ["the package's QR"] : []),
+  ];
+  const join = parts.length === 1 ? " and " : ", ";
+  const tail = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0] ?? "";
   const what = kit.cover
     ? `your kit's cover, with the work order filled in${withQr ? " and the package's QR" : ""}`
-    : letterhead ? `on the ${letterheadFrom ? "company" : "project's"} letterhead, with the job${withQr ? ", the package's QR" : ""}${on.length ? ` and ${on.length === 1 ? "a photo" : "two photos"}` : ""}`
-      : `made for it, with your logo${withQr ? " and the package's QR" : ""}${on.length ? ` and ${on.length === 1 ? "a photo" : "two photos"}` : ""}`;
+    : letterhead ? `on the ${letterheadFrom ? "company" : "project's"} letterhead, with the job${tail ? `${join}${tail}` : ""}`
+      : `made for it, with your logo${tail ? `${join}${tail}` : ""}`;
   const pkgPhotos = items.filter((i) => i.kind === "photo" && !i.cover && i.path);
 
   const putOn = (it: PkgItem) => change("Putting it on the cover", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, cover: true } : x)) }));

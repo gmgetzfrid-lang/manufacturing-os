@@ -61,6 +61,9 @@ export interface PackMeta {
   /** Up to two photos printed on the generated cover (one big, or two side
    *  by side), so they don't take pages of their own. */
   coverPhotos?: CoverPhoto[];
+  /** The cover QR in the workspace's colors with its logo in the middle
+   *  (more error correction, so it still scans). Without it: plain black. */
+  qrStyle?: { color?: string; eye?: string; logo?: { bytes: Uint8Array; mime: "image/png" | "image/jpeg" } | null } | null;
 }
 
 export interface CoverPhoto { bytes: Uint8Array; mime: "image/jpeg" | "image/png"; caption?: string }
@@ -416,13 +419,13 @@ function frameOf(page: PDFPage): Frame {
 // ─── QR codes ────────────────────────────────────────────────────────────
 
 interface QrCode { n: number; dark: Uint8Array }
-type MakeQr = (text: string | null | undefined) => QrCode | null;
+type MakeQr = (text: string | null | undefined, level?: "M" | "Q" | "H") => QrCode | null;
 
 /** qrcode's `create` gives the module matrix; nothing is rendered to an
  *  image, so it works the same in the browser and in node. A QR that can't
  *  be made is simply left off: it never stops the package. */
 async function qrMaker(): Promise<MakeQr> {
-  type Create = (t: string, o?: { errorCorrectionLevel?: "M" }) => { modules: { size: number; data: Uint8Array } };
+  type Create = (t: string, o?: { errorCorrectionLevel?: "M" | "Q" | "H" }) => { modules: { size: number; data: Uint8Array } };
   let create: Create | null = null;
   try {
     const mod = (await import("qrcode")) as unknown as { create?: Create; default?: { create?: Create } };
@@ -431,20 +434,21 @@ async function qrMaker(): Promise<MakeQr> {
     create = null;
   }
   const made = new Map<string, QrCode | null>();
-  return (raw) => {
+  return (raw, level = "M") => {
     const t = String(raw ?? "").trim();
     if (!t || !create) return null;
-    if (!made.has(t)) {
+    const k = `${level}|${t}`;
+    if (!made.has(k)) {
       let code: QrCode | null = null;
       try {
-        const q = create(t, { errorCorrectionLevel: "M" });
+        const q = create(t, { errorCorrectionLevel: level });
         code = { n: q.modules.size, dark: q.modules.data };
       } catch {
         code = null;
       }
-      made.set(t, code);
+      made.set(k, code);
     }
-    return made.get(t) ?? null;
+    return made.get(k) ?? null;
   };
 }
 
@@ -498,6 +502,75 @@ function drawQr(page: PDFPage, q: QrCode, x: number, y: number, size: number): v
   page.pushOperators(...ops);
 }
 
+/** The cover QR's look: the workspace's deep color, its eyes in the main
+ *  color, its logo on a white badge in the middle. */
+interface QrLook { color: Color; eye: Color; logo: PDFImage | null }
+
+/** A rounded square, as an SVG path (y down from the top-left). */
+const roundRect = (x: number, y: number, w: number, h: number, r: number) =>
+  `M${x + r} ${y}h${w - 2 * r}q${r} 0 ${r} ${r}v${h - 2 * r}q0 ${r} ${-r} ${r}h${-(w - 2 * r)}q${-r} 0 ${-r} ${-r}v${-(h - 2 * r)}q0 ${-r} ${r} ${-r}z`;
+
+/** The package's QR, branded: rounded dots and rounded corner eyes in the
+ *  workspace's colors, its logo on a white badge in the middle (the code
+ *  carries enough error correction to read through it). Plain when there's
+ *  no look. */
+function drawBrandQr(page: PDFPage, q: QrCode, x: number, y: number, size: number, look: QrLook | null): void {
+  if (!look) { drawQr(page, q, x, y, size); return; }
+  const quiet = 2;
+  const n = q.n;
+  const m = size / (n + quiet * 2);
+  page.drawRectangle({ x, y, width: size, height: size, color: WHITE });
+  const ox = x + quiet * m;
+  const oy = y + size - quiet * m; // the modules' top edge
+  const eye = (r: number, c: number) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+  // The logo's hole: whole modules, centered, shaped like the logo, about
+  // a sixteenth of the code (it reads with a quarter of it gone).
+  let hw = 0, hh = 0;
+  if (look.logo && look.logo.width > 0 && look.logo.height > 0) {
+    const ar = Math.min(4, Math.max(0.5, look.logo.width / look.logo.height));
+    const area = (n * 0.25) ** 2;
+    hw = Math.min(Math.round(n * 0.36), Math.max(5, Math.round(Math.sqrt(area * ar))));
+    hh = Math.min(Math.round(n * 0.3), Math.max(5, Math.round(area / hw)));
+    if ((n - hw) % 2) hw += 1;
+    if ((n - hh) % 2) hh += 1;
+  }
+  const hc = (n - hw) / 2, hr = (n - hh) / 2;
+  const inHole = (r: number, c: number) => hw > 0 && r >= hr && r < hr + hh && c >= hc && c < hc + hw;
+  let d = "";
+  const rr = m * 0.3;
+  for (let r = 0; r < n; r += 1) {
+    for (let c = 0; c < n; c += 1) {
+      if (!q.dark[r * n + c] || eye(r, c) || inHole(r, c)) continue;
+      d += roundRect(c * m, r * m, m, m, rr);
+    }
+  }
+  if (d) page.drawSvgPath(d, { x: ox, y: oy, color: look.color });
+  // The three corner eyes: a softly rounded ring and center (rounder
+  // than this and some phone readers stop finding them).
+  for (const [r0, c0] of [[0, 0], [0, n - 7], [n - 7, 0]] as const) {
+    page.drawSvgPath(roundRect(c0 * m, r0 * m, 7 * m, 7 * m, 0.9 * m), { x: ox, y: oy, color: look.color });
+    page.drawSvgPath(roundRect((c0 + 1) * m, (r0 + 1) * m, 5 * m, 5 * m, 0.55 * m), { x: ox, y: oy, color: WHITE });
+    page.drawSvgPath(roundRect((c0 + 2) * m, (r0 + 2) * m, 3 * m, 3 * m, 0.4 * m), { x: ox, y: oy, color: look.eye });
+  }
+  if (look.logo && hw) {
+    const bx = ox + hc * m, bw = hw * m, bh = hh * m, top = oy - hr * m;
+    page.drawSvgPath(roundRect(0, 0, bw, bh, m * 1.2), { x: bx, y: top, color: WHITE });
+    const pad = m * 0.6;
+    const k = Math.min((bw - 2 * pad) / look.logo.width, (bh - 2 * pad) / look.logo.height);
+    const w = look.logo.width * k, h = look.logo.height * k;
+    page.drawImage(look.logo, { x: bx + (bw - w) / 2, y: top - bh + (bh - h) / 2, width: w, height: h });
+  }
+}
+
+/** The cover QR's look from the workspace's colors and logo. */
+async function qrLookFor(out: PDFDocument, style: PackMeta["qrStyle"]): Promise<QrLook | null> {
+  if (!style) return null;
+  const color = hexColor(style.color) ?? BLACK;
+  const eye = hexColor(style.eye) ?? color;
+  const logo = style.logo ? await embedLogo(out, style.logo) : null;
+  return { color, eye, logo };
+}
+
 // ─── Footer ──────────────────────────────────────────────────────────────
 
 /** 9 pt gray along the seen bottom edge: job left, item centered, page
@@ -534,12 +607,15 @@ function drawFooter(page: PDFPage, fonts: Fonts, f: Frame, left: string, center:
  *  column is written under its heading when its place is known. */
 export interface TocCols { no?: number; item?: number; kind?: number; pageR?: number }
 interface Region { x: number; y: number; w: number; h: number; cols?: TocCols }
-interface Row { idx: number; lines: string[]; note: "" | "signed" | "missing"; kind: string; h: number }
+/** One line of the contents. `d`: set close (a cover that holds the whole list that way). */
+interface Row { idx: number; lines: string[]; note: "" | "signed" | "missing"; kind: string; h: number; d?: boolean }
 
 const GEN_REGION: Region = { x: 54, y: 72, w: 504, h: 600 };
 const HEAD_H = 22;          // the "#  Item  Kind  Page" row
 const ROW_H = 22;           // one line of title
 const LINE2 = 13;           // each extra line of a wrapped title
+const DENSE_H = 18;         // the same, set close
+const DENSE_LINE2 = 12;
 const TITLE_PT = 10.5;
 const NOTE: Record<"signed" | "missing", string> = { signed: "(signed)", missing: "(couldn't be added)" };
 
@@ -616,16 +692,17 @@ function drawRows(page: PDFPage, fonts: Fonts, r: Region, rows: Row[], starts: n
     rule(page, r.x, c.pageR, top, 0.75, BLACK);
   }
   for (const row of rows) {
-    const base = top - 15;
+    const base = top - (row.d ? 12.5 : 15);
+    const step = row.d ? DENSE_LINE2 : LINE2;
     if (row.idx < 0) {
       text(page, row.lines[0], c.itemX, base, TITLE_PT, reg, GRAY);
     } else {
       if (c.noX != null) text(page, String(row.idx + 1), c.noX, base, TITLE_PT, reg, GRAY);
-      row.lines.forEach((line, i) => text(page, line, c.itemX, base - i * LINE2, TITLE_PT, reg));
+      row.lines.forEach((line, i) => text(page, line, c.itemX, base - i * step, TITLE_PT, reg));
       if (row.note) {
         const last = row.lines[row.lines.length - 1] ?? "";
         const x = c.itemX + reg.widthOfTextAtSize(`${last} `, TITLE_PT);
-        text(page, NOTE[row.note], x, base - (row.lines.length - 1) * LINE2, TITLE_PT, bold, row.note === "missing" ? GRAY : BLACK);
+        text(page, NOTE[row.note], x, base - (row.lines.length - 1) * step, TITLE_PT, bold, row.note === "missing" ? GRAY : BLACK);
       }
       if (c.kindX != null) text(page, row.kind, c.kindX, base, TITLE_PT, reg);
       textRight(page, String(starts[row.idx] ?? ""), c.pageR, base, TITLE_PT, bold);
@@ -672,7 +749,7 @@ function drawCover(
   page: PDFPage, fonts: Fonts, meta: PackMeta, logo: PDFImage | null,
   items: number, total: number, landing: QrCode | null, when: { date: string; time: string },
   frame: CoverFrame = { left: 60, right: LETTER[0] - 60, top: LETTER[1] - 60, bottom: 60 },
-  photos: CoverImg[] = [], onLetterhead = false,
+  photos: CoverImg[] = [], onLetterhead = false, look: QrLook | null = null,
 ): void {
   const { reg, bold } = fonts;
   const M = frame.left;
@@ -717,7 +794,7 @@ function drawCover(
     y -= 24;
   }
 
-  const qrSize = 96;
+  const qrSize = 80;
   const bottomTop = B + (landing ? qrSize : 52) + 28;
   const details = ([["Project", plain(reg, meta.project)], ["Printed", `${when.date} ${when.time}`]] as Array<[string, string]>)
     .filter(([, v]) => v);
@@ -754,7 +831,7 @@ function drawCover(
   const boxW = 170;
   const boxH = 52;
   if (landing) {
-    drawQr(page, landing, M, B, qrSize);
+    drawBrandQr(page, landing, M, B, qrSize, look);
     const tx = M + qrSize + 14;
     const tw = R - boxW - 16 - tx;
     let ty = B + qrSize - 14;
@@ -778,6 +855,204 @@ function drawCover(
   page.drawRectangle({ x: bx, y: B, width: boxW, height: boxH, borderColor: BLACK, borderWidth: 1 });
   text(page, "Contents", bx + 12, B + 32, 10, bold, GRAY);
   text(page, `${count(items, "item", "items")}, ${count(total, "page", "pages")}`, bx + 12, B + 14, 12, reg);
+}
+
+/** The cover with the contents on it: the job, the details, the photos
+ *  (under the job, giving way down to a floor; or beside it), the contents
+ *  with each item's page (`more`: the list goes on after the cover), and
+ *  the package's QR small in the bottom corner. Returns the height to
+ *  spare with the photos at their smallest: below 0 it doesn't fit (with
+ *  no `page` it only measures). */
+function drawCoverWithContents(
+  page: PDFPage | null, fonts: Fonts, meta: PackMeta, logo: PDFImage | null,
+  landing: QrCode | null, when: { date: string; time: string }, frame: CoverFrame,
+  photos: CoverImg[], onLetterhead: boolean, look: QrLook | null,
+  contents: { rows: Row[]; starts: number[]; items: number; total: number; more?: boolean; side?: boolean },
+): number {
+  const { reg, bold } = fonts;
+  const M = frame.left, R = frame.right, CW = R - M, top = frame.top, B = frame.bottom;
+  const P = page;
+
+  // The photos: under the job, as large as there's room for (they give
+  // way down to a floor), or, `side`, beside the job so the list below gets
+  // the page's full height.
+  const shown = photos.slice(0, 2);
+  const side = !!contents.side && shown.length > 0;
+  const colW = side ? Math.round(CW * (shown.length === 2 ? 0.5 : 0.42)) : 0;
+  const TW = side ? CW - colW - 18 : CW;
+
+  // The status word in the corner; the logo (or the letterhead's own) and the title.
+  let statusW = 0;
+  const status = clip(bold, plain(bold, meta.status), 11, 160);
+  if (status) {
+    statusW = bold.widthOfTextAtSize(status, 11) + 20;
+    if (P) {
+      P.drawRectangle({ x: R - statusW, y: top - 24, width: statusW, height: 24, borderColor: BLACK, borderWidth: 1 });
+      text(P, status, R - statusW + 10, top - 16, 11, bold);
+    }
+  }
+  let y: number;
+  if (onLetterhead) {
+    y = top - 22;
+    if (P) text(P, "Work package", M, y, 22, bold);
+    y -= 30;
+  } else {
+    if (P) {
+      if (logo && logo.width > 0 && logo.height > 0) {
+        const s = Math.min(160 / logo.width, 44 / logo.height);
+        P.drawImage(logo, { x: M, y: top - logo.height * s, width: logo.width * s, height: logo.height * s });
+      } else {
+        text(P, clip(bold, plain(bold, meta.workspace), 14, CW - statusW - 20), M, top - 16, 14, bold);
+      }
+      rule(P, M, R, top - 56, 1, BLACK);
+    }
+    y = top - 92;
+    if (P) text(P, "Work package", M, y, 22, bold);
+    y -= 30;
+  }
+  // Beside the job, the photos start under the status word (or the rule).
+  const photoTop = onLetterhead ? top - 34 : top - 70;
+  const wo = plain(bold, woLabel(meta.wos));
+  for (const line of wo ? wrap(bold, wo, 20, Math.min(TW, CW - (onLetterhead ? statusW + 12 : 0)), 2) : []) {
+    if (P) text(P, line, M, y, 20, bold);
+    y -= 25;
+  }
+  const equipment = plain(reg, meta.equipment);
+  for (const line of equipment ? wrap(reg, equipment, 15, TW, 2) : []) {
+    if (P) text(P, line, M, y, 15, reg);
+    y -= 20;
+  }
+  const description = plain(reg, meta.description, 4000);
+  if (description) {
+    y -= 4;
+    for (const line of wrap(reg, description, 10.5, TW, 3)) {
+      if (P) text(P, line, M, y, 10.5, reg, GRAY);
+      y -= 14;
+    }
+  }
+  // Project and printed: side by side when both fit, else one under the other.
+  y -= 8;
+  const half = TW / 2;
+  const pairs = ([["Project", plain(reg, meta.project)], ["Printed", `${when.date} ${when.time}`]] as Array<[string, string]>).filter(([, v]) => v);
+  const paired = !side && (pairs.length < 2 || pairs.every(([, v]) => reg.widthOfTextAtSize(v, 10.5) <= half - 60));
+  pairs.forEach(([label, value], i) => {
+    const x = paired ? M + i * half : M;
+    if (P) {
+      text(P, label, x, y, 9, bold, GRAY);
+      text(P, clip(reg, value, 10.5, (paired ? half : TW) - 56), x + 46, y, 10.5, reg);
+    }
+    if (!paired && i < pairs.length - 1) y -= 16;
+  });
+  y -= pairs.length ? 22 : 0;
+  // Beside the job: the photos' box runs from under the status word to the
+  // job's last line, at least 130 tall; the list starts under both.
+  let sideBox: { top: number; h: number } | null = null;
+  if (side) {
+    const bottom = Math.min(y + 14, photoTop - 130);
+    sideBox = { top: photoTop, h: photoTop - bottom };
+    y = Math.min(y, bottom - 14);
+  }
+
+  // The bottom band: the QR, small, in the corner. Kept free with or
+  // without one, so a filed copy pages like the field copy.
+  const qrSize = 76;
+  const bandTop = B + qrSize + 10;
+  // The contents: a heading, then the list.
+  const listH = HEAD_H + contents.rows.reduce((a, r) => a + r.h, 0);
+  const moreH = contents.more ? 18 : 0;
+  const blockH = 24 + listH + moreH;
+  // Under the job, the photos keep their room: the list sets closer, then
+  // moves the photos beside the job, then runs on, first.
+  const floor = side ? 0 : shown.length === 1 ? 170 : shown.length === 2 ? 130 : 0;
+  const gap = !side && shown.length ? 14 : 0;
+  const room = y - bandTop - blockH - gap;
+  if (room < floor || !P) return room - floor;
+
+  if (sideBox) {
+    // Right-aligned in their column, as wide as their shape allows.
+    const capH = shown.some((f) => f.caption) ? 15 : 0;
+    const ar = shown.map((f) => (f.o >= 5 ? f.img.height / f.img.width : f.img.width / f.img.height)).reduce((a, b) => a + b, 0);
+    const gaps = 16 * (shown.length - 1);
+    const rowH = Math.max(20, Math.min(sideBox.h - capH, (colW - gaps) / ar));
+    const w = ar * rowH + gaps;
+    drawCoverPhotos(P, fonts, shown, R - w, sideBox.top, w, sideBox.h);
+  } else if (shown.length) {
+    const h = Math.min(room, shown.length === 1 ? 300 : 230);
+    const used = drawCoverPhotos(P, fonts, shown, M, y, CW, h);
+    y -= used + gap;
+  }
+  // The contents, right under the photos.
+  y -= 4;
+  text(P, "Contents", M, y - 10, 12, bold);
+  textRight(P, `${count(contents.items, "item", "items")} · ${count(contents.total, "page", "pages")}`, R, y - 10, 10, reg, GRAY);
+  y -= 20;
+  drawRows(P, fonts, { x: M, y: y - listH, w: CW, h: listH }, contents.rows, contents.starts);
+  if (contents.more) textRight(P, "Continued on page 2", R, y - listH - 13, 9.5, bold, GRAY);
+
+  if (landing) {
+    drawBrandQr(P, landing, R - qrSize, B, qrSize, look);
+    const tx = R - qrSize - 10;
+    textRight(P, "Scan for this package", tx, B + qrSize - 12, 9, bold);
+    let ty = B + qrSize - 25;
+    for (const line of ["Check the drawings are current", "and send the signed forms back."]) {
+      textRight(P, line, tx, ty, 8.5, reg, GRAY);
+      ty -= 11;
+    }
+    const url = String(meta.landingUrl ?? "").trim();
+    if (url) linkTo(P, url, R - qrSize, B, qrSize, qrSize);
+  }
+  return room - floor;
+}
+
+/** Where the generated cover goes: on the letterhead when there is one,
+ *  else the plain page (which also stands in if the letterhead can't be drawn). */
+function coverLayout(meta: PackMeta) {
+  const lh = meta.letterhead && meta.letterhead.page?.w > 0 && meta.letterhead.page?.h > 0 ? meta.letterhead : null;
+  const coverSize: [number, number] = lh ? [lh.page.w * 72, lh.page.h * 72] : LETTER;
+  const plainFrame: CoverFrame = { left: 60, right: coverSize[0] - 60, top: coverSize[1] - 60, bottom: 60 };
+  const coverFrame: CoverFrame = lh
+    ? { left: lh.margins.left * 72, right: coverSize[0] - lh.margins.right * 72, top: coverSize[1] - lh.margins.top * 72, bottom: Math.max(36, lh.margins.bottom * 72) }
+    : plainFrame;
+  return { lh, coverSize, coverFrame, plainFrame };
+}
+
+/** How the contents go on the generated cover: all of it when it fits
+ *  (the photos under the job, as large as there's room for), then all of
+ *  it set closer, then with the photos beside the job; else as many rows
+ *  as fit (photos beside the job) and the rest on pages after the cover. Measured on the letterhead and on the plain cover that takes its
+ *  place if the letterhead can't be drawn. Only the photos' count is read.
+ *  Null when not one row fits. */
+function splitContents(fonts: Fonts, meta: PackMeta, rows: Row[], photos: CoverImg[] | number, L: ReturnType<typeof coverLayout>): { cover: Row[]; rest: Row[][]; side: boolean } | null {
+  const imgs = typeof photos === "number" ? (Array.from({ length: Math.min(2, photos) }) as CoverImg[]) : photos;
+  const when = { date: "Sep 30, 2026", time: "12:59 PM" };   // as wide as a printed time gets
+  const spare = (rs: Row[], more: boolean, side: boolean) => {
+    const on = (frame: CoverFrame, onLh: boolean) => drawCoverWithContents(null, fonts, meta, null, null, when, frame, imgs, onLh, null, { rows: rs, starts: [], items: 0, total: 0, more, side });
+    return Math.min(on(L.coverFrame, !!L.lh), L.lh ? on(L.plainFrame, false) : Infinity);
+  };
+  const close = rows.map((r) => ({ ...r, d: true, h: DENSE_H + (r.lines.length - 1) * DENSE_LINE2 }));
+  // Photos under the job, then the list closer, then photos beside the job.
+  const tries: Array<[Row[], boolean]> = [[rows, false], [close, false], ...(imgs.length ? [[rows, true], [close, true]] as Array<[Row[], boolean]> : [])];
+  for (const [rs, side] of tries) if (spare(rs, false, side) >= 0) return { cover: rs, rest: [], side };
+  const side = imgs.length > 0;
+  let room = spare([], true, side);
+  let k = 0;
+  while (k < rows.length && rows[k].h <= room) { room -= rows[k].h; k += 1; }
+  return k ? { cover: rows.slice(0, k), rest: paginate(rows.slice(k), GEN_REGION.h - HEAD_H), side } : null;
+}
+
+/** The pages the contents take after the cover, decided as assemblePackage
+ *  decides it (0: all on the cover; null: they don't start on it, a kit's
+ *  own cover or contents page): the builder numbers the pages with this. */
+export async function contentsAfterCover(
+  meta: PackMeta, parts: Array<Pick<PackPart, "title" | "kind" | "signed">>, photos: number, templates?: { cover?: boolean; toc?: boolean },
+): Promise<number | null> {
+  if (templates?.cover || templates?.toc) return null;
+  const doc = await PDFDocument.create();
+  const fonts: Fonts = { reg: await doc.embedFont(StandardFonts.Helvetica), bold: await doc.embedFont(StandardFonts.HelveticaBold) };
+  const L = coverLayout(meta);
+  const rows = layoutRows(parts.map((p, i) => ({ id: String(i), bytes: new Uint8Array(0), mime: "application/pdf", ...p })), [], fonts, { x: L.coverFrame.left, y: 0, w: L.coverFrame.right - L.coverFrame.left, h: 0 });
+  const split = splitContents(fonts, meta, rows, photos, L);
+  return split ? split.rest.length : null;
 }
 
 /** A name worth printing under a photo: one a person gave it, not the
@@ -1426,6 +1701,19 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   }
   let region = tocDoc ? tocRegion(frameOf(tocDoc.getPage(0)), kit?.toc?.region) : GEN_REGION;
   let tocPages = paginate(layoutRows(list, failed, fonts, region), region.h - (region.cols ? 0 : HEAD_H));
+
+  // The generated cover: on the letterhead when there is one; its logo,
+  // photos and QR. The contents go on it when they fit (one page).
+  const generated = !kit?.cover?.bytes;
+  const layout = coverLayout(generated ? meta : { ...meta, letterhead: null });
+  const { lh, coverSize, coverFrame, plainFrame } = layout;
+  const coverLogo = generated && !lh ? await embedLogo(out, meta.logo) : null;
+  const coverImgs = generated ? await embedCoverPhotos(out, meta.coverPhotos) : [];
+  const look = await qrLookFor(out, meta.qrStyle);
+  const landing = makeQr(meta.landingUrl, look ? "Q" : "M");
+  const coverRows = generated && !tocDoc ? layoutRows(list, failed, fonts, { x: coverFrame.left, y: 0, w: coverFrame.right - coverFrame.left, h: 0 }) : null;
+  const split = coverRows ? splitContents(fonts, meta, coverRows, coverImgs, layout) : null;
+  if (split) tocPages = split.rest;
   let copies: PDFPage[] | null = null;
   if (tocDoc) {
     try {
@@ -1440,13 +1728,14 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   const total = 1 + T + partPages;
   const starts = placed.map((p) => 2 + T + p.first);
 
+
   tocPages.forEach((rows, i) => {
     const page = copies ? out.insertPage(i, copies[i]) : out.insertPage(i, LETTER);
     ownContents(page);
     page.setFont(fonts.reg);
     const f = frameOf(page);
     f.begin();
-    if (!copies) drawContentsHead(page, fonts, meta, i);
+    if (!copies) drawContentsHead(page, fonts, meta, split ? i + 1 : i);
     drawRows(page, fonts, region, rows, starts);
     f.end();
   });
@@ -1454,23 +1743,22 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   // 3. Cover, first.
   const covered = kit?.cover?.bytes ? await addTemplateCover(out, fonts, meta, kit.cover, makeQr, when) : false;
   if (!covered) {
-    const lh = meta.letterhead && meta.letterhead.page?.w > 0 && meta.letterhead.page?.h > 0 ? meta.letterhead : null;
-    const size: [number, number] = lh ? [lh.page.w * 72, lh.page.h * 72] : LETTER;
-    const page = out.insertPage(0, size);
+    const page = out.insertPage(0, coverSize);
     page.setFont(fonts.reg);
-    let frame: CoverFrame = { left: 60, right: size[0] - 60, top: size[1] - 60, bottom: 60 };
+    let frame = coverFrame;
     let onLetterhead = false;
     if (lh) {
       try {
         await drawLetterheadLayer(out, page, lh.first ?? lh.layer, lh.page);
-        const m = lh.margins;
-        frame = { left: m.left * 72, right: size[0] - m.right * 72, top: size[1] - m.top * 72, bottom: Math.max(36, m.bottom * 72) };
         onLetterhead = true;
-      } catch { /* the plain cover */ }
+      } catch { frame = plainFrame; /* the plain cover */ }
     }
-    const logo = onLetterhead ? null : await embedLogo(out, meta.logo);
-    const photos = await embedCoverPhotos(out, meta.coverPhotos);
-    drawCover(page, fonts, meta, logo, list.length, total, makeQr(meta.landingUrl), when, frame, photos, onLetterhead);
+    const logo = onLetterhead ? null : (coverLogo ?? await embedLogo(out, meta.logo));
+    if (split) {
+      drawCoverWithContents(page, fonts, meta, logo, landing, when, frame, coverImgs, onLetterhead, look, { rows: split.cover, starts, items: list.length, total, more: split.rest.length > 0, side: split.side });
+    } else {
+      drawCover(page, fonts, meta, logo, list.length, total, landing, when, frame, coverImgs, onLetterhead, look);
+    }
   }
 
   // 4. Footer on every page after the cover; a QR on every page of a form.

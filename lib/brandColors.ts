@@ -80,6 +80,19 @@ export function mix(a: string, b: string, t: number): string {
   return rgbToHex([x[0] + (y[0] - x[0]) * t, x[1] + (y[1] - x[1]) * t, x[2] + (y[2] - x[2]) * t]);
 }
 
+/** A printed QR's inks from the brand. The dots: the brand when it's dark
+ *  enough for a camera to read on white, else its deep shade. The eye
+ *  centers: the second color, darkened until it still reads as dark. */
+export function qrInks(primary?: string | null, secondary?: string | null, deep?: string | null): { color: string; eye: string } {
+  const white = "#ffffff";
+  const base = isHex(primary) ? primary : "#000000";
+  const color = contrast(base, white) >= 7 ? base : isHex(deep) && contrast(deep, white) >= 7 ? deep : deepFor(base);
+  if (!isHex(secondary) || !isColorful(secondary)) return { color, eye: color };
+  let eye = secondary;
+  for (let t = 0.1; contrast(eye, white) < 4.5 && t <= 1; t += 0.1) eye = mix(secondary, "#000000", t);
+  return { color, eye };
+}
+
 /** The default signal color when nothing is set: process blue. */
 export const DEFAULT_SIGNAL = "#1f5bd6";
 

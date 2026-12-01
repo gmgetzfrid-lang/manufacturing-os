@@ -37,7 +37,7 @@ import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, changedSince } from "@/lib/bom";
 import { assetDocs, findPackageAsset, type PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
-import { contentsPages } from "@/lib/packagePdf";
+import { contentsAfterCover, contentsPages } from "@/lib/packagePdf";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
 import {
@@ -182,6 +182,24 @@ export default function PackageBuilder({
     return () => { on = false; };
   }, [orgId, group, loadOnFile]);
 
+  // The contents start on the cover; the pages they take after it (0: all
+  // on the cover; null: a kit's own contents page), decided as the print
+  // decides it, so the page numbers below are the printed ones.
+  const [tocAfter, setTocAfter] = useState<number | null>(0);
+  const sheetKey = pkg ? JSON.stringify([pkg.items.map((i) => [i.id, i.title, i.kind, !!i.cover, !!i.path]), pkg.wos, pkg.equipment, pkg.description ?? "", pkg.status, !!kit.cover, !!kit.toc, projectName]) : "";
+  useEffect(() => {
+    if (!pkg || coverLh === undefined) return;
+    let live = true;
+    const shown = new Set(kit.cover ? [] : coverPhotos(pkg.items).map((i) => i.id));
+    const parts = pkg.items.filter((i) => !shown.has(i.id)).map((i) => ({ title: i.title, kind: i.kind === "form" || i.kind === "drawing" || i.kind === "photo" ? i.kind : "file" as const }));
+    const status = pkg.status === "filed" ? "Filed" : pkg.status === "draft" ? "Draft" : pkg.status === "approved" ? "Approved" : "Issued";
+    void contentsAfterCover(
+      { workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), status, letterhead: coverLh?.lh ?? null },
+      parts, shown.size, { cover: !!kit.cover, toc: !!kit.toc },
+    ).then((v) => { if (live) setTocAfter(v); }, () => undefined);
+    return () => { live = false; };
+  }, [sheetKey, coverLh]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!pkg) {
     return (
       <Sheet onClose={onClose} title={group.some((x) => /^\d/.test(x.wo)) ? `WO ${group.map((x) => x.wo).join(", ")}` : group[0].what} sub="Drafting the package from the kit…">
@@ -197,8 +215,9 @@ export default function PackageBuilder({
   const returnable = items.filter((i) => i.kind === "form" && !i.ref).sort((a, b) => Number(!!a.signed) - Number(!!b.signed));
   const kitForms = kit.forms.filter((f) => !items.some((i) => i.formId === f.id));
   // The contents as it prints: the page each item starts on, renumbered
-  // whenever the order changes (cover 1, then the contents page, then the
-  // items). Unknown only while a drawing's pages are still being counted.
+  // whenever the order changes (the cover 1 with the contents on it when
+  // they fit, else the contents pages after it; then the items). Unknown
+  // only while a drawing's pages are still being counted.
   const bomLines = register && pkg ? bomLinesFor(register, pkg.wos) : null;
   const bomStale = bomLines && pkg?.issuedAt ? changedSince(bomLines, pkg.issuedAt) : [];
   const formPages = new Map(kit.forms.map((f) => [f.id, f.bom ? Math.max(1, Math.ceil((bomLines?.length ?? 0) / (f.bomRows || 26))) : f.pages]));
@@ -206,7 +225,7 @@ export default function PackageBuilder({
   // Photos on the cover don't take pages of their own (a kit's own cover has no room: they do then).
   const onCover = new Set(kit.cover ? [] : coverPhotos(items).map((i) => i.id));
   const listed = items.map((it, i) => ({ it, i })).filter((x) => !onCover.has(x.it.id));
-  const tocN = contentsPages(listed.length, kit.toc ? (kit.toc.region?.h ?? 550) : null, !!kit.toc?.region?.cols);
+  const tocN = tocAfter ?? contentsPages(listed.length, kit.toc ? (kit.toc.region?.h ?? 550) : null, !!kit.toc?.region?.cols);
   const starts: Array<number | null> = [];
   {
     let at: number | null = 2 + tocN;
@@ -550,7 +569,7 @@ export default function PackageBuilder({
       {/* The contents, in print order. */}
       <ol aria-label="What's in the package" className="rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
         <CoverRow orgId={orgId} projectId={projectId} pkgKey={key} items={items} kit={kit} asset={asset} letterhead={coverLh ? coverLh.lh : undefined} letterheadFrom={coverLh?.from ?? null}
-          withQr={pkg.status !== "draft"} canEdit={canManage && !filed} change={change} />
+          withQr={pkg.status !== "draft"} contents={tocAfter !== null} canEdit={canManage && !filed} change={change} />
         {/* The bill of materials, where it belongs in the list: set up from here when the kit has none, added here when this package doesn't have it. */}
         {canManage && !filed && !kit.forms.some((f) => f.bom) && (
           <li className="flex flex-wrap items-center gap-2.5 px-2.5 py-2 min-h-12 bg-[var(--color-surface-2)]">
@@ -570,7 +589,9 @@ export default function PackageBuilder({
             <Button variant="secondary" onClick={() => void change("Adding the bill of materials", (p) => ({ ...p, items: [...p.items, kitItem(f)] }))}>Add it</Button>
           </li>
         ))}
-        <Fixed icon={FileText} title="Contents" meta={`Page${tocN > 1 ? `s 2 to ${1 + tocN}` : " 2"} · every item below and the page it starts on`} />
+        {tocAfter === null
+          ? <Fixed icon={FileText} title="Contents" meta={`Page${tocN > 1 ? `s 2 to ${1 + tocN}` : " 2"} · every item below and the page it starts on`} />
+          : tocAfter > 0 && <Fixed icon={FileText} title="Contents, continued" meta={`Page${tocN > 1 ? `s 2 to ${1 + tocN}` : " 2"} · the rest of the list from the cover`} />}
         {listed.map(({ it, i }, k) => {
           const menu: MoreItem[] = [
             ...(k > 0 ? [{ icon: <MoveUp aria-hidden className="w-4 h-4" />, label: "Move up", onClick: () => move(i, listed[k - 1].i) }] : []),
@@ -634,7 +655,7 @@ export default function PackageBuilder({
             { icon: <Camera aria-hidden className="w-4 h-4" />, label: "Scan pages", onClick: () => setScan({ for: "add" }) },
           ]} trigger={<span className="inline-flex items-center gap-1.5"><Plus aria-hidden className="w-4 h-4" />Add</span>} />
           <button type="button" onClick={() => onOpenKit()} className="min-h-10 pointer-coarse:min-h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">Package kit</button>
-          <span className="text-caption text-[var(--color-text-muted)] hidden sm:inline">Drag to reorder; the contents page follows. Drop files from your computer anywhere here.</span>
+          <span className="text-caption text-[var(--color-text-muted)] hidden sm:inline">Drag to reorder; the contents and page numbers follow. Drop files from your computer anywhere here.</span>
         </div>
       )}
       <input ref={fileIn} type="file" multiple accept="application/pdf,image/jpeg,image/png" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }} />

@@ -4,8 +4,9 @@ import {
   PDFDocument, PDFArray, PDFDict, PDFName, PDFRawStream, PDFRef, StandardFonts, decodePDFRawStream, degrees,
 } from "pdf-lib";
 import {
-  assemblePackage, pageCount, suggestFileName, type PackMeta, type PackPart,
+  assemblePackage, contentsAfterCover, pageCount, suggestFileName, type PackMeta, type PackPart,
 } from "@/lib/packagePdf";
+import { qrInks, contrast } from "@/lib/brandColors";
 
 // ─── Fixtures, built here so the test needs no files ────────────────────
 
@@ -105,7 +106,7 @@ function size(doc: PDFDocument, index: number): [number, number] {
 // ─── Tests ──────────────────────────────────────────────────────────────
 
 describe("packagePdf", () => {
-  it("puts cover, contents and parts in order with the right start pages and footers", async () => {
+  it("puts the contents on the cover, then the parts in order with the right start pages and footers", async () => {
     const one = await makePdf([[612, 792]]);
     const three = await makePdf([[612, 792], [612, 792], [612, 792]]);
     const big = await makePdf([[1224, 792]]);
@@ -120,46 +121,44 @@ describe("packagePdf", () => {
     const res = await assemblePackage(meta, parts);
     const doc = await PDFDocument.load(res.pdf);
 
-    // 1 cover + 1 contents + 1 + 3 + 1 + 1 + 1 + 1
-    expect(res.pages).toBe(10);
-    expect(doc.getPageCount()).toBe(10);
+    // The cover with the contents on it + 1 + 3 + 1 + 1 + 1 + 1
+    expect(res.pages).toBe(9);
+    expect(doc.getPageCount()).toBe(9);
     expect(res.toc.map((t) => [t.id, t.page, t.pages])).toEqual([
-      ["it_1", 3, 1], ["it_2", 4, 3], ["it_3", 7, 1], ["it_4", 8, 1], ["it_5", 9, 1], ["it_6", 10, 1],
+      ["it_1", 2, 1], ["it_2", 3, 3], ["it_3", 6, 1], ["it_4", 7, 1], ["it_5", 8, 1], ["it_6", 9, 1],
     ]);
     // What each page is, for marks drawn on it (a signed copy is its own sheet).
-    expect(res.anchors).toEqual(["cover", "contents:0", "item:it_1:0", "item:it_2:0", "item:it_2:1", "item:it_2:2", "item:it_3:0", "item:it_4:0", "item:it_5:0", "item:it_6:signed:0"]);
+    expect(res.anchors).toEqual(["cover", "item:it_1:0", "item:it_2:0", "item:it_2:1", "item:it_2:2", "item:it_3:0", "item:it_4:0", "item:it_5:0", "item:it_6:signed:0"]);
 
     expect(size(doc, 0)).toEqual([612, 792]);           // generated cover
-    expect(size(doc, 6)).toEqual([1224, 792]);          // the 11x17 sheet, where the contents says
-    expect(size(doc, 7)).toEqual([792, 612]);           // wide PNG: landscape letter
-    expect(size(doc, 8)).toEqual([612, 792]);           // JPEG stored wide, EXIF says turn it: portrait
+    expect(size(doc, 5)).toEqual([1224, 792]);          // the 11x17 sheet, where the contents says
+    expect(size(doc, 6)).toEqual([792, 612]);           // wide PNG: landscape letter
+    expect(size(doc, 7)).toEqual([612, 792]);           // JPEG stored wide, EXIF says turn it: portrait
 
     const cover = pageText(doc, 0);
     expect(cover).toContain(hex("Work package"));
     expect(cover).toContain(hex("WO 400101, 400102"));
     expect(cover).toContain(hex("Nov 25, 2026 2:30 PM"));
-    expect(cover).toContain(hex("6 items, 10 pages"));
+    expect(cover).toContain(hex("6 items · 9 pages"));
     expect(cover).toContain(hex("Scan for this package"));
-
-    const contents = pageText(doc, 1);
-    expect(contents).toContain(hex("Contents"));
-    expect(contents).toContain(hex("(signed)"));
-    expect(contents).toContain(hex("Page 2 of 10"));
+    expect(cover).toContain(hex("Contents"));
+    expect(cover).toContain(hex("Hydro test sheet"));
+    expect(cover).toContain(hex("(signed)"));
 
     const p5 = pageText(doc, 4);
-    expect(p5).toContain(hex("Page 5 of 10"));
+    expect(p5).toContain(hex("Page 5 of 9"));
     expect(p5).toContain(hex("P&ID 5602-D 1000 rev 11"));
     expect(p5).toContain(hex("WO 400101, 400102 · X-1 Overhead Cooler"));
-    expect(pageText(doc, 6)).toContain(hex("Page 7 of 10"));
-    expect(pageText(doc, 0)).not.toContain(hex("Page 1 of 10"));   // no footer on the cover
+    expect(pageText(doc, 5)).toContain(hex("Page 6 of 9"));
+    expect(pageText(doc, 0)).not.toContain(hex("Page 1 of 9"));   // no footer on the cover
   });
 
   it("puts the footer on the seen bottom of a rotated page", async () => {
     const rotated = await makePdf([[612, 792]], 90);
     const res = await assemblePackage(meta, [pdfPart("r", "Rotated sheet", rotated)]);
     const doc = await PDFDocument.load(res.pdf);
-    const text = pageText(doc, 2);
-    expect(text).toContain(hex("Page 3 of 3"));
+    const text = pageText(doc, 1);
+    expect(text).toContain(hex("Page 2 of 2"));
     expect(text).toMatch(/0 1 -1 0 612 0 CM/);
   });
 
@@ -193,12 +192,12 @@ describe("packagePdf", () => {
       pdfPart("ok", "Drawing", good),
     ]);
     const doc = await PDFDocument.load(res.pdf);
-    expect(res.pages).toBe(1 + 1 + 1 + 1 + 2);
-    expect(res.toc.map((t) => [t.page, t.pages])).toEqual([[3, 1], [4, 1], [5, 2]]);
-    expect(pageText(doc, 2)).toContain(hex("This file couldn't be added: Flange log."));
-    expect(pageText(doc, 2)).toContain(hex("Add it again."));
-    expect(pageText(doc, 3)).toContain(hex("It has a password."));
-    expect(pageText(doc, 1)).toContain(hex("(couldn't be added)"));
+    expect(res.pages).toBe(1 + 1 + 1 + 2);
+    expect(res.toc.map((t) => [t.page, t.pages])).toEqual([[2, 1], [3, 1], [4, 2]]);
+    expect(pageText(doc, 1)).toContain(hex("This file couldn't be added: Flange log."));
+    expect(pageText(doc, 1)).toContain(hex("Add it again."));
+    expect(pageText(doc, 2)).toContain(hex("It has a password."));
+    expect(pageText(doc, 0)).toContain(hex("(couldn't be added)"));
   });
 
   it("fills a cover template's fields by name and flattens them", async () => {
@@ -247,7 +246,7 @@ describe("packagePdf", () => {
       [pdfPart("a", "Photo: Caf\u00e9 \u{1F527} \u0151 \u65E5", await makePdf([[612, 792]]))],
     );
     const doc = await PDFDocument.load(res.pdf);
-    const text = pageText(doc, 2);
+    const text = pageText(doc, 1);
     expect(text).toContain(hex("WO 400101 \u00b7 X-1 Cooler -> East Ohm"));
     expect(text).toContain(hex("Photo: Caf\u00e9 o ?"));
   });
@@ -359,7 +358,8 @@ describe("packagePdf", () => {
     expect(t1).toContain(hex("Work package"));
     expect(t1).toContain(hex("Bundle pulled"));
     expect(images(one)).toBe(2);                         // the letterhead's logo and the photo
-    expect(one.getPageCount()).toBe(3);                  // cover, contents, the form: the photo took no page
+    expect(one.getPageCount()).toBe(2);                  // the cover with its contents, the form: the photo took no page
+    expect(t1).toContain(hex("Exchanger closure"));      // the contents, on the letterhead cover
 
     const two = await PDFDocument.load((await assemblePackage({ ...meta, letterhead, coverPhotos: [
       { bytes: makeJpeg(60, 40, 1), mime: "image/jpeg", caption: "IMG_4021" },
@@ -369,12 +369,69 @@ describe("packagePdf", () => {
     expect(images(two)).toBe(3);
     expect(t2).toContain(hex("Channel head"));
     expect(t2).not.toContain(hex("IMG_4021"));          // a camera's name isn't printed
-    expect(two.getPageCount()).toBe(3);
+    expect(two.getPageCount()).toBe(2);
 
     // No letterhead: the logo cover as before.
     const plainCover = await PDFDocument.load((await assemblePackage(meta, parts)).pdf);
     expect(pageText(plainCover, 0)).toContain(hex("Kern Energy"));
     expect(pageText(plainCover, 0)).not.toContain(hex("7724 E. Panama Lane"));
   });
-});
 
+  it("starts the contents on the cover and runs only what doesn't fit onto the next page; the builder is told the same", async () => {
+    const one = await makePdf([[612, 792]]);
+    const few = Array.from({ length: 8 }, (_, i) => pdfPart(`f${i}`, `Item ${i + 1}`, one));
+    const many = Array.from({ length: 30 }, (_, i) => pdfPart(`m${i}`, `Item ${i + 1}`, one));
+    const a = await assemblePackage(meta, few);
+    expect(a.anchors.some((x) => x.startsWith("contents:"))).toBe(false);
+    expect(a.toc[0].page).toBe(2);
+    const b = await assemblePackage(meta, many);
+    expect(b.anchors.filter((x) => x.startsWith("contents:"))).toHaveLength(1);   // the rest, on page 2
+    expect(b.toc[0].page).toBe(3);
+    const bd = await PDFDocument.load(b.pdf);
+    const cover = pageText(bd, 0);
+    expect(cover).toContain(hex("Item 1"));
+    expect(cover).toContain(hex("Continued on page 2"));
+    expect(cover).not.toContain(hex("Item 30"));
+    expect(pageText(bd, 1)).toContain(hex("Contents (continued)"));
+    expect(pageText(bd, 1)).toContain(hex("Item 30"));
+    expect(await contentsAfterCover(meta, few, 0)).toBe(0);
+    expect(await contentsAfterCover(meta, many, 0)).toBe(1);
+    // Two photos take room the list needed: the builder and the print agree on where it goes.
+    const photos = [{ bytes: makeJpeg(60, 40, 1), mime: "image/jpeg" as const }, { bytes: makePng(30, 50), mime: "image/png" as const }];
+    const twelve = Array.from({ length: 12 }, (_, i) => pdfPart(`t${i}`, `Item ${i + 1}`, one));
+    const withPhotos = await assemblePackage({ ...meta, coverPhotos: photos }, twelve);
+    expect(await contentsAfterCover(meta, twelve, 2)).toBe(withPhotos.toc[0].page - 2);
+    // A kit's own cover or contents page: the contents don't start on the cover.
+    expect(await contentsAfterCover(meta, few, 0, { toc: true })).toBe(null);
+  });
+
+  it("keeps the cover photo on a one-page cover: under the job for a short list, beside it for a longer one", async () => {
+    const one = await makePdf([[612, 792]]);
+    const list = (n: number) => Array.from({ length: n }, (_, i) => pdfPart(`x${i}`, `Item ${i + 1}`, one));
+    const photo = [{ bytes: makeJpeg(80, 60, 1), mime: "image/jpeg" as const, caption: "Bundle pulled" }];
+    const images = (doc: PDFDocument) => doc.getPage(0).node.Resources()?.lookup(PDFName.of("XObject"), PDFDict)?.keys().length ?? 0;
+    for (const n of [4, 12]) {
+      const res = await assemblePackage({ ...meta, coverPhotos: photo }, list(n));
+      const doc = await PDFDocument.load(res.pdf);
+      expect(res.toc[0].page).toBe(2);                       // the list is all on the cover
+      expect(pageText(doc, 0)).toContain(hex("Bundle pulled"));
+      expect(images(doc)).toBeGreaterThanOrEqual(1);         // and so is the photo
+      expect(await contentsAfterCover(meta, list(n), 1)).toBe(0);
+    }
+  });
+
+  it("brands the cover QR: the workspace's inks, its logo in the middle; plain without", async () => {
+    const parts = [pdfPart("a", "Flange log", await makePdf([[612, 792]]), "form")];
+    const ink = qrInks("#000972", "#579ddd");
+    expect(ink.color).toBe("#000972");                                     // dark enough as it is
+    expect(contrast(ink.eye, "#ffffff")).toBeGreaterThanOrEqual(4.5);     // the light blue, darkened to read
+    expect(qrInks("#f5d90a", null).color).not.toBe("#f5d90a");             // a yellow brand: its deep shade
+    const images = (doc: PDFDocument) => doc.getPage(0).node.Resources()?.lookup(PDFName.of("XObject"), PDFDict)?.keys().length ?? 0;
+    const branded = await PDFDocument.load((await assemblePackage({ ...meta, qrStyle: { ...ink, logo: { bytes: makePng(20, 20), mime: "image/png" } } }, parts)).pdf);
+    const plainQr = await PDFDocument.load((await assemblePackage(meta, parts)).pdf);
+    expect(images(branded)).toBe(images(plainQr) + 1);                     // the logo in the code
+    // The dots in the brand's navy (0, 9, 114). (The page text is read upper-cased.)
+    expect(pageText(branded, 0)).toMatch(/\b0 0\.035\d* 0\.447\d* RG/);
+    expect(pageText(plainQr, 0)).not.toMatch(/0 0\.035\d* 0\.447\d* RG/);
+  });
+});

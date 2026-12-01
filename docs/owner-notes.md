@@ -94,6 +94,7 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 51. **Count things as what they are.** Packages are counted as packages (one per piece of equipment), not as work orders; a number is never shown twice on one screen. (Nov 25)
 
 ---
+62. **A printed sheet uses its page.** The package cover holds the contents with it on one page: the job, the photo (it keeps its room: under the job for a short list, beside it for a longer one), the list, and only what truly doesn't fit runs onto the next page. A QR on paper is small and in a corner, in the workspace's colors with its logo in the middle, and is proven to scan (two decoders, print resolutions, blurred and tilted) before it ships. The builder's page numbers are worked out the same way the print is, so they never disagree. (Dec 1: "with better formatting this can all be one page and why is the QR code so big and obvious"; "dont forget space for the image")
 
 ## Before you say "done" (every time)
 
@@ -109,6 +110,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 ---
 
 ## Mistakes log (newest first; add one line each time he corrects something)
+
+- Dec 1: The package cover and its contents were two pages with lots of empty space, and the cover's QR was big, plain black and the loudest thing on it. Rebuilt: the contents are on the cover (photo under or beside the job so it keeps its room; the list sets closer before anything runs on); the QR is 76 pt in the bottom corner, navy dots and blue eyes from the workspace's colors with its logo in the middle, and the builder's page numbers match the print. Checked the QR decodes from the app's own PDF. Lesson 62.
 
 - Dec 1: Two work orders sharing one package showed as two separate rows, each with its own Package link ("no way of knowing... at a scan"). Fixed: they sit together under one heading (One package for these 2 work orders · equipment · status · Open the package), joined by a line down the left. Rule: show relationships in the layout, not in a line of small text.
 
