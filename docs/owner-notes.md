@@ -110,6 +110,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 ## Mistakes log (newest first; add one line each time he corrects something)
 
+- Dec 1: "QR code to package still useless": his scan opened the live app's "Nothing here" page. The live app (master, Nov 25) has no /r page; the preview does (master is 33 commits behind, fast-forward). Only a push fixes it, and old prints then work with no reprint. Lead with the one thing that fixes it, not a list.
+
 - Dec 1: The markup SQL failed ("column updated_by does not exist"): document_markups was already in the live database (Sept 3 work on another branch, one row per document, revision and person), and I wrote a new table without looking. Fixed: Save uses the existing table; no SQL needed; the original migration is back in the repo. Rule 55: check the live database before any SQL.
 
 - Dec 1: The viewer had markup tools but no Save: package marks saved silently on close, a drawing's were lost. Fixed: View/Edit modes, Save with "Not saved yet / Saved 12:04 PM", asked before leaving; drawings' marks saved per revision (document_markups SQL). Rule 61. Also added page thumbnails with a size slider.
