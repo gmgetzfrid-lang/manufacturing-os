@@ -42,11 +42,11 @@ import { contentsPages } from "@/lib/packagePdf";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
 import {
-  COVER_PHOTOS, coverPhotos, draftPackage, joinPath, kitItem, moveItem, newItemId, packageFilePath, packageStage, sayPackagesChanged,
+  COVER_PHOTOS, coverPhotos, draftPackage, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, sayPackagesChanged,
   updatePackage, updatePackages, type PackageKit, type PkgItem, type ProjectPackages, type WoPackage,
 } from "@/lib/woPackages";
 import {
-  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, download, drawingPages, packageCodes, packageUrl,
+  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, download, drawingPages, packageCodes, packageUrl, printPdf, type Built,
   pagesOf, projectFolder, rememberedFolderName, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -87,7 +87,7 @@ export default function PackageBuilder({
   const [note, setNote] = useState<string | null>(null);
   // The package shown in the app (a preview, or the copy to print), and
   // the drawings it was put together with (kept when it's printed).
-  const [shown, setShown] = useState<(ShownPdf & { drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"] }) | null>(null);
+  const [shown, setShown] = useState<(ShownPdf & { mode: "preview" | "print"; status: WoPackage["status"]; drawings: Built["drawings"]; anchors: string[] }) | null>(null);
   const [adding, setAdding] = useState<null | "forms" | "app">(null);
   // The package's equipment in the registry, and what's on file for it.
   const [asset, setAsset] = useState<PackageAsset | null | undefined>(undefined);
@@ -260,18 +260,35 @@ export default function PackageBuilder({
   };
 
   // ── The main button, by where it stands ──
-  const build = async (opts: { withQr: boolean; signed: boolean; filing?: boolean }) => buildPackagePdf({
+  const build = async (opts: { withQr: boolean; signed: boolean; filing?: boolean; marks?: boolean }) => buildPackagePdf({
     orgId, projectId, projectName, workspace, logoUrl, pkg, kit, tz, who: { email: actorEmail }, ...opts, onStep: setStep,
+  });
+  // Opened in the app's drawing viewer (PackagePdfView): its marks shown as
+  // marks that can still change, not printed on (marks: false).
+  const view = (b: Built, mode: "preview" | "print") => setShown({
+    pdf: b.pdf, fileName: b.fileName, title, mode, status: pkg.status, drawings: b.drawings, anchors: b.anchors,
+    kicker: `Work package · ${STATUS[pkg.status].word} · ${mode === "preview" ? "preview, not marked printed" : "the copy for the field"}`,
+    marks: marksToPages(pkg.markups, b.anchors),
   });
   const preview = async () => {
     setBusy("Putting the package together"); setError(null);
     try {
-      const b = await build({ withQr: pkg.status !== "draft", signed: true });
-      // Shown here, page by page: a preview never opens a tab or downloads.
-      setShown({ pdf: b.pdf, fileName: b.fileName, pages: b.pages, title: `Preview · ${title}`, sub: pkg.equipment, mode: "preview", drawings: b.drawings });
+      const b = await build({ withQr: pkg.status !== "draft", signed: true, marks: false });
+      view(b, "preview");
       if (b.problems.length) setError(`Left out: ${b.problems.join("; ")}`);
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); setStep(null); }
+  };
+  // Marks drawn in the viewer, kept on the package by the sheet they're on.
+  const saveMarks = async (states: Record<number, object>, anchors: string[]) => {
+    const next = pagesToMarks(states, anchors, pkg.markups, pkg.items);
+    if (JSON.stringify(next) === JSON.stringify(pkg.markups ?? {})) return;
+    try {
+      await updatePackage(orgId, projectId, key, (p) => ({ ...p, markups: pagesToMarks(states, anchors, p.markups, p.items) }));
+      sayPackagesChanged(projectId);
+      // (Kept marks are said under the package's heading; clearing them is said once here.)
+      if (!Object.keys(next).length) setNote("The marks are cleared from the package.");
+    } catch (e) { setError(`The marks weren't saved: ${sayError(e)}`); }
   };
   const approve = async () => {
     await change("Approving", (p) => ({ ...p, status: "approved", approvedAt: new Date().toISOString(), approvedBy: actorEmail }));
@@ -280,16 +297,16 @@ export default function PackageBuilder({
   const print = async () => {
     setBusy("Putting the package together"); setError(null);
     try {
-      const b = await build({ withQr: true, signed: false });
-      // Shown first, with Print: marked printed when it's printed or saved (printed() below).
-      setShown({ pdf: b.pdf, fileName: b.fileName, pages: b.pages, title: `Print · ${title}`, sub: pkg.equipment, mode: "print", drawings: b.drawings });
+      const b = await build({ withQr: true, signed: false, marks: false });
+      // Shown in the viewer with Print: marked printed when it's printed or saved (printed() below).
+      view(b, "print");
       if (b.problems.length) setError(`Left out: ${b.problems.join("; ")}`);
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); setStep(null); }
   };
 
   // The field copy was printed or saved: the package is out in the field.
-  const printed = async (drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"]) => {
+  const printed = async (drawings: Built["drawings"]) => {
     try {
       await updatePackage(orgId, projectId, key, (p) => ({ ...p, items: withDrawings(p.items, drawings), status: p.status === "filed" ? p.status : "issued", issuedAt: new Date().toISOString(), issuedBy: actorEmail }));
       sayPackagesChanged(projectId);
@@ -351,9 +368,23 @@ export default function PackageBuilder({
     : { label: "File it", icon: FolderOpen, run: async () => setFiling(true) };
   const title = pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment;
 
+  // The viewer's main button: the package's next step, its marks kept first.
+  const viewPrimary = !shown || !canManage ? undefined
+    : shown.mode === "preview" && shown.status === "draft"
+      ? { label: "Approve", icon: Check, run: async (_pdf: Uint8Array, marks: Record<number, object>) => {
+          await saveMarks(marks, shown.anchors); await approve(); setShown(null);
+          setNote("Approved. Print it for the field when it's ready.");
+        } }
+      : shown.mode === "print" || shown.status === "approved"
+        ? { label: shown.mode === "print" ? "Print" : "Print for the field", icon: Printer, prints: true, run: async (pdf: Uint8Array, marks: Record<number, object>) => {
+            await saveMarks(marks, shown.anchors); await printPdf(pdf); await printed(shown.drawings); setShown(null);
+          } }
+        : undefined;
+
   return (
     <>
-    <Sheet onClose={onClose} dismissable={!busy} dropping={dropping} onDragState={setDropping} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
+    {/* While the package is open in the viewer, the viewer is the screen. */}
+    {!shown && <Sheet onClose={onClose} dismissable={!busy} dropping={dropping} onDragState={setDropping} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
       footer={!canManage ? null : (
         <>
           {!filed && <Button variant="secondary" onClick={() => void preview()} disabled={!!busy}><Eye className="w-4 h-4" /> Preview</Button>}
@@ -366,6 +397,13 @@ export default function PackageBuilder({
       )}>
       {error && <ErrorNote title={error} />}
       {note && <p role="status" className="text-body text-[var(--color-text)] flex items-start gap-1.5"><Check aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" />{note}</p>}
+      {/* Marks drawn on it in the viewer: said here, so a printed note never surprises anyone. */}
+      {markedPages(pkg) > 0 && (
+        <p className="text-body text-[var(--color-text-muted)] flex flex-wrap items-center gap-x-2">
+          <span>Marked up on {markedPages(pkg)} page{markedPages(pkg) === 1 ? "" : "s"}: the marks print on every copy.</span>
+          {canManage && !filed && <button type="button" onClick={() => void preview()} disabled={!!busy} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Open to change them</button>}
+        </p>
+      )}
       {canManage && (pkg.status === "approved" || pkg.status === "issued") && printsPointAtPreview() && (
         <p role="status" className="text-body text-[var(--state-held-text)]">This is a preview copy of the app: a QR printed from here opens the preview, which people outside can&apos;t reach. Print packages for the field from the live app.</p>
       )}
@@ -575,8 +613,10 @@ export default function PackageBuilder({
             setScanned({ pdf: out.pdf, pages: out.pages, ...(m && m[1] !== key ? { other: m[1] } : {}) });
           }} />
       )}
-    </Sheet>
-    {shown && <PackagePdfView shown={shown} onClose={() => setShown(null)} onPrinted={() => printed(shown.drawings)} />}
+    </Sheet>}
+    {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary}
+      onPrinted={shown.mode === "print" ? () => printed(shown.drawings) : undefined}
+      onMarks={(states) => saveMarks(states, shown.anchors)} />}
     </>
   );
 }

@@ -24,7 +24,7 @@ import {
   type PackageKit, type ProjectPackages,
 } from "@/lib/woPackages";
 import {
-  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, projectFolder, withDrawings, writeToFolder,
+  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, printPdf, projectFolder, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 
 export default function PackagesBar({
@@ -73,8 +73,9 @@ export default function PackagesBar({
         problems.push(...b.problems.map((x) => `${p.wos[0] ? `WO ${p.wos[0]}` : p.equipment}: ${x}`));
       }
       const bytes = await merged.save();
-      setShown({ pdf: bytes, fileName: `${projectName || "Project"} - ${done.length} work packages.pdf`.replace(/[\\/:*?"<>|]+/g, " "), pages: merged.getPageCount(),
-        title: `Print ${done.length} approved package${done.length === 1 ? "" : "s"}`, sub: projectName, mode: "print", done });
+      // Each package's kept marks are printed on it (buildPackagePdf); shown in the viewer with Print.
+      setShown({ pdf: bytes, fileName: `${projectName || "Project"} - ${done.length} work packages.pdf`.replace(/[\\/:*?"<>|]+/g, " "),
+        title: `${done.length} approved package${done.length === 1 ? "" : "s"}`, kicker: `${projectName} · ${merged.getPageCount()} pages for the field`, done });
       if (problems.length) setError(`Left out: ${problems.join("; ")}`);
     } catch (e) { setError(sayError(e)); } finally { setBusy(null); }
   };
@@ -193,7 +194,8 @@ export default function PackagesBar({
           <p className="sm:col-span-3 text-caption text-[var(--color-text-muted)]">Filed packages are saved there; the app keeps only each file&apos;s path and deletes its working copies.</p>
         </form>
       )}
-      {shown && <PackagePdfView shown={shown} onClose={() => setShown(null)} onPrinted={() => markPrinted(shown.done)} />}
+      {shown && <PackagePdfView shown={shown} onClose={() => setShown(null)} onPrinted={() => markPrinted(shown.done)}
+        primary={{ label: "Print", icon: Printer, prints: true, run: async (pdf) => { await printPdf(pdf); await markPrinted(shown.done); setShown(null); } }} />}
     </section>
   );
 }

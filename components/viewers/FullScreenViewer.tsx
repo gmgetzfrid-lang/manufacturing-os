@@ -32,6 +32,7 @@ import {
   Send,
   Lock,
   Smartphone,
+  Check,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -151,19 +152,36 @@ interface FullScreenViewerProps {
    *  up (showing "applying…") until it resolves, so closing reveals the
    *  finished sheet with no flash of the un-marked original. */
   onCommit?: (states: Record<number, object>) => Promise<void>;
+  /** The file's name when `url` doesn't carry one (a blob, e.g. a work package). */
+  fileName?: string;
+  /** The file's bytes, when the caller already has them: nothing is fetched. */
+  bytes?: Uint8Array;
+  /** A file that isn't a library document (a work package): no checkout,
+   *  stamped copy or drafting request. Download and Print hand over the PDF
+   *  with the marks drawn on it; `primary` is its one main action (the same
+   *  PDF with the marks). */
+  file?: {
+    /** The line over the title ("Work package · Draft"). */
+    kicker?: string;
+    /** Each gets the PDF with the marks on it, and the marks by page (to keep them). */
+    download: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>;
+    print: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>;
+    primary?: { label: string; icon?: LucideIcon; run: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>; prints?: boolean };
+  };
 }
 
 export default function FullScreenViewer({
   isOpen, onClose, url, title, docNumber, rev, document: docRecord,
   userRole, currentUserId, currentUserEmail, onCheckout,
   orgId, customColumns, initialPageStates, onPageStatesChange, onCommit,
+  fileName, bytes, file,
 }: FullScreenViewerProps) {
   const canManageAssets = userRole === 'Admin' || userRole === 'Manager' || userRole === 'Supervisor'
     || (userRole?.includes('Engineer') ?? false) || userRole === 'Drafter' || userRole === 'DocCtrl';
   const router = useRouter();
   // A Word, Excel or CAD file isn't a drawing this viewer can show: say so
   // in words (the panel's Download saves it) instead of a PDF parse error.
-  const shownFileName = uploadedName(docRecord) || decodeURIComponent((url || "").split(/[?#]/)[0].split("/").pop() || "");
+  const shownFileName = uploadedName(docRecord) || fileName || decodeURIComponent((url || "").split(/[?#]/)[0].split("/").pop() || "");
   const notViewable = previewKind({ fileName: shownFileName, path: url }) === "none";
   const isMobile = useIsMobile();
   const [tagsBarOpen, setTagsBarOpen] = useState(true);
@@ -240,9 +258,11 @@ export default function FullScreenViewer({
     // before the first page appears. Raw bytes are then fetched lazily
     // (ensureBytes) only when markups are exported.
     setFileData(null);
+    // The caller handed over the bytes (a work package just put together).
+    if (bytes) { setPdfBytes(bytes); setFileData(bytes); }
     (async () => {
       try {
-        const started = fileBlobIfStarted(url);
+        const started = bytes ? null : fileBlobIfStarted(url);
         const link = resolveToHttpUrl(url);
         link.catch(() => undefined); // awaited below; never an unhandled rejection meanwhile
         if (started) {
@@ -265,7 +285,7 @@ export default function FullScreenViewer({
     })();
 
     return () => { cancelled = true; ctl.abort(); };
-  }, [isOpen, url]);
+  }, [isOpen, url, bytes]);
 
   // Phase 4 — load current + previous DocumentVersion for the Compare
   // button. Cheap (one query); only fires when the open document
@@ -523,7 +543,18 @@ export default function FullScreenViewer({
     setPageStates((prev) => ({ ...prev, [currentPage]: normalize(canvas.toJSON(), scale) }));
   }, [currentPage, scale]);
 
+  // On a phone the first page opens fit to the screen's width (pinch to zoom from there).
+  const fitted = useRef(false);
   const onPageLoaded = (page: PdfPageProxy) => {
+    if (isMobile && !fitted.current) {
+      fitted.current = true;
+      const room = (canvasScrollRef.current?.clientWidth ?? 0) - 16;
+      const w = page.getViewport({ scale: 1 }).width;
+      if (room > 100 && w > 0) {
+        const fit = Math.min(3, Math.max(0.3, room / w));
+        if (Math.abs(fit - scale) > 0.02) { setScale(fit); return; }
+      }
+    }
     const canvas = fabricRef.current;
     if (!canvas) return;
     const vp = page.getViewport({ scale });
@@ -896,11 +927,29 @@ export default function FullScreenViewer({
       setActionError(friendlyError(e));
     } finally { setActionBusy(false); }
   };
+  // A file that isn't a library document: the PDF with the marks drawn on
+  // it, handed to the caller's Download, Print or main action.
+  const runFile = async (fn: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>) => {
+    setActionBusy(true); setActionError(null);
+    try {
+      saveCurrentPage();
+      const states: Record<number, object> = { ...pageStates };
+      if (fabricRef.current) states[currentPage] = normalize(fabricRef.current.toJSON(), scale) as object;
+      const src = await ensureBytes();
+      if (!src) throw new Error("The file couldn't be read. Close it and open it again.");
+      const marked = Object.values(states).some((st) => ((st as { objects?: unknown[] }).objects?.length ?? 0) > 0);
+      await fn(marked ? await bakeMarkupIntoPdf(src, states) : src, states);
+    } catch (e) {
+      setActionError(friendlyError(e));
+    } finally { setActionBusy(false); }
+  };
   const requestDownload = () => {
+    if (file) { void runFile(file.download); return; }
     if (!docRecord || !currentUserId) return;
     if (isControlled) void runDocAction("download"); else setPending({ type: "download" });
   };
   const requestPrint = () => {
+    if (file) { void runFile(file.print); return; }
     if (!docRecord || !currentUserId) return;
     if (isControlled) void runDocAction("print"); else setPending({ type: "print" });
   };
@@ -1181,15 +1230,18 @@ export default function FullScreenViewer({
     muted: "text-[var(--color-text-muted)]",
   };
   const lockedByOther = !!(docRecord?.checkedOutBy && currentUserId && String(docRecord.checkedOutBy) !== String(currentUserId));
-  const canDocAction = !!docRecord && !!currentUserId;
+  const canDocAction = (!!docRecord && !!currentUserId) || !!file;
+  // A copy as it is (no stamp): a checked-out document, or a file that isn't one.
+  const plainCopy = isControlled || !!file;
 
   // Less-used actions live in More. On a phone, Download and Print move in too.
   const moreItems: MoreItem[] = [
     ...(isMobile && canDocAction ? [
-      { icon: <Download className="w-4 h-4" />, label: isControlled ? "Download" : "Download a stamped copy", onClick: requestDownload },
-      { icon: <Printer className="w-4 h-4" />, label: isControlled ? "Print" : "Print a stamped copy", onClick: requestPrint },
+      { icon: <Download className="w-4 h-4" />, label: plainCopy ? "Download" : "Download a stamped copy", onClick: requestDownload },
+      ...(file?.primary?.prints ? [] : [{ icon: <Printer className="w-4 h-4" />, label: plainCopy ? "Print" : "Print a stamped copy", onClick: requestPrint }]),
     ] : []),
-    ...(resolvedUrl ? [{ icon: <FileDown className="w-4 h-4" />, label: markupBusy ? "Preparing your copy…" : "Download with markups", onClick: requestMarkupDownload }] : []),
+    // (A file's own Download already carries its marks.)
+    ...(resolvedUrl && !file ? [{ icon: <FileDown className="w-4 h-4" />, label: markupBusy ? "Preparing your copy…" : "Download with markups", onClick: requestMarkupDownload }] : []),
     ...(docRecord ? [{ icon: <GitCompare className="w-4 h-4" />, label: "Compare revisions", onClick: () => setDiffOpen(true), line: true }] : []),
     ...(docRecord?.id && docRecord.libraryId ? [{ icon: <Smartphone className="w-4 h-4" />, label: phoneQrOpen ? "Hide the phone code" : "Open on your phone", onClick: () => setPhoneQrOpen((v) => !v) }] : []),
   ];
@@ -1221,7 +1273,7 @@ export default function FullScreenViewer({
         <header className="relative z-[60] shrink-0 border-b border-[var(--color-border)] px-3 sm:px-5 py-2.5 sm:py-3 flex flex-wrap lg:flex-nowrap items-center gap-x-3 gap-y-2">
           <div className="min-w-0 flex-1 basis-[calc(100%-56px)] lg:basis-auto">
             <div className={vKicker}>
-              {docNumber && docNumber !== title ? <>{docNumber} · </> : null}{rev ? `Rev ${rev}` : "No revision set"}
+              {file?.kicker ?? <>{docNumber && docNumber !== title ? <>{docNumber} · </> : null}{rev ? `Rev ${rev}` : "No revision set"}</>}
               {vb && statusWord && (
                 <> · <span className={statusTone[vb.tone]} title="Status of the live version you're viewing. A copy you download or print is stamped separately.">{statusWord}</span></>
               )}
@@ -1248,8 +1300,8 @@ export default function FullScreenViewer({
               <span className="px-1 min-w-[3.25rem] text-center" aria-live="polite">{currentPage} / {numPages || "-"}</span>
               <button type="button" onClick={() => goPage(currentPage + 1)} disabled={currentPage >= numPages} aria-label="Next page" title="Next page (Right arrow)" className={vIcon}><ChevronRight className="w-4 h-4" /></button>
             </div>
-            {/* Zoom */}
-            <div className={vGroup}>
+            {/* Zoom (on a phone, pinch) */}
+            <div className={`${vGroup} max-sm:hidden`}>
               <button type="button" onClick={() => setZoom(scale - 0.25)} aria-label="Zoom out" title="Zoom out" className={vIcon}><ZoomOut className="w-4 h-4" /></button>
               <span className="px-0.5 min-w-[2.75rem] text-center">{Math.round(scale * 100)}%</span>
               <button type="button" onClick={() => setZoom(scale + 0.25)} aria-label="Zoom in" title="Zoom in" className={vIcon}><ZoomIn className="w-4 h-4" /></button>
@@ -1262,14 +1314,14 @@ export default function FullScreenViewer({
               <>
                 <button type="button" onClick={requestDownload} disabled={!canDocAction || actionBusy}
                   className={vQuiet} aria-label="Download"
-                  title={isControlled ? "Download the original PDF" : "Download a stamped (uncontrolled) PDF"}>
+                  title={file ? "Download it, with your marks" : isControlled ? "Download the original PDF" : "Download a stamped (uncontrolled) PDF"}>
                   {actionBusy && pending?.type !== "print" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
                   <span className="hidden xl:inline">Download</span>
                 </button>
-                <button type="button" onClick={requestPrint} disabled={!canDocAction || actionBusy}
-                  className={vQuiet} aria-label="Print" title={isControlled ? "Print" : "Print a stamped (uncontrolled) copy"}>
+                {!file?.primary?.prints && <button type="button" onClick={requestPrint} disabled={!canDocAction || actionBusy}
+                  className={vQuiet} aria-label="Print" title={file ? "Print it, with your marks" : isControlled ? "Print" : "Print a stamped (uncontrolled) copy"}>
                   <Printer className="w-4 h-4" /> <span className="hidden xl:inline">Print</span>
-                </button>
+                </button>}
               </>
             )}
 
@@ -1289,13 +1341,25 @@ export default function FullScreenViewer({
             </div>
 
             {/* The one action: a drafting request for this drawing, markups
-                included as the Source file. */}
-            <button type="button" onClick={() => void sendToDrafting()} disabled={!docRecord || sendingDraft}
-              className={vPrimary} aria-label="Send to drafting"
-              title="Start a drafting request for this drawing. Your markups go with it.">
-              {sendingDraft ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              <span className="max-md:hidden">Send to drafting</span>
-            </button>
+                included as the Source file. A file that isn't a document
+                brings its own (a work package: approve it, print it). */}
+            {file ? (file.primary && (() => {
+              const Icon = file.primary.icon ?? Check;
+              return (
+                <button type="button" onClick={() => void runFile(file.primary!.run)} disabled={actionBusy}
+                  className={vPrimary} aria-label={file.primary.label}>
+                  {actionBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />}
+                  <span className="max-md:hidden">{file.primary.label}</span>
+                </button>
+              );
+            })()) : (
+              <button type="button" onClick={() => void sendToDrafting()} disabled={!docRecord || sendingDraft}
+                className={vPrimary} aria-label="Send to drafting"
+                title="Start a drafting request for this drawing. Your markups go with it.">
+                {sendingDraft ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                <span className="max-md:hidden">Send to drafting</span>
+              </button>
+            )}
           </div>
         </header>
 

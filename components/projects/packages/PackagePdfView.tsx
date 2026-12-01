@@ -1,48 +1,53 @@
 "use client";
 
-// PackagePdfView - a work package (or several) shown in the app, page by
-// page, over the screen it came from: the preview, and the copy about to be
-// printed. Nothing opens a browser tab or downloads unless asked: Print
-// opens the printer dialog, Download saves the file. A copy for the field
-// is marked printed when it's printed or saved, not when it's shown.
+// PackagePdfView - a work package in the app's drawing viewer, the one every
+// document opens in: page by page, zoom, and its markup tools (pen, text,
+// clouds, stamps, notes). Marks drawn on a package are kept with it, on the
+// sheet they were drawn on, and print on every copy (lib/woPackagesCore
+// marksToPages / pagesToMarks). Nothing opens a browser tab or downloads
+// unless asked: Print opens the printer dialog, Download saves the file,
+// both with the marks on it. The main button is the package's next step.
 
-import React, { useMemo, useRef } from "react";
+import React, { useMemo } from "react";
 import dynamic from "next/dynamic";
+import type { LucideIcon } from "lucide-react";
 import { download, printPdf } from "@/lib/packageOps";
-import { appAlert } from "@/components/providers/DialogProvider";
 
-const SharedPdfViewer = dynamic(() => import("@/components/viewers/SharedPdfViewer"), { ssr: false });
+const FullScreenViewer = dynamic(() => import("@/components/viewers/FullScreenViewer"), { ssr: false });
 
 export interface ShownPdf {
   pdf: Uint8Array;
   fileName: string;
+  /** "WO 301470". */
   title: string;
-  sub?: string;
-  /** "preview": to look at (nothing is marked); "print": the field copy. */
-  mode: "preview" | "print";
-  pages: number;
+  /** Over the title: "Work package · Draft · preview". */
+  kicker: string;
+  /** The package's kept marks, by page as built (shown as marks that can still change). */
+  marks?: Record<number, object>;
 }
 
-export default function PackagePdfView({ shown, onClose, onPrinted }: {
+export default function PackagePdfView({ shown, onClose, primary, onPrinted, onMarks }: {
   shown: ShownPdf;
   onClose: () => void;
-  /** The field copy was printed or saved: mark it printed (once). */
+  /** The package's next step (Approve, Print for the field), with the marks as they are. */
+  primary?: { label: string; icon?: LucideIcon; run: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>; prints?: boolean };
+  /** This copy went to the field (printed or downloaded): mark it printed. */
   onPrinted?: () => void | Promise<void>;
+  /** Keep the marks on the package (on closing, and before the next step). */
+  onMarks?: (marks: Record<number, object>) => Promise<void>;
 }) {
-  // The PDF's address for the viewer, let go when it's closed.
   const url = useMemo(() => URL.createObjectURL(new Blob([shown.pdf as BlobPart], { type: "application/pdf" })), [shown.pdf]);
   const close = () => { URL.revokeObjectURL(url); onClose(); };
-  const marked = useRef(false);
-  const mark = () => { if (shown.mode === "print" && !marked.current) { marked.current = true; void onPrinted?.(); } };
-  const pages = `${shown.pages} page${shown.pages === 1 ? "" : "s"}`;
   return (
-    <SharedPdfViewer url={url} title={shown.title} sub={shown.sub ? `${shown.sub} · ${pages}` : pages} onClose={close}
-      portal zIndex={600} back closeLabel={shown.mode === "preview" ? "Back to the package" : "Back"}
-      errorText="The package couldn't be shown. Close this and try again."
-      note={shown.mode === "preview"
-        ? "Preview: this is how it prints. Nothing is marked printed."
-        : "Print it, or download it to print later. It's marked printed when you do."}
-      onPrint={() => { void printPdf(shown.pdf).then(mark, (e) => void appAlert({ title: "It couldn't be printed", message: e instanceof Error ? e.message : "Download it and print the file." })); }}
-      onDownload={() => { download(shown.pdf, shown.fileName); mark(); }} />
+    <FullScreenViewer isOpen onClose={close} url={url} bytes={shown.pdf} fileName={shown.fileName}
+      title={shown.title} docNumber="" rev=""
+      initialPageStates={shown.marks}
+      onCommit={onMarks}
+      file={{
+        kicker: shown.kicker,
+        print: async (pdf) => { await printPdf(pdf); await onPrinted?.(); },
+        download: async (pdf) => { download(pdf, shown.fileName); await onPrinted?.(); },
+        primary,
+      }} />
   );
 }

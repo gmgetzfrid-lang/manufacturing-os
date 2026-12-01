@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { coverPhotos, draftPackage, formsFor, joinPath, moveItem, packageStage, packageState, packageWords, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
+import { coverPhotos, draftPackage, formsFor, joinPath, marksToPages, markedPages, moveItem, packageStage, pagesToMarks, packageState, packageWords, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import type { ScopeWO } from "@/lib/woIntake";
 
 const wo = (o: Partial<ScopeWO>): ScopeWO => ({ wo: "400101", what: "Pull and clean bundle", equipment: "E-101", tag: "E-101", equipmentName: "Overhead Exchanger", category: "Exchanger", notes: "", conditional: false, drafted: false, approved: false, ...o });
@@ -138,5 +138,28 @@ describe("finding packages by where they stand", () => {
   it("a package is found by what's in it", () => {
     expect(packageWords(pkg({}))).toContain("D-2030-114");
     expect(packageWords(pkg({}))).toContain("Exchanger closure");
+  });
+});
+
+describe("marks drawn on a package stay on their sheet", () => {
+  const rect = { objects: [{ type: "rect" }] };
+  const note = { objects: [{ type: "textbox" }] };
+  const items: PkgItem[] = [{ id: "a", kind: "form", title: "Flange log" }, { id: "b", kind: "drawing", title: "P&ID" }];
+  it("by what each page is, so adding or moving items doesn't move them", () => {
+    const built1 = ["cover", "contents:0", "item:a:0", "item:b:0", "item:b:1"];
+    const kept = pagesToMarks({ 4: rect, 5: note }, built1, undefined, items);
+    expect(kept).toEqual({ "item:b:0": rect, "item:b:1": note });
+    // B moved ahead of A, and the contents grew a page.
+    const built2 = ["cover", "contents:0", "contents:1", "item:b:0", "item:b:1", "item:a:0"];
+    expect(marksToPages(kept, built2)).toEqual({ 4: rect, 5: note });
+  });
+  it("an emptied page drops its marks; sheets not shown keep theirs; a removed item's go", () => {
+    const kept = { "item:a:0": rect, "item:b:0": note, "item:gone:0": rect };
+    expect(pagesToMarks({ 3: { objects: [] } }, ["cover", "contents:0", "item:a:0"], kept, items)).toEqual({ "item:b:0": note });
+  });
+  it("a signed copy's marks aren't put on the blank", () => {
+    const kept = pagesToMarks({ 3: rect }, ["cover", "contents:0", "item:a:signed:0"], undefined, items);
+    expect(marksToPages(kept, ["cover", "contents:0", "item:a:0"])).toEqual({});
+    expect(markedPages({ markups: kept } as WoPackage)).toBe(1);
   });
 });

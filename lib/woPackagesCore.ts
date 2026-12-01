@@ -92,6 +92,10 @@ export interface WoPackage {
   filed?: { path: string; at: string; by: string; pages: number; bytes: number; how: "folder" | "download" };
   /** The working copies were deleted (after filing). */
   purgedAt?: string;
+  /** Marks drawn on the package in the viewer (pen, text, clouds, stamps),
+   *  by the sheet they're on (Assembled.anchors), as the viewer keeps them
+   *  (at scale 1). Printed on every copy. */
+  markups?: Record<string, object>;
   updatedAt: string;
 }
 export interface ProjectPackages {
@@ -190,6 +194,28 @@ export function packageState(x: Pick<ScopeWO, "pkg" | "approved" | "drafted">, p
 /** The words a package can be found by: its equipment, description and
  *  every item in it (forms, drawings, photos, files). */
 export const packageWords = (p: WoPackage) => [p.equipment, p.description, ...p.items.map((i) => i.title)].join(" ");
+
+/** A package's marks by page number, for the pages as built (anchors). */
+export function marksToPages(markups: Record<string, object> | undefined, anchors: string[]): Record<number, object> {
+  const out: Record<number, object> = {};
+  if (!markups) return out;
+  anchors.forEach((a, i) => { if (markups[a]) out[i + 1] = markups[a]; });
+  return out;
+}
+const hasObjects = (st: object | undefined) => Array.isArray((st as { objects?: unknown[] } | undefined)?.objects) && (st as { objects: unknown[] }).objects.length > 0;
+/** The viewer's marks by page, back onto the package's sheets: the pages
+ *  shown replace what was kept for them (an emptied page drops), sheets not
+ *  shown keep theirs, and marks on items no longer in it go. */
+export function pagesToMarks(states: Record<number, object>, anchors: string[], kept: Record<string, object> | undefined, items: PkgItem[]): Record<string, object> {
+  const ids = new Set(items.map((i) => i.id));
+  const live = (a: string) => !a.startsWith("item:") || ids.has(a.split(":")[1]);
+  const out: Record<string, object> = {};
+  for (const [a, st] of Object.entries(kept ?? {})) if (live(a) && !anchors.includes(a)) out[a] = st;
+  anchors.forEach((a, i) => { if (live(a) && hasObjects(states[i + 1])) out[a] = states[i + 1]; });
+  return out;
+}
+/** Marks kept on a package, as a number (for "3 pages marked up"). */
+export const markedPages = (p: WoPackage) => Object.values(p.markups ?? {}).filter(hasObjects).length;
 
 /** Moving one item to another place in the list (drag and drop). */
 export function moveItem(items: PkgItem[], from: number, to: number): PkgItem[] {

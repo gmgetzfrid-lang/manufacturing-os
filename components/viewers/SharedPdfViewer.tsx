@@ -1,20 +1,16 @@
 "use client";
 
-// SharedPdfViewer: the in-page viewer on a sent link (/share/<token>), and
-// in the app wherever a PDF is shown before it's printed or saved (a work
-// package's preview). Draws it page by page with pdf.js (react-pdf), fit to
-// the width of the screen, with zoom. The browser's own PDF viewer is never
+// SharedPdfViewer: the in-page viewer on a sent link (/share/<token>).
+// Draws the stamped copy page by page with pdf.js (react-pdf), fit to the
+// width of the screen, with zoom. The browser's own PDF viewer is never
 // used: it carries its own download and print buttons, and a view-only
-// link must not offer them; in the app, a preview must never turn into a
-// download.
+// link must not offer them.
 //
 // Loaded only in the browser (next/dynamic, ssr: false).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { Document, Page, pdfjs } from "react-pdf";
-import { ArrowLeft, Loader2, Minus, Plus, Printer, X, Download, Maximize2 } from "lucide-react";
-import { useEscapeClose } from "@/hooks/useEscapeClose";
+import { Loader2, Minus, Plus, X, Download, Maximize2 } from "lucide-react";
 import { PDF_DOC_OPTIONS } from "@/lib/pdfjsConfig";
 import { btnIcon, btnQuiet } from "@/components/admin/kit";
 
@@ -55,7 +51,7 @@ function LazyPage({ n, width, ratio, onSeen }: { n: number; width: number; ratio
   );
 }
 
-export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, downloading, downloadNote, onPrint, back, closeLabel, note, errorText, zIndex, portal }: {
+export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, downloading, downloadNote }: {
   /** An object URL of the stamped PDF. */
   url: string;
   title: string;
@@ -66,19 +62,6 @@ export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, 
   downloading?: boolean;
   /** Said when there's no download (view only). */
   downloadNote?: string;
-  /** A Print button (the main one), when this is shown to be printed. */
-  onPrint?: () => void;
-  /** Opened over another screen: an arrow back to it instead of an X (L8). */
-  back?: boolean;
-  /** What the close button says to screen readers. */
-  closeLabel?: string;
-  /** A line under the bar ("A preview: nothing is marked printed"). */
-  note?: React.ReactNode;
-  /** Said when the PDF can't be drawn. */
-  errorText?: string;
-  /** Drawn over the page's own dialogs (in the app). */
-  zIndex?: number;
-  portal?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState(0);
@@ -99,16 +82,15 @@ export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, 
     return () => ro.disconnect();
   }, []);
 
-  // Escape closes this, not a dialog under it.
-  useEscapeClose(onClose);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.key === "+" || e.key === "=") && !e.ctrlKey && !e.metaKey) setZoomAt((z) => Math.min(ZOOMS.length - 1, z + 1));
+      if (e.key === "Escape") onClose();
+      else if ((e.key === "+" || e.key === "=") && !e.ctrlKey && !e.metaKey) setZoomAt((z) => Math.min(ZOOMS.length - 1, z + 1));
       else if (e.key === "-" && !e.ctrlKey && !e.metaKey) setZoomAt((z) => Math.max(0, z - 1));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [onClose]);
 
   const onSeen = useCallback((n: number, isVisible: boolean) => {
     if (isVisible) visible.current.add(n); else visible.current.delete(n);
@@ -119,11 +101,11 @@ export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, 
   const width = Math.round(fit * ZOOMS[zoomAt]);
   const zoomLabel = `${Math.round(ZOOMS[zoomAt] * 100)}%`;
 
-  const view = (
-    <div className={`fixed inset-0 flex flex-col bg-[var(--color-canvas)] ${zIndex ? "" : "z-50"}`} style={zIndex ? { zIndex } : undefined} role="dialog" aria-modal="true" aria-label={title}>
+  return (
+    <div className="fixed inset-0 z-50 flex flex-col bg-[var(--color-canvas)]" role="dialog" aria-modal="true" aria-label={title}>
       <div className="shrink-0 flex items-center gap-2 px-2 sm:px-4 h-14 bg-[var(--color-surface)] border-b border-[var(--color-border)]">
-        <button type="button" onClick={onClose} aria-label={closeLabel ?? "Close the viewer"} title={closeLabel} className={`${btnIcon} w-11 h-11`}>
-          {back ? <ArrowLeft className="w-5 h-5" /> : <X className="w-5 h-5" />}
+        <button type="button" onClick={onClose} aria-label="Close the viewer" className={`${btnIcon} w-11 h-11`}>
+          <X className="w-5 h-5" />
         </button>
         <div className="min-w-0 flex-1">
           <div className="text-reading font-medium text-[var(--color-text)] truncate">{title}</div>
@@ -135,13 +117,7 @@ export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, 
             <span className="max-sm:hidden">Download</span>
           </button>
         )}
-        {onPrint && (
-          <button type="button" onClick={onPrint} className="ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-body font-semibold">
-            <Printer className="w-4 h-4" /> Print
-          </button>
-        )}
       </div>
-      {note && <div className="shrink-0 px-3 sm:px-4 py-2 bg-[var(--color-surface-2)] border-b border-[var(--color-border)] text-body text-[var(--color-text)]">{note}</div>}
 
       <div ref={scroller} className="flex-1 min-h-0 overflow-auto overscroll-contain" style={{ touchAction: "pan-x pan-y pinch-zoom" }}>
         {err ? (
@@ -158,7 +134,7 @@ export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, 
                 if (vp.width > 0) setRatio(vp.height / vp.width);
               } catch { /* keep the default shape */ }
             }}
-            onLoadError={() => setErr(errorText ?? "The document couldn't be shown. Try again, or ask the person who sent it.")}
+            onLoadError={() => setErr("The document couldn't be shown. Try again, or ask the person who sent it.")}
             loading={<div className="flex items-center justify-center gap-2 py-24 text-reading text-[var(--color-text-muted)]"><Loader2 className="w-5 h-5 animate-spin" /> Opening…</div>}
           >
             <div className="py-3 sm:py-6 flex flex-col gap-3 sm:gap-5" style={{ minWidth: width + 16 }}>
@@ -191,5 +167,4 @@ export default function SharedPdfViewer({ url, title, sub, onClose, onDownload, 
       </div>
     </div>
   );
-  return portal && typeof document !== "undefined" ? createPortal(view, document.body) : view;
 }

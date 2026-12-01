@@ -14,7 +14,7 @@ import { getSignedUrlForPath, deleteFile } from "@/lib/storage";
 import { applyStampToPdfDoc } from "@/lib/stamping";
 import { publicOrigin } from "@/lib/publicOrigin";
 import { assemblePackage, suggestFileName, type CoverPhoto, type PackPart, type KitTemplates } from "@/lib/packagePdf";
-import { coverPhotos, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
+import { coverPhotos, marksToPages, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import { letterheadFor } from "@/lib/letterheadStore";
 import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, bomRows } from "@/lib/bom";
@@ -110,6 +110,9 @@ export interface BuildInput {
   signed?: boolean;
   /** The copy being filed: its cover says "Filed". A preview says what the package is. */
   filing?: boolean;
+  /** Print the package's marks on it (default). Off for the viewer, which
+   *  shows them as marks it can still change. */
+  marks?: boolean;
   onStep?: (words: string) => void;
 }
 export interface Built {
@@ -121,6 +124,8 @@ export interface Built {
   drawings: Array<{ id: string; versionId: string | null; rev: string | null }>;
   /** Items that couldn't be added, in words. */
   problems: string[];
+  /** What each page is (Assembled.anchors), for the package's marks. */
+  anchors: string[];
 }
 
 /** The package's PDF, in its order. */
@@ -206,7 +211,15 @@ export async function buildPackagePdf(input: BuildInput): Promise<Built> {
     status: input.filing || pkg.status === "filed" ? "Filed" : pkg.status === "draft" ? "Draft" : pkg.status === "approved" ? "Approved" : "Issued",
   };
   const out = await assemblePackage(meta, parts, templates);
-  return { pdf: out.pdf, pages: out.pages, fileName: suggestFileName(meta), drawings, problems };
+  // The marks drawn on it in the viewer, printed on their sheets.
+  let pdf = out.pdf;
+  const marks = input.marks === false ? {} : marksToPages(pkg.markups, out.anchors);
+  if (Object.keys(marks).length) {
+    say("Adding the marks");
+    try { pdf = await (await import("@/lib/markupExport")).bakeMarkupIntoPdf(out.pdf, marks); }
+    catch (e) { problems.push(`The marks on it: ${(e as Error).message}`); }
+  }
+  return { pdf, pages: out.pages, fileName: suggestFileName(meta), drawings, problems, anchors: out.anchors };
 }
 
 /** Pages a stored file has (for the list), or 1 when it can't be read. */

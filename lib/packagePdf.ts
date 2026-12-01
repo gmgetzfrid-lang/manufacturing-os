@@ -86,6 +86,11 @@ export interface Assembled {
   pdf: Uint8Array;
   pages: number;
   toc: Array<{ id: string; title: string; page: number; pages: number }>;
+  /** What each page is, in order (index 0 is page 1): "cover",
+   *  "contents:<n>", or "item:<id>:<n>" ("item:<id>:signed:<n>" for a
+   *  signed copy). Marks drawn on a page are kept by this, so they stay on
+   *  the same sheet when items are added or moved. */
+  anchors: string[];
 }
 
 // ─── Look ────────────────────────────────────────────────────────────────
@@ -1504,5 +1509,10 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
     pdf,
     pages: total,
     toc: list.map((p, i) => ({ id: p.id, title: p.title, page: starts[i], pages: placed[i].count })),
+    anchors: [
+      "cover",
+      ...Array.from({ length: T }, (_, i) => `contents:${i}`),
+      ...owner.map((pi, at) => `item:${list[pi].id}${list[pi].signed ? ":signed" : ""}:${at - placed[pi].first}`),
+    ],
   };
 }

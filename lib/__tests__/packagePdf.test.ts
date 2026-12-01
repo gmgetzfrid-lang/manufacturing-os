@@ -126,6 +126,8 @@ describe("packagePdf", () => {
     expect(res.toc.map((t) => [t.id, t.page, t.pages])).toEqual([
       ["it_1", 3, 1], ["it_2", 4, 3], ["it_3", 7, 1], ["it_4", 8, 1], ["it_5", 9, 1], ["it_6", 10, 1],
     ]);
+    // What each page is, for marks drawn on it (a signed copy is its own sheet).
+    expect(res.anchors).toEqual(["cover", "contents:0", "item:it_1:0", "item:it_2:0", "item:it_2:1", "item:it_2:2", "item:it_3:0", "item:it_4:0", "item:it_5:0", "item:it_6:signed:0"]);
 
     expect(size(doc, 0)).toEqual([612, 792]);           // generated cover
     expect(size(doc, 6)).toEqual([1224, 792]);          // the 11x17 sheet, where the contents says
