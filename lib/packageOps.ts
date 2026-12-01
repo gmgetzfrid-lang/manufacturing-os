@@ -215,15 +215,6 @@ export async function pagesOf(bytes: Uint8Array, mime: string): Promise<number> 
   try { return (await PDFDocument.load(bytes, { ignoreEncryption: true })).getPageCount(); } catch { return 1; }
 }
 
-/** Open a PDF in a new tab (preview and print). */
-export function openPdf(pdf: Uint8Array) {
-  const url = URL.createObjectURL(new Blob([pdf as BlobPart], { type: "application/pdf" }));
-  // (Not "noopener": with it the browser always answers null, and every
-  // preview would download too.) A blocked pop-up downloads instead.
-  const w = window.open(url, "_blank");
-  if (w) { try { w.opener = null; } catch { /* other origin */ } } else download(pdf, "package.pdf");
-  setTimeout(() => URL.revokeObjectURL(url), 120_000);
-}
 /** The printer dialog for a PDF, from a click (no new tab, no download):
  *  printed from a hidden frame. Safari prints a PDF frame blank, so there
  *  it opens in a tab of its own (allowed: it's the click), where Print is.
