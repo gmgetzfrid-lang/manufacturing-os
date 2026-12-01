@@ -31,6 +31,7 @@ import { gatherProjectSnapshot } from "@/lib/projectSnapshot";
 import type { ProjectStateSnapshot } from "@/lib/projectHealth";
 import { readAfe, loadAfeHistory, type Afe, type AfeRevision } from "@/lib/costRevisions";
 import { listMaterials } from "@/lib/materials";
+import { byWorkOrder } from "@/lib/materialsByWo";
 import { latestStamp, pssrSource, turnoverSource, jobSizeWord, JOB_SIZES, type Source, type Stamp } from "@/lib/requirementSource";
 import { stampsOf, saveJobKind } from "@/lib/projectStamps";
 import { readPssrs, listOk, openCloseoutView, type PssrList } from "@/components/projects/CloseoutTab";
@@ -59,7 +60,8 @@ interface Facts {
   org: { recorded: boolean; filled: number; required: number; at: number | string | null; by: string | null } | null;
   stamps: Record<string, Stamp>;
   setupState: Record<string, string> | null;
-  materials: number | null;
+  /** The register by work order: lines, work orders, and those with delinquent material. */
+  materials: { lines: number; wos: number; late: number } | null;
 }
 
 async function readFacts(orgId: string, projectId: string): Promise<Facts> {
@@ -75,7 +77,10 @@ async function readFacts(orgId: string, projectId: string): Promise<Facts> {
     // The new-project steps' record (an older database has no column: not known).
     Promise.resolve(supabase.from("projects").select("setup_state").eq("id", projectId).maybeSingle())
       .then((r) => (r.error ? null : ((r.data as { setup_state?: Record<string, string> | null } | null)?.setup_state ?? null)), () => null),
-    listMaterials(projectId).then((r) => r.rows.length).catch(() => null),
+    listMaterials(projectId).then((r) => {
+      const g = byWorkOrder(r.rows, Date.now()).filter((x) => x.key);
+      return { lines: r.rows.length, wos: g.length, late: g.filter((x) => x.late.length).length };
+    }).catch(() => null),
   ]);
   const o = raw && typeof raw.organization === "object" && raw.organization ? (raw.organization as Record<string, unknown>) : null;
   const st = raw ? orgStanding(cleanOrg(o)) : null;
@@ -408,9 +413,10 @@ export default function ProjectNeeds({ orgId, project, jobKind, phases, steps, m
     },
     {
       id: "materials", name: "Materials register",
-      value: !facts ? checking : facts.materials == null ? "Couldn't be read." : facts.materials ? `${plural(facts.materials, "line")}.` : "Empty.",
+      value: !facts ? checking : facts.materials == null ? "Couldn't be read." : facts.materials.lines
+        ? `${plural(facts.materials.lines, "line")} on ${plural(facts.materials.wos, "work order")}${facts.materials.late ? `, ${facts.materials.late} with delinquent material` : ", none delinquent"}.` : "Empty.",
       source: { kind: "asked", by: "the post-event review", note: "parts each job needed, against what was ordered" },
-      state: !facts || facts.materials == null ? "info" : facts.materials ? "set" : "open",
+      state: !facts || facts.materials == null ? "info" : facts.materials.lines ? "set" : "open",
       action: <button type="button" onClick={() => onTab("materials")} className={changeLink}>Open Materials</button>,
     },
   ];

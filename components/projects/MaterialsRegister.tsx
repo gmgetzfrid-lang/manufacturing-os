@@ -1,7 +1,10 @@
 "use client";
 
-// MaterialsRegister: every material and off-site repair an event needs, in
-// one list (lib/materials). A line is added the way it is in a spreadsheet:
+// MaterialsRegister: every material and off-site repair an event needs
+// (lib/materials), by work order: every material is tied to one, so each
+// work order shows its items the way its bill of materials lists them (No.,
+// item, size, qty, spec, status, need-by) and what on it is delinquent
+// (lib/materialsByWo). Delinquent work orders come first. A line is added the way it is in a spreadsheet:
 // item, quantity, work order and need-by in the row under the list (Enter
 // adds it; rows copied from Excel are added all at once). Everything else
 // about it (spec, supplier, dates, question, note, phase) is filled in on
@@ -16,13 +19,13 @@
 import { Card } from "@/components/ui/PageHero";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { SubTabs } from "@/components/projects/SubTabs";
-import { ChevronRight, CircleAlert, Loader2, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Loader2, Package, Plus, Search, Trash2 } from "lucide-react";
 import { phaseIndex, type ProjectPhase } from "@/lib/projectPhases";
 import type { Milestone } from "@/types/schema";
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import {
-  OWNER_WORD, QUESTION_LIMIT_H, STATUSES, STATUS_WORD, ageWord, attention, blankMaterial, closed, deleteMaterial, late, listMaterials, nextStatus,
+  OWNER_WORD, QUESTION_LIMIT_H, STATUSES, STATUS_WORD, ageWord, arrived, blankMaterial, closed, deleteMaterial, late, listMaterials, nextStatus,
   parseDay, pastedLines, questionAgeH, questionOpen, saveMaterial, specIncomplete, statusAllowed, summarize, verifyDate, VERIFY_LEAD_DAYS,
   type Material, type MaterialFields, type MaterialKind, type MaterialStatus, type NewLine, type SavedMaterial, CORRECTION_KIND_WORD, CORRECTION_CAUSE_WORD, newCorrectionId, type Correction, type CorrectionKind, type CorrectionCause, type CorrectedFields,
 } from "@/lib/materials";
@@ -37,6 +40,10 @@ import { listMembers } from "@/lib/projects";
 import { bomLinesFor, planImport, woNumbers, type ReadRow } from "@/lib/bom";
 import { kitItem, loadKit, loadPackages, sayPackagesChanged, updatePackages, type PackageKit, type ProjectPackages } from "@/lib/woPackages";
 import PackageKitDialog from "@/components/projects/packages/PackageKitDialog";
+import { byWorkOrder, delinquent, missingInfo, woKey, type WoMaterials } from "@/lib/materialsByWo";
+import { loadScope } from "@/lib/scopeStore";
+import { isTypedItem, packageGroup, type ScopeWO } from "@/lib/woIntake";
+import { field as fieldCls } from "@/components/admin/kit";
 
 const btn = "ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] whitespace-nowrap disabled:opacity-50";
 const pri = "ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-body font-medium whitespace-nowrap disabled:opacity-50";
@@ -57,7 +64,7 @@ const UPDATE_LINE = "Crew owners and “Used on the job” aren’t saved until 
 const BOM_LINE = "Sizes, line numbers on the bill of materials and corrections aren’t saved until the database update is applied (20261127_materials_bom.sql).";
 const VERIFY_LINE = "Verify-by dates picked on a line aren’t saved until the database update is applied (20261126_materials_verify_by.sql); until then each line works to its need-by date less " + VERIFY_LEAD_DAYS + " days.";
 
-type Filter = "all" | "attention" | "offsite" | "received";
+type Filter = "all" | "late" | "missing" | "offsite";
 type Step = { id: string; name: string; parent_id: string | null; is_summary: boolean | null; cancelled_at?: string | null; attributes?: Record<string, unknown> | null };
 
 export default function MaterialsRegister({ orgId, projectId, phases, canManage, canEditKit, projectName, actor }: {
@@ -102,7 +109,14 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const [phaseId, setPhaseId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [kind, setKind] = useState<MaterialKind>("material");
-  const [showDone, setShowDone] = useState(false);
+  const [q, setQ] = useState("");
+  // Work orders closed by a tap on their heading; those with everything in
+  // hand, and the scope's work orders with nothing listed, fold at the end.
+  const [shut, setShut] = useState<Set<string>>(() => new Set());
+  const [showInHand, setShowInHand] = useState(false);
+  const [showNone, setShowNone] = useState(false);
+  // The work order an item is being added to, right under it.
+  const [addingTo, setAddingTo] = useState<string | null>(null);
   const [stepping, setStepping] = useState<string | null>(null);
   // One "now" per load, so ages and lateness agree across the page.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -121,12 +135,39 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
 
   const scoped = useMemo(() => (rows ?? []).filter((r) => !phaseId || r.phaseId === phaseId), [rows, phaseId]);
   const sum = useMemo(() => summarize(scoped, now), [scoped, now]);
-  // What needs someone first, then by need-by; used and cancelled lines fold under the rest.
-  const { open, done } = useMemo(() => {
-    const pick = scoped.filter((r) => filter === "all" ? true : filter === "attention" ? attention(r, now).length > 0 : filter === "offsite" ? r.kind === "offsite" : r.status === "received" || r.status === "checked");
-    const order = (a: Material, b: Material) => Number(attention(b, now).length > 0) - Number(attention(a, now).length > 0) || (a.needBy ?? "9").localeCompare(b.needBy ?? "9") || a.item.localeCompare(b.item);
-    return { open: pick.filter((r) => !closed(r.status)).sort(order), done: pick.filter((r) => closed(r.status)).sort(order) };
-  }, [scoped, filter, now]);
+  // The register by work order (lib/materialsByWo): delinquent ones first.
+  const groups = useMemo(() => byWorkOrder(scoped, now), [scoped, now]);
+  // The scope's work orders (what each is, its equipment) and which have a
+  // package, for each work order's heading.
+  const [scopeItems, setScopeItems] = useState<ScopeWO[]>([]);
+  const [pkgKeys, setPkgKeys] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    let live = true;
+    void loadScope(projectId).then((sc) => { if (live) setScopeItems(sc?.items ?? []); }).catch(() => { /* headings show the number alone */ });
+    void loadPackages(orgId, projectId).then((pk) => { if (live) setPkgKeys(new Set(Object.keys(pk.packages))); }).catch(() => { /* no package links */ });
+    return () => { live = false; };
+  }, [orgId, projectId]);
+  const scopeByWo = useMemo(() => new Map(scopeItems.filter((x) => !isTypedItem(x.wo)).map((x) => [woKey(x.wo), x] as const)), [scopeItems]);
+  const query = q.trim().toLowerCase();
+  // What shows of each work order: its lines under the tab picked, and
+  // those the search finds (all of them when the work order itself matches).
+  const shown = useMemo(() => {
+    const ws = query.split(/\s+/).filter(Boolean);
+    return groups.map((g) => {
+      const x = scopeByWo.get(g.key);
+      const headHay = [g.wo, x?.what, x?.tag, x?.equipmentName, x?.equipment].filter(Boolean).join(" ").toLowerCase();
+      const headHit = ws.length > 0 && ws.every((w) => headHay.includes(w));
+      const lines = g.lines.filter((r) => {
+        if (filter === "late" && !delinquent(r, now)) return false;
+        if (filter === "missing" && !missingInfo(r, now).length) return false;
+        if (filter === "offsite" && r.kind !== "offsite") return false;
+        if (!ws.length || headHit) return true;
+        const hay = `${headHay} ${r.item} ${r.spec} ${r.size} ${r.qty} ${r.vendor} ${r.note} ${r.owner} ${r.crewOwner}`.toLowerCase();
+        return ws.every((w) => hay.includes(w));
+      });
+      return { g, lines };
+    }).filter((x) => x.lines.length > 0);
+  }, [groups, scopeByWo, query, filter, now]);
   // The project's people, to pick an owner from (no typing); a name already
   // on a line stays a choice. Reminders reach an owner who is one of them.
   const [people, setPeople] = useState<string[]>([]);
@@ -136,6 +177,20 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     return () => { live = false; };
   }, [projectId]);
   const owners = useMemo(() => [...new Set([...people, ...(rows ?? []).flatMap((r) => [r.owner.trim(), r.crewOwner.trim()]).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [rows, people]);
+  // The work orders a line can go on: the scope's (by number, with what each
+  // is), then any on the schedule the scope doesn't have.
+  const woChoices = useMemo(() => {
+    const out: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
+    for (const x of scopeItems) {
+      const k = woKey(x.wo);
+      if (isTypedItem(x.wo) || !k || seen.has(k)) continue;
+      seen.add(k); out.push({ value: x.wo, label: `${x.wo} · ${[x.tag, x.what].filter(Boolean).join(" ")}`.slice(0, 90) });
+    }
+    for (const w of workOrders) { const k = woKey(w); if (k && !seen.has(k)) { seen.add(k); out.push({ value: w, label: w }); } }
+    return out.sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true }));
+  }, [scopeItems, workOrders]);
+  const woValues = useMemo(() => woChoices.map((c) => c.value), [woChoices]);
   const [verifyHeld, setVerifyHeld] = useState(false);
 
   // ── Adding, like a spreadsheet ──
@@ -150,7 +205,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     const wo = v.workOrder ?? "";
     try {
       saved(await saveMaterial({ orgId, projectId, actor: me, fields: {
-        ...blankMaterial(v.phase || phaseOf(wo) || phaseId), kind, item: v.item, spec: v.spec ?? "", size: v.size ?? "", qty: v.qty ?? "", workOrder: wo,
+        ...blankMaterial(v.phase || phaseOf(wo) || phaseId), kind: v.kind === "offsite" || v.kind === "material" ? v.kind : kind, item: v.item, spec: v.spec ?? "", size: v.size ?? "", qty: v.qty ?? "", workOrder: wo,
         needBy, verifyBy, owner: v.owner ?? "", crewOwner: v.crewOwner ?? "",
       } }));
     } catch (e) { return sayError(e); }
@@ -182,14 +237,24 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   if (!rows) return <SkeletonRows rows={6} cols={3} what="the materials register" />;
 
   const toggle = (id: string) => { if (canManage) setOpenId((o) => (o === id ? null : id)); };
-  const counts = ([
-    [sum.specIncomplete, "spec incomplete"],
-    [sum.openQuestions, `question${sum.openQuestions === 1 ? "" : "s"} open over ${QUESTION_LIMIT_H} h`],
-    [sum.late, "short or late"],
-    [sum.noOwner, `missing an owner`],
-    [sum.corrections, `correction${sum.corrections === 1 ? "" : "s"} to what was ordered`],
-  ] as Array<[number, string]>).filter(([n]) => n > 0);
-  const doneWords = [done.filter((r) => r.status === "used").length, done.filter((r) => r.status === "cancelled").length];
+  // The answer: work orders with delinquent material, out of how many.
+  const woCount = groups.filter((g) => g.key).length;
+  const lateWos = groups.filter((g) => g.key && g.late.length).length;
+  const lateLines = groups.reduce((n, g) => n + g.late.length, 0);
+  const inHand = groups.reduce((n, g) => n + g.inHand, 0);
+  const noWo = groups.find((g) => !g.key)?.live ?? 0;
+  const missingLines = groups.reduce((n, g) => n + g.missing, 0);
+  const tabCount = (f: Filter) => groups.filter((g) => g.key && (f === "all" ? true : f === "late" ? g.late.length > 0 : f === "missing" ? g.missing > 0 : g.lines.some((r) => r.kind === "offsite"))).length;
+  const narrowed = filter !== "all" || !!query;
+  const clear = () => { setFilter("all"); setQ(""); };
+  // Work orders with everything in hand fold at the end, unless a tab or a search is on.
+  const leading = narrowed ? shown : shown.filter((x) => !x.g.allInHand || !x.g.key);
+  const inHandWos = narrowed ? [] : shown.filter((x) => x.g.allInHand && x.g.key);
+  const listedWos = [...leading.filter((x) => x.g.key), ...(showInHand ? inHandWos : []), ...leading.filter((x) => !x.g.key)];
+  // The scope's work orders with no material listed yet.
+  const haveWo = new Set(groups.map((g) => g.key));
+  const seenWo = new Set<string>();
+  const noMaterial = scopeItems.filter((x) => { const k = woKey(x.wo); if (isTypedItem(x.wo) || !k || haveWo.has(k) || seenWo.has(k)) return false; seenWo.add(k); return true; });
 
   // ── The cells of a line ──
   const question = (r: Material) => {
@@ -204,20 +269,27 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   </>;
   const ownerCell = (r: Material, k: "warehouse" | "crew") => {
     const name = k === "warehouse" ? r.owner : r.crewOwner;
-    return <><span className={muted}>{OWNER_WORD[k]}: </span>{name || <span className={closed(r.status) ? muted : `font-medium ${red}`}>none</span>}</>;
+    return <><span className={muted}>{OWNER_WORD[k]}: </span>{name || <span className={closed(r.status) ? muted : held}>none</span>}</>;
   };
   // Late is one of two things, each shown where it is: the need-by date has
   // passed, or the date it comes is after the need-by date.
   const pastNeed = (r: Material) => late(r, now) && !!r.needBy && now > Date.parse(`${r.needBy}T23:59:59Z`);
   const etaAfter = (r: Material) => late(r, now) && !!r.eta && !!r.needBy && r.eta > r.needBy;
   const needCell = (r: Material) => r.needBy
-    ? <span className={pastNeed(r) ? `font-medium ${red}` : ""}>{dateWord(r.needBy)}{pastNeed(r) ? " · late" : ""}</span>
-    : <span className={closed(r.status) || r.status === "received" || r.status === "checked" ? muted : `font-medium ${red}`}>Not set</span>;
+    ? <span className={pastNeed(r) ? `font-medium ${red}` : ""}>{dateWord(r.needBy)}</span>
+    : <span className={closed(r.status) || arrived(r.status) ? muted : held}>Not set</span>;
   const etaCell = (r: Material) => <>
-    {r.eta ? <span className={etaAfter(r) ? `font-medium ${red}` : ""}>{dateWord(r.eta)}{etaAfter(r) ? " · after need-by" : ""}</span> : null}
+    {r.eta ? <span className={etaAfter(r) ? `font-medium ${red}` : ""}>{dateWord(r.eta)}</span> : null}
     {r.etaNote ? <span className={muted}>{r.eta ? " · " : ""}{r.etaNote}</span> : null}
   </>;
-  const itemSub = (r: Material) => [r.lineNo != null ? `No. ${r.lineNo}` : null, r.size ? `size ${r.size}` : null, r.qty ? `qty ${r.qty}` : null, r.kind === "offsite" ? "Off-site repair" : null, r.vendor || null, r.corrections.length ? `corrected ${r.corrections.length === 1 ? "once" : `${r.corrections.length} times`}` : null].filter(Boolean).join(" · ");
+  // Under the item: what kind, the supplier, corrections (No., size and qty have their own columns).
+  const itemSub = (r: Material) => [r.kind === "offsite" ? "Off-site repair" : null, phaseName(r.phaseId), r.vendor || null, r.corrections.length ? `corrected ${r.corrections.length === 1 ? "once" : `${r.corrections.length} times`}` : null].filter(Boolean).join(" · ");
+  // On a phone card they go on the line under the item.
+  const cardSub = (r: Material) => [r.lineNo != null ? `No. ${r.lineNo}` : null, r.size ? `size ${r.size}` : null, r.qty ? `qty ${r.qty}` : null, itemSub(r) || null].filter(Boolean).join(" · ");
+  // Delinquent, in red with why (a "Short or wrong" status already says it).
+  // Missing information shows in its own cell: the spec, "Not set", "none".
+  const lateNote = (r: Material) => { const why = r.status === "short" ? null : delinquent(r, now); return why ? <div className={`text-caption font-semibold ${red}`}>{why}</div> : null; };
+  const held = "font-medium text-[var(--state-held-text)]";
   const phaseName = (id: string | null) => (phases.length > 1 && id ? phases.find((p) => p.id === id)?.name ?? null : null);
   const stepButton = (r: Material) => {
     const to = nextStatus(r);
@@ -232,7 +304,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     );
   };
   const panel = (r: Material) => (
-    <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={workOrders} owners={owners} phaseOf={phaseOf}
+    <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={woValues} owners={owners} phaseOf={phaseOf}
       noCrewColumn={crewColumn === false}
       onClose={() => setOpenId(null)}
       onSaved={(s) => { saved(s); setOpenId(null); load(); }}
@@ -242,34 +314,30 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     ? <div role="alert" className={`mt-1 text-body font-medium ${red} flex items-start gap-1.5`}><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{lineErr.text}</span></div>
     : null;
 
-  const foldRow = done.length > 0 && (
-    <button type="button" onClick={() => setShowDone((v) => !v)} aria-expanded={showDone} className={`${link} !text-[var(--color-text-muted)]`}>
-      <ChevronRight aria-hidden className={`w-4 h-4 transition-transform ${showDone ? "rotate-90" : ""}`} />
-      {[doneWords[0] ? `${doneWords[0]} used on the job` : null, doneWords[1] ? `${doneWords[1]} cancelled` : null].filter(Boolean).join(", ")}
-    </button>
-  );
-  const listed = [...open, ...(showDone ? done : [])];
+  const COLS = ["No.", "Item", "Size", "Qty", "Spec", "Status", "Need-by", "ETA / return", "Owners"];
   const lineRow = (r: Material) => {
     const isOpen = openId === r.id;
     return (
       <React.Fragment key={r.id}>
-        <tr onClick={() => toggle(r.id)} title={attention(r, now).join(" · ") || undefined}
+        <tr onClick={() => toggle(r.id)}
           className={`border-b border-[var(--color-border)] align-top ${canManage ? "cursor-pointer hover:bg-[var(--color-surface-2)]" : ""} ${isOpen ? "bg-[var(--color-surface-2)]" : ""} ${closed(r.status) ? muted : "text-[var(--color-text)]"}`}>
-          <td className="px-3 py-2.5 min-w-40">
+          <td className="pl-5 pr-2 py-2.5 tabular-nums whitespace-nowrap">{r.lineNo ?? ""}</td>
+          <td className="px-3 py-2.5 min-w-44">
             {canManage
               ? <button type="button" aria-expanded={isOpen} onClick={(e) => { e.stopPropagation(); toggle(r.id); }} className="text-left font-semibold hover:underline underline-offset-2">{r.item}</button>
               : <b className="font-semibold">{r.item}</b>}
             {itemSub(r) && <div className={`text-caption ${muted}`}>{itemSub(r)}</div>}
+            {r.question.trim() && <div className="mt-0.5">{question(r)}</div>}
           </td>
+          <td className="px-3 py-2.5 whitespace-nowrap">{r.size}</td>
+          <td className="px-3 py-2.5 tabular-nums whitespace-nowrap">{r.qty}</td>
           <td className="px-3 py-2.5">{specCell(r)}</td>
-          <td className="px-3 py-2.5">{r.workOrder}{phaseName(r.phaseId) && <div className={`text-caption ${muted}`}>{phaseName(r.phaseId)}</div>}</td>
-          <td className="px-3 py-2.5 whitespace-nowrap"><div>{ownerCell(r, "warehouse")}</div><div>{ownerCell(r, "crew")}</div></td>
-          <td className="px-3 py-2.5"><span className={`ui-pill ${statusTone(r.status)}`}>{STATUS_WORD[r.status]}</span><div>{stepButton(r)}</div>{lineNote(r)}</td>
+          <td className="px-3 py-2.5"><span className={`ui-pill ${statusTone(r.status)}`}>{STATUS_WORD[r.status]}</span>{lateNote(r)}<div>{stepButton(r)}</div>{lineNote(r)}</td>
           <td className="px-3 py-2.5 whitespace-nowrap">{needCell(r)}</td>
           <td className="px-3 py-2.5">{etaCell(r)}</td>
-          <td className="px-3 py-2.5">{question(r)}</td>
+          <td className="px-3 py-2.5 whitespace-nowrap text-caption"><div>{ownerCell(r, "warehouse")}</div><div>{ownerCell(r, "crew")}</div></td>
         </tr>
-        {isOpen && <tr><td colSpan={8} className="p-0 border-b border-[var(--color-border)]">{panel(r)}</td></tr>}
+        {isOpen && <tr><td colSpan={COLS.length} className="p-0 border-b border-[var(--color-border)]">{panel(r)}</td></tr>}
       </React.Fragment>
     );
   };
@@ -281,12 +349,13 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
         <div className="px-4 py-3">
           <button type="button" disabled={!canManage} onClick={() => toggle(r.id)} aria-expanded={canManage ? isOpen : undefined} className={`w-full text-left text-body disabled:cursor-default ${closed(r.status) ? muted : "text-[var(--color-text)]"}`}>
             <span className="flex items-start gap-2"><span className="min-w-0 flex-1 text-reading font-semibold">{r.item}</span><span className={`ui-pill ${statusTone(r.status)}`}>{STATUS_WORD[r.status]}</span></span>
-            {(itemSub(r) || r.workOrder) && <span className={`block ${muted}`}>{[itemSub(r), r.workOrder, phaseName(r.phaseId)].filter(Boolean).join(" · ")}</span>}
+            {cardSub(r) && <span className={`block ${muted}`}>{cardSub(r)}</span>}
+            {lateNote(r)}
             <span className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
               <span className={muted}>Spec</span><span className="min-w-0">{specCell(r)}</span>
-              <span className={muted}>Owners</span><span className="min-w-0">{ownerCell(r, "warehouse")} · {ownerCell(r, "crew")}</span>
               <span className={muted}>{needWordOf(r.kind)}</span><span>{needCell(r)}</span>
               {(r.eta || r.etaNote) && <><span className={muted}>{etaWordOf(r.kind)}</span><span className="min-w-0">{etaCell(r)}</span></>}
+              <span className={muted}>Owners</span><span className="min-w-0">{ownerCell(r, "warehouse")} · {ownerCell(r, "crew")}</span>
               {r.question.trim() && <><span className={muted}>Question</span><span className="min-w-0">{question(r)}</span></>}
             </span>
           </button>
@@ -297,6 +366,51 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
       </li>
     );
   };
+
+  // A work order's heading: its number, what it is and its equipment (from
+  // the scope), then where its material stands and its package.
+  const woHead = (g: WoMaterials) => {
+    const x = scopeByWo.get(g.key);
+    const isShut = shut.has(g.key) && !narrowed;
+    const pkgKey = x ? packageGroup(scopeItems, x.wo)[0]?.wo : undefined;
+    const what = x ? [x.tag && x.equipmentName ? `${x.tag} ${x.equipmentName}` : x.tag || x.equipmentName, x.what].filter(Boolean).join(" · ") : "";
+    return (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 sm:pl-2 sm:pr-5 py-2 bg-[var(--color-surface-2)]">
+        <button type="button" aria-expanded={!isShut} onClick={() => setShut((o) => { const n = new Set(o); if (n.has(g.key)) n.delete(g.key); else n.add(g.key); return n; })}
+          className="min-w-0 flex-1 basis-72 flex items-start gap-1.5 text-left min-h-10 pointer-coarse:min-h-11 py-1">
+          <ChevronDown aria-hidden className={`ui-chevron w-4 h-4 mt-0.5 shrink-0 text-[var(--color-text-muted)] ${isShut ? "-rotate-90" : ""}`} />
+          <span className="min-w-0">
+            <span className={`block text-reading font-semibold ${g.key ? "text-[var(--color-text)]" : red}`}>{!g.key ? "No work order" : g.key.startsWith("t:") ? g.wo : `WO ${g.wo}`}</span>
+            {what && <span className={`block text-body ${muted} break-words`}>{what}</span>}
+            {!g.key && <span className={`block text-body ${muted}`}>Every material goes on a work order: open each line and pick its work order.</span>}
+          </span>
+        </button>
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body tabular-nums">
+          {g.late.length > 0 && <span className={`font-semibold ${red}`}>{g.late.length} delinquent</span>}
+          <span className={g.allInHand ? "text-[var(--state-released-text)] font-medium" : "text-[var(--color-text)]"}>{g.inHand} of {g.live} in hand</span>
+          {g.needBy && !g.allInHand && <span className={muted}>need-by {dateWord(g.needBy)}</span>}
+          {pkgKey && pkgKeys.has(pkgKey) && <a href={`/projects/${projectId}?tab=plan&package=${encodeURIComponent(pkgKey)}`} className={link}><Package aria-hidden className="w-4 h-4" />Package</a>}
+          {canManage && g.key && <button type="button" onClick={() => setAddingTo((o) => (o === g.key ? null : g.key))} aria-expanded={addingTo === g.key} className={link}><Plus aria-hidden className="w-4 h-4" />Add an item</button>}
+        </span>
+      </div>
+    );
+  };
+  // Adding to one work order: what its bill of materials lists.
+  const woAddFields: AddField[] = [
+    { key: "item", label: "Item", required: true, width: "w-full sm:min-w-0 md:flex-1 md:min-w-[12rem]" },
+    { key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-28 md:shrink-0" },
+    { key: "qty", label: "Qty", placeholder: "Qty", width: "w-full sm:min-w-0 md:w-24 md:shrink-0" },
+    { key: "spec", label: "Spec", placeholder: "Rating, material", width: "w-full sm:min-w-0 md:w-56 md:shrink-0" },
+    { key: "needBy", label: "Need-by", type: "date", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
+    { key: "kind", label: "Kind", type: "select", options: [{ value: "material", label: "Material" }, { value: "offsite", label: "Off-site repair" }], width: "w-full sm:min-w-0 md:w-44 md:shrink-0" },
+  ];
+  const addTo = (wo: string, key: string) => (
+    <div className="px-4 sm:px-5 py-3 border-b border-[var(--color-border)]">
+      <InlineAddRow wrap fields={woAddFields} what="item" draftKey={`materials-add:${projectId}:${key}`}
+        onAdd={(v) => onAdd({ ...v, workOrder: wo, kind: v.kind || "material" })} />
+      <button type="button" onClick={() => setAddingTo(null)} className={`${link} mt-1`}>Done adding</button>
+    </div>
+  );
 
   // The add row's boxes: stacked on a phone, side by side from a small
   // tablet up (even widths), item widest from md up.
@@ -309,8 +423,8 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     { key: "spec", label: kind === "material" ? "Spec" : "What to do", placeholder: kind === "material" ? "Size, rating, material" : "Repair, test, calibrate", width: "w-full sm:min-w-0 md:w-56 md:shrink-0" },
     ...(kind === "material" ? [{ key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-20 md:shrink-0" } as AddField] : []),
     { key: "qty", label: "Qty", placeholder: "Qty", width: "w-full sm:min-w-0 md:w-20 md:shrink-0" },
-    workOrders.length
-      ? { key: "workOrder", label: "Work order", type: "select", options: pick("None", workOrders.map((w) => ({ value: w, label: w }))), width: "w-full sm:min-w-0 md:w-56 md:shrink-0" }
+    woChoices.length
+      ? { key: "workOrder", label: "Work order", type: "select", options: pick("None", woChoices), width: "w-full sm:min-w-0 md:w-56 md:shrink-0" }
       : { key: "workOrder", label: "Work order", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
     ...(phases.length ? [{ key: "phase", label: "Phase", type: "select" as const, options: pick("From the work order", phases.map((p) => ({ value: p.id, label: p.name }))), width: "w-full sm:min-w-0 md:w-44 md:shrink-0" }] : []),
     { key: "needBy", label: needWordOf(kind), type: "date", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
@@ -324,26 +438,29 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   return (
     <div data-materials-register>
     <Card pad={false} className="overflow-hidden" label={<span className="inline-flex items-center gap-1.5">Materials register <HelpTooltip><span className="font-normal">
-      Each material to order and each item sent out for repair, with its two owners: the warehouse owner gets it in and checks it; the crew owner makes sure it is used on the job and marks it used. A line needs someone when its specification isn&rsquo;t complete, a question is open over {QUESTION_LIMIT_H} hours, it is short or late against its need-by date, or it is missing an owner. A line with something missing from its specification stays at &ldquo;Spec incomplete&rdquo; until that is filled in.
+      Every material and off-site repair, under its work order, listed the way its bill of materials is. A line is delinquent when it isn&rsquo;t in hand by its need-by date, it comes after its need-by date, it isn&rsquo;t in hand and checked by its verify-by date, or it came short or wrong. Missing information (no spec, no need-by date, no owner, a question open over {QUESTION_LIMIT_H} hours) is listed apart: it needs someone but isn&rsquo;t late yet. The warehouse owner gets it in and checks it; the crew owner marks it used on the job.
     </span></HelpTooltip></span>}>
 
-      {/* The answer: how many lines need someone, out of how many. */}
+      {/* The answer: work orders with delinquent material, out of how many. */}
       <div className="px-4 sm:px-5 pt-4 pb-3 space-y-1">
         {sum.lines === 0 ? (
-          <p className="text-reading text-[var(--color-text)]">{!rows.length ? "Nothing on the register yet. Open it at scope freeze." : !scoped.length ? "Nothing in this phase yet." : "Every line is cancelled."}</p>
+          <p className="text-reading text-[var(--color-text)]">{!rows.length ? "Nothing on the register yet. Add each work order's items below, or read in a filled bill of materials." : !scoped.length ? "Nothing in this phase yet." : "Every line is cancelled."}</p>
         ) : (
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <p className="text-reading text-[var(--color-text)]">
-              {sum.needAttention ? <><b className={`font-display text-title leading-none font-bold tabular-nums ${red}`}>{sum.needAttention}</b> of {sum.lines} line{sum.lines === 1 ? "" : "s"} need{sum.needAttention === 1 ? "s" : ""} someone</>
-                : <>Every line is on track.</>}
+              {lateWos ? <><b className={`font-display text-title leading-none font-bold tabular-nums ${red}`}>{lateWos}</b> of {woCount} work order{woCount === 1 ? "" : "s"} {lateWos === 1 ? "has" : "have"} delinquent material <span className={muted}>· {lateLines} line{lateLines === 1 ? "" : "s"}</span></>
+                : noWo && lateLines ? <><b className={`font-display text-title leading-none font-bold tabular-nums ${red}`}>{lateLines}</b> delinquent line{lateLines === 1 ? "" : "s"} on no work order</>
+                : <>No delinquent material on {woCount} work order{woCount === 1 ? "" : "s"}.</>}
             </p>
-            {sum.needAttention > 0 && filter !== "attention" && <button type="button" onClick={() => setFilter("attention")} className={link}>Show {sum.needAttention === 1 ? "it" : "them"}</button>}
+            {lateWos > 0 && filter !== "late" && <button type="button" onClick={() => setFilter("late")} className={link}>Show {lateWos === 1 ? "it" : "them"}</button>}
           </div>
         )}
         {sum.lines > 0 && (
           <p className="text-body text-[var(--color-text-muted)]">
-            {counts.map(([n, w], i) => <React.Fragment key={w}>{i > 0 && " · "}<b className="font-semibold tabular-nums text-[var(--color-text)]">{n}</b> {w}</React.Fragment>)}
-            {counts.length > 0 && " · "}<b className="font-semibold tabular-nums text-[var(--color-text)]">{sum.used}</b> of {sum.lines} used on the job
+            <b className="font-semibold tabular-nums text-[var(--color-text)]">{inHand}</b> of {sum.lines} lines in hand · <b className="font-semibold tabular-nums text-[var(--color-text)]">{sum.used}</b> used on the job
+            {missingLines > 0 && <> · <b className="font-semibold tabular-nums text-[var(--color-text)]">{missingLines}</b> missing information</>}
+            {noWo > 0 && <> · <b className={`font-semibold tabular-nums ${red}`}>{noWo}</b> on no work order</>}
+            {sum.corrections > 0 && <> · <b className="font-semibold tabular-nums text-[var(--color-text)]">{sum.corrections}</b> correction{sum.corrections === 1 ? "" : "s"} to what was ordered</>}
           </p>
         )}
         {err && <div role="alert" className={`text-body font-medium ${red} flex items-start gap-1.5`}><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{err}</span></div>}
@@ -352,44 +469,101 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
         {bomHeld && <p role="status" className="text-body text-[var(--state-held-text)]">{BOM_LINE}</p>}
       </div>
 
-      {/* Filters only when there is something to filter (L5). */}
+      {/* Find, and which work orders (L5: only when there's something to find). */}
       {rows.length > 0 && (
-        <div className="px-4 sm:px-5 pb-2 flex gap-2 flex-wrap items-center">
-          <SubTabs label="Show" value={filter} onChange={setFilter} size="sm"
+        <div className="px-4 sm:px-5 pb-1 grid gap-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="relative flex-1 min-w-52 max-w-md">
+              <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" />
+              <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or item" placeholder="Find a WO, equipment, item, size or spec" className={`${fieldCls} pl-9`} />
+            </div>
+            {phases.length > 0 && <select aria-label="Phase" value={phaseId ?? ""} onChange={(e) => setPhaseId(e.target.value || null)} className={`${controlClass} !w-auto`}><option value="">All phases</option>{phases.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
+            {narrowed && (
+              <span role="status" className="text-body tabular-nums text-[var(--color-text-muted)]">
+                {shown.filter((x) => x.g.key).length} of {woCount} work orders shown{" "}
+                <button type="button" onClick={clear} className="min-h-9 pointer-coarse:min-h-11 px-1 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear</button>
+              </span>
+            )}
+          </div>
+          <SubTabs label="Work orders" value={filter} onChange={setFilter} size="sm"
             items={[
-              { id: "all" as Filter, label: "All", count: scoped.length },
-              { id: "attention" as Filter, label: "Needs someone", count: sum.needAttention, dot: sum.needAttention ? "warn" as const : undefined },
-              { id: "offsite" as Filter, label: "Off-site repairs", count: sum.offsite },
-              { id: "received" as Filter, label: "Received, not used", count: sum.received },
+              { id: "all" as Filter, label: "All work orders", count: tabCount("all") },
+              { id: "late" as Filter, label: "Delinquent", count: tabCount("late"), dot: lateWos ? "bad" as const : undefined },
+              { id: "missing" as Filter, label: "Missing information", count: tabCount("missing") },
+              ...(sum.offsite || filter === "offsite" ? [{ id: "offsite" as Filter, label: "Off-site repairs", count: tabCount("offsite") }] : []),
             ]} />
-          {phases.length > 0 && <select aria-label="Phase" value={phaseId ?? ""} onChange={(e) => setPhaseId(e.target.value || null)} className={`${controlClass} !w-auto ml-auto`}><option value="">All phases</option>{phases.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>}
         </div>
       )}
 
-      {scoped.length > 0 && listed.length === 0 && !foldRow && (
-        <p className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] text-reading text-[var(--color-text-muted)]">Nothing under this filter. <button type="button" onClick={() => setFilter("all")} className={link}>Show all {scoped.length}</button></p>
+      {rows.length > 0 && !shown.length && (
+        <p className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] text-reading text-[var(--color-text-muted)]">
+          {query ? <>Nothing matches &ldquo;{q.trim()}&rdquo;{filter !== "all" ? " under this tab" : ""}.</> : filter === "late" ? "No delinquent material." : filter === "missing" ? "No line is missing information." : "Nothing here."}{" "}
+          <button type="button" onClick={clear} className={link}>Show every work order</button>
+        </p>
       )}
 
-      {(listed.length > 0 || foldRow) && <>
-        {/* Wide screens: one row per line. */}
+      {listedWos.length > 0 && <>
+        {/* Wide screens: one table, a heading per work order, its items under it. */}
         <div className="hidden lg:block overflow-x-auto border-t border-[var(--color-border)]">
           <table className="w-full text-body border-collapse">
-            <thead><tr>{["Item", "Spec", "Work order", "Owners", "Status", "Need-by", "ETA / return", "Open question"].map((h) => <th key={h} scope="col" className="text-left px-3 py-2 bg-[var(--color-surface-2)] text-caption font-medium text-[var(--color-text-muted)] border-b border-[var(--color-border)] whitespace-nowrap">{h}</th>)}</tr></thead>
-            <tbody>
-              {open.map(lineRow)}
-              {foldRow && <tr><td colSpan={8} className="px-3 py-1.5 border-b border-[var(--color-border)]">{foldRow}</td></tr>}
-              {showDone && done.map(lineRow)}
-            </tbody>
+            <thead><tr>{COLS.map((h, i) => <th key={h} scope="col" className={`text-left ${i === 0 ? "pl-5 pr-2" : "px-3"} py-2 text-caption font-medium text-[var(--color-text-muted)] border-b border-[var(--color-border)] whitespace-nowrap`}>{h}</th>)}</tr></thead>
+            {listedWos.map(({ g, lines }) => (
+              <tbody key={g.key || "none"} aria-label={g.key ? `Work order ${g.wo}` : "No work order"}>
+                <tr><th colSpan={COLS.length} scope="rowgroup" className="p-0 text-left font-normal border-b border-[var(--color-border)]">{woHead(g)}</th></tr>
+                {addingTo === g.key && <tr><td colSpan={COLS.length} className="p-0">{addTo(g.wo, g.key)}</td></tr>}
+                {!(shut.has(g.key) && !narrowed) && lines.map(lineRow)}
+              </tbody>
+            ))}
           </table>
         </div>
 
-        {/* Phones and tablets: one card per line, its status on top. */}
-        <ul className="lg:hidden border-t border-[var(--color-border)] divide-y divide-[var(--color-border)]">
-          {open.map(lineCard)}
-          {foldRow && <li className="px-4 py-1.5">{foldRow}</li>}
-          {showDone && done.map(lineCard)}
-        </ul>
+        {/* Phones and tablets: each work order, its items as cards. */}
+        <div className="lg:hidden border-t border-[var(--color-border)]">
+          {listedWos.map(({ g, lines }) => (
+            <section key={g.key || "none"} aria-label={g.key ? `Work order ${g.wo}` : "No work order"} className="border-b border-[var(--color-border)]">
+              {woHead(g)}
+              {addingTo === g.key && addTo(g.wo, g.key)}
+              {!(shut.has(g.key) && !narrowed) && <ul className="divide-y divide-[var(--color-border)]">{lines.map(lineCard)}</ul>}
+            </section>
+          ))}
+        </div>
       </>}
+
+      {/* Work orders with everything in hand, folded. */}
+      {inHandWos.length > 0 && (
+        <div className="px-4 sm:px-5 py-1.5 border-t border-[var(--color-border)]">
+          <button type="button" onClick={() => setShowInHand((v) => !v)} aria-expanded={showInHand} className={`${link} !text-[var(--color-text-muted)]`}>
+            <ChevronRight aria-hidden className={`w-4 h-4 transition-transform ${showInHand ? "rotate-90" : ""}`} />
+            {showInHand ? "Hide the" : "Show the"} {inHandWos.length} work order{inHandWos.length === 1 ? "" : "s"} with everything in hand
+          </button>
+        </div>
+      )}
+
+      {/* The scope's work orders with nothing listed yet: each can get its items here. */}
+      {!narrowed && noMaterial.length > 0 && (
+        <div className="px-4 sm:px-5 py-1.5 border-t border-[var(--color-border)]">
+          <button type="button" onClick={() => setShowNone((v) => !v)} aria-expanded={showNone} className={`${link} !text-[var(--color-text-muted)]`}>
+            <ChevronRight aria-hidden className={`w-4 h-4 transition-transform ${showNone ? "rotate-90" : ""}`} />
+            {noMaterial.length} work order{noMaterial.length === 1 ? "" : "s"} on the scope with no material listed
+          </button>
+          {showNone && (
+            <ul className="pb-2 grid">
+              {noMaterial.map((x) => {
+                const k = woKey(x.wo);
+                return (
+                  <li key={k} className="border-t border-[var(--color-border)] first:border-t-0">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
+                      <span className="min-w-0 flex-1 basis-64 text-body"><b className="font-semibold tabular-nums">WO {x.wo}</b> <span className={muted}>{[x.tag, x.what].filter(Boolean).join(" · ")}</span></span>
+                      {canManage && <button type="button" onClick={() => setAddingTo((o) => (o === k ? null : k))} aria-expanded={addingTo === k} className={link}><Plus aria-hidden className="w-4 h-4" />Add items</button>}
+                    </div>
+                    {addingTo === k && addTo(x.wo, k)}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Add a line the way it's done in a spreadsheet. */}
       {canManage && (
@@ -400,7 +574,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
           </div>
           <InlineAddRow wrap fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="line" draftKey={`materials-add:${projectId}`} />
           {canEditKit && <BomOnPackages orgId={orgId} projectId={projectId} projectName={projectName} actorEmail={actor.email ?? undefined} />}
-          <BomImport rows={rows ?? []} workOrders={workOrders} onApply={async (wo, plan) => {
+          <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan) => {
             for (const a of plan.add) {
               const no = Number.parseInt(a.row.no, 10);
               saved(await saveMaterial({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(wo) ?? phaseId), kind: "material", item: a.item, spec: a.spec, size: a.row.size, qty: a.row.qty, lineNo: Number.isFinite(no) ? no : null, workOrder: wo } }));
