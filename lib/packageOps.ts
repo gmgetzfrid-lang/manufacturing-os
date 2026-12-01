@@ -224,6 +224,68 @@ export function openPdf(pdf: Uint8Array) {
   if (w) { try { w.opener = null; } catch { /* other origin */ } } else download(pdf, "package.pdf");
   setTimeout(() => URL.revokeObjectURL(url), 120_000);
 }
+/** The printer dialog for a PDF, from a click (no new tab, no download):
+ *  printed from a hidden frame. Safari prints a PDF frame blank, so there
+ *  it opens in a tab of its own (allowed: it's the click), where Print is.
+ *  A browser that doesn't show PDFs itself (a company setting that saves
+ *  every PDF instead) would download it, so there the pages are drawn and
+ *  printed as pictures. */
+export function printPdf(pdf: Uint8Array): Promise<void> {
+  const nav = navigator as Navigator & { pdfViewerEnabled?: boolean };
+  if (nav.pdfViewerEnabled === false) return printAsPages(pdf);
+  printInFrame(pdf);
+  return Promise.resolve();
+}
+/** About 200 dots an inch, and no side over 4,000 pixels (big drawings). */
+const PRINT_DPI = 200;
+async function printAsPages(pdf: Uint8Array): Promise<void> {
+  const { pdfjs } = await import("react-pdf");
+  pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+  const { PDFJS_VERBOSITY } = await import("@/lib/pdfjsConfig");
+  const doc = await pdfjs.getDocument({ data: pdf.slice(), verbosity: PDFJS_VERBOSITY }).promise;
+  const imgs: string[] = [];
+  try {
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n);
+      const one = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: Math.min(PRINT_DPI / 72, 4000 / Math.max(one.width, one.height)) });
+      const c = document.createElement("canvas");
+      c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const ctx = c.getContext("2d");
+      if (!ctx) throw new Error("This browser couldn't draw the pages to print.");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: ctx, viewport: vp, canvas: c }).promise;
+      imgs.push(`<img alt="" src="${c.toDataURL("image/jpeg", 0.92)}">`);
+      page.cleanup();
+    }
+  } finally { void doc.destroy(); }
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none";
+  frame.srcdoc = `<!doctype html><html><head><style>@page{margin:0}html,body{margin:0}img{display:block;width:100%;height:auto;break-after:page}img:last-child{break-after:auto}</style></head><body>${imgs.join("")}</body></html>`;
+  frame.onload = () => {
+    frame.contentWindow?.focus(); frame.contentWindow?.print();
+    setTimeout(() => frame.remove(), 300_000);
+  };
+  document.body.appendChild(frame);
+}
+function printInFrame(pdf: Uint8Array) {
+  const url = URL.createObjectURL(new Blob([pdf as BlobPart], { type: "application/pdf" }));
+  const safari = /^((?!chrome|chromium|crios|fxios|edg|android).)*safari/i.test(navigator.userAgent);
+  if (safari) { window.open(url, "_blank"); setTimeout(() => URL.revokeObjectURL(url), 300_000); return; }
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none";
+  frame.onload = () => {
+    try { frame.contentWindow?.focus(); frame.contentWindow?.print(); }
+    catch { window.open(url, "_blank"); }
+    setTimeout(() => { frame.remove(); URL.revokeObjectURL(url); }, 300_000);
+  };
+  frame.src = url;
+  document.body.appendChild(frame);
+}
 export function download(pdf: Uint8Array, name: string) {
   const url = URL.createObjectURL(new Blob([pdf as BlobPart], { type: "application/pdf" }));
   const a = document.createElement("a");

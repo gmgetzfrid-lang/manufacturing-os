@@ -31,6 +31,7 @@ import DocScanner from "@/components/scan/DocScanner";
 import AddFromApp from "@/components/projects/packages/AddFromApp";
 import FileToAsset, { type Filed } from "@/components/projects/packages/FileToAsset";
 import CoverRow from "@/components/projects/packages/CoverRow";
+import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
 import { useLetterheadFor } from "@/lib/letterheadStore";
 import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, changedSince } from "@/lib/bom";
@@ -45,7 +46,7 @@ import {
   updatePackage, updatePackages, type PackageKit, type PkgItem, type ProjectPackages, type WoPackage,
 } from "@/lib/woPackages";
 import {
-  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, download, drawingPages, openPdf, packageCodes, packageUrl,
+  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, download, drawingPages, packageCodes, packageUrl,
   pagesOf, projectFolder, rememberedFolderName, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -84,6 +85,9 @@ export default function PackageBuilder({
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // The package shown in the app (a preview, or the copy to print), and
+  // the drawings it was put together with (kept when it's printed).
+  const [shown, setShown] = useState<(ShownPdf & { drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"] }) | null>(null);
   const [adding, setAdding] = useState<null | "forms" | "app">(null);
   // The package's equipment in the registry, and what's on file for it.
   const [asset, setAsset] = useState<PackageAsset | null | undefined>(undefined);
@@ -263,7 +267,8 @@ export default function PackageBuilder({
     setBusy("Putting the package together"); setError(null);
     try {
       const b = await build({ withQr: pkg.status !== "draft", signed: true });
-      openPdf(b.pdf);
+      // Shown here, page by page: a preview never opens a tab or downloads.
+      setShown({ pdf: b.pdf, fileName: b.fileName, pages: b.pages, title: `Preview · ${title}`, sub: pkg.equipment, mode: "preview", drawings: b.drawings });
       if (b.problems.length) setError(`Left out: ${b.problems.join("; ")}`);
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); setStep(null); }
@@ -276,13 +281,20 @@ export default function PackageBuilder({
     setBusy("Putting the package together"); setError(null);
     try {
       const b = await build({ withQr: true, signed: false });
-      openPdf(b.pdf);
-      await updatePackage(orgId, projectId, key, (p) => ({ ...p, items: withDrawings(p.items, b.drawings), status: p.status === "filed" ? p.status : "issued", issuedAt: new Date().toISOString(), issuedBy: actorEmail }));
-      sayPackagesChanged(projectId);
-      if (b.drawings.length) setNote(`${b.drawings.length} drawing${b.drawings.length === 1 ? " was" : "s were"} printed at a newer revision than when ${b.drawings.length === 1 ? "it was" : "they were"} added.`);
+      // Shown first, with Print: marked printed when it's printed or saved (printed() below).
+      setShown({ pdf: b.pdf, fileName: b.fileName, pages: b.pages, title: `Print · ${title}`, sub: pkg.equipment, mode: "print", drawings: b.drawings });
       if (b.problems.length) setError(`Left out: ${b.problems.join("; ")}`);
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); setStep(null); }
+  };
+
+  // The field copy was printed or saved: the package is out in the field.
+  const printed = async (drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"]) => {
+    try {
+      await updatePackage(orgId, projectId, key, (p) => ({ ...p, items: withDrawings(p.items, drawings), status: p.status === "filed" ? p.status : "issued", issuedAt: new Date().toISOString(), issuedBy: actorEmail }));
+      sayPackagesChanged(projectId);
+      setNote(`Marked printed.${drawings.length ? ` ${drawings.length} drawing${drawings.length === 1 ? " was" : "s were"} printed at a newer revision than when ${drawings.length === 1 ? "it was" : "they were"} added.` : ""}`);
+    } catch (e) { setError(sayError(e)); }
   };
 
   const remove = async (it: PkgItem) => {
@@ -340,6 +352,7 @@ export default function PackageBuilder({
   const title = pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment;
 
   return (
+    <>
     <Sheet onClose={onClose} dismissable={!busy} dropping={dropping} onDragState={setDropping} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
       footer={!canManage ? null : (
         <>
@@ -563,6 +576,8 @@ export default function PackageBuilder({
           }} />
       )}
     </Sheet>
+    {shown && <PackagePdfView shown={shown} onClose={() => setShown(null)} onPrinted={() => printed(shown.drawings)} />}
+    </>
   );
 }
 

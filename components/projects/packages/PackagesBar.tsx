@@ -12,6 +12,7 @@ import React, { useState } from "react";
 import { FileStack, FolderOpen, Link2, Printer, Settings2 } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
 import { Button } from "@/components/ui/Button";
+import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
 import MoreMenu from "@/components/ui/MoreMenu";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
@@ -23,7 +24,7 @@ import {
   type PackageKit, type ProjectPackages,
 } from "@/lib/woPackages";
 import {
-  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, openPdf, projectFolder, withDrawings, writeToFolder,
+  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, projectFolder, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 
 export default function PackagesBar({
@@ -40,6 +41,10 @@ export default function PackagesBar({
   const [panel, setPanel] = useState<null | "link" | "folder">(null);
   const [company, setCompany] = useState("");
   const [folder, setFolder] = useState(all.folder ?? "");
+  // The approved packages as one file, shown with Print; marked printed
+  // when it's printed or saved.
+  type Done = Array<{ key: string; drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"] }>;
+  const [shown, setShown] = useState<(ShownPdf & { done: Done }) | null>(null);
 
   const groups = packageGroups(items);
   const keys = [...groups.keys()];
@@ -57,7 +62,7 @@ export default function PackagesBar({
     setBusy("Putting the packages together"); setError(null); setNote(null);
     try {
       const merged = await PDFDocument.create();
-      const done: Array<{ key: string; drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"] }> = [];
+      const done: Done = [];
       const problems: string[] = [];
       for (const [i, p] of approvedOnly.entries()) {
         setBusy(`Putting together ${i + 1} of ${approvedOnly.length}`);
@@ -67,7 +72,14 @@ export default function PackagesBar({
         done.push({ key: p.key, drawings: b.drawings });
         problems.push(...b.problems.map((x) => `${p.wos[0] ? `WO ${p.wos[0]}` : p.equipment}: ${x}`));
       }
-      openPdf(await merged.save());
+      const bytes = await merged.save();
+      setShown({ pdf: bytes, fileName: `${projectName || "Project"} - ${done.length} work packages.pdf`.replace(/[\\/:*?"<>|]+/g, " "), pages: merged.getPageCount(),
+        title: `Print ${done.length} approved package${done.length === 1 ? "" : "s"}`, sub: projectName, mode: "print", done });
+      if (problems.length) setError(`Left out: ${problems.join("; ")}`);
+    } catch (e) { setError(sayError(e)); } finally { setBusy(null); }
+  };
+  const markPrinted = async (done: Done) => {
+    try {
       const at = new Date().toISOString();
       await updatePackages(orgId, projectId, (all2) => {
         const next = { ...all2.packages };
@@ -75,9 +87,8 @@ export default function PackagesBar({
         return { ...all2, packages: next };
       });
       sayPackagesChanged(projectId);
-      setNote(`${done.length} package${done.length === 1 ? "" : "s"} printed as one file.`);
-      if (problems.length) setError(`Left out: ${problems.join("; ")}`);
-    } catch (e) { setError(sayError(e)); } finally { setBusy(null); }
+      setNote(`${done.length} package${done.length === 1 ? "" : "s"} marked printed.`);
+    } catch (e) { setError(sayError(e)); }
   };
 
   // Every package with all its forms back, filed in one go.
@@ -182,6 +193,7 @@ export default function PackagesBar({
           <p className="sm:col-span-3 text-caption text-[var(--color-text-muted)]">Filed packages are saved there; the app keeps only each file&apos;s path and deletes its working copies.</p>
         </form>
       )}
+      {shown && <PackagePdfView shown={shown} onClose={() => setShown(null)} onPrinted={() => markPrinted(shown.done)} />}
     </section>
   );
 }
