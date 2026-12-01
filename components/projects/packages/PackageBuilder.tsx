@@ -17,7 +17,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Camera, Check, ClipboardList, ClipboardCopy, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
+  Camera, Check, ClipboardList, ClipboardCopy, Clock, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
   MoveDown, MoveUp, Pencil, Plus, Printer, Trash2, Upload, X, Eye,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -41,11 +41,11 @@ import { contentsPages } from "@/lib/packagePdf";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
 import {
-  COVER_PHOTOS, coverPhotos, draftPackage, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, sayPackagesChanged,
+  COVER_PHOTOS, acceptPending, coverPhotos, draftPackage, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, rejectPending, sayPackagesChanged,
   updatePackage, updatePackages, type PackageKit, type PkgItem, type ProjectPackages, type WoPackage,
 } from "@/lib/woPackages";
 import {
-  buildPackagePdf, canWriteToFolder, checkQrLands, deleteWorkingCopies, download, drawingPages, packageCodes, packageUrl, printPdf, type Built, type QrCheck,
+  buildPackagePdf, canWriteToFolder, checkQrLands, deleteWorkingCopies, download, drawingPages, fetchStored, packageCodes, packageUrl, printPdf, type Built, type QrCheck,
   pagesOf, projectFolder, rememberedFolderName, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -86,7 +86,7 @@ export default function PackageBuilder({
   const [note, setNote] = useState<string | null>(null);
   // The package shown in the app (a preview, or the copy to print), and
   // the drawings it was put together with (kept when it's printed).
-  const [shown, setShown] = useState<(ShownPdf & { mode: "preview" | "print"; status: WoPackage["status"]; drawings: Built["drawings"]; anchors: string[] }) | null>(null);
+  const [shown, setShown] = useState<(ShownPdf & { mode: "preview" | "print" | "review"; reviewId?: string; status: WoPackage["status"]; drawings: Built["drawings"]; anchors: string[] }) | null>(null);
   const [adding, setAdding] = useState<null | "forms" | "app">(null);
   // Whether the cover's QR opens the package page for someone who scans it.
   const [qr, setQr] = useState<QrCheck | null>(null);
@@ -251,12 +251,11 @@ export default function PackageBuilder({
       const path = packageFilePath(orgId, projectId, key, ext);
       await uploadToPath(new Blob([bytes as BlobPart], { type: mime }), path, { contentType: mime });
       const pages = await pagesOf(bytes, mime);
-      let old: string | undefined;
-      await updatePackage(orgId, projectId, key, (p) => ({ ...p, items: p.items.map((i) => { if (i.id !== id) return i; old = i.signed?.path; return { ...i, signed: { path, pages, at: new Date().toISOString(), by: actorEmail ?? "", via, mime } }; }) }));
-      // The earlier signed copy: replaced, so deleted.
-      if (old) void import("@/lib/storage").then((m) => m.deleteFile(old!)).catch(() => undefined);
+      let had = false;
+      // The earlier signed copy is kept (the form's history), never deleted.
+      await updatePackage(orgId, projectId, key, (p) => ({ ...p, items: p.items.map((i) => { if (i.id !== id) return i; had = !!i.signed; return { ...i, signed: { path, pages, at: new Date().toISOString(), by: actorEmail ?? "", via, mime }, history: i.signed ? [...(i.history ?? []), i.signed] : i.history }; }) }));
       sayPackagesChanged(projectId);
-      setNote(`The signed ${title} is in, in place of the blank.`);
+      setNote(had ? `The signed ${title} is in. The earlier copy is kept.` : `The signed ${title} is in, in place of the blank.`);
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); }
   };
@@ -304,6 +303,42 @@ export default function PackageBuilder({
       if (b.problems.length) setError(`Left out: ${b.problems.join("; ")}`);
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); setStep(null); }
+  };
+
+  // ── Scans from outside: checked here before they change anything ──
+  const waiting = pkg.pending ?? [];
+  const accept = async (id: string) => {
+    const x = waiting.find((r) => r.id === id);
+    await change("Accepting", (p) => acceptPending(p, id, actorEmail ?? "the project team"));
+    if (x) setNote(x.itemId === "add" ? `${x.title} is in the package.` : `${x.title} is in, in place of ${items.find((i) => i.id === x.itemId)?.signed ? "the earlier copy (kept)" : "the blank"}.`);
+  };
+  const reject = async (id: string) => {
+    const x = waiting.find((r) => r.id === id);
+    if (!x) return;
+    if (!(await appConfirm({ title: `Reject ${x.title} from ${x.from.name}?`, message: "It's deleted and never goes in the package.", confirmLabel: "Reject and delete it", tone: "danger" }))) return;
+    let path: string | null = null;
+    await change("Rejecting", (p) => { const r = rejectPending(p, id); path = r.path; return r.pkg; });
+    if (path) void import("@/lib/storage").then((m) => m.deleteFile(path!)).catch(() => undefined);
+    setNote(`${x.title} from ${x.from.name} was rejected and deleted.`);
+  };
+  // A waiting scan in the drawing viewer, Accept as its main button.
+  const look = async (id: string) => {
+    const x = waiting.find((r) => r.id === id);
+    if (!x) return;
+    setBusy("Opening the scan"); setError(null);
+    try {
+      const bytes = await fetchStored(x.path);
+      setShown({ pdf: bytes, fileName: `${x.title}.pdf`, title: x.title, mode: "review", reviewId: id, status: pkg.status, drawings: [], anchors: [],
+        kicker: `To review · sent by ${x.from.name}, ${x.from.company} · ${when(x.at, tz)}` });
+    } catch (e) { setError(sayError(e)); }
+    finally { setBusy(null); }
+  };
+  // Every copy printed so far: view-only from now on.
+  const stopQr = async () => {
+    if (!(await appConfirm({ title: "Stop the QR on printed copies?", message: "Copies printed before now open the package to look at only; nothing can be sent from them. Print the package again for a working QR.", confirmLabel: "Stop the QR", tone: "danger" }))) return;
+    await change("Stopping the QR", (p) => ({ ...p, qrVersion: (p.qrVersion ?? 1) + 1 }));
+    setCode(null);
+    setNote("The QR on copies printed before now is stopped. Print the package again for a working QR.");
   };
 
   // The field copy was printed or saved: the package is out in the field.
@@ -371,6 +406,8 @@ export default function PackageBuilder({
 
   // The viewer's main button: the package's next step, its marks kept first.
   const viewPrimary = !shown || !canManage ? undefined
+    : shown.mode === "review"
+      ? { label: "Accept", icon: Check, run: async () => { const id = shown.reviewId!; setShown(null); await accept(id); } }
     : shown.mode === "preview" && shown.status === "draft"
       ? { label: "Approve", icon: Check, run: async (_pdf: Uint8Array, marks: Record<number, object>) => {
           await saveMarks(marks, shown.anchors); await approve(); setShown(null);
@@ -398,6 +435,30 @@ export default function PackageBuilder({
       )}>
       {error && <ErrorNote title={error} />}
       {note && <p role="status" className="text-body text-[var(--color-text)] flex items-start gap-1.5"><Check aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" />{note}</p>}
+      {/* Sent from the QR or a returns link: nothing changes until someone accepts it. */}
+      {waiting.length > 0 && (
+        <section aria-labelledby="pb-review" className="rounded-lg border border-[var(--state-held)] bg-[color-mix(in_srgb,var(--state-held)_8%,var(--color-surface))] p-3 grid gap-2">
+          <h3 id="pb-review" className="text-reading font-semibold text-[var(--color-text)] flex items-center gap-2"><Clock aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />Waiting for your review <span className="font-normal text-[var(--color-text-muted)] tabular-nums">{waiting.length}</span></h3>
+          <p className="text-caption text-[var(--color-text-muted)]">Sent from the QR on the cover or a returns link, with no account. Nothing changes in the package until you accept it; a copy it replaces is kept.</p>
+          <ul className="grid gap-1.5">
+            {waiting.map((x) => {
+              const form = x.itemId === "add" ? null : items.find((i) => i.id === x.itemId);
+              return (
+                <li key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-[var(--color-surface)] px-3 py-2">
+                  <span className="min-w-0 flex-1 basis-60">
+                    <span className="block text-body font-medium text-[var(--color-text)]">{x.itemId === "add" ? `New pages: ${x.title}` : `Signed ${x.title}`}{form?.signed ? <span className="font-normal text-[var(--color-text-muted)]"> (a newer copy)</span> : null}</span>
+                    <span className="block text-caption text-[var(--color-text-muted)]">From {x.from.name}, {x.from.company} · {when(x.at, tz)} · {x.pages} page{x.pages === 1 ? "" : "s"}{x.from.via === "qr" ? " · from the QR" : " · from a returns link"}</span>
+                  </span>
+                  <Button variant="ghost" onClick={() => void look(x.id)} disabled={!!busy}><Eye className="w-4 h-4" /> Look</Button>
+                  {canManage && <Button variant="secondary" onClick={() => void accept(x.id)} disabled={!!busy}><Check className="w-4 h-4" /> Accept</Button>}
+                  {canManage && <Button variant="ghost" onClick={() => void reject(x.id)} disabled={!!busy} aria-label={`Reject ${x.title} from ${x.from.name}`}><X className="w-4 h-4" /> Reject</Button>}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* Marks drawn on it in the viewer: said here, so a printed note never surprises anyone. */}
       {markedPages(pkg) > 0 && (
         <p className="text-body text-[var(--color-text-muted)] flex flex-wrap items-center gap-x-2">
@@ -480,8 +541,9 @@ export default function PackageBuilder({
           <Link2 aria-hidden className="w-4 h-4 text-[var(--color-text-muted)]" />
           <span className="text-[var(--color-text-muted)]">{pkg.status === "issued" ? "Crews send signed forms back from the QR on the cover, or this page:" : "Once printed, crews send signed forms back from the QR on the cover, or this page:"}</span>
           <a href={packageUrl(code)} target="_blank" rel="noreferrer" className="font-medium text-[var(--color-accent-text)] hover:underline" title={packageUrl(code)}>Open the package page</a>
-          <span className="basis-full text-caption text-[var(--color-text-muted)]">The QR opens {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r/… : no account needed; it shows this package only, says if each drawing is still current, and takes the signed forms back. Once the package is filed it says so and takes nothing more.</span>
+          <span className="basis-full text-caption text-[var(--color-text-muted)]">The QR opens {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r/… : no account needed; it shows this package only and says if each drawing is still current. Scans sent from it wait here for your review; the sender gives a name and company{(all.returns?.crew ? " and the crew code" : "")}. Once the package is filed it takes nothing more.{(pkg.qrVersion ?? 1) > 1 ? " Copies printed before the QR was last stopped are view-only." : ""}</span>
           <button type="button" onClick={() => void navigator.clipboard?.writeText(packageUrl(code))} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">Copy the link</button>
+          {canManage && pkg.status === "issued" && <button type="button" onClick={() => void stopQr()} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--state-overdue-text)] hover:underline">Stop the QR on printed copies</button>}
         </div>
       )}
 
@@ -553,7 +615,7 @@ export default function PackageBuilder({
               {it.kind === "form" && !it.ref && (
                 <span className="shrink-0 inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]">
                   <span aria-hidden className={`w-2 h-2 rounded-full ${it.signed ? "bg-[var(--state-released)]" : "bg-[var(--color-text-faint)]"}`} />
-                  {it.signed ? `Signed, ${when(it.signed.at, tz)}` : "Blank"}
+                  {it.signed ? `Signed, ${when(it.signed.at, tz)}${it.signed.from ? ` (${it.signed.from.name})` : ""}` : "Blank"}{it.history?.length ? ` · ${it.history.length} earlier cop${it.history.length === 1 ? "y" : "ies"} kept` : ""}
                 </span>
               )}
               {canManage && !filed && <MoreMenu items={menu} label={`${it.title}: more`} iconOnly triggerClass="shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]" />}
@@ -618,7 +680,7 @@ export default function PackageBuilder({
     </Sheet>}
     {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary}
       onPrinted={shown.mode === "print" ? () => printed(shown.drawings) : undefined}
-      onMarks={(states) => saveMarks(states, shown.anchors)} />}
+      onMarks={shown.mode === "review" ? undefined : (states) => saveMarks(states, shown.anchors)} />}
     </>
   );
 }

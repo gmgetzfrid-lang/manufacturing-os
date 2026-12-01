@@ -5,14 +5,16 @@
 // contractor's returns link (the project's packages out in the field).
 //
 // One main action: "Scan a signed form". The phone's camera takes the page;
-// each printed form carries a small code, so the scan knows which blank it
-// replaces and swaps it in. When the code can't be read, it asks which form
+// each printed form carries a small code, so the scan knows which blank it's
+// for. Nothing sent here changes the package: it waits for the project
+// team to check it. Senders give their name and company once (kept on the
+// phone), and the crew code when the project asks for one. When the code can't be read, it asks which form
 // it is. Pages that aren't one of the forms (extra test charts, photos)
 // are added to the package with a name. The drawings line says whether
 // every drawing in the package is still the current revision.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Camera, CheckCircle2, CircleAlert, FilePlus2, Search, Upload } from "lucide-react";
+import { Camera, CheckCircle2, CircleAlert, Clock, FilePlus2, Search, Upload } from "lucide-react";
 import { PageHero, PageBody, Card } from "@/components/ui/PageHero";
 import { PublicBar } from "@/components/marketing/PublicChrome";
 import { Button } from "@/components/ui/Button";
@@ -52,6 +54,14 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const [addTitle, setAddTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  // Who's sending, and the crew code: asked once, kept on this phone.
+  const [who, setWho] = useState<{ name: string; company: string; crew: string }>(() => {
+    try { const v = JSON.parse(window.localStorage.getItem("mfgos:returns-sender") ?? "{}") as Partial<{ name: string; company: string; crew: string }>; return { name: v.name ?? "", company: v.company ?? "", crew: v.crew ?? "" }; } catch { return { name: "", company: "", crew: "" }; }
+  });
+  const saveWho = (v: typeof who) => { setWho(v); try { window.localStorage.setItem("mfgos:returns-sender", JSON.stringify(v)); } catch { /* a convenience */ } };
+  // The field people never see (a robot fills it).
+  const [trap, setTrap] = useState("");
+  const [askWho, setAskWho] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -71,8 +81,10 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     return t ? list.filter((p) => `${p.wos.join(" ")} ${p.equipment} ${p.description}`.toLowerCase().includes(t)) : list;
   }, [view, find]);
 
+  const ready = who.name.trim().length >= 2 && who.company.trim().length >= 2 && (!view?.crewCode || /^\d{6}$/.test(who.crew.trim()));
   const send = async (target: Target, file: File) => {
     if (!pkg) return;
+    if (!ready) { setAskWho(true); setMsg({ tone: "err", text: view?.crewCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return; }
     setBusy(true); setMsg(null);
     try {
       const form = new FormData();
@@ -80,6 +92,10 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       form.set("key", pkg.key);
       form.set("itemId", target.itemId);
       if (target.itemId === "add") form.set("title", target.title);
+      form.set("name", who.name.trim());
+      form.set("company", who.company.trim());
+      if (view?.crewCode) form.set("crew", who.crew.trim());
+      form.set("website", trap);
       form.set("file", file);
       const message = await tryUpload(file.name, async () => {
         const res = await fetch("/api/package-returns/upload", { method: "POST", body: form });
@@ -91,7 +107,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       setPending(null); setAddTitle("");
       await refresh();
     } catch (e) {
-      setMsg({ tone: "err", text: `${friendlyError(e)} The scan is kept: tap Send again.` });
+      const t = friendlyError(e);
+      if (/crew code/i.test(t)) setAskWho(true);
+      setMsg({ tone: "err", text: /wait|too many|paused|locked|closed|replaced|filed|opens once/i.test(t) ? t : `${t} The scan is kept: tap Send again.` });
     } finally { setBusy(false); }
   };
   const pdfFile = (pdf: Uint8Array, name: string) => new File([pdf as BlobPart], `${name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "scan"}.pdf`, { type: "application/pdf" });
@@ -156,6 +174,42 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   // ── One package ──
   const stale = pkg.drawings.filter((d) => !d.current);
   const blanks = pkg.forms.filter((f) => !f.signed).length;
+  const sendOpen = pkg.send.open;
+  const whoBox = (
+    <Card>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="flex-1 min-w-0 text-reading font-semibold text-[var(--color-text)]">{ready && !askWho ? `Sending as ${who.name}, ${who.company}` : "Who's sending"}</h2>
+        {ready && !askWho && <button type="button" onClick={() => setAskWho(true)} className="min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline">Change</button>}
+      </div>
+      {(!ready || askWho) && (
+        <form className="mt-2 grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (ready) { setAskWho(false); setMsg(null); } }}>
+          <div>
+            <label htmlFor="pr-name" className={kitLabel}>Your name</label>
+            <input id="pr-name" value={who.name} onChange={(e) => saveWho({ ...who, name: e.target.value.slice(0, 60) })} autoComplete="name" className={kitField} />
+          </div>
+          <div>
+            <label htmlFor="pr-co" className={kitLabel}>Company</label>
+            <input id="pr-co" value={who.company} onChange={(e) => saveWho({ ...who, company: e.target.value.slice(0, 80) })} autoComplete="organization" className={kitField} />
+          </div>
+          {view.crewCode && (
+            <div>
+              <label htmlFor="pr-crew" className={kitLabel}>Crew code (from your project contact)</label>
+              <input id="pr-crew" value={who.crew} onChange={(e) => saveWho({ ...who, crew: e.target.value.replace(/\D/g, "").slice(0, 6) })} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" className={`${kitField} tabular-nums tracking-widest`} />
+            </div>
+          )}
+          {/* People never see this; a robot fills it. */}
+          <div aria-hidden className="absolute -left-[9999px] w-px h-px overflow-hidden">
+            <label htmlFor="pr-web">Website</label>
+            <input id="pr-web" tabIndex={-1} autoComplete="off" value={trap} onChange={(e) => setTrap(e.target.value)} />
+          </div>
+          <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+            <Button type="submit" variant="secondary" disabled={!ready}>Done</Button>
+            <span className="text-caption text-[var(--color-text-muted)]">Kept on this phone. The project team sees it on everything you send.</span>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
   return (
     <Shell kicker={`${view.projectName}${view.scope === "project" ? ` · ${view.company}` : ""}`}
       title={pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment}
@@ -175,12 +229,19 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         </Card>
       )}
 
+      {sendOpen ? whoBox : (
+        <Card>
+          <p role="status" className="flex items-start gap-2 text-reading text-[var(--color-text)]"><CircleAlert aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--state-held-text)]" />{pkg.send.why}</p>
+        </Card>
+      )}
+
       <Card>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h2 className="text-section font-semibold text-[var(--color-text)] flex-1 min-w-0">Signed forms <span className="text-body font-normal text-[var(--color-text-muted)] tabular-nums">{pkg.forms.length - blanks} of {pkg.forms.length} back</span></h2>
-          <Button onClick={() => { setMsg(null); setScanning("auto"); }} disabled={busy}><Camera className="w-4 h-4" /> Scan a signed form</Button>
+          {sendOpen && <Button onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning("auto"); }} disabled={busy}><Camera className="w-4 h-4" /> Scan a signed form</Button>}
         </div>
-        <p className="mt-1 text-body text-[var(--color-text-muted)]">Lay the form flat in good light. It goes in place of its blank.</p>
+        {sendOpen && <p className="mt-1 text-body text-[var(--color-text-muted)]">Lay the form flat in good light. The project team checks it before it goes in the package.</p>}
+        {pkg.waiting > 0 && <p className="mt-1 flex items-center gap-1.5 text-body text-[var(--color-text)]"><Clock aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />{pkg.waiting} sent and waiting for the project team.</p>}
         {msg && (msg.tone === "ok"
           ? <p role="status" className="mt-3 flex items-start gap-1.5 text-body text-[var(--color-text)]"><CheckCircle2 aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" />{msg.text}</p>
           : <p role="alert" className="mt-3 flex items-start gap-1.5 text-body font-medium text-[var(--state-overdue-text)]"><CircleAlert aria-hidden className="w-4 h-4 mt-0.5 shrink-0" />{msg.text}</p>)}
@@ -192,7 +253,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <div className="mt-2 grid gap-1.5">
               {pkg.forms.map((f) => (
                 <Button key={f.id} variant="secondary" disabled={busy} className="justify-start" onClick={() => void send({ itemId: f.id, title: f.title }, pdfFile(pending.pdf, f.title))}>
-                  {f.title}{f.signed ? " (replace the one sent)" : ""}
+                  {f.title}{f.signed ? " (a newer copy)" : ""}
                 </Button>
               ))}
             </div>
@@ -218,23 +279,25 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
               <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${f.signed ? "bg-[var(--state-released)]" : "bg-[var(--color-text-faint)]"}`} />
               <span className="min-w-0 flex-1">
                 <span className="block text-reading text-[var(--color-text)] truncate">{f.title}</span>
-                <span className="block text-caption text-[var(--color-text-muted)]">{f.signed ? `Signed copy in, ${when(f.signed.at)}` : "Blank"}</span>
+                <span className="block text-caption text-[var(--color-text-muted)]">{f.waiting ? "Sent, waiting for the project team" : f.signed ? `Signed copy in, ${when(f.signed.at)}` : "Blank"}</span>
               </span>
-              <button type="button" disabled={busy} onClick={() => { setMsg(null); setScanning({ itemId: f.id, title: f.title }); }} aria-label={`Scan ${f.title}`}
-                className="shrink-0 inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
-                <Camera aria-hidden className="w-4 h-4" /> {f.signed ? "Rescan" : "Scan"}
-              </button>
-              <label className="shrink-0 inline-flex items-center justify-center w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] cursor-pointer" title={`Upload ${f.title} as a file`} aria-label={`Upload ${f.title} as a file`}>
-                <Upload aria-hidden className="w-4 h-4" />
-                <input type="file" accept="application/pdf,image/jpeg,image/png" className="sr-only" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void send({ itemId: f.id, title: f.title }, file); }} />
-              </label>
+              {sendOpen && <>
+                <button type="button" disabled={busy} onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning({ itemId: f.id, title: f.title }); }} aria-label={`Scan ${f.title}`}
+                  className="shrink-0 inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+                  <Camera aria-hidden className="w-4 h-4" /> {f.signed || f.waiting ? "Rescan" : "Scan"}
+                </button>
+                <label className="shrink-0 inline-flex items-center justify-center w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] cursor-pointer" title={`Upload ${f.title} as a file`} aria-label={`Upload ${f.title} as a file`}>
+                  <Upload aria-hidden className="w-4 h-4" />
+                  <input type="file" accept="application/pdf,image/jpeg,image/png" className="sr-only" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void send({ itemId: f.id, title: f.title }, file); }} />
+                </label>
+              </>}
             </li>
           ))}
           {!pkg.forms.length && <li className="text-body text-[var(--color-text-muted)]">This package has no forms to return.</li>}
         </ul>
       </Card>
 
-      <Card>
+      {sendOpen && <Card>
         <h2 className="text-reading font-semibold text-[var(--color-text)]">Other pages</h2>
         <p className="mt-0.5 text-body text-[var(--color-text-muted)]">A chart, a photo, anything else that belongs with this package.</p>
         {pkg.added.length > 0 && (
@@ -247,7 +310,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <input type="file" accept="application/pdf,image/jpeg,image/png" className="sr-only" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void send({ itemId: "add", title: file.name.replace(/\.[a-z0-9]+$/i, "") }, file); }} />
           </label>
         </div>
-      </Card>
+      </Card>}
 
       {scanning && (
         <DocScanner open title={scanning === "auto" ? "Scan a signed form" : scanning.itemId === "add" ? "Scan pages to add" : `Scan the signed ${scanning.title}`}

@@ -43,7 +43,34 @@ export const EQUIPMENT_WORDS = ["Exchanger", "Vessel", "Tower", "Drum", "Heater"
 // ── A project's packages ─────────────────────────────────────
 
 export type ItemKind = "form" | "drawing" | "photo" | "file";
-export interface SignedCopy { path: string; pages: number; at: string; by: string; via: "app" | "link" | "scan"; mime?: string }
+export interface SignedCopy {
+  path: string; pages: number; at: string; by: string; via: "app" | "link" | "scan"; mime?: string;
+  /** Sent from the QR or a returns link: who sent it (as they gave it), and who on the team accepted it. */
+  from?: { name: string; company: string };
+  acceptedBy?: string; acceptedAt?: string;
+}
+
+/** A scan sent from the package's QR (or a contractor's returns link),
+ *  waiting for the project team: nothing in the package changes until
+ *  someone accepts it. Always a clean PDF (the server rebuilds it). */
+export interface PendingReturn {
+  id: string;
+  /** The blank form it's for, or "add" (new pages, named). */
+  itemId: string;
+  title: string;
+  path: string; pages: number; bytes: number;
+  at: string;
+  /** Who sent it, as they gave it (no account), and from where. */
+  from: { name: string; company: string; via: "qr" | "link" };
+}
+
+/** How the project's packages take scans from outside (set by the team). */
+export interface ReturnsSettings {
+  /** A 6-digit crew code is asked before sending (stored hashed only). */
+  crew?: { salt: string; hash: string; setAt: string; setBy?: string };
+  /** Sending closes after this day ("YYYY-MM-DD"). */
+  sendUntil?: string;
+}
 export interface PkgItem {
   id: string;
   kind: ItemKind;
@@ -61,6 +88,8 @@ export interface PkgItem {
   pages?: number;
   /** The signed form that came back, in the blank's place. */
   signed?: SignedCopy;
+  /** Earlier signed copies, kept when a newer one took their place (oldest first). */
+  history?: SignedCopy[];
   /** A reference sheet from the kit: printed, never comes back. */
   ref?: boolean;
   /** A photo printed on the cover (two at most), not on a page of its own. */
@@ -90,6 +119,11 @@ export interface WoPackage {
   issuedBy?: string;
   /** Filed: the finished PDF's path on the network drive. */
   filed?: { path: string; at: string; by: string; pages: number; bytes: number; how: "folder" | "download" };
+  /** Scans sent from the QR or a returns link, waiting for the team (oldest first). */
+  pending?: PendingReturn[];
+  /** The QR's version: "Stop the QR" moves it on, and copies printed
+   *  before then open the package to look at only. 1 when unset. */
+  qrVersion?: number;
   /** The working copies were deleted (after filing). */
   purgedAt?: string;
   /** Marks drawn on the package in the viewer (pen, text, clouds, stamps),
@@ -102,6 +136,8 @@ export interface ProjectPackages {
   /** The network folder filed packages go to ("\\server\TAR\Crude\Packages"). */
   folder?: string;
   packages: Record<string, WoPackage>;
+  /** How the packages take scans from outside (crew code, closing date). */
+  returns?: ReturnsSettings;
 }
 export const EMPTY_PROJECT_PACKAGES: ProjectPackages = { packages: {} };
 
@@ -230,7 +266,45 @@ export function moveItem(items: PkgItem[], from: number, to: number): PkgItem[] 
  *  copies): deleted once the package is filed. Kit forms and library
  *  drawings are never deleted here. */
 export function workingPaths(p: WoPackage): string[] {
-  return p.items.flatMap((i) => [(i.kind === "photo" || i.kind === "file") && !i.shared ? i.path : undefined, i.signed?.path]).filter((x): x is string => !!x);
+  return [
+    ...p.items.flatMap((i) => [(i.kind === "photo" || i.kind === "file") && !i.shared ? i.path : undefined, i.signed?.path, ...(i.history ?? []).map((h) => h.path)]),
+    ...(p.pending ?? []).map((x) => x.path),
+  ].filter((x): x is string => !!x);
+}
+
+// ── Scans from outside: reviewed before they change anything ──
+
+/** Scans waiting for the team. */
+export const pendingCount = (p: WoPackage | undefined) => p?.pending?.length ?? 0;
+
+/** A waiting scan accepted: it takes its blank's place (the copy it
+ *  replaces is kept in the form's history), or joins the package as new
+ *  pages. If its form was taken out since, it joins as new pages. */
+export function acceptPending(p: WoPackage, id: string, by: string, at = new Date().toISOString()): WoPackage {
+  const x = (p.pending ?? []).find((r) => r.id === id);
+  if (!x) return p;
+  const signed: SignedCopy = { path: x.path, pages: x.pages, at: x.at, by: `${x.from.name}, ${x.from.company}`, via: "link", mime: "application/pdf", from: { name: x.from.name, company: x.from.company }, acceptedBy: by, acceptedAt: at };
+  const pending = (p.pending ?? []).filter((r) => r.id !== id);
+  const target = x.itemId === "add" ? undefined : p.items.find((i) => i.id === x.itemId && i.kind === "form");
+  if (!target) {
+    return { ...p, pending, items: [...p.items, { id: newItemId(), kind: "file", title: x.title, path: x.path, mime: "application/pdf", pages: x.pages, signed }] };
+  }
+  return { ...p, pending, items: p.items.map((i) => (i.id !== target.id ? i : { ...i, signed, history: i.signed ? [...(i.history ?? []), i.signed] : i.history })) };
+}
+
+/** A waiting scan rejected: out of the package (its file is deleted by the caller). */
+export function rejectPending(p: WoPackage, id: string): { pkg: WoPackage; path: string | null } {
+  const x = (p.pending ?? []).find((r) => r.id === id);
+  return { pkg: { ...p, pending: (p.pending ?? []).filter((r) => r.id !== id) }, path: x?.path ?? null };
+}
+
+/** Whether a package takes scans from outside right now, and why not. */
+export function sendState(p: WoPackage, settings: ReturnsSettings | undefined, codeVersion: number | null, now = Date.now()): { open: boolean; why?: string } {
+  if (p.status === "filed") return { open: false, why: "This package is filed. Nothing more can be sent to it." };
+  if (p.status !== "issued") return { open: false, why: "Sending opens once this package is printed for the field." };
+  if (codeVersion !== null && codeVersion < (p.qrVersion ?? 1)) return { open: false, why: "This copy of the sheet was replaced. Scan the QR on the newest printed copy to send." };
+  if (settings?.sendUntil && now > Date.parse(`${settings.sendUntil}T23:59:59Z`)) return { open: false, why: `Sending closed after ${settings.sendUntil}. Ask your project contact.` };
+  return { open: true };
 }
 
 /** A path on the network drive: the folder and the file name, with the

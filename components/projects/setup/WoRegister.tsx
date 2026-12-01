@@ -254,6 +254,7 @@ function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: Sc
           {pkg ? (
             <>
               <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s && s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
+              {(pkg.pending?.length ?? 0) > 0 && <span className="text-caption font-medium text-[var(--state-held-text)]">{pkg.pending!.length} scan{pkg.pending!.length === 1 ? "" : "s"} to review</span>}
               <button type="button" onClick={() => p.onBuild(pkgKey)} className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Package aria-hidden className="w-3.5 h-3.5" />Open the package</button>
             </>
           ) : canPkg ? (
@@ -358,6 +359,7 @@ function Row({ x, p, groupBy, inPackage = false }: { x: ScopeWO; p: RegisterProp
             <>
               <button type="button" onClick={() => p.onBuild(key)} className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Package aria-hidden className="w-3.5 h-3.5" />Package</button>
               <span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
+              {(pkg.pending?.length ?? 0) > 0 && <span className="font-medium text-[var(--state-held-text)]">{pkg.pending!.length} scan{pkg.pending!.length === 1 ? "" : "s"} to review</span>}
               {others.length > 0 && <span>Shared with WO {others.join(", ")}</span>}
             </>
           );

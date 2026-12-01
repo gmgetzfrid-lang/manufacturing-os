@@ -62,18 +62,18 @@ describe("work order packages: the cover's QR code", () => {
     try {
       const fresh = packageCode(link, "400101");
       expect(fresh).not.toBe(old);
-      expect(readPackageCode(old)).toEqual({ linkId: link, key: "400101" });
-      expect(readPackageCode(fresh)).toEqual({ linkId: link, key: "400101" });
+      expect(readPackageCode(old)).toEqual({ linkId: link, key: "400101", version: 1 });
+      expect(readPackageCode(fresh)).toEqual({ linkId: link, key: "400101", version: 1 });
       // The database key rotated: codes signed with the secret still open.
       process.env.SUPABASE_SERVICE_ROLE_KEY = "rotated";
-      expect(readPackageCode(fresh)).toEqual({ linkId: link, key: "400101" });
+      expect(readPackageCode(fresh)).toEqual({ linkId: link, key: "400101", version: 1 });
     } finally { delete process.env.PACKAGE_CODE_SECRET; process.env.SUPABASE_SERVICE_ROLE_KEY = "test-key"; }
   });
   it("opens its own package only, and a changed code is refused", async () => {
     const { packageCode, readPackageCode, visiblePackages } = await import("@/lib/packageReturnsServer");
     const link = "0f8fad5b-d9cb-469f-a165-70867728950e";
     const code = packageCode(link, "400101");
-    expect(readPackageCode(code)).toEqual({ linkId: link, key: "400101" });
+    expect(readPackageCode(code)).toEqual({ linkId: link, key: "400101", version: 1 });
     // Another package's key with the same signature: refused.
     const [id, , sig] = code.split(".");
     const other = `${id}.${Buffer.from("400102").toString("base64").replace(/=+$/, "")}.${sig}`;

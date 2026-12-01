@@ -8,7 +8,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { packageCode, RETURNS_PURPOSE } from "@/lib/packageReturnsServer";
+import { packageCode, readPackagesAdmin, RETURNS_PURPOSE } from "@/lib/packageReturnsServer";
 
 export const runtime = "nodejs";
 
@@ -51,5 +51,7 @@ export async function POST(req: NextRequest) {
     link = made;
   }
   const linkId = String(link.id);
-  return NextResponse.json({ codes: Object.fromEntries(keys.map((k) => [k, packageCode(linkId, k)])) });
+  // Each package's QR version (moved on by "Stop the QR"): new prints carry the current one.
+  const { data: all } = await readPackagesAdmin(orgId, projectId);
+  return NextResponse.json({ codes: Object.fromEntries(keys.map((k) => [k, packageCode(linkId, k, all.packages[k]?.qrVersion ?? 1)])) });
 }

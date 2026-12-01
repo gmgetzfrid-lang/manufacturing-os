@@ -1,0 +1,286 @@
+// lib/returnsGuard.ts - the guard on scans sent to work packages from
+// outside (the QR on a printed package, a contractor's returns link). No
+// account, so the server itself tells a crew from a flood. Server only.
+//
+// Every try is logged (package_return_events, the network as a keyed hash,
+// never the raw address) and counted:
+//   * per network: a few sends a minute, a day's worth, a day's megabytes;
+//     a network that keeps failing (wrong codes, bad files, limits) is
+//     blocked for an hour;
+//   * per sheet (its QR or link): an hour's and a day's sends; past them the
+//     QR pauses and the team is told once;
+//   * per project: a day's megabytes; per package: how many wait for review;
+//   * the crew code: 5 wrong tries from one network waits 15 minutes; 30
+//     wrong tries on a project in an hour locks the code for an hour and
+//     tells the team;
+//   * a hidden field only a robot fills: dropped quietly.
+// Every file is rebuilt as a clean PDF: the type is read from its bytes,
+// not its name; a PDF loses its scripts, links, form actions, attachments
+// and annotations, keeps only its pages; a photo becomes a one-page PDF.
+// With the log table missing (its SQL not run), the counts fall back to
+// this server's memory, so the limits still hold, per server.
+
+import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "crypto";
+import { PDFDocument, PDFName } from "pdf-lib";
+import { supabaseAdmin } from "@/lib/supabaseAdmin";
+
+export const LIMITS = {
+  fileBytes: 25 * 1024 * 1024,
+  requestBytes: 27 * 1024 * 1024,
+  pdfPages: 60,
+  /** Largest page side, in points (200 inches). */
+  pagePoints: 14_400,
+  imagePixels: 12_000,
+  ipSends10m: 10,
+  ipSendsDay: 40,
+  ipBytesDay: 300 * 1024 * 1024,
+  linkSendsHour: 30,
+  linkSendsDay: 150,
+  projectBytesDay: 1024 * 1024 * 1024,
+  pendingPerPackage: 25,
+  badPerIpHour: 20,
+  crewTriesPerIp15m: 5,
+  crewTriesPerProjectHour: 30,
+  viewsPerIpMinute: 60,
+  /** Limits hit on one sheet in an hour before the team is told (once). */
+  floodNoticeAt: 3,
+} as const;
+
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+
+// ── Who's asking ─────────────────────────────────────────────────────
+
+const pepper = () => process.env.PACKAGE_CODE_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || "dev-only";
+/** The network a request came from (Vercel's own header first). */
+export function clientIp(headers: Headers): string {
+  const v = headers.get("x-vercel-forwarded-for") || headers.get("x-real-ip") || headers.get("x-forwarded-for") || "";
+  return v.split(",")[0].trim().slice(0, 64) || "unknown";
+}
+/** A network, kept as a keyed hash: never the raw address. */
+export const ipHash = (ip: string) => createHmac("sha256", pepper()).update(`returns-ip|${ip}`).digest("hex").slice(0, 32);
+
+// ── Words people type ────────────────────────────────────────────────
+
+/** Typed text made safe to keep and show: no control or direction-changing
+ *  characters, no angle brackets, one space between words, a length cap. */
+export function cleanText(v: unknown, max: number): string {
+  return String(v ?? "")
+    .normalize("NFKC")
+    .replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿]/g, " ")
+    .replace(/[<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+// ── The crew code ────────────────────────────────────────────────────
+
+/** A new 6-digit crew code (shown once; only its hash is kept). */
+export const newCrewCode = () => String(randomInt(0, 1_000_000)).padStart(6, "0");
+export function hashCrewCode(code: string, salt = randomBytes(16).toString("hex")): { salt: string; hash: string } {
+  return { salt, hash: scryptSync(code, salt, 32).toString("hex") };
+}
+export function crewCodeMatches(code: unknown, stored: { salt: string; hash: string }): boolean {
+  const c = String(code ?? "").replace(/\s+/g, "");
+  if (!/^\d{6}$/.test(c)) return false;
+  const got = scryptSync(c, stored.salt, 32);
+  const want = Buffer.from(stored.hash, "hex");
+  return want.length === got.length && timingSafeEqual(got, want);
+}
+
+// ── Files ────────────────────────────────────────────────────────────
+
+/** What a file is, read from its first bytes (its name and type are ignored). */
+export function sniff(b: Uint8Array): "pdf" | "jpeg" | "png" | null {
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return "png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpeg";
+  if (b.length >= 5) {
+    const head = Buffer.from(b.subarray(0, 1024)).toString("latin1");
+    if (head.includes("%PDF-")) return "pdf";
+  }
+  return null;
+}
+
+/** A sent file rebuilt as a clean PDF: only its pages (a photo: one page),
+ *  nothing that runs or links. Or why it can't be taken. */
+export async function cleanToPdf(bytes: Uint8Array): Promise<{ pdf: Uint8Array; pages: number } | { error: string }> {
+  if (!bytes.length) return { error: "That file is empty. Scan it again." };
+  if (bytes.length > LIMITS.fileBytes) return { error: "That file is over 25 MB. Scan it again, or send fewer pages at once." };
+  const kind = sniff(bytes);
+  if (!kind) return { error: "Send a PDF or a photo (JPEG or PNG). That file is neither." };
+  const out = await PDFDocument.create();
+  if (kind === "pdf") {
+    let src: PDFDocument;
+    try { src = await PDFDocument.load(bytes, { updateMetadata: false }); }
+    catch (e) {
+      return { error: /encrypt/i.test(String((e as Error)?.message ?? e)) ? "That PDF has a password. Send it without one." : "That PDF couldn't be read. Scan it again." };
+    }
+    // A file that only claims to be a PDF can't even be counted.
+    let n = 0;
+    try { n = src.getPageCount(); } catch { return { error: "That PDF couldn't be read. Scan it again." }; }
+    if (!n) return { error: "That PDF has no pages." };
+    if (n > LIMITS.pdfPages) return { error: `That PDF has ${n} pages; send ${LIMITS.pdfPages} or fewer at once.` };
+    let pages;
+    try { pages = await out.copyPages(src, src.getPageIndices()); }
+    catch { return { error: "That PDF couldn't be read. Scan it again." }; }
+    for (const pg of pages) {
+      const { width, height } = pg.getSize();
+      if (!(width > 0 && height > 0) || width > LIMITS.pagePoints || height > LIMITS.pagePoints) return { error: "A page in that PDF has an impossible size. Scan it again." };
+      // Nothing that runs or links: annotations (links, form fields,
+      // attachments) and page actions go.
+      pg.node.delete(PDFName.of("Annots"));
+      pg.node.delete(PDFName.of("AA"));
+      out.addPage(pg);
+    }
+  } else {
+    let img;
+    try { img = kind === "jpeg" ? await out.embedJpg(bytes) : await out.embedPng(bytes); }
+    catch { return { error: "That photo couldn't be read. Take it again." }; }
+    if (img.width > LIMITS.imagePixels || img.height > LIMITS.imagePixels) return { error: "That photo is too large. Take it again at a normal size." };
+    // On a page its own shape, the long side 11 inches.
+    const k = 792 / Math.max(img.width, img.height);
+    const w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+    out.addPage([w, h]).drawImage(img, { x: 0, y: 0, width: w, height: h });
+  }
+  out.setProducer("Manufacturing OS");
+  const pdf = await out.save();
+  return { pdf, pages: out.getPageCount() };
+}
+
+// ── The log, and the counts ──────────────────────────────────────────
+
+export type EventKind = "send" | "bad_code" | "bad_crew_code" | "bad_file" | "limited" | "blocked" | "bot";
+export interface ReturnEvent {
+  ip_hash: string; kind: EventKind;
+  org_id?: string | null; project_id?: string | null; link_id?: string | null; package_key?: string | null;
+  bytes?: number; sender?: string | null; detail?: string | null;
+}
+const mem: Array<ReturnEvent & { at: number }> = [];
+let noTable = false;
+const missing = (e: { code?: string; message?: string } | null) => !!e && (e.code === "42P01" || e.code === "PGRST205" || /package_return_events/.test(e.message ?? "") && /does not exist|schema cache|not find/i.test(e.message ?? ""));
+
+export async function recordEvent(e: ReturnEvent): Promise<void> {
+  mem.push({ ...e, at: Date.now() });
+  if (mem.length > 20_000) mem.splice(0, mem.length - 20_000);
+  if (noTable) return;
+  const { error } = await supabaseAdmin.from("package_return_events").insert({
+    ip_hash: e.ip_hash, kind: e.kind, org_id: e.org_id ?? null, project_id: e.project_id ?? null, link_id: e.link_id ?? null,
+    package_key: e.package_key ?? null, bytes: Math.max(0, Math.round(e.bytes ?? 0)), sender: e.sender ?? null, detail: e.detail?.slice(0, 300) ?? null,
+  });
+  if (missing(error)) { noTable = true; return; }
+  // Now and then, the old rows go (90 days).
+  if (Math.random() < 0.005) {
+    void supabaseAdmin.from("package_return_events").delete().lt("created_at", new Date(Date.now() - 90 * DAY).toISOString()).then(() => undefined, () => undefined);
+  }
+}
+
+type Where = Partial<Pick<ReturnEvent, "ip_hash" | "link_id" | "project_id" | "package_key">>;
+/** How many events of these kinds in the last `ms` (a count: no rows
+ *  read), and their bytes when asked (at most 1,000 rows; past that it's
+ *  over any limit anyway, so it counts as the most). */
+export async function tally(where: Where, kinds: EventKind[], ms: number, withBytes = false): Promise<{ n: number; bytes: number }> {
+  const since = Date.now() - ms;
+  if (!noTable) {
+    const sinceIso = new Date(since).toISOString();
+    let q = supabaseAdmin.from("package_return_events").select("id", { count: "exact", head: true }).in("kind", kinds).gte("created_at", sinceIso);
+    for (const [k, v] of Object.entries(where)) if (v) q = q.eq(k, v);
+    const { count, error } = await q;
+    if (!error) {
+      let bytes = 0;
+      if (withBytes && (count ?? 0) > 0) {
+        let b = supabaseAdmin.from("package_return_events").select("bytes").in("kind", kinds).gte("created_at", sinceIso).limit(1000);
+        for (const [k, v] of Object.entries(where)) if (v) b = b.eq(k, v);
+        const { data } = await b;
+        const list = (data ?? []) as Array<{ bytes: number | null }>;
+        bytes = list.length >= 1000 ? Number.MAX_SAFE_INTEGER / 4 : list.reduce((a, r) => a + Number(r.bytes ?? 0), 0);
+      }
+      return { n: count ?? 0, bytes };
+    }
+    if (missing(error)) noTable = true;
+  }
+  const rows = mem.filter((r) => r.at >= since && kinds.includes(r.kind) && Object.entries(where).every(([k, v]) => !v || (r as unknown as Record<string, unknown>)[k] === v));
+  return { n: rows.length, bytes: rows.reduce((a, r) => a + (r.bytes ?? 0), 0) };
+}
+
+// ── The verdicts (pure: what the counts mean) ────────────────────────
+
+export interface Tallies {
+  ipBad1h: number;
+  ipSends10m: number; ipSendsDay: number; ipBytesDay: number;
+  linkSends1h: number; linkSendsDay: number;
+  projectBytesDay: number;
+  pending: number;
+}
+export interface Refusal { why: string; status: number; kind: "blocked" | "limited"; flood?: boolean }
+/** Whether one more send of `bytes` may go in, given the counts. */
+export function sendVerdict(t: Tallies, bytes: number): Refusal | null {
+  if (t.ipBad1h >= LIMITS.badPerIpHour) return { why: "Too many failed tries from this network. Try again in an hour.", status: 429, kind: "blocked" };
+  if (t.ipSends10m >= LIMITS.ipSends10m) return { why: "Too many sends from this phone in a few minutes. Wait 10 minutes and try again.", status: 429, kind: "limited" };
+  if (t.ipSendsDay >= LIMITS.ipSendsDay) return { why: "This phone has sent the most it can today. Ask your project contact if more need to come in.", status: 429, kind: "limited" };
+  if (t.ipBytesDay + bytes > LIMITS.ipBytesDay) return { why: "This phone has sent the most it can today (by size). Ask your project contact.", status: 429, kind: "limited" };
+  if (t.linkSends1h >= LIMITS.linkSendsHour || t.linkSendsDay >= LIMITS.linkSendsDay) return { why: "This sheet's QR has had too many sends. It's paused for now; the project team has been told.", status: 429, kind: "limited", flood: true };
+  if (t.projectBytesDay + bytes > LIMITS.projectBytesDay) return { why: "This project has taken the most it can today. The project team has been told.", status: 429, kind: "limited", flood: true };
+  if (t.pending >= LIMITS.pendingPerPackage) return { why: `This package has ${t.pending} scans waiting for the project team to review. Ask them to review before sending more.`, status: 429, kind: "limited" };
+  return null;
+}
+/** Whether a crew code may be tried now, given the wrong tries so far. */
+export function crewVerdict(ipWrong15m: number, projectWrong1h: number): Refusal | null {
+  if (projectWrong1h >= LIMITS.crewTriesPerProjectHour) return { why: "The crew code is locked for an hour after too many wrong tries. Ask your project contact.", status: 429, kind: "blocked", flood: true };
+  if (ipWrong15m >= LIMITS.crewTriesPerIp15m) return { why: "Too many wrong crew codes from this phone. Wait 15 minutes.", status: 429, kind: "blocked" };
+  return null;
+}
+
+/** The counts one send is judged by. */
+export async function sendTallies(ip: string, linkId: string, projectId: string, pending: number): Promise<Tallies> {
+  const [bad, s10, sDay, lHour, lDay, pDay] = await Promise.all([
+    tally({ ip_hash: ip }, ["bad_code", "bad_crew_code", "bad_file", "limited", "blocked", "bot"], HOUR),
+    tally({ ip_hash: ip }, ["send"], 10 * MIN),
+    tally({ ip_hash: ip }, ["send"], DAY, true),
+    tally({ link_id: linkId }, ["send"], HOUR),
+    tally({ link_id: linkId }, ["send"], DAY),
+    tally({ project_id: projectId }, ["send"], DAY, true),
+  ]);
+  return { ipBad1h: bad.n, ipSends10m: s10.n, ipSendsDay: sDay.n, ipBytesDay: sDay.bytes, linkSends1h: lHour.n, linkSendsDay: lDay.n, projectBytesDay: pDay.bytes, pending };
+}
+/** A network blocked for failing too often (checked before anything else). */
+export async function networkBlocked(ip: string): Promise<boolean> {
+  return (await tally({ ip_hash: ip }, ["bad_code", "bad_crew_code", "bad_file", "limited", "blocked", "bot"], HOUR)).n >= LIMITS.badPerIpHour;
+}
+export async function crewTallies(ip: string, projectId: string): Promise<{ ip15m: number; project1h: number }> {
+  const [a, b] = await Promise.all([tally({ ip_hash: ip }, ["bad_crew_code"], 15 * MIN), tally({ project_id: projectId }, ["bad_crew_code"], HOUR)]);
+  return { ip15m: a.n, project1h: b.n };
+}
+
+// ── Looking (no log: a page view writes nothing) ─────────────────────
+
+const views = new Map<string, number[]>();
+/** Page views per network per minute, on this server. */
+export function viewAllowed(ip: string): boolean {
+  const now = Date.now();
+  const list = (views.get(ip) ?? []).filter((t) => now - t < MIN);
+  if (list.length >= LIMITS.viewsPerIpMinute) { views.set(ip, list); return false; }
+  list.push(now);
+  views.set(ip, list);
+  if (views.size > 50_000) views.clear();
+  return true;
+}
+
+// ── Telling the team ─────────────────────────────────────────────────
+
+/** The project's controllers and owner, told about returns and abuse. */
+export async function teamOf(orgId: string, projectId: string): Promise<{ uids: string[]; projectName: string }> {
+  const [{ data: project }, { data: controllers }] = await Promise.all([
+    supabaseAdmin.from("projects").select("name, owner_user_id").eq("id", projectId).maybeSingle(),
+    supabaseAdmin.from("org_members").select("uid").eq("org_id", orgId).eq("status", "active").in("role", ["Admin", "DocCtrl"]),
+  ]);
+  const uids = [...new Set([...((controllers ?? []) as Array<{ uid: string }>).map((c) => c.uid), ...(project?.owner_user_id ? [String(project.owner_user_id)] : [])])];
+  return { uids, projectName: String(project?.name ?? "the project") };
+}
+export async function tellTeam(orgId: string, projectId: string, n: { kind: string; title: string; body: string; link: string; actor?: string; metadata?: Record<string, unknown> }): Promise<void> {
+  const { uids } = await teamOf(orgId, projectId);
+  if (!uids.length) return;
+  await supabaseAdmin.from("notifications").insert(uids.map((uid) => ({
+    org_id: orgId, user_id: uid, kind: n.kind, title: n.title, body: n.body, link: n.link,
+    resource_type: "project", resource_id: projectId, actor_name: n.actor ?? null, metadata: n.metadata ?? {},
+  }))).then(() => undefined, () => undefined);
+}

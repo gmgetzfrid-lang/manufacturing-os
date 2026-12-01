@@ -9,18 +9,33 @@ import { NextRequest, NextResponse } from "next/server";
 import { logoLinkFor } from "@/lib/brandServer";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { openReturns, readPackagesAdmin, visiblePackages } from "@/lib/packageReturnsServer";
+import { clientIp, ipHash, networkBlocked, recordEvent, viewAllowed } from "@/lib/returnsGuard";
+import { sendState } from "@/lib/woPackagesCore";
 
 export const runtime = "nodejs";
 
-export interface ReturnsForm { id: string; title: string; signed: { at: string; via: string } | null }
+export interface ReturnsForm { id: string; title: string; signed: { at: string; via: string } | null; waiting: boolean }
 export interface ReturnsDrawing { title: string; rev: string | null; current: boolean; currentRev: string | null }
-export interface ReturnsPackage { key: string; wos: string[]; equipment: string; description: string; forms: ReturnsForm[]; added: Array<{ id: string; title: string; at: string | null }>; drawings: ReturnsDrawing[] }
-export interface ReturnsView { projectName: string; orgName: string | null; orgLogo: string | null; company: string; scope: "package" | "project"; packages: ReturnsPackage[] }
+export interface ReturnsPackage {
+  key: string; wos: string[]; equipment: string; description: string; forms: ReturnsForm[]; added: Array<{ id: string; title: string; at: string | null }>; drawings: ReturnsDrawing[];
+  /** Whether it takes scans now, and why not. */
+  send: { open: boolean; why?: string };
+  /** Scans sent and waiting for the team (count only). */
+  waiting: number;
+}
+export interface ReturnsView { projectName: string; orgName: string | null; orgLogo: string | null; company: string; scope: "package" | "project"; packages: ReturnsPackage[]; crewCode: boolean }
 
 export async function GET(req: NextRequest) {
-  const opened = await openReturns({ code: req.nextUrl.searchParams.get("c"), token: req.nextUrl.searchParams.get("t") });
-  if ("error" in opened) return NextResponse.json({ error: opened.error }, { status: opened.status });
-  const { link, only } = opened;
+  const ip = ipHash(clientIp(req.headers));
+  if (!viewAllowed(ip)) return NextResponse.json({ error: "Too many tries from this phone. Wait a minute." }, { status: 429 });
+  if (await networkBlocked(ip)) return NextResponse.json({ error: "Too many failed tries from this network. Try again in an hour." }, { status: 429 });
+  const opened = await openReturns({ code: req.nextUrl.searchParams.get("c")?.slice(0, 200) ?? null, token: req.nextUrl.searchParams.get("t")?.slice(0, 200) ?? null });
+  if ("error" in opened) {
+    // Codes made up or edited count against the network.
+    await recordEvent({ ip_hash: ip, kind: "bad_code", detail: opened.error.slice(0, 80) });
+    return NextResponse.json({ error: opened.error }, { status: opened.status });
+  }
+  const { link, only, version } = opened;
 
   const [{ data: project }, { data: org }, orgLogo, { data: all }] = await Promise.all([
     supabaseAdmin.from("projects").select("name").eq("id", link.project_id).maybeSingle(),
@@ -48,9 +63,12 @@ export async function GET(req: NextRequest) {
     orgLogo,
     company: link.company_name,
     scope: only ? "package" : "project",
+    crewCode: !!all.returns?.crew,
     packages: pkgs.map((p) => ({
       key: p.key, wos: p.wos, equipment: p.equipment, description: p.description,
-      forms: p.items.filter((i) => i.kind === "form" && !i.ref).map((i) => ({ id: i.id, title: i.title, signed: i.signed ? { at: i.signed.at, via: i.signed.via } : null })),
+      send: sendState(p, all.returns, only ? version : null),
+      waiting: p.pending?.length ?? 0,
+      forms: p.items.filter((i) => i.kind === "form" && !i.ref).map((i) => ({ id: i.id, title: i.title, signed: i.signed ? { at: i.signed.at, via: i.signed.via } : null, waiting: (p.pending ?? []).some((x) => x.itemId === i.id) })),
       added: p.items.filter((i) => i.kind === "file" && i.signed).map((i) => ({ id: i.id, title: i.title, at: i.signed?.at ?? null })),
       drawings: p.items.filter((i) => i.kind === "drawing").map((i) => {
         const c = i.documentId ? current.get(i.documentId) : undefined;
