@@ -413,8 +413,8 @@ export default function FullScreenViewer({
 
   // ─── View or edit ─────────────────────────────────────────────────────
   // It opens to look at. Edit shows the markup tools; Save keeps the marks
-  // (a work package's on the package; a document's with its revision, for
-  // everyone who opens it). Leaving with marks not saved asks first.
+  // (a work package's on the package; a document's with its revision, under
+  // your name: lib/documentMarkups). Leaving with marks not saved asks first.
   const [editing, setEditing] = useState(false);
   const editingRef = useRef(false);
   useEffect(() => { editingRef.current = editing; }, [editing]);
@@ -435,15 +435,15 @@ export default function FullScreenViewer({
   useEffect(() => {
     if (!isOpen || !marksDoc || !marksVer) return;
     let live = true;
-    void loadDocumentMarks(marksDoc, marksVer).then((r) => {
+    void loadDocumentMarks(marksDoc, marksVer, currentUserId!).then((r) => {
       if (!live || !r || r === "missing") return;
       savedStates.current = r.pages;
       setPageStates(r.pages);
-      setSaved(r.at ? { at: r.at, by: r.byName } : null);
+      setSaved(r.at ? { at: r.at, by: null } : null);
       setPaintKey((k) => k + 1);
     }).catch(() => undefined);
     return () => { live = false; };
-  }, [isOpen, marksDoc, marksVer]);
+  }, [isOpen, marksDoc, marksVer, currentUserId]);
 
   // ─── Page thumbnails ──────────────────────────────────────────────────
   // A strip of the pages down the left, any size (the slider), remembered
@@ -1005,7 +1005,7 @@ export default function FullScreenViewer({
       let at = new Date().toISOString();
       if (onSave) await onSave(states);
       else if (marksDoc && marksVer && docRecord?.orgId && currentUserId) {
-        at = await saveDocumentMarks({ orgId: String(docRecord.orgId), documentId: marksDoc, versionId: marksVer, pages: states, uid: currentUserId, name: currentUserEmail ?? null });
+        at = await saveDocumentMarks({ orgId: String(docRecord.orgId), documentId: marksDoc, versionId: marksVer, pages: states, uid: currentUserId });
       }
       savedStates.current = states;
       setSaved({ at, by: currentUserEmail ?? null });
@@ -1790,7 +1790,7 @@ export default function FullScreenViewer({
           <ModalHeader icon={Save} title={leaving === "close" ? "Save your marks before closing?" : "Save your marks?"}
             subtitle={canSave ? "They aren't saved yet." : "Marks here can't be saved. Download with markups (under More) keeps a copy."}
             onClose={saving ? undefined : () => setLeaving(null)} />
-          <ModalBody><p className="text-body text-[var(--color-text-muted)]">{canSave ? (onSave ? "Saved marks stay with it and print on every copy." : "Saved marks stay with this revision for everyone who opens it. They aren't part of the drawing.") : "Leaving drops them."}</p></ModalBody>
+          <ModalBody><p className="text-body text-[var(--color-text-muted)]">{canSave ? (onSave ? "Saved marks stay with it and print on every copy." : "Saved marks stay with this revision of the drawing, under your name, and open with it next time. They aren't part of the drawing.") : "Leaving drops them."}</p></ModalBody>
           <ModalFooter>
             <Button variant="ghost" onClick={() => setLeaving(null)} disabled={saving}>Keep editing</Button>
             <Button variant="secondary" disabled={saving} onClick={() => { const to = leaving; setLeaving(null); discardMarks(); if (to === "view") stopEditing(); else void handleClose(); }}>
