@@ -14,7 +14,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronDown, FileSpreadsheet, FileText, Upload, Package, CalendarRange, Handshake, RotateCcw, Plus } from "lucide-react";
+import { Check, ChevronDown, ClipboardList, FileSpreadsheet, FileText, Upload, Package, CalendarRange, Handshake, RotateCcw, Plus } from "lucide-react";
 import { planningPath, scheduleMatch, type PathKey } from "@/lib/planningPath";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
@@ -30,7 +30,7 @@ import { InlineAddRow, type AddField } from "@/components/ui/InlineAddRow";
 import Timeline, { type TimelineItem, type TimelineTone } from "@/components/ui/Timeline";
 import UserAvatar from "@/components/ui/UserAvatar";
 import { loadScope, readSheets, saveScope, scheduleFacts, LIST_ACCEPT, OPEN_SCHEDULE_IMPORT, TYPED_SOURCE, type RemovedWO, type ScheduleFacts, type ScopeChange, type ScopeState } from "@/lib/scopeStore";
-import { draftMissing, loadKit, loadPackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type ProjectPackages } from "@/lib/woPackages";
+import { draftMissing, kitItem, loadKit, loadPackages, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type ProjectPackages } from "@/lib/woPackages";
 import PackagesBar from "@/components/projects/packages/PackagesBar";
 import WoRegister from "@/components/projects/setup/WoRegister";
 import PackageBuilder from "@/components/projects/packages/PackageBuilder";
@@ -74,6 +74,9 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
   const [pkgs, setPkgs] = useState<ProjectPackages | null>(null);
   const [building, setBuilding] = useState<string | null>(null);
   const [kitOpen, setKitOpen] = useState(false);
+  // Opened for one part of the kit (the bill of materials), from a package.
+  const [kitFocus, setKitFocus] = useState<"bom" | undefined>(undefined);
+  const openKit = (focus?: "bom") => { setKitFocus(focus); setKitOpen(true); };
   const [drafting, setDrafting] = useState(false);
   const [pkgNote, setPkgNote] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState("");
@@ -445,7 +448,11 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
             <h2 id="scope-title" className="font-display text-section font-semibold text-[var(--color-text)]">Scope <span className="font-normal text-[var(--color-text-muted)] tabular-nums">· {n} {jobWord}</span></h2>
             <p className="text-caption text-[var(--color-text-muted)] break-words">{scope.source.sheet ? `From ${scope.source.file}, tab ${scope.source.sheet}${last ? `, imported ${when(last.at, tz)}${last.by ? ` by ${last.by}` : ""}` : ""}` : scope.start === "schedule" ? `From the schedule, ${scope.source.file}` : "Typed in on this page"}</p>
           </div>
-          {canManage && <Button variant="secondary" onClick={() => input.current?.click()} loading={busy && !incoming}><Upload className="w-4 h-4" /> {scope.source.sheet ? "Import the list again" : "Import a work order list"}</Button>}
+          {canManage && <div className="flex flex-wrap gap-2">
+            {/* The sheets every package is printed with: always in reach here. */}
+            {kit && <Button variant="secondary" onClick={() => openKit()}><ClipboardList className="w-4 h-4" /> Package kit</Button>}
+            <Button variant="secondary" onClick={() => input.current?.click()} loading={busy && !incoming}><Upload className="w-4 h-4" /> {scope.source.sheet ? "Import the list again" : "Import a work order list"}</Button>
+          </div>}
         </div>
 
         <div className="px-5 pb-4 flex flex-wrap gap-x-7 gap-y-2">
@@ -565,12 +572,29 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
         const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building) : null);
         return g ? (
           <PackageBuilder orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
-            uid={uid} group={g} kit={kit} all={pkgs} onClose={() => setBuilding(null)} onOpenKit={() => setKitOpen(true)}
+            uid={uid} group={g} kit={kit} all={pkgs} onClose={() => setBuilding(null)} onOpenKit={openKit}
             onMarkScope={(what) => markScope(g.map((x) => x.wo), what)} />
         ) : null;
       })()}
       {kitOpen && kit && (
-        <PackageKitDialog orgId={orgId} kit={kit} actorEmail={actorEmail} workspace={workspace} projectName={projectName} onClose={() => setKitOpen(false)} onSaved={setKit} />
+        <PackageKitDialog orgId={orgId} kit={kit} actorEmail={actorEmail} workspace={workspace} projectName={projectName} focus={kitFocus} onClose={() => { setKitOpen(false); setKitFocus(undefined); }} onSaved={setKit}
+          missingFrom={(id) => Object.values(pkgs?.packages ?? {}).filter((p) => p.status !== "filed" && !p.items.some((i) => i.formId === id)).length}
+          onAddToAll={async (f) => {
+            // Every package on this project not filed yet and without it: added at the end of its list.
+            let n = 0;
+            const next = await updatePackages(orgId, projectId, (all) => {
+              n = 0;
+              const packages = Object.fromEntries(Object.entries(all.packages).map(([key, p]) => {
+                if (p.status === "filed" || p.items.some((i) => i.formId === f.id)) return [key, p];
+                n++;
+                return [key, { ...p, items: [...p.items, kitItem(f)] }];
+              }));
+              return { ...all, packages };
+            });
+            setPkgs(next);
+            sayPackagesChanged(projectId);
+            return n;
+          }} />
       )}
       {makeOpen && uid && (
         <JobsScheduleDialog orgId={orgId} projectId={projectId} uid={uid} actorName={actorEmail} tz={tz} items={sc.items}

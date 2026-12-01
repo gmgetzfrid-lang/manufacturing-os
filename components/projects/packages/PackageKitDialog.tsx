@@ -10,21 +10,22 @@
 // contents page of its own, the app draws clean ones with the logo. Forms
 // say which equipment gets them ("Exchanger", "Vessel"; none: every one).
 
-import React, { useMemo, useRef, useState } from "react";
-import { Check, FileStack, FileText, Plus, Trash2, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ClipboardList, FileStack, FileText, Plus, Trash2, Upload, X } from "lucide-react";
 import { PDFDocument } from "pdf-lib";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { sayError } from "@/components/projects/sayError";
-import SheetSetup, { type SheetResult } from "@/components/projects/packages/SheetSetup";
+import SheetSetup, { type SheetKind, type SheetResult } from "@/components/projects/packages/SheetSetup";
 import { uploadToPath, deleteFile } from "@/lib/storage";
 import { EQUIPMENT_WORDS, kitPath, updateKit, type KitForm, type PackageKit } from "@/lib/woPackages";
 import { FILL_WORDS, type FillKey } from "@/lib/formLabels";
 import type { FieldPlacement } from "@/lib/packagePdf";
 
-type Added = { path: string; name: string; pages: number; size: number };
+/** A sheet just added, and what it was added as (the button it came from). */
+type Added = { path: string; name: string; pages: number; size: number; kind?: SheetKind };
 
 /** A sheet as a PDF: a PDF as it is; a photo of a page as a one-page PDF
  *  the size of a letter page (it prints and fills like any other). */
@@ -56,8 +57,13 @@ function fillsSay(fields: FieldPlacement[] | undefined): string {
 
 const guessFor = (title: string) => EQUIPMENT_WORDS.filter((w) => new RegExp(`\\b${w.replace(/ /g, "\\s*")}`, "i").test(title));
 
-export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, projectName, onClose, onSaved }: {
+export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, projectName, focus, missingFrom, onAddToAll, onClose, onSaved }: {
   orgId: string; kit: PackageKit; actorEmail?: string; workspace?: string; projectName?: string;
+  /** Opened for one part of the kit (the bill of materials): it's brought into view. */
+  focus?: "bom";
+  /** How many of this project's packages (not filed) don't have a kit form yet, and adding it to them. */
+  missingFrom?: (formId: string) => number;
+  onAddToAll?: (form: KitForm) => Promise<number>;
   onClose: () => void; onSaved: (k: PackageKit) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -67,6 +73,21 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
   const [queueOf, setQueueOf] = useState(0);
   const [editing, setEditing] = useState<null | { what: "cover" } | { what: "toc" } | { what: "form"; id: string }>(null);
   const sheetIn = useRef<HTMLInputElement>(null);
+  // Which button the file picker was opened from: the sheet is set up as that.
+  const addAs = useRef<SheetKind | undefined>(undefined);
+  const pick = (kind?: SheetKind) => { addAs.current = kind; sheetIn.current?.click(); };
+  const bomRef = useRef<HTMLElement>(null);
+  useEffect(() => { if (focus === "bom") bomRef.current?.scrollIntoView({ block: "center" }); }, [focus]);
+  const [dropping, setDropping] = useState(false);
+  const boms = kit.forms.filter((f) => f.bom);
+  const [addedAll, setAddedAll] = useState<string | null>(null);
+  const addToAll = async (f: KitForm) => {
+    if (!onAddToAll) return;
+    setBusy(`Adding ${f.title} to the packages`); setError(null);
+    try { const n = await onAddToAll(f); setAddedAll(`${f.title} is in ${n} more package${n === 1 ? "" : "s"}.`); }
+    catch (e) { setError(sayError(e)); } finally { setBusy(null); }
+  };
+  const forms = kit.forms.filter((f) => !f.bom);
 
   const samples: Record<FillKey, string> = useMemo(() => ({
     wo: "400101, 400102", equipment: "E-101 Overhead Exchanger", description: "Pull bundle, hydroblast and inspect",
@@ -80,7 +101,7 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
     try { onSaved(await updateKit(orgId, actorEmail, fn)); } catch (e) { setError(sayError(e)); } finally { setBusy(null); }
   };
 
-  const addSheets = async (files: FileList | null) => {
+  const addSheets = async (files: FileList | null, kind?: SheetKind) => {
     if (!files?.length) return;
     setBusy("Adding"); setError(null);
     const added: Added[] = [];
@@ -89,7 +110,7 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
         const pdf = await asPdf(f);
         const path = kitPath(orgId, "pdf");
         await uploadToPath(new Blob([pdf.bytes as BlobPart], { type: "application/pdf" }), path, { contentType: "application/pdf" });
-        added.push({ path, name: pdf.name, pages: pdf.pages, size: pdf.bytes.byteLength });
+        added.push({ path, name: pdf.name, pages: pdf.pages, size: pdf.bytes.byteLength, ...(kind ? { kind } : {}) });
       }
     } catch (e) { setError(sayError(e)); } finally { setBusy(null); }
     if (added.length) { setQueue(added); setQueueOf(added.length); }
@@ -150,46 +171,83 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
         <button type="button" onClick={onClose} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
       </div>
 
-      <div className="px-5 sm:px-6 py-4 grid gap-5 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start">
+      <div className={`px-5 sm:px-6 py-4 grid gap-5 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start relative ${dropping ? "ring-2 ring-inset ring-[var(--color-current)]" : ""}`}
+        onDragOver={(e) => { if (busy || !e.dataTransfer.types.includes("Files")) return; e.preventDefault(); setDropping(true); }}
+        onDragLeave={(e) => { if (e.currentTarget === e.target) setDropping(false); }}
+        onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDropping(false); void addSheets(e.dataTransfer.files); }}>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <p className="min-w-0 flex-1 basis-60 text-body text-[var(--color-text-muted)]">Add any sheet (a PDF, or a photo of one), say what it is, and the app reads its labels to fill in the work order, equipment, date and more. Or print it blank.</p>
-          <Button onClick={() => sheetIn.current?.click()} loading={busy === "Adding"} disabled={!!busy}><Plus className="w-4 h-4" /> Add sheets</Button>
+          <p className="min-w-0 flex-1 basis-60 text-body text-[var(--color-text-muted)]">Every package is printed with these. Add a sheet from its section below (or drop PDFs here), and the app reads its labels to fill in the work order, equipment, date and more, or prints it blank.</p>
+          <Button onClick={() => pick()} loading={busy === "Adding"} disabled={!!busy}><Plus className="w-4 h-4" /> Add sheets</Button>
         </div>
         {error && <ErrorNote title={error} />}
         {busy && busy !== "Adding" && <p role="status" className="text-body text-[var(--color-text-muted)]">{busy}…</p>}
+        {addedAll && !busy && <p role="status" className="text-body text-[var(--color-text)] flex items-center gap-1.5"><Check aria-hidden className="w-4 h-4 text-[var(--state-released)]" />{addedAll}</p>}
 
         <section className="grid gap-2">
           <h3 className="text-body font-semibold text-[var(--color-text)]">Cover and contents</h3>
           <KitRow icon={FileStack} title="Cover sheet"
             what={kit.cover ? `${kit.cover.name} · ${fillsSay(kit.cover.fields)}` : "The app's: your logo, the work orders, equipment, description, project and the package's QR code. Add your own as a sheet."}
-            actions={kit.cover && <>
+            actions={kit.cover ? <>
               <Button variant="secondary" onClick={() => setEditing({ what: "cover" })} disabled={!!busy}>Set up</Button>
               <Button variant="ghost" onClick={() => void backToApps("cover")} disabled={!!busy}>Use the app&apos;s</Button>
-            </>} />
+            </> : <Button variant="secondary" onClick={() => pick("cover")} disabled={!!busy}><Upload className="w-4 h-4" /> Use your own</Button>} />
           <KitRow icon={FileText} title="Contents page"
             what={kit.toc ? `${kit.toc.name} · ${kit.toc.region ? "list area marked" : "list area not marked yet"}` : "The app's: each item and the page it starts on. Add your own as a sheet."}
-            actions={kit.toc && <>
+            actions={kit.toc ? <>
               <Button variant="secondary" onClick={() => setEditing({ what: "toc" })} disabled={!!busy}>Set up</Button>
               <Button variant="ghost" onClick={() => void backToApps("toc")} disabled={!!busy}>Use the app&apos;s</Button>
-            </>} />
+            </> : <Button variant="secondary" onClick={() => pick("toc")} disabled={!!busy}><Upload className="w-4 h-4" /> Use your own</Button>} />
+        </section>
+
+        {/* The bill of materials: its own place, filled from the materials register. */}
+        <section ref={bomRef} className="grid gap-2" aria-labelledby="pk-bom">
+          <h3 id="pk-bom" className="text-body font-semibold text-[var(--color-text)]">Bill of materials</h3>
+          {boms.length ? boms.map((f) => {
+            const missing = missingFrom?.(f.id) ?? 0;
+            return (
+              <React.Fragment key={f.id}>
+                <KitRow icon={ClipboardList} title={f.title}
+                  what={`In every new package, filled from the materials register when it's printed${f.bomRows ? ` · ${f.bomRows} lines a page` : ""}`}
+                  actions={<>
+                    <Button variant="secondary" onClick={() => setEditing({ what: "form", id: f.id })} disabled={!!busy}>Check it</Button>
+                    <Button variant="ghost" onClick={() => void removeForm(f)} disabled={!!busy} aria-label={`Take ${f.title} out of the kit`}><Trash2 className="w-4 h-4" /></Button>
+                  </>} />
+                {missing > 0 && onAddToAll && (
+                  <div className="rounded-lg bg-[var(--color-surface-2)] px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <p className="min-w-0 flex-1 basis-56 text-body text-[var(--color-text)]">{missing} package{missing === 1 ? "" : "s"} on this project {missing === 1 ? "was" : "were"} built before it and {missing === 1 ? "doesn't" : "don't"} have it.</p>
+                    <Button variant="secondary" onClick={() => void addToAll(f)} disabled={!!busy}>{missing === 1 ? "Add it to that one" : `Add it to all ${missing}`}</Button>
+                  </div>
+                )}
+              </React.Fragment>
+            );
+          }) : (
+            <div className={`rounded-lg border border-dashed p-3 flex flex-wrap items-center gap-x-4 gap-y-2 ${focus === "bom" ? "border-[var(--color-current)] bg-[var(--color-surface-2)]" : "border-[var(--color-border-strong)]"}`}>
+              <ClipboardList aria-hidden className="w-5 h-5 text-[var(--color-text-muted)] shrink-0" />
+              <p className="min-w-0 flex-1 basis-56 text-body text-[var(--color-text)]">Not set up. Add your BOM sheet (the fillable PDF) once: every package gets the lines on its work orders from the materials register, filled in when it&apos;s printed.</p>
+              <Button variant="secondary" onClick={() => pick("bom")} disabled={!!busy}><Upload className="w-4 h-4" /> Add your BOM sheet</Button>
+            </div>
+          )}
         </section>
 
         <section className="grid gap-2">
-          <h3 className="text-body font-semibold text-[var(--color-text)]">Forms and reference sheets <span className="font-normal text-[var(--color-text-muted)] tabular-nums">{kit.forms.length || ""}</span></h3>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h3 className="text-body font-semibold text-[var(--color-text)]">Forms and reference sheets <span className="font-normal text-[var(--color-text-muted)] tabular-nums">{forms.length || ""}</span></h3>
+            <Button variant="ghost" className="ml-auto" onClick={() => pick("form")} disabled={!!busy}><Plus className="w-4 h-4" /> Add a form</Button>
+          </div>
           <ul className="grid gap-2">
-            {kit.forms.map((f) => <FormRow key={f.id} f={f} disabled={!!busy}
+            {forms.map((f) => <FormRow key={f.id} f={f} disabled={!!busy}
               onSetUp={() => setEditing({ what: "form", id: f.id })}
               onFor={(w) => void save("Saving", (k) => ({ ...k, forms: k.forms.map((x) => (x.id === f.id ? { ...x, for: w } : x)) }))}
               onRemove={() => void removeForm(f)} />)}
-            {!kit.forms.length && <li className="rounded-lg border border-dashed border-[var(--color-border-strong)] px-3 py-4 text-body text-[var(--color-text-muted)]">None yet. Add the blanks you print with every package: flange log, hydro test sheet, closure forms.</li>}
+            {!forms.length && <li className="rounded-lg border border-dashed border-[var(--color-border-strong)] px-3 py-4 text-body text-[var(--color-text-muted)]">None yet. Add the blanks you print with every package: flange log, hydro test sheet, closure forms.</li>}
           </ul>
         </section>
       </div>
 
-      <input ref={sheetIn} type="file" accept="application/pdf,image/jpeg,image/png" multiple className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void addSheets(e.target.files); e.target.value = ""; }} />
+      <input ref={sheetIn} type="file" accept="application/pdf,image/jpeg,image/png" multiple className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void addSheets(e.target.files, addAs.current); addAs.current = undefined; e.target.value = ""; }} />
 
       {current && (
-        <SheetSetup key={current.path} path={current.path} name={current.name} isNew kind={null} samples={samples}
+        <SheetSetup key={current.path} path={current.path} name={current.name} isNew kind={current.kind ?? null} samples={samples}
           queue={{ at: queueOf - queue.length + 1, of: queueOf }}
           onSave={(r) => placeNew(current, r)} onCancel={() => skipNew(current)} />
       )}

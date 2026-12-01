@@ -17,7 +17,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Camera, Check, ClipboardCopy, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
+  Camera, Check, ClipboardList, ClipboardCopy, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
   MoveDown, MoveUp, Pencil, Plus, Printer, Trash2, Upload, X, Eye,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -75,7 +75,8 @@ export default function PackageBuilder({
   onClose: () => void;
   /** Mark the group's work orders built (drafted) or approved on the scope. */
   onMarkScope: (what: "drafted" | "approved") => Promise<void>;
-  onOpenKit: () => void;
+  /** Open the package kit (for its bill of materials, when asked). */
+  onOpenKit: (focus?: "bom") => void;
 }) {
   const key = group[0].wo;
   const pkg = all.packages[key];
@@ -435,6 +436,25 @@ export default function PackageBuilder({
       <ol aria-label="What's in the package" className="rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
         <CoverRow orgId={orgId} projectId={projectId} pkgKey={key} items={items} kit={kit} asset={asset} letterhead={coverLh ? coverLh.lh : undefined} letterheadFrom={coverLh?.from ?? null}
           withQr={pkg.status !== "draft"} canEdit={canManage && !filed} change={change} />
+        {/* The bill of materials, where it belongs in the list: set up from here when the kit has none, added here when this package doesn't have it. */}
+        {canManage && !filed && !kit.forms.some((f) => f.bom) && (
+          <li className="flex flex-wrap items-center gap-2.5 px-2.5 py-2 min-h-12 bg-[var(--color-surface-2)]">
+            <span className="w-4 shrink-0 pointer-coarse:hidden" /><span className="w-6 shrink-0" />
+            <ClipboardList aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+            <span className="min-w-0 flex-1 basis-56"><span className="block text-reading text-[var(--color-text)]">Bill of materials</span>
+              <span className="block text-caption text-[var(--color-text-muted)]">Not set up. Add your BOM sheet to the kit once and every package gets it, filled from the materials register.</span></span>
+            <Button variant="secondary" onClick={() => onOpenKit("bom")}>Add your BOM sheet</Button>
+          </li>
+        )}
+        {canManage && !filed && kit.forms.filter((f) => f.bom && !items.some((i) => i.formId === f.id)).map((f) => (
+          <li key={f.id} className="flex flex-wrap items-center gap-2.5 px-2.5 py-2 min-h-12 bg-[var(--color-surface-2)]">
+            <span className="w-4 shrink-0 pointer-coarse:hidden" /><span className="w-6 shrink-0" />
+            <ClipboardList aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+            <span className="min-w-0 flex-1 basis-56"><span className="block text-reading text-[var(--color-text)]">{f.title}</span>
+              <span className="block text-caption text-[var(--color-text-muted)]">In the kit, not in this package yet{bomLines ? `: ${bomLines.length} line${bomLines.length === 1 ? "" : "s"} in the materials register for it` : ""}.</span></span>
+            <Button variant="secondary" onClick={() => void change("Adding the bill of materials", (p) => ({ ...p, items: [...p.items, kitItem(f)] }))}>Add it</Button>
+          </li>
+        ))}
         <Fixed icon={FileText} title="Contents" meta={`Page${tocN > 1 ? `s 2 to ${1 + tocN}` : " 2"} · every item below and the page it starts on`} />
         {listed.map(({ it, i }, k) => {
           const menu: MoreItem[] = [
@@ -498,7 +518,7 @@ export default function PackageBuilder({
             { icon: <Upload aria-hidden className="w-4 h-4" />, label: "Files from this computer", onClick: () => fileIn.current?.click() },
             { icon: <Camera aria-hidden className="w-4 h-4" />, label: "Scan pages", onClick: () => setScan({ for: "add" }) },
           ]} trigger={<span className="inline-flex items-center gap-1.5"><Plus aria-hidden className="w-4 h-4" />Add</span>} />
-          <button type="button" onClick={onOpenKit} className="min-h-10 pointer-coarse:min-h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">The kit</button>
+          <button type="button" onClick={() => onOpenKit()} className="min-h-10 pointer-coarse:min-h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">Package kit</button>
           <span className="text-caption text-[var(--color-text-muted)] hidden sm:inline">Drag to reorder; the contents page follows. Drop files from your computer anywhere here.</span>
         </div>
       )}
