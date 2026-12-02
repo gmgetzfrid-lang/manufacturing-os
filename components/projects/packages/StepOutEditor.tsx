@@ -23,7 +23,7 @@ import { sayPackagesChanged, updatePackage, type WoPackage } from "@/lib/woPacka
 import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import {
   COMMON_STEPS, CRAFTS, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
-  stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere, type JobStep, type OtherCondition, type StepOut, type StepPhase,
+  liftingWords, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere, type JobStep, type OtherCondition, type StepOut, type StepPhase,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
 import type { ProjectType } from "@/lib/projectType";
@@ -265,7 +265,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
               <span className="flex-1 min-w-0">
                 <span id="so-facts" className="block text-reading font-semibold text-[var(--color-text)]">The job</span>
                 {!factsOpen && <span className="block text-body text-[var(--color-text-muted)] truncate">
-                  {[so.unit && `Unit ${so.unit}`, so.drawingNo && `Drawing ${so.drawingNo}`, so.estimator && `Estimated by ${so.estimator}`, so.crane ? `Crane${so.craneSize ? ` ${so.craneSize}` : ""}` : "", so.suppliedAir ? "Supplied air" : "", so.firewatch ? "Firewatch" : "", ...(so.otherConditions ?? []).filter((c) => c.needed && c.name.trim()).map((c) => c.name.trim())].filter(Boolean).join(" · ") || "Unit, drawing, estimator, conditions"}
+                  {[so.unit && `Unit ${so.unit}`, so.drawingNo && `Drawing ${so.drawingNo}`, so.estimator && `Estimated by ${so.estimator}`, ...(liftingWords(so) ?? []), so.suppliedAir ? "Supplied air" : "", so.firewatch ? "Firewatch" : "", ...(so.otherConditions ?? []).filter((c) => c.needed && c.name.trim()).map((c) => c.name.trim())].filter(Boolean).join(" · ") || "Unit, drawing, estimator, conditions"}
                 </span>}
               </span>
               <ChevronDown aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${factsOpen ? "rotate-180" : ""}`} />
@@ -286,10 +286,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                 </div>
                 <div className="grid gap-x-3 gap-y-4 sm:grid-cols-3">
                   <YesNo id="so-air" label="Supplied air" value={so.suppliedAir} disabled={!editable} onChange={(v) => set("suppliedAir", v)} />
-                  <div className="grid gap-2 content-start">
-                    <YesNo id="so-crane" label="Crane" value={so.crane} disabled={!editable} onChange={(v) => set("crane", v)} />
-                    {so.crane && <input aria-label="Crane size" disabled={!editable} value={so.craneSize ?? ""} placeholder="Size, e.g. 40 ton" onChange={(e) => set("craneSize", e.target.value)} className={fieldCls} />}
-                  </div>
+                  <Lifting so={so} disabled={!editable} change={change} />
                   <YesNo id="so-fire" label="Firewatch / holewatch" value={so.firewatch} disabled={!editable} onChange={(v) => set("firewatch", v)} />
                   {/* Anything else the job needs: named, then No or Yes. One blank to start; more on Add another. */}
                   {(so.otherConditions?.length ? so.otherConditions : [{ id: blankId, name: "", needed: null }]).map((c, i) => (
@@ -455,6 +452,40 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
       )}
       {preview && <PackagePdfView shown={preview} onClose={() => setPreview(null)} />}
     </Modal>
+  );
+}
+
+/** The lifting the job needs: None, or any of a crane, a carry deck and a
+ *  forklift together (each a toggle); a crane's and a carry deck's size
+ *  when picked. */
+function Lifting({ so, disabled, change }: { so: StepOut; disabled?: boolean; change: (fn: (s: StepOut) => StepOut) => void }) {
+  const lifts = liftingWords(so);
+  const none = lifts !== null && lifts.length === 0;
+  const kinds = [["crane", "Crane"], ["carryDeck", "Carry deck"], ["forklift", "Forklift"]] as const;
+  const btn = (on: boolean, amber: boolean) => `h-9 pointer-coarse:h-11 px-3 rounded-md text-body font-medium disabled:opacity-50 ${on ? (amber ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-text)] text-[var(--color-surface)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`;
+  return (
+    <div className="grid gap-2 content-start">
+      <div id="so-lift" className={labelCls}>Lifting <span className="font-normal text-[var(--color-text-muted)]">· pick any</span></div>
+      <div role="group" aria-labelledby="so-lift" className="inline-flex flex-wrap justify-self-start rounded-lg border border-[var(--color-border-strong)] p-0.5">
+        <button type="button" aria-pressed={none} disabled={disabled} onClick={() => change((s) => ({ ...s, crane: false, carryDeck: false, forklift: false }))} className={btn(none, false)}>None</button>
+        {kinds.map(([k, w]) => (
+          <button key={k} type="button" aria-pressed={!!so[k]} disabled={disabled}
+            onClick={() => change((s) => {
+              const next = { ...s, [k]: !s[k] };
+              // Picking one says the others aren't needed unless picked too.
+              for (const [o] of kinds) if (o !== k && next[o] == null) next[o] = false;
+              return next;
+            })} className={btn(!!so[k], true)}>{w}</button>
+        ))}
+      </div>
+      {/* Each picked one's size, named beside its box. */}
+      {([["crane", "craneSize", "Crane", "40 ton"], ["carryDeck", "carryDeckSize", "Carry deck", "15 ton"]] as const).filter(([k]) => so[k]).map(([k, sizeKey, w, eg]) => (
+        <label key={k} className="flex items-center gap-2">
+          <span className="w-20 shrink-0 text-body text-[var(--color-text-muted)]">{w}</span>
+          <input aria-label={`${w} size`} disabled={disabled} value={so[sizeKey] ?? ""} placeholder={`Size, e.g. ${eg}`} onChange={(e) => { const v = e.target.value; change((s) => ({ ...s, [sizeKey]: v })); }} className={fieldCls} />
+        </label>
+      ))}
+    </div>
   );
 }
 

@@ -39,6 +39,19 @@ export function phaseOf(p: unknown): StepPhase {
   return p === "pre" || p === "post" ? p : "during";
 }
 
+/** The lifting the job needs, as it reads: "Crane 40 ton", "Carry deck",
+ *  "Forklift"; [] when none is needed; null when it hasn't been said. */
+export function liftingWords(so: Pick<StepOut, "crane" | "craneSize" | "carryDeck" | "carryDeckSize" | "forklift">): string[] | null {
+  const size = (s?: string) => (s && s.trim() ? ` ${s.trim()}` : "");
+  const out = [
+    ...(so.crane ? [`Crane${size(so.craneSize)}`] : []),
+    ...(so.carryDeck ? [`Carry deck${size(so.carryDeckSize)}`] : []),
+    ...(so.forklift ? ["Forklift"] : []),
+  ];
+  if (out.length) return out;
+  return so.crane === false || so.carryDeck === false || so.forklift === false ? [] : null;
+}
+
 /** A condition of the job beyond the usual three: what it is, and whether it's needed. */
 export interface OtherCondition { id: string; name: string; needed: boolean | null }
 
@@ -54,8 +67,13 @@ export interface StepOut {
   /** The work, as the step-out says it (the work orders' words to start). */
   description?: string;
   suppliedAir?: boolean | null;
+  /** Lifting: a crane, a carry deck, a forklift, any of them together;
+   *  all false says none is needed; unset, not said yet. */
   crane?: boolean | null;
   craneSize?: string;
+  carryDeck?: boolean | null;
+  carryDeckSize?: string;
+  forklift?: boolean | null;
   firewatch?: boolean | null;
   /** Anything else the job needs on site, named ("Vac truck", "Nitrogen purge"). */
   otherConditions?: OtherCondition[];

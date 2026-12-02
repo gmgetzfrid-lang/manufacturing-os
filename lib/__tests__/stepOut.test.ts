@@ -3,7 +3,7 @@ import { PDFDocument, PDFArray, PDFRawStream, decodePDFRawStream } from "pdf-lib
 import { assemblePackage, contentsAfterCover, stepOutPages, type PackPart } from "@/lib/packagePdf";
 import { PROJECT_TYPES, DEFAULT_PROJECT_TYPE } from "@/lib/projectType";
 import {
-  crewWords, hoursWord, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
+  crewWords, hoursWord, liftingWords, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
   type JobStep, type StepOut,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -57,6 +57,15 @@ describe("step-out", () => {
     expect(stepOutWithDefaults({ steps: old }, {}).steps[0].phase).toBe("during");
   });
 
+  it("says the lifting: a crane, a carry deck, a forklift, any together, or none", () => {
+    expect(liftingWords({ crane: true, craneSize: " 40 ton " })).toEqual(["Crane 40 ton"]);
+    expect(liftingWords({ carryDeck: true, forklift: true, crane: false })).toEqual(["Carry deck", "Forklift"]);
+    expect(liftingWords({ crane: true, carryDeck: true, carryDeckSize: "15 ton", forklift: true })).toEqual(["Crane", "Carry deck 15 ton", "Forklift"]);
+    expect(liftingWords({ crane: false, carryDeck: false, forklift: false })).toEqual([]);   // none needed
+    expect(liftingWords({})).toBeNull();                                                     // not said yet
+    expect(liftingWords({ crane: false })).toEqual([]);                                      // an older "Crane: No"
+  });
+
   it("orders steps phase by phase, keeping the order within a phase", () => {
     expect(orderedSteps(steps).map((x) => x.id)).toEqual(["b", "g", "a", "c", "d", "f", "e"]);
   });
@@ -107,7 +116,7 @@ describe("step-out on paper", () => {
   it("is page 2, its steps by phase, the hours added up; the contents list it", async () => {
     const one = await onePage();
     const so: StepOut = {
-      rev: "0", unit: "12-ABC", equipmentNo: "V-9 (4400.01)", crane: true, craneSize: "40 ton", suppliedAir: false, firewatch: false, estimator: "Pat Example", steps,
+      rev: "0", unit: "12-ABC", equipmentNo: "V-9 (4400.01)", crane: true, craneSize: "40 ton", carryDeck: true, forklift: false, suppliedAir: false, firewatch: false, estimator: "Pat Example", steps,
       // Other conditions, by their own names (a blank one isn't printed).
       otherConditions: [{ id: "o1", name: "Vac truck", needed: true }, { id: "o2", name: "", needed: true }, { id: "o3", name: "Nitrogen purge", needed: false }],
     };
@@ -116,12 +125,13 @@ describe("step-out on paper", () => {
     expect(res.anchors).toEqual(["cover", "item:stepout:0", "item:f1:0"]);
     const doc = await PDFDocument.load(res.pdf);
     const p2 = text(doc, 1);
-    for (const s of ["STEP-OUT", "WO 900101", "V-9 (4400.01)", "12-ABC", "Yes · 40 ton", "PRE", "JOB", "During the job", "POST", "Break (4) 3\"300 flanges", "3 MECH", "27", "43.5 hrs", "Page 2 of 3"]) {
+    for (const s of ["STEP-OUT", "WO 900101", "V-9 (4400.01)", "12-ABC", "LIFTING", "Crane 40 ton", "Carry deck", "PRE", "JOB", "During the job", "POST", "Break (4) 3\"300 flanges", "3 MECH", "27", "43.5 hrs", "Page 2 of 3"]) {
       expect(p2, s).toContain(hex(s));
     }
     expect(p2).not.toContain(hex("turnaround"));
     expect(p2).toContain(hex("VAC TRUCK"));
     expect(p2).toContain(hex("NITROGEN PURGE"));
+    expect(p2).not.toContain(hex("Forklift"));
     // On a turnaround: TAR, "During the turnaround".
     const ta = await PDFDocument.load((await assemblePackage({ ...meta, projectType: PROJECT_TYPES[0] }, [stepOutPart(so)])).pdf);
     expect(text(ta, 1)).toContain(hex("During the turnaround"));

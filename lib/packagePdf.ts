@@ -23,7 +23,7 @@ import {
 import { drawQrPdf, pdfQrLook, qrLevelFor, qrMaker, roundRect, type PdfQrLook, type QrCode, type QrLevel, type QrStyle } from "@/lib/brandQr";
 import type { PDFFont, PDFPage, PDFImage } from "pdf-lib";
 import type { Letterhead, LhItem, LhLayer, LhPara } from "@/lib/letterhead";
-import { crewWords, hoursWord, orderedSteps, phasesFor, stepHours, stepOutTotals, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
+import { crewWords, hoursWord, liftingWords, orderedSteps, phasesFor, stepHours, stepOutTotals, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
 import type { ProjectType } from "@/lib/projectType";
 
 /** "stepout": the package's step-out, drawn here (lib/stepOut), always
@@ -1483,23 +1483,38 @@ function drawStepOutHead(P: PDFPage | null, fonts: Fonts, meta: PackMeta, so: St
   });
   // The conditions: what the job needs on site, yes standing out.
   y = low - 28;
-  const yes = (on: boolean | null | undefined, extra?: string) => (on === true ? { word: extra ? `Yes · ${extra}` : "Yes", on: true } : on === false ? { word: "No", on: false } : { word: "–", on: false });
-  const conds: Array<[string, { word: string; on: boolean }]> = [
-    ["Supplied air", yes(so.suppliedAir)],
-    ["Crane", yes(so.crane, String(so.craneSize ?? "").trim() || undefined)],
-    ["Firewatch / holewatch", yes(so.firewatch)],
+  // Each condition's value as lines: what's needed (one per line, a dot
+  // by the first), "No" or "None", or "–" when it hasn't been said.
+  type Cond = { label: string; lines: string[]; on: boolean };
+  const yes = (on: boolean | null | undefined): Omit<Cond, "label"> => (on === true ? { lines: ["Yes"], on: true } : on === false ? { lines: ["No"], on: false } : { lines: ["–"], on: false });
+  const lifts = liftingWords(so);
+  const conds: Cond[] = [
+    { label: "Supplied air", ...yes(so.suppliedAir) },
+    { label: "Lifting", ...(lifts === null ? { lines: ["–"], on: false } : lifts.length ? { lines: lifts.map((l) => plain(bold, l, 60)), on: true } : { lines: ["None"], on: false }) },
+    { label: "Firewatch / holewatch", ...yes(so.firewatch) },
     // Anything else the job needs, by its own name.
-    ...(so.otherConditions ?? []).filter((c) => c.name.trim()).map((c) => [plain(bold, c.name, 60), yes(c.needed)] as [string, { word: string; on: boolean }]),
+    ...(so.otherConditions ?? []).filter((c) => c.name.trim()).map((c) => ({ label: plain(bold, c.name, 60), ...yes(c.needed) })),
   ];
   const cw = W / 3;
-  conds.forEach(([label, v], i) => {
-    const x = M + (i % 3) * cw;
-    const cy = y - Math.floor(i / 3) * 38;
-    caps(P, clip(bold, label.toUpperCase(), PT.small, cw - 16), x, cy, bold);
-    if (v.on) dotWord(P, plain(bold, v.word, 60), STATE_HELD, x, cy - 15, bold);
-    else if (P) text(P, v.word, x, cy - 15, PT.body, reg, MUTED);
-  });
-  return y - (Math.ceil(conds.length / 3) - 1) * 38 - 15 - 30;
+  let rowY = y;
+  for (let r = 0; r * 3 < conds.length; r += 1) {
+    const row = conds.slice(r * 3, r * 3 + 3);
+    row.forEach((c, i) => {
+      const x = M + i * cw;
+      caps(P, clip(bold, c.label.toUpperCase(), PT.small, cw - 16), x, rowY, bold);
+      c.lines.forEach((line, k) => {
+        const ly = rowY - 15 - k * 14;
+        if (c.on) {
+          if (k === 0) dotWord(P, clip(bold, line, PT.body, cw - 30), STATE_HELD, x, ly, bold);
+          else if (P) text(P, clip(bold, line, PT.body, cw - 30), x + PT.body * 0.54 + 5, ly, PT.body, bold, INK);
+        } else if (P) text(P, line, x, ly, PT.body, reg, MUTED);
+      });
+    });
+    const most = Math.max(...row.map((c) => c.lines.length));
+    if ((r + 1) * 3 < conds.length) rowY -= 38 + (most - 1) * 14;
+    else rowY -= 15 + (most - 1) * 14;
+  }
+  return rowY - 30;
 }
 
 /** The table's heading row. */
