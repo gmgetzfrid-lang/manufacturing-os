@@ -1,0 +1,475 @@
+"use client";
+
+// The step-out editor: page 2 of the package, written beside what the job
+// is. On the left (a band on top on a phone): the equipment's photo from
+// the cover, each work order's words cut into what it asks for (ticked as
+// a step covers it, so nothing is missed) and the package's drawings. On
+// the right: the job's facts and conditions, then the steps by phase, and
+// one bar that adds a step fast (phase, what's done, the crew by craft,
+// hours each; Enter adds, the crew and hours stay for the next one).
+// Save keeps it on the package; the page prints from it (lib/packagePdf).
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, Eye, GripVertical, ImageOff, Minus, Plus, Trash2, X } from "lucide-react";
+import { Modal } from "@/components/ui/Modal";
+import { Button } from "@/components/ui/Button";
+import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
+import { ErrorNote } from "@/components/ui/ErrorNote";
+import SignedImg from "@/components/assets/SignedImg";
+import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
+import { sayError } from "@/components/projects/sayError";
+import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
+import { sayPackagesChanged, updatePackage, type WoPackage } from "@/lib/woPackages";
+import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
+import {
+  COMMON_STEPS, CRAFTS, PHASES, crewWords, hoursWord, newStepId, orderedSteps, phraseCovered, scopePhrases, stepHours,
+  stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere, type JobStep, type StepOut, type StepPhase,
+} from "@/lib/stepOut";
+import type { ScopeWO } from "@/lib/woIntake";
+
+const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const MAIN_CRAFTS = CRAFTS.slice(0, 6);
+
+export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, coverPhoto, others, meta, actorEmail, canEdit, onClose }: {
+  orgId: string; projectId: string; pkg: WoPackage;
+  /** The package's work orders as the list has them. */
+  group: ScopeWO[];
+  /** The package's drawings, by their names. */
+  drawings: string[];
+  /** The equipment's photo on the cover (storage path), when there is one. */
+  coverPhoto: { path: string; title: string } | null;
+  /** The project's other step-outs: their steps are offered as you type. */
+  others: Array<StepOut | undefined>;
+  meta: PackMeta;
+  actorEmail?: string;
+  canEdit: boolean;
+  onClose: () => void;
+}) {
+  const start = useMemo(() => stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group, drawings }), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [so, setSo] = useState<StepOut>(start);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(pkg.stepOut?.updatedAt ?? null);
+  const [err, setErr] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const [preview, setPreview] = useState<ShownPdf | null>(null);
+  const [removed, setRemoved] = useState<{ step: JobStep; at: number } | null>(null);
+  const [factsOpen, setFactsOpen] = useState(!pkg.stepOut);
+  const [ctxOpen, setCtxOpen] = useState(true);
+  const [crewOpen, setCrewOpen] = useState<string | null>(null);
+  const editable = canEdit && pkg.status !== "filed";
+
+  // On a phone the job's details fold into a band over the steps.
+  useEffect(() => {
+    const m = window.matchMedia("(min-width: 1024px)");
+    setCtxOpen(m.matches);
+  }, []);
+
+  const change = (fn: (s: StepOut) => StepOut) => { setSo(fn); setDirty(true); setErr(null); };
+  const set = <K extends keyof StepOut>(k: K, v: StepOut[K]) => change((s) => ({ ...s, [k]: v }));
+  const setStep = (id: string, patch: Partial<JobStep>) => change((s) => ({ ...s, steps: s.steps.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+
+  const save = async (): Promise<boolean> => {
+    setSaving(true); setErr(null);
+    try {
+      const at = new Date().toISOString();
+      const clean: StepOut = { ...so, steps: so.steps.filter((x) => x.task.trim()).map((x) => ({ ...x, task: x.task.trim() })), updatedAt: at, updatedBy: actorEmail ?? "" };
+      await updatePackage(orgId, projectId, pkg.key, (p) => ({ ...p, stepOut: clean }));
+      sayPackagesChanged(projectId);
+      setSo(clean); setDirty(false); setSavedAt(at);
+      return true;
+    } catch (e) { setErr(sayError(e)); return false; }
+    finally { setSaving(false); }
+  };
+  const close = () => { if (dirty) setLeaving(true); else onClose(); };
+  const look = async () => {
+    try {
+      const pdf = await stepOutPdf(meta, so);
+      setPreview({ pdf, fileName: `Step-out ${meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment}.pdf`, title: meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment, kicker: "Step-out · page 2 · as it prints" });
+    } catch (e) { setErr(sayError(e)); }
+  };
+
+  // ── The add bar ──
+  const lastPhase = so.steps.length ? so.steps[so.steps.length - 1].phase : "pre";
+  const [qPhase, setQPhase] = useState<StepPhase>(lastPhase);
+  const [qTask, setQTask] = useState("");
+  const [qCrew, setQCrew] = useState<string[]>([]);
+  const [qHours, setQHours] = useState("");
+  const taskIn = useRef<HTMLInputElement>(null);
+  const add = (task = qTask) => {
+    const t = task.trim();
+    if (!t) { taskIn.current?.focus(); return; }
+    const h = qHours.trim() === "" ? null : Math.max(0, Number(qHours));
+    change((s) => ({ ...s, steps: [...s.steps, { id: newStepId(), phase: qPhase, task: t, crew: qCrew, hours: Number.isFinite(h as number) ? h : null }] }));
+    setQTask("");
+    taskIn.current?.focus();
+  };
+  const addTo = (ph: StepPhase) => {
+    setQPhase(ph);
+    requestAnimationFrame(() => { document.getElementById("so-add")?.scrollIntoView({ behavior: "smooth", block: "end" }); taskIn.current?.focus({ preventScroll: true }); });
+  };
+
+  const ordered = orderedSteps(so.steps);
+  const totals = stepOutTotals(so);
+  const have = new Set(so.steps.map((x) => x.task.trim().toLowerCase()));
+  const suggestions = useMemo(() => {
+    const t = qTask.trim().toLowerCase();
+    const pool = [...stepsUsedElsewhere(others, qPhase), ...COMMON_STEPS[qPhase]];
+    const seen = new Set<string>();
+    return pool.filter((x) => {
+      const k = x.toLowerCase();
+      if (seen.has(k) || have.has(k)) return false;
+      seen.add(k);
+      return !t || k.includes(t);
+    }).slice(0, 8);
+  }, [qTask, qPhase, others, so.steps]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The work orders' words, as what they ask for, ticked when a step covers it.
+  // (The description only: notes are often status remarks. Its equipment number is left out.)
+  const scope = group.map((w) => ({ wo: w, items: scopePhrases(w.equipment ? w.what.split(w.equipment).join(" ") : w.what).map((p) => ({ p, done: phraseCovered(p, so.steps) })) }));
+  const scopeLeft = scope.reduce((n, x) => n + x.items.filter((i) => !i.done).length, 0);
+
+  const move = (id: string, dir: -1 | 1) => change((s) => {
+    const list = orderedSteps(s.steps);
+    const i = list.findIndex((x) => x.id === id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= list.length || list[j].phase !== list[i].phase) return s;
+    const next = [...list];
+    [next[i], next[j]] = [next[j], next[i]];
+    return { ...s, steps: next };
+  });
+  const [drag, setDrag] = useState<string | null>(null);
+  const dropOn = (targetId: string) => change((s) => {
+    if (!drag || drag === targetId) return s;
+    const list = orderedSteps(s.steps);
+    const from = list.findIndex((x) => x.id === drag);
+    const to = list.findIndex((x) => x.id === targetId);
+    if (from < 0 || to < 0) return s;
+    const moving = { ...list[from], phase: list[to].phase };
+    const next = list.filter((x) => x.id !== drag);
+    next.splice(next.findIndex((x) => x.id === targetId) + (from < to ? 1 : 0), 0, moving);
+    return { ...s, steps: next };
+  });
+
+  const title = meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment;
+  // Saved or not, look at the page, save: in the header (its own row on a phone).
+  const actions = (
+    <>
+      <span role="status" className="mr-auto sm:mr-0 text-caption text-[var(--color-text-muted)] tabular-nums">
+        {saving ? "Saving…" : dirty ? "Not saved yet" : savedAt ? `Saved ${when(savedAt)}` : "Not written yet"}
+      </span>
+      <Button variant="secondary" onClick={() => void look()}><Eye aria-hidden className="w-4 h-4" /> See the page</Button>
+      {editable && <Button loading={saving} disabled={!dirty || saving} onClick={() => void save()}>Save</Button>}
+    </>
+  );
+  return (
+    <Modal onClose={close} size="full" dismissable={!saving} labelledBy="so-title">
+      {/* Header: what this is, saved or not, look at the page, save. */}
+      <div className="px-4 sm:px-6 pt-4 pb-3 border-b border-[var(--color-border)] grid gap-2 shrink-0">
+        <div className="flex items-start gap-3">
+          <div className="flex-1 min-w-0">
+            <div className="text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Step-out · page 2</div>
+            <h2 id="so-title" className="font-display text-section font-semibold text-[var(--color-text)] truncate">{title}</h2>
+            <p className="text-body text-[var(--color-text-muted)] truncate">{so.equipmentNo || pkg.equipment}</p>
+          </div>
+          <div className="hidden sm:flex items-center gap-2">{actions}</div>
+          <button type="button" onClick={close} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 shrink-0 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
+        </div>
+        <div className="sm:hidden flex items-center gap-2">{actions}</div>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar lg:grid lg:grid-cols-[minmax(280px,360px)_1fr] lg:overflow-hidden">
+        {/* ── What the job is ── */}
+        <aside aria-label="What the job is" className="border-b lg:border-b-0 lg:border-r border-[var(--color-border)] bg-[var(--color-surface-2)] lg:overflow-y-auto custom-scrollbar">
+          <button type="button" onClick={() => setCtxOpen((v) => !v)} aria-expanded={ctxOpen}
+            className="lg:hidden w-full min-h-12 px-4 flex items-center gap-3 text-left">
+            {coverPhoto && <SignedImg path={coverPhoto.path} alt="" className="w-10 h-10 rounded-md object-cover" />}
+            <span className="flex-1 min-w-0">
+              <span className="block text-body font-medium text-[var(--color-text)]">What the job is</span>
+              <span className="block text-caption text-[var(--color-text-muted)] truncate">{scopeLeft ? `${scopeLeft} thing${scopeLeft === 1 ? "" : "s"} from the work orders not in a step yet` : "Every part of the work orders has a step"}</span>
+            </span>
+            <ChevronDown aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${ctxOpen ? "rotate-180" : ""}`} />
+          </button>
+          {ctxOpen && (
+            <div className="px-4 pb-5 lg:pt-5 grid gap-5 content-start">
+              <figure className="grid gap-1.5">
+                {coverPhoto
+                  ? <SignedImg path={coverPhoto.path} alt={coverPhoto.title || "The equipment"} className="w-full aspect-[4/3] object-cover rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]" />
+                  : <div className="w-full aspect-[4/3] rounded-lg border border-dashed border-[var(--color-border-strong)] grid place-items-center text-center px-6">
+                      <span className="grid gap-1 justify-items-center text-body text-[var(--color-text-muted)]"><ImageOff aria-hidden className="w-5 h-5" />No photo on the cover yet. Add one on the cover sheet so the crew sees the equipment.</span>
+                    </div>}
+                {coverPhoto?.title && <figcaption className="text-caption text-[var(--color-text-muted)]">{coverPhoto.title}</figcaption>}
+              </figure>
+
+              <section aria-labelledby="so-wos" className="grid gap-3">
+                <div className="flex items-baseline gap-2">
+                  <h3 id="so-wos" className="flex-1 text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">The work orders</h3>
+                  {scope.some((x) => x.items.length) && <span className="text-caption text-[var(--color-text-muted)] tabular-nums">{scopeLeft ? `${scopeLeft} not in a step` : "All in a step"}</span>}
+                </div>
+                {scope.map(({ wo, items }) => (
+                  <div key={wo.wo} className="grid gap-1.5">
+                    <div className="font-display text-reading font-semibold text-[var(--color-text)]">WO {wo.wo}</div>
+                    <p className="text-body text-[var(--color-text)]">{wo.what}</p>
+                    {wo.notes && <p className="text-body text-[var(--color-text-muted)]">{wo.notes}</p>}
+                    {wo.conditional && <p className="flex items-center gap-1.5 text-caption text-[var(--color-text)]"><span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-held)]" />Depends on what&apos;s found</p>}
+                    {items.length > 0 && (
+                      <ul className="mt-1 grid gap-1">
+                        {items.map(({ p, done }) => (
+                          <li key={p} className="flex items-start gap-2">
+                            <span aria-hidden className={`mt-0.5 w-4 h-4 shrink-0 rounded-full grid place-items-center ${done ? "bg-[var(--state-released)] text-white" : "border border-[var(--color-border-strong)]"}`}>{done && <Check className="w-3 h-3" strokeWidth={3} />}</span>
+                            <span className={`flex-1 text-body ${done ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`}>{p}<span className="sr-only">{done ? " (has a step)" : " (no step yet)"}</span></span>
+                            {!done && editable && <button type="button" onClick={() => { setQTask(p); taskIn.current?.focus(); }} className="shrink-0 min-h-8 pointer-coarse:min-h-11 px-1 text-caption font-medium text-[var(--color-accent-text)] hover:underline">Make it a step</button>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+                {!group.length && <p className="text-body text-[var(--color-text-muted)]">{pkg.description || "No work order words for this package."}</p>}
+              </section>
+
+              {drawings.length > 0 && (
+                <section aria-labelledby="so-dwgs" className="grid gap-1.5">
+                  <h3 id="so-dwgs" className="text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Drawings in the package</h3>
+                  <ul className="grid gap-1">{drawings.map((d) => <li key={d} className="text-body text-[var(--color-text)]">{d}</li>)}</ul>
+                </section>
+              )}
+            </div>
+          )}
+        </aside>
+
+        {/* ── The step-out ── */}
+        <div className="lg:overflow-y-auto custom-scrollbar px-4 sm:px-6 py-5 grid gap-6 content-start">
+          {err && <ErrorNote title={err} />}
+
+          {/* The job's facts and conditions (filled from the work orders where blank). */}
+          <section aria-labelledby="so-facts" className="rounded-xl border border-[var(--color-border)]">
+            <button type="button" onClick={() => setFactsOpen((v) => !v)} aria-expanded={factsOpen} className="w-full min-h-12 px-4 py-2 flex items-center gap-3 text-left">
+              <span className="flex-1 min-w-0">
+                <span id="so-facts" className="block text-reading font-semibold text-[var(--color-text)]">The job</span>
+                {!factsOpen && <span className="block text-body text-[var(--color-text-muted)] truncate">
+                  {[so.unit && `Unit ${so.unit}`, so.drawingNo && `Drawing ${so.drawingNo}`, so.estimator && `Estimated by ${so.estimator}`, so.crane ? `Crane${so.craneSize ? ` ${so.craneSize}` : ""}` : "", so.suppliedAir ? "Supplied air" : "", so.firewatch ? "Firewatch" : ""].filter(Boolean).join(" · ") || "Unit, drawing, estimator, conditions"}
+                </span>}
+              </span>
+              <ChevronDown aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${factsOpen ? "rotate-180" : ""}`} />
+            </button>
+            {factsOpen && (
+              <div className="px-4 pb-4 grid gap-4">
+                <div>
+                  <label htmlFor="so-desc" className={labelCls}>The work, as the crew reads it</label>
+                  <textarea id="so-desc" rows={2} disabled={!editable} value={so.description ?? ""} onChange={(e) => set("description", e.target.value)} className={`${fieldCls} !h-auto py-2`} />
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {([["unit", "Unit", "Unit number"], ["equipmentNo", "Equipment", "Tag and number"], ["drawingNo", "Drawing", "Drawing number"], ["opsSystem", "Operations system", "System name"], ["estimator", "Estimator", "Who estimated it"], ["rev", "Rev", "0"]] as const).map(([k, lab, ph]) => (
+                    <div key={k}>
+                      <label htmlFor={`so-${k}`} className={labelCls}>{lab}</label>
+                      <input id={`so-${k}`} disabled={!editable} value={(so[k] as string | undefined) ?? ""} placeholder={ph} onChange={(e) => set(k, e.target.value)} className={fieldCls} />
+                    </div>
+                  ))}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <YesNo id="so-air" label="Supplied air" value={so.suppliedAir} disabled={!editable} onChange={(v) => set("suppliedAir", v)} />
+                  <div className="grid gap-2">
+                    <YesNo id="so-crane" label="Crane" value={so.crane} disabled={!editable} onChange={(v) => set("crane", v)} />
+                    {so.crane && <input aria-label="Crane size" disabled={!editable} value={so.craneSize ?? ""} placeholder="Size, e.g. 40 ton" onChange={(e) => set("craneSize", e.target.value)} className={fieldCls} />}
+                  </div>
+                  <YesNo id="so-fire" label="Firewatch / holewatch" value={so.firewatch} disabled={!editable} onChange={(v) => set("firewatch", v)} />
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* The steps, by phase. */}
+          <section aria-labelledby="so-steps" className="grid gap-3">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h3 id="so-steps" className="font-display text-section font-semibold text-[var(--color-text)]">Steps</h3>
+              <span className="text-body text-[var(--color-text-muted)] tabular-nums">{totals.steps} step{totals.steps === 1 ? "" : "s"} · <b className="font-semibold text-[var(--color-text)]">{hoursWord(totals.hours)} hrs</b></span>
+              {totals.byCraft.length > 0 && <span className="text-caption text-[var(--color-text-muted)] tabular-nums">{totals.byCraft.map((c) => `${c.craft} ${hoursWord(c.hours)}`).join(" · ")}</span>}
+            </div>
+
+            {removed && (
+              <p role="status" className="flex items-center gap-3 text-body text-[var(--color-text)]">
+                Step removed: {removed.step.task}
+                <button type="button" className="min-h-11 font-medium text-[var(--color-accent-text)] hover:underline" onClick={() => { const r = removed; setRemoved(null); change((s) => { const next = [...s.steps]; next.splice(Math.min(r.at, next.length), 0, r.step); return { ...s, steps: next }; }); }}>Undo</button>
+              </p>
+            )}
+
+            {ordered.length > 0 && (
+              <div aria-hidden className="hidden sm:grid grid-cols-[1.5rem_1fr_9rem_5.5rem_3.5rem_2.75rem] gap-x-2 px-3 -mb-1 text-caption font-medium text-[var(--color-text-muted)]">
+                <span>#</span><span>Step</span><span className="px-2">Crew</span><span>Hrs each</span><span className="text-right">Total</span><span />
+              </div>
+            )}
+            {PHASES.map((ph) => {
+              const mine = ordered.filter((x) => x.phase === ph.id);
+              if (!mine.length) return null;
+              return (
+                <div key={ph.id} className="rounded-xl border border-[var(--color-border)] overflow-hidden">
+                  <div className="flex items-center gap-3 px-3 py-2 bg-[var(--color-surface-2)]">
+                    <span className="text-caption font-semibold uppercase tracking-[0.08em] text-[var(--color-text)]">{ph.code}</span>
+                    <span className="flex-1 text-body text-[var(--color-text-muted)]">{ph.word}</span>
+                    <span className="text-caption font-medium text-[var(--color-text-muted)] tabular-nums">{hoursWord(totals.byPhase[ph.id])} hrs</span>
+                  </div>
+                  <ol className="divide-y divide-[var(--color-border)]">
+                    {mine.map((st) => {
+                      const n = ordered.indexOf(st) + 1;
+                      const idx = ordered.findIndex((x) => x.id === st.id);
+                      const menu: MoreItem[] = [
+                        ...(idx > 0 && ordered[idx - 1].phase === st.phase ? [{ icon: <ArrowUp aria-hidden className="w-4 h-4" />, label: "Move up", onClick: () => move(st.id, -1) }] : []),
+                        ...(idx < ordered.length - 1 && ordered[idx + 1].phase === st.phase ? [{ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: "Move down", onClick: () => move(st.id, 1) }] : []),
+                        ...PHASES.filter((p) => p.id !== st.phase).map((p) => ({ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: `Move to ${p.code} (${p.word.toLowerCase()})`, onClick: () => setStep(st.id, { phase: p.id }) })),
+                        { icon: <Copy aria-hidden className="w-4 h-4" />, label: "Copy the step", onClick: () => change((s) => { const i = s.steps.findIndex((x) => x.id === st.id); const next = [...s.steps]; next.splice(i + 1, 0, { ...st, id: newStepId() }); return { ...s, steps: next }; }) },
+                        { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: "Remove the step", tone: "bad", line: true, onClick: () => { const at = so.steps.findIndex((x) => x.id === st.id); setRemoved({ step: st, at }); change((s) => ({ ...s, steps: s.steps.filter((x) => x.id !== st.id) })); } },
+                      ];
+                      return (
+                        <li key={st.id} draggable={editable} onDragStart={() => setDrag(st.id)} onDragEnd={() => setDrag(null)}
+                          onDragOver={(e) => { if (drag) e.preventDefault(); }} onDrop={() => { dropOn(st.id); setDrag(null); }}
+                          className={`px-2 sm:px-3 py-2 grid gap-2 ${drag === st.id ? "opacity-50" : ""}`}>
+                          <div className="grid grid-cols-[1.5rem_1fr_auto] sm:grid-cols-[1.5rem_1fr_9rem_5.5rem_3.5rem_auto] items-center gap-x-2 gap-y-2">
+                            <span className="flex items-center text-body text-[var(--color-text-muted)] tabular-nums">
+                              <GripVertical aria-hidden className="w-3.5 h-3.5 -ml-1 hidden sm:block pointer-coarse:hidden cursor-grab" />{n}
+                            </span>
+                            <input aria-label={`Step ${n}`} disabled={!editable} value={st.task} onChange={(e) => setStep(st.id, { task: e.target.value })}
+                              className="min-w-0 h-10 pointer-coarse:h-11 px-2 -mx-2 rounded-md bg-transparent text-reading text-[var(--color-text)] border border-transparent hover:border-[var(--color-border)] focus:border-[var(--color-border-control)] focus:bg-[var(--color-surface)] outline-none" />
+                            <button type="button" disabled={!editable} onClick={() => setCrewOpen((v) => (v === st.id ? null : st.id))} aria-expanded={crewOpen === st.id}
+                              className="col-start-2 sm:col-start-auto justify-self-start sm:justify-self-stretch min-h-10 pointer-coarse:min-h-11 px-2 rounded-md text-left text-body text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] tabular-nums">
+                              {crewWords(st.crew) || <span className="text-[var(--color-accent-text)]">Add the crew</span>}
+                            </button>
+                            <label className="col-start-2 sm:col-start-auto flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]">
+                              <input type="number" inputMode="decimal" min={0} step={0.5} disabled={!editable} aria-label={`Hours each, step ${n}`} value={st.hours ?? ""} placeholder="–"
+                                onChange={(e) => setStep(st.id, { hours: e.target.value === "" ? null : Math.max(0, Number(e.target.value)) })}
+                                className={`${fieldCls} !w-16 text-right tabular-nums`} /><span className="sm:hidden">hrs each</span>
+                              <span className="sm:hidden ml-2 text-body text-[var(--color-text-muted)] tabular-nums">= <b className="font-semibold text-[var(--color-text)]">{hoursWord(stepHours(st))}</b> hrs</span>
+                            </label>
+                            <span className="hidden sm:block text-right text-reading font-semibold text-[var(--color-text)] tabular-nums">{hoursWord(stepHours(st))}</span>
+                            {editable ? <MoreMenu items={menu} iconOnly label={`More for step ${n}`} /> : <span />}
+                          </div>
+                          {crewOpen === st.id && editable && (
+                            <div className="sm:ml-8">
+                              <CrewPicker crew={st.crew} onChange={(crew) => setStep(st.id, { crew })} />
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                  {editable && <button type="button" onClick={() => addTo(ph.id)} className="w-full min-h-11 px-3 text-left text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)] border-t border-[var(--color-border)]">
+                    <Plus aria-hidden className="inline w-4 h-4 -mt-0.5 mr-1" />Add a step to {ph.code}
+                  </button>}
+                </div>
+              );
+            })}
+
+            {/* The add bar: one step at a time, fast. */}
+            {editable && (
+              <form id="so-add" aria-label="Add a step" className="rounded-xl border-2 border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 sm:p-4 grid gap-3 scroll-mb-6 shadow-[var(--shadow-control)]"
+                onSubmit={(e) => { e.preventDefault(); add(); }}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-body font-medium text-[var(--color-text)] mr-1">{so.steps.length ? "Next step" : "First step"}</span>
+                  <div role="radiogroup" aria-label="Phase" className="inline-flex rounded-lg border border-[var(--color-border-strong)] p-0.5">
+                    {PHASES.map((p) => (
+                      <button key={p.id} type="button" role="radio" aria-checked={qPhase === p.id} onClick={() => setQPhase(p.id)} title={p.word}
+                        className={`h-9 pointer-coarse:h-11 px-3 rounded-md text-body font-semibold tracking-[0.04em] ${qPhase === p.id ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>{p.code}</button>
+                    ))}
+                  </div>
+                  <span className="text-caption text-[var(--color-text-muted)]">{PHASES.find((p) => p.id === qPhase)?.word}</span>
+                </div>
+                <div>
+                  <label htmlFor="so-new" className="sr-only">What&apos;s done</label>
+                  <input id="so-new" ref={taskIn} value={qTask} onChange={(e) => setQTask(e.target.value)} autoComplete="off"
+                    placeholder={'What\'s done, e.g. Install (1) 4"300 slip blind'} className={`${fieldCls} !h-12 text-reading`} />
+                  {suggestions.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Steps to start from">
+                      {suggestions.map((sug) => (
+                        <button key={sug} type="button" className="ui-chip" onClick={() => { setQTask(sug); taskIn.current?.focus(); }}>{sug}</button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-[1fr_auto] items-end">
+                  <div>
+                    <div className="text-body font-medium text-[var(--color-text)] mb-1.5">Crew <span className="font-normal text-[var(--color-text-muted)]">{crewWords(qCrew) || "tap a craft for each person"}</span></div>
+                    <CrewPicker crew={qCrew} onChange={setQCrew} />
+                  </div>
+                  <div className="flex items-end gap-3">
+                    <div>
+                      <label htmlFor="so-hrs" className={labelCls}>Hrs each</label>
+                      <input id="so-hrs" type="number" inputMode="decimal" min={0} step={0.5} value={qHours} onChange={(e) => setQHours(e.target.value)} placeholder="–" className={`${fieldCls} !w-24 text-right tabular-nums`} />
+                    </div>
+                    <div className="pb-2.5 text-body text-[var(--color-text-muted)] tabular-nums min-w-[4.5rem]">= <b className="text-[var(--color-text)]">{hoursWord(qCrew.length * (Number(qHours) || 0))}</b> hrs</div>
+                    <Button type="submit" variant="secondary" className="!h-11"><Plus aria-hidden className="w-4 h-4" /> Add step</Button>
+                  </div>
+                </div>
+              </form>
+            )}
+            {!editable && !so.steps.length && <p className="text-body text-[var(--color-text-muted)]">No steps written.</p>}
+          </section>
+        </div>
+      </div>
+
+      {/* Leaving with changes not saved: ask. */}
+      {leaving && (
+        <Modal onClose={() => setLeaving(false)} size="sm" labelledBy="so-leave" zIndex={460}>
+          <div className="p-5 grid gap-3">
+            <h3 id="so-leave" className="text-section font-semibold text-[var(--color-text)]">Save the step-out?</h3>
+            <p className="text-body text-[var(--color-text-muted)]">Your changes to the steps aren&apos;t saved yet.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="ghost" onClick={() => setLeaving(false)}>Keep editing</Button>
+              <Button variant="secondary" onClick={() => { setLeaving(false); onClose(); }}>Close without saving</Button>
+              <Button loading={saving} onClick={() => void save().then((ok) => { if (ok) { setLeaving(false); onClose(); } })}>Save and close</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {preview && <PackagePdfView shown={preview} onClose={() => setPreview(null)} />}
+    </Modal>
+  );
+}
+
+/** No or Yes, side by side (unset until one is picked). */
+function YesNo({ id, label, value, disabled, onChange }: { id: string; label: string; value: boolean | null | undefined; disabled?: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div>
+      <div id={id} className={labelCls}>{label}</div>
+      <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-lg border border-[var(--color-border-strong)] p-0.5">
+        {([[false, "No"], [true, "Yes"]] as const).map(([v, w]) => (
+          <button key={w} type="button" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}
+            className={`h-9 pointer-coarse:h-11 min-w-[3.5rem] px-3 rounded-md text-body font-medium ${value === v ? (v ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-text)] text-[var(--color-surface)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>{w}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The crew, one craft per person: tap a craft to add a person, the minus
+ *  to take one off; any other craft can be typed. */
+function CrewPicker({ crew, onChange }: { crew: string[]; onChange: (crew: string[]) => void }) {
+  const [more, setMore] = useState(false);
+  const [other, setOther] = useState("");
+  const count = (c: string) => crew.filter((x) => x === c).length;
+  const extra = [...new Set(crew)].filter((c) => !CRAFTS.some((k) => k.code === c));
+  const shown = [...(more ? CRAFTS : MAIN_CRAFTS).map((k) => k.code), ...extra];
+  const take = (c: string) => { const i = crew.lastIndexOf(c); if (i >= 0) onChange(crew.filter((_, j) => j !== i)); };
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {shown.map((c) => {
+        const n = count(c);
+        const word = CRAFTS.find((k) => k.code === c)?.word;
+        return (
+          <span key={c} className={`inline-flex items-stretch rounded-lg border ${n ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-[var(--color-border-strong)]"}`}>
+            {n > 0 && <button type="button" aria-label={`One fewer ${c}`} onClick={() => take(c)} className="w-8 pointer-coarse:w-11 grid place-items-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] border-r border-[var(--color-border)]"><Minus aria-hidden className="w-3.5 h-3.5" /></button>}
+            <button type="button" title={word} aria-label={`Add a ${word ?? c}${n ? ` (${n} now)` : ""}`} onClick={() => onChange([...crew, c])}
+              className="h-9 pointer-coarse:h-11 px-2.5 inline-flex items-center gap-1.5 text-body font-semibold tracking-[0.02em] text-[var(--color-text)]">
+              {n > 0 && <span className="tabular-nums">{n}</span>}{c}
+            </button>
+          </span>
+        );
+      })}
+      {!more
+        ? <button type="button" onClick={() => setMore(true)} className="h-9 pointer-coarse:h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">More crafts</button>
+        : <form className="inline-flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); const c = other.trim().toUpperCase().slice(0, 12); if (c) { onChange([...crew, c]); setOther(""); } }}>
+            <input aria-label="Another craft" value={other} onChange={(e) => setOther(e.target.value)} placeholder="Other craft" className={`${fieldCls} !w-32`} />
+            <Button type="submit" variant="ghost" size="sm">Add</Button>
+          </form>}
+    </div>
+  );
+}

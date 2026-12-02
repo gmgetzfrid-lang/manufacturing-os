@@ -2,6 +2,7 @@
 // rules (no database, no browser), shared by the app and the server routes
 // contractors' returns go through. The story is in lib/woPackages.ts.
 
+import type { StepOut } from "@/lib/stepOut";
 import { isTypedItem, type ScopeWO } from "@/lib/woIntake";
 import type { FieldPlacement, TocCols } from "@/lib/packagePdf";
 
@@ -130,6 +131,8 @@ export interface WoPackage {
    *  by the sheet they're on (Assembled.anchors), as the viewer keeps them
    *  (at scale 1). Printed on every copy. */
   markups?: Record<string, object>;
+  /** The step-out (page 2): the job's steps, crew and hours (lib/stepOut). */
+  stepOut?: StepOut;
   updatedAt: string;
 }
 export interface ProjectPackages {

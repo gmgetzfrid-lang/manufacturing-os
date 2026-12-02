@@ -18,8 +18,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera, Check, ClipboardList, ClipboardCopy, Clock, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
-  MoveDown, MoveUp, Pencil, Plus, Printer, Trash2, Upload, X, Eye,
+  ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Trash2, Upload, X, Eye,
 } from "lucide-react";
+import StepOutEditor from "@/components/projects/packages/StepOutEditor";
+import { hoursWord, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
@@ -37,7 +39,7 @@ import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, changedSince } from "@/lib/bom";
 import { assetDocs, findPackageAsset, type PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
-import { contentsAfterCover, contentsPages } from "@/lib/packagePdf";
+import { contentsAfterCover, contentsPages, stepOutPages } from "@/lib/packagePdf";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
 import {
@@ -186,17 +188,21 @@ export default function PackageBuilder({
   // on the cover; null: a kit's own contents page), decided as the print
   // decides it, so the page numbers below are the printed ones.
   const [tocAfter, setTocAfter] = useState<number | null>(0);
-  const sheetKey = pkg ? JSON.stringify([pkg.items.map((i) => [i.id, i.title, i.kind, !!i.cover, !!i.path]), pkg.wos, pkg.equipment, pkg.description ?? "", pkg.status, !!kit.cover, !!kit.toc, projectName]) : "";
+  // The step-out: always page 2 (and on, when it runs long); its editor.
+  const [soPages, setSoPages] = useState(1);
+  const [stepOutOpen, setStepOutOpen] = useState(false);
+  const sheetKey = pkg ? JSON.stringify([pkg.items.map((i) => [i.id, i.title, i.kind, !!i.cover, !!i.path]), pkg.wos, pkg.equipment, pkg.description ?? "", pkg.status, !!kit.cover, !!kit.toc, projectName, pkg.stepOut?.updatedAt ?? "", pkg.stepOut?.steps?.length ?? 0]) : "";
   useEffect(() => {
     if (!pkg || coverLh === undefined) return;
     let live = true;
     const shown = new Set(kit.cover ? [] : coverPhotos(pkg.items).map((i) => i.id));
     const parts = pkg.items.filter((i) => !shown.has(i.id)).map((i) => ({ title: i.title, kind: i.kind === "form" || i.kind === "drawing" || i.kind === "photo" ? i.kind : "file" as const }));
     const status = pkg.status === "filed" ? "Filed" : pkg.status === "draft" ? "Draft" : pkg.status === "approved" ? "Approved" : "Issued";
-    void contentsAfterCover(
-      { workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), status, letterhead: coverLh?.lh ?? null },
-      parts, shown.size, { cover: !!kit.cover, toc: !!kit.toc },
-    ).then((v) => { if (live) setTocAfter(v); }, () => undefined);
+    const meta = { workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), status, letterhead: coverLh?.lh ?? null };
+    void Promise.all([
+      contentsAfterCover(meta, [{ title: "Step-out", kind: "stepout" as const }, ...parts], shown.size, { cover: !!kit.cover, toc: !!kit.toc }),
+      stepOutPages(meta, stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group })),
+    ]).then(([v, s]) => { if (live) { setTocAfter(v); setSoPages(s); } }, () => undefined);
     return () => { live = false; };
   }, [sheetKey, coverLh]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -228,7 +234,8 @@ export default function PackageBuilder({
   const tocN = tocAfter ?? contentsPages(listed.length, kit.toc ? (kit.toc.region?.h ?? 550) : null, !!kit.toc?.region?.cols);
   const starts: Array<number | null> = [];
   {
-    let at: number | null = 2 + tocN;
+    // The cover 1, the step-out 2 (and on), then any contents that run on, then the items.
+    let at: number | null = 2 + soPages + tocN;
     for (const it of items) {
       if (onCover.has(it.id)) { starts.push(null); continue; }
       starts.push(at);
@@ -281,7 +288,7 @@ export default function PackageBuilder({
 
   // ── The main button, by where it stands ──
   const build = async (opts: { withQr: boolean; signed: boolean; filing?: boolean; marks?: boolean }) => buildPackagePdf({
-    orgId, projectId, projectName, workspace, logoUrl, pkg, kit, tz, who: { email: actorEmail }, ...opts, onStep: setStep,
+    orgId, projectId, projectName, workspace, logoUrl, pkg, kit, tz, who: { email: actorEmail }, group, ...opts, onStep: setStep,
   });
   // Opened in the app's drawing viewer (PackagePdfView): its marks shown as
   // marks that can still change, not printed on (marks: false).
@@ -438,6 +445,20 @@ export default function PackageBuilder({
           } }
         : undefined;
 
+  // Building a package, in order: the cover, the step-out, the forms and
+  // drawings, then print. Each says where it stands; the first not done is
+  // where you are; each opens its part.
+  const soStarted = stepOutStarted(pkg.stepOut);
+  const soTotals = stepOutTotals(pkg.stepOut);
+  const coverDone = !!kit.cover || coverPhotos(items).length > 0;
+  const toList = () => document.getElementById("pb-contents")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const flow: FlowStep[] = [
+    { title: "Cover", done: coverDone, meta: kit.cover ? "Your kit's cover" : coverDone ? `${coverPhotos(items).length === 1 ? "Photo" : "Photos"} on it` : "Add the equipment's photo", go: toList },
+    { title: "Step-out", done: soStarted, meta: soStarted ? `${soTotals.steps} steps · ${hoursWord(soTotals.hours)} hrs` : "Write the job's steps", go: () => setStepOutOpen(true) },
+    { title: "Forms and drawings", done: listed.length > 0, meta: listed.length ? `${listed.length} item${listed.length === 1 ? "" : "s"}` : "Add the kit's forms and the drawings", go: toList },
+    { title: pkg.status === "draft" ? "Approve and print" : "Print", done: pkg.status === "issued", meta: pkg.issuedAt ? `Printed ${when(pkg.issuedAt, tz)}` : "Preview it, then print", go: () => void preview() },
+  ];
+
   return (
     <>
     {/* While the package is open in the viewer, the viewer is the screen. */}
@@ -454,6 +475,7 @@ export default function PackageBuilder({
       )}>
       {error && <ErrorNote title={error} />}
       {note && <p role="status" className="text-body text-[var(--color-text)] flex items-start gap-1.5"><Check aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" />{note}</p>}
+      {canManage && !filed && <BuildSteps steps={flow} />}
       {/* Sent from the QR or a returns link: nothing changes until someone accepts it. */}
       {waiting.length > 0 && (
         <section aria-labelledby="pb-review" className="rounded-lg border border-[var(--state-held)] bg-[color-mix(in_srgb,var(--state-held)_8%,var(--color-surface))] p-3 grid gap-2">
@@ -567,9 +589,20 @@ export default function PackageBuilder({
       )}
 
       {/* The contents, in print order. */}
-      <ol aria-label="What's in the package" className="rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
+      <ol id="pb-contents" aria-label="What's in the package" className="rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
         <CoverRow orgId={orgId} projectId={projectId} pkgKey={key} items={items} kit={kit} asset={asset} letterhead={coverLh ? coverLh.lh : undefined} letterheadFrom={coverLh?.from ?? null}
           withQr={pkg.status !== "draft"} contents={tocAfter !== null} canEdit={canManage && !filed} change={change} />
+        <li className="flex flex-wrap items-center gap-2.5 px-2.5 py-2 min-h-12">
+          <span className="w-4 shrink-0 pointer-coarse:hidden" /><span className="w-6 shrink-0" />
+          <ListChecks aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+          <span className="min-w-0 flex-1 basis-56">
+            <span className="block text-reading text-[var(--color-text)]">Step-out</span>
+            <span className="block text-caption text-[var(--color-text-muted)] tabular-nums">
+              Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${hoursWord(soTotals.hours)} hrs${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
+            </span>
+          </span>
+          <Button variant="secondary" onClick={() => setStepOutOpen(true)}>{soStarted ? (canManage && !filed ? "Edit" : "Open") : "Write the step-out"}</Button>
+        </li>
         {/* The bill of materials, where it belongs in the list: set up from here when the kit has none, added here when this package doesn't have it. */}
         {canManage && !filed && !kit.forms.some((f) => f.bom) && (
           <li className="flex flex-wrap items-center gap-2.5 px-2.5 py-2 min-h-12 bg-[var(--color-surface-2)]">
@@ -590,8 +623,8 @@ export default function PackageBuilder({
           </li>
         ))}
         {tocAfter === null
-          ? <Fixed icon={FileText} title="Contents" meta={`Page${tocN > 1 ? `s 2 to ${1 + tocN}` : " 2"} · every item below and the page it starts on`} />
-          : tocAfter > 0 && <Fixed icon={FileText} title="Contents, continued" meta={`Page${tocN > 1 ? `s 2 to ${1 + tocN}` : " 2"} · the rest of the list from the cover`} />}
+          ? <Fixed icon={FileText} title="Contents" meta={`Page${tocN > 1 ? `s ${2 + soPages} to ${1 + soPages + tocN}` : ` ${2 + soPages}`} · every item below and the page it starts on`} />
+          : tocAfter > 0 && <Fixed icon={FileText} title="Contents, continued" meta={`Page${tocN > 1 ? `s ${2 + soPages} to ${1 + soPages + tocN}` : ` ${2 + soPages}`} · the rest of the list from the cover`} />}
         {listed.map(({ it, i }, k) => {
           const menu: MoreItem[] = [
             ...(k > 0 ? [{ icon: <MoveUp aria-hidden className="w-4 h-4" />, label: "Move up", onClick: () => move(i, listed[k - 1].i) }] : []),
@@ -699,6 +732,14 @@ export default function PackageBuilder({
           }} />
       )}
     </Sheet>}
+    {stepOutOpen && (
+          <StepOutEditor orgId={orgId} projectId={projectId} pkg={pkg} group={group}
+            drawings={items.filter((i) => i.kind === "drawing").map((i) => i.title)}
+            coverPhoto={(() => { const p = kit.cover ? null : coverPhotos(items)[0]; return p?.path ? { path: p.path, title: p.title } : null; })()}
+            others={Object.values(all.packages ?? {}).filter((p) => p.key !== key).map((p) => p.stepOut)}
+            meta={{ workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), timeZone: tz }}
+            actorEmail={actorEmail} canEdit={canManage} onClose={() => setStepOutOpen(false)} />
+    )}
     {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary}
       onPrinted={shown.mode === "print" ? () => printed(shown.drawings) : undefined}
       onMarks={shown.mode === "review" ? undefined : (states) => saveMarks(states, shown.anchors)} />}
@@ -883,5 +924,33 @@ function FileIt({ orgId, projectId, pkg, folder, actorEmail, build, onStep, onCa
         </div>
       )}
     </div>
+  );
+}
+
+interface FlowStep { title: string; done: boolean; meta: string; go: () => void }
+
+/** The package's steps, in order: done ones checked, the first not done
+ *  marked as where you are; each opens its part. */
+function BuildSteps({ steps }: { steps: FlowStep[] }) {
+  const here = steps.findIndex((x) => !x.done);
+  return (
+    <nav aria-label="Building the package">
+      <ol className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {steps.map((x, i) => (
+          <li key={x.title}>
+            <button type="button" onClick={x.go} aria-current={i === here ? "step" : undefined}
+              className={`w-full h-full min-h-14 text-left rounded-lg border px-3 py-2 flex items-start gap-2.5 hover:bg-[var(--color-surface-2)] ${i === here ? "border-[var(--color-current)] ring-1 ring-[var(--color-current)]" : "border-[var(--color-border)]"}`}>
+              <span aria-hidden className={`mt-0.5 w-6 h-6 shrink-0 rounded-full grid place-items-center text-caption font-semibold tabular-nums ${x.done ? "bg-[var(--state-released)] text-white" : i === here ? "bg-[var(--color-current)] text-white" : "border border-[var(--color-border-strong)] text-[var(--color-text-muted)]"}`}>
+                {x.done ? <Check className="w-3.5 h-3.5" strokeWidth={3} /> : i + 1}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-body font-semibold text-[var(--color-text)]">{x.title}</span>
+                <span className="block text-caption text-[var(--color-text-muted)]">{x.done ? <span className="sr-only">Done: </span> : null}{x.meta}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </nav>
   );
 }

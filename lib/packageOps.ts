@@ -17,6 +17,8 @@ import { assemblePackage, suggestFileName, type CoverPhoto, type PackPart, type 
 import { coverPhotos, marksToPages, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import { letterheadFor } from "@/lib/letterheadStore";
 import { qrStyleFor } from "@/lib/workspaceQr";
+import { stepOutWithDefaults } from "@/lib/stepOut";
+import type { ScopeWO } from "@/lib/woIntake";
 import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, bomRows } from "@/lib/bom";
 import { fillBom } from "@/lib/bomForm";
@@ -137,6 +139,8 @@ export interface BuildInput {
   /** Print the package's marks on it (default). Off for the viewer, which
    *  shows them as marks it can still change. */
   marks?: boolean;
+  /** The package's work orders as the list has them: the step-out's facts start from them. */
+  group?: ScopeWO[];
   onStep?: (words: string) => void;
 }
 export interface Built {
@@ -171,6 +175,7 @@ export async function buildPackagePdf(input: BuildInput): Promise<Built> {
     try { cover.push({ bytes: await fetchStored(it.path!), mime: mimeOf(it.mime, it.path!) === "image/png" ? "image/png" : "image/jpeg", caption: it.title }); }
     catch (e) { problems.push(`${it.title} (cover photo): ${(e as Error).message}`); }
   }
+  const drawingNos: string[] = [];
   let n = 0;
   for (const it of pkg.items) {
     if (coverIds.has(it.id)) continue;
@@ -198,6 +203,7 @@ export async function buildPackagePdf(input: BuildInput): Promise<Built> {
       } else if (it.kind === "drawing" && it.documentId) {
         const d = await currentDrawing(it.documentId, input.who);
         if (d.versionId !== (it.versionId ?? null)) drawings.push({ id: it.id, versionId: d.versionId, rev: d.rev });
+        drawingNos.push(d.label);
         parts.push({ id: it.id, title: `${d.label}${d.rev ? ` rev ${d.rev}` : ""}`, kind: "drawing", bytes: d.bytes, mime: "application/pdf" });
       } else {
         const path = it.signed?.path ?? it.path;
@@ -208,6 +214,12 @@ export async function buildPackagePdf(input: BuildInput): Promise<Built> {
       problems.push(`${it.title}: ${(e as Error).message}`);
     }
   }
+
+  // The step-out: always page 2, with what the app knows filled in where it's blank.
+  parts.unshift({
+    id: "stepout", title: "Step-out", kind: "stepout", bytes: new Uint8Array(0), mime: "application/pdf",
+    stepOut: stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group: input.group, drawings: drawingNos }),
+  });
 
   say("Putting the cover and contents together");
   const templates: KitTemplates = {};

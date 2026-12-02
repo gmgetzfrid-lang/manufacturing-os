@@ -23,8 +23,11 @@ import {
 import { drawQrPdf, pdfQrLook, qrLevelFor, qrMaker, roundRect, type PdfQrLook, type QrCode, type QrLevel, type QrStyle } from "@/lib/brandQr";
 import type { PDFFont, PDFPage, PDFImage } from "pdf-lib";
 import type { Letterhead, LhItem, LhLayer, LhPara } from "@/lib/letterhead";
+import { PHASES, crewWords, hoursWord, orderedSteps, stepHours, stepOutTotals, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
 
-export type PartKind = "form" | "drawing" | "photo" | "file";
+/** "stepout": the package's step-out, drawn here (lib/stepOut), always
+ *  page 2 when it's the first part. */
+export type PartKind = "form" | "drawing" | "photo" | "file" | "stepout";
 
 export interface PackPart {
   id: string;            // stable item id
@@ -39,6 +42,8 @@ export interface PackPart {
   qr?: string;
   /** Values the app writes on a blank form (its header: WO, equipment, date). */
   fields?: FieldPlacement[];
+  /** kind "stepout": what it says (no file). */
+  stepOut?: StepOut;
 }
 
 export interface PackMeta {
@@ -126,7 +131,8 @@ const STATUS_LOOK: Record<string, { word: string; color: Color }> = {
 /** The cover QR: as big as there's room for, down to the smallest that
  *  scans from a phone at arm's length. It gives way before the list or the photo. */
 const QR_MAX = 76, QR_MIN = 56;
-const KIND_WORD: Record<PartKind, string> = { form: "Form", drawing: "Drawing", photo: "Photo", file: "File" };
+const KIND_WORD: Record<PartKind, string> = { form: "Form", drawing: "Drawing", photo: "Photo", file: "File", stepout: "Step-out" };
+const SURFACE2 = hexRgb("#f3f7fd");
 
 type Fonts = { reg: PDFFont; bold: PDFFont };
 type Color = ReturnType<typeof rgb>;
@@ -732,7 +738,7 @@ function drawCoverWithContents(
   page: PDFPage | null, fonts: Fonts, meta: PackMeta, logo: PDFImage | null,
   landing: QrCode | null, when: { date: string; time: string }, frame: CoverFrame,
   photos: CoverImg[], onLetterhead: boolean, look: PdfQrLook | null,
-  contents: { rows: Row[]; starts: number[]; items: number; total: number; more?: boolean; side?: boolean; qr?: number; at?: string },
+  contents: { rows: Row[]; starts: number[]; items: number; total: number; more?: boolean; moreAt?: number; side?: boolean; qr?: number; at?: string },
 ): number {
   const { reg, bold } = fonts;
   const M = frame.left, R = frame.right, CW = R - M, top = frame.top, B = frame.bottom;
@@ -829,7 +835,7 @@ function drawCoverWithContents(
   const listTop = y - 19;
   if (contents.rows.length) {
     drawRows(P, fonts, { x: M, y: listTop - listH, w: CW, h: listH }, contents.rows, contents.starts);
-    if (contents.more) textRight(P, "Continued on page 2", R, listTop - listH - 14, PT.small, bold, MUTED);
+    if (contents.more) textRight(P, `Continued on page ${contents.moreAt ?? 2}`, R, listTop - listH - 14, PT.small, bold, MUTED);
   } else if (contents.at) {
     text(P, contents.at, M, listTop - 13, PT.body, reg, INK);
   }
@@ -1419,6 +1425,214 @@ async function addImagePage(out: PDFDocument, bytes: Uint8Array, kind: "png" | "
   );
 }
 
+// ─── Step-out ────────────────────────────────────────────────────────────
+
+/** A line of the step-out's table: a phase's band, a step, or a blank row
+ *  to write in by hand. */
+type SRow =
+  | { kind: "phase"; phase: StepPhase; hours: number; h: number }
+  | { kind: "step"; n: number; step: JobStep; lines: string[]; crew: string; h: number; d?: boolean }
+  | { kind: "blank"; h: number };
+
+const SO = { M: 60, R: 552, bottom: 64, tableHead: 20, totalH: 46, phaseH: 24, rowH: 22, blankH: 24, line2: 13, denseH: 18, denseLine2: 12, densePhaseH: 20 };
+const soCols = () => ({ no: SO.M, task: SO.M + 26, crew: SO.R - 160, each: SO.R - 58, total: SO.R });
+
+/** The top of the step-out's first page: what job it is, its facts and
+ *  its conditions. Returns where the table starts. */
+function drawStepOutHead(P: PDFPage | null, fonts: Fonts, meta: PackMeta, so: StepOut, index: number): number {
+  const { reg, bold } = fonts;
+  const { M, R } = SO;
+  const W = R - M;
+  caps(P, index === 0 ? "Step-out" : "Step-out, continued", M, 723, bold);
+  const rev = String(so.rev ?? "").trim();
+  if (rev) { const w = caps(null, `Rev ${rev}`, 0, 0, bold); caps(P, `Rev ${rev}`, R - w, 723, bold); }
+  const wo = clip(bold, plain(bold, woLabel(meta.wos) || "Work package"), PT.head, W);
+  if (P) text(P, wo, M, 699, PT.head, bold, INK);
+  const equipment = plain(reg, so.equipmentNo || meta.equipment);
+  if (index > 0) {
+    if (P) text(P, clip(reg, equipment, PT.body, W), M, 681, PT.body, reg, MUTED);
+    return 660;
+  }
+  let y = 699;
+  for (const line of equipment ? wrap(reg, equipment, PT.title, W, 1) : []) { y -= 22; if (P) text(P, line, M, y, PT.title, reg, INK); }
+  const words = plain(reg, so.description || meta.description, 4000);
+  if (words) {
+    y -= 4;
+    for (const line of wrap(reg, words, PT.body, W, 3)) { y -= 15; if (P) text(P, line, M, y, PT.body, reg, MUTED); }
+  }
+  // The facts, a small label over each value: four across.
+  y -= 28;
+  const facts: Array<[string, string]> = [
+    ["Unit", so.unit ?? ""], ["Drawing", so.drawingNo ?? ""], ["Operations system", so.opsSystem ?? ""], ["Estimator", so.estimator ?? ""],
+  ];
+  const colW = W / 4;
+  let low = y - 15;
+  facts.forEach(([label, value], i) => {
+    const x = M + i * colW;
+    caps(P, label, x, y, bold);
+    const v = plain(reg, value, 200);
+    let vy = y - 15;
+    for (const line of v ? wrap(reg, v, PT.body, colW - 14, 2) : ["–"]) {
+      if (P) text(P, line, x, vy, PT.body, reg, v ? INK : MUTED);
+      low = Math.min(low, vy);
+      vy -= 14;
+    }
+  });
+  // The conditions: what the job needs on site, yes standing out.
+  y = low - 28;
+  const yes = (on: boolean | null | undefined, extra?: string) => (on === true ? { word: extra ? `Yes · ${extra}` : "Yes", on: true } : on === false ? { word: "No", on: false } : { word: "–", on: false });
+  const conds: Array<[string, { word: string; on: boolean }]> = [
+    ["Supplied air", yes(so.suppliedAir)],
+    ["Crane", yes(so.crane, String(so.craneSize ?? "").trim() || undefined)],
+    ["Firewatch / holewatch", yes(so.firewatch)],
+  ];
+  const cw = W / 3;
+  conds.forEach(([label, v], i) => {
+    const x = M + i * cw;
+    caps(P, label, x, y, bold);
+    if (v.on) dotWord(P, plain(bold, v.word, 60), STATE_HELD, x, y - 15, bold);
+    else if (P) text(P, v.word, x, y - 15, PT.body, reg, MUTED);
+  });
+  return y - 15 - 30;
+}
+
+/** The table's heading row. */
+function drawStepOutTableHead(P: PDFPage, fonts: Fonts, top: number): number {
+  const c = soCols();
+  const hb = top - 13;
+  text(P, "#", c.no, hb, PT.small, fonts.bold, MUTED);
+  text(P, "Step", c.task, hb, PT.small, fonts.bold, MUTED);
+  text(P, "Crew", c.crew, hb, PT.small, fonts.bold, MUTED);
+  textRight(P, "Hrs each", c.each, hb, PT.small, fonts.bold, MUTED);
+  textRight(P, "Total hrs", c.total, hb, PT.small, fonts.bold, MUTED);
+  rule(P, SO.M, SO.R, top - SO.tableHead + 1, 1, HAIR);
+  return top - SO.tableHead;
+}
+
+/** The step-out's lines, laid out before anything is drawn. */
+function stepOutRows(fonts: Fonts, so: StepOut | undefined, dense = false, blanks = 16): SRow[] {
+  const steps = orderedSteps(so?.steps).filter((st) => st.task.trim());
+  if (!steps.length) return Array.from({ length: blanks }, () => ({ kind: "blank" as const, h: SO.blankH }));
+  const c = soCols();
+  const taskW = c.crew - 14 - c.task;
+  const rows: SRow[] = [];
+  let n = 0;
+  for (const ph of PHASES) {
+    const mine = steps.filter((st) => st.phase === ph.id);
+    if (!mine.length) continue;
+    rows.push({ kind: "phase", phase: ph.id, hours: mine.reduce((a, st) => a + stepHours(st), 0), h: dense ? SO.densePhaseH : SO.phaseH });
+    for (const step of mine) {
+      n += 1;
+      const lines = wrap(fonts.reg, plain(fonts.reg, step.task, 400), PT.body, taskW, 3);
+      rows.push({ kind: "step", n, step, lines, crew: clip(fonts.reg, crewWords(step.crew), PT.body, c.each - 44 - c.crew), h: dense ? SO.denseH + (lines.length - 1) * SO.denseLine2 : SO.rowH + (lines.length - 1) * SO.line2, ...(dense ? { d: true } : {}) });
+    }
+  }
+  return rows;
+}
+
+/** The step-out's pages: rows onto pages by height, the totals on the last. */
+function stepOutLayout(fonts: Fonts, meta: PackMeta, so: StepOut): SRow[][] {
+  // Not written yet: ruled rows to fill in by hand, as many as fill the page.
+  if (!so.steps?.some((st) => st.task.trim())) {
+    const room = drawStepOutHead(null, fonts, meta, so, 0) - SO.tableHead - SO.bottom - SO.totalH;
+    return [stepOutRows(fonts, so, false, Math.max(6, Math.min(20, Math.floor(room / SO.blankH))))];
+  }
+  // Set closer when that keeps it to one page (a step-out reads best whole).
+  const loose = stepOutPaginate(fonts, meta, so, stepOutRows(fonts, so));
+  if (loose.length === 1) return loose;
+  const close = stepOutPaginate(fonts, meta, so, stepOutRows(fonts, so, true));
+  return close.length < loose.length ? close : loose;
+}
+
+function stepOutPaginate(fonts: Fonts, meta: PackMeta, so: StepOut, rows: SRow[]): SRow[][] {
+  const first = drawStepOutHead(null, fonts, meta, so, 0) - SO.tableHead;
+  const later = 660 - SO.tableHead;
+  const pages: SRow[][] = [];
+  let cur: SRow[] = [];
+  let room = first - SO.bottom;
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    // A phase's band never ends a page; the last page keeps room for the totals.
+    const need = r.h + (r.kind === "phase" && rows[i + 1] ? rows[i + 1].h : 0) + (i === rows.length - 1 ? SO.totalH : 0);
+    if (cur.length && need > room) { pages.push(cur); cur = []; room = later - SO.bottom; }
+    cur.push(r);
+    room -= r.h;
+  }
+  pages.push(cur);
+  if (room < SO.totalH) pages.push([]);
+  return pages;
+}
+
+/** How many pages the step-out takes (the builder numbers pages with it). */
+export async function stepOutPages(meta: PackMeta, so: StepOut | undefined): Promise<number> {
+  const doc = await PDFDocument.create();
+  const fonts: Fonts = { reg: await doc.embedFont(StandardFonts.Helvetica), bold: await doc.embedFont(StandardFonts.HelveticaBold) };
+  return stepOutLayout(fonts, meta, so ?? { steps: [] }).length;
+}
+
+/** The step-out alone, as it prints (page 2 on), to look at while writing it. */
+export async function stepOutPdf(meta: PackMeta, so: StepOut): Promise<Uint8Array> {
+  const out = await PDFDocument.create();
+  const fonts: Fonts = { reg: await out.embedFont(StandardFonts.Helvetica), bold: await out.embedFont(StandardFonts.HelveticaBold) };
+  addStepOut(out, fonts, meta, so);
+  const job = jobLine(meta);
+  out.getPages().forEach((page, i) => {
+    const f = frameOf(page);
+    f.begin();
+    drawFooter(page, fonts, f, job, "Step-out", `Page ${2 + i}`, false);
+    f.end();
+  });
+  out.setTitle(`Step-out - ${suggestFileName(meta).replace(/\.pdf$/i, "")}`);
+  return out.save();
+}
+
+/** The step-out's pages onto the end of `out`. */
+function addStepOut(out: PDFDocument, fonts: Fonts, meta: PackMeta, so: StepOut | undefined): void {
+  const data: StepOut = so ?? { steps: [] };
+  const { reg, bold } = fonts;
+  const c = soCols();
+  const pages = stepOutLayout(fonts, meta, data);
+  const totals = stepOutTotals(data);
+  pages.forEach((rows, pi) => {
+    const P = out.addPage(LETTER);
+    P.setFont(reg);
+    let top = drawStepOutTableHead(P, fonts, drawStepOutHead(P, fonts, meta, data, pi));
+    for (const r of rows) {
+      if (r.kind === "phase") {
+        const ph = PHASES.find((x) => x.id === r.phase)!;
+        P.drawRectangle({ x: SO.M, y: top - r.h + 2, width: SO.R - SO.M, height: r.h - 4, color: SURFACE2 });
+        const base = top - r.h / 2 - 3;
+        const w = caps(P, ph.code, c.no + 6, base, bold, INK);
+        text(P, ph.word, c.no + 6 + w + 10, base, PT.small, reg, MUTED);
+        if (r.hours) textRight(P, `${hoursWord(r.hours)} hrs`, c.total, base, PT.small, bold, MUTED);
+      } else if (r.kind === "step") {
+        const base = top - (r.d ? 12.5 : 15);
+        text(P, String(r.n), c.no, base, PT.body, reg, MUTED);
+        r.lines.forEach((line, i) => text(P, line, c.task, base - i * (r.d ? SO.denseLine2 : SO.line2), PT.body, reg, INK));
+        text(P, r.crew, c.crew, base, PT.body, reg, MUTED);
+        textRight(P, hoursWord(r.step.hours), c.each, base, PT.body, reg, MUTED);
+        textRight(P, hoursWord(stepHours(r.step)), c.total, base, PT.body, bold, INK);
+        rule(P, SO.M, SO.R, top - r.h, 0.5, HAIR);
+      } else {
+        rule(P, SO.M, SO.R, top - r.h, 0.5, HAIR);
+      }
+      top -= r.h;
+    }
+    if (pi === pages.length - 1) {
+      // The totals: all the hours, then by craft.
+      rule(P, SO.M, SO.R, top - 4, 1, INK);
+      const base = top - 22;
+      text(P, "Total", c.task, base, PT.body, bold, INK);
+      if (totals.steps) {
+        text(P, `${totals.steps} step${totals.steps === 1 ? "" : "s"}`, c.crew, base, PT.body, reg, MUTED);
+        textRight(P, `${hoursWord(totals.hours)} hrs`, c.total, base, PT.title, bold, INK);
+        const by = totals.byCraft.map((x) => `${x.craft} ${x.hours ? `${hoursWord(x.hours)} hrs` : "–"}`).join("  ·  ");
+        if (by) text(P, clip(reg, `By craft:  ${by}`, PT.small, SO.R - c.task), c.task, base - 16, PT.small, reg, MUTED);
+      }
+    }
+  });
+}
+
 /** The page that stands in for a file that couldn't be read. */
 function addPlaceholder(out: PDFDocument, fonts: Fonts, title: string, why: "locked" | "broken"): void {
   const page = out.addPage(LETTER);
@@ -1538,7 +1752,7 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   const owner: number[] = [];   // part page index → part index
   for (let i = 0; i < list.length; i += 1) {
     const first = out.getPageCount();
-    const ok = await addPart(out, fonts, list[i], fillVals);
+    const ok = list[i].kind === "stepout" ? (addStepOut(out, fonts, meta, list[i].stepOut), true) : await addPart(out, fonts, list[i], fillVals);
     const n = out.getPageCount() - first;
     placed.push({ first, count: n, failed: !ok });
     for (let k = 0; k < n; k += 1) owner.push(i);
@@ -1580,11 +1794,14 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   }
   const T = tocPages.length;
   const total = 1 + T + partPages;
-  const starts = placed.map((p) => 2 + T + p.first);
+  // The step-out is always page 2: its pages come before any contents
+  // that run on from the cover.
+  const S = list[0]?.kind === "stepout" ? placed[0].count : 0;
+  const starts = placed.map((p) => (p.first < S ? 2 + p.first : 2 + T + p.first));
 
 
   tocPages.forEach((rows, i) => {
-    const page = copies ? out.insertPage(i, copies[i]) : out.insertPage(i, LETTER);
+    const page = copies ? out.insertPage(S + i, copies[i]) : out.insertPage(S + i, LETTER);
     ownContents(page);
     page.setFont(fonts.reg);
     const f = frameOf(page);
@@ -1609,11 +1826,11 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
     }
     const logo = onLetterhead ? null : (coverLogo ?? await embedLogo(out, meta.logo));
     if (split) {
-      drawCoverWithContents(page, fonts, meta, logo, landing, when, frame, coverImgs, onLetterhead, look, { rows: split.cover, starts, items: list.length, total, more: split.rest.length > 0, side: split.side, qr: split.qr });
+      drawCoverWithContents(page, fonts, meta, logo, landing, when, frame, coverImgs, onLetterhead, look, { rows: split.cover, starts, items: list.length, total, more: split.rest.length > 0, moreAt: 2 + S, side: split.side, qr: split.qr });
     } else {
       // The list is on its own page (the kit's, or too long to start here).
       drawCoverWithContents(page, fonts, meta, logo, landing, when, frame, coverImgs, onLetterhead, look,
-        { rows: [], starts, items: list.length, total, at: T > 1 ? `On pages 2 to ${1 + T}.` : "On page 2." });
+        { rows: [], starts, items: list.length, total, at: T > 1 ? `On pages ${2 + S} to ${1 + S + T}.` : `On page ${2 + S}.` });
     }
   }
 
@@ -1622,7 +1839,8 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   const job = jobLine(meta);
   for (let i = 1; i < pages.length; i += 1) {
     const page = pages[i];
-    const pi = i > T ? owner[i - 1 - T] : -1;
+    const k = i - 1;
+    const pi = k < S ? owner[k] : k < S + T ? -1 : owner[k - T];
     const part = pi >= 0 ? list[pi] : null;
     if (part) {
       ownContents(page);
@@ -1655,8 +1873,9 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
     toc: list.map((p, i) => ({ id: p.id, title: p.title, page: starts[i], pages: placed[i].count })),
     anchors: [
       "cover",
+      ...owner.slice(0, S).map((pi, at) => `item:${list[pi].id}:${at - placed[pi].first}`),
       ...Array.from({ length: T }, (_, i) => `contents:${i}`),
-      ...owner.map((pi, at) => `item:${list[pi].id}${list[pi].signed ? ":signed" : ""}:${at - placed[pi].first}`),
+      ...owner.slice(S).map((pi, j) => `item:${list[pi].id}${list[pi].signed ? ":signed" : ""}:${S + j - placed[pi].first}`),
     ],
   };
 }
