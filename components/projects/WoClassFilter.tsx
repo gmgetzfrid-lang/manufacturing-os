@@ -53,7 +53,8 @@ export function passes(c: WoClasses, m: Milestone, units: string[], types: strin
 /** The Unit and Type pickers. Hidden while there's nothing to pick from:
  *  the unit when the work is all on one, the type when none is known. */
 export function WoClassSelects({ c, units, types, onUnits, onTypes, className = "" }: {
-  c: WoClasses; units: string[]; types: string[];
+  /** The choices (a schedule's work orders, or the work order list's). */
+  c: Pick<WoClasses, "ready" | "choices">; units: string[]; types: string[];
   onUnits: (v: string[]) => void; onTypes: (v: string[]) => void; className?: string;
 }) {
   const showUnit = c.choices.units.length > 1 || units.length > 0;

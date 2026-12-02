@@ -212,6 +212,32 @@ export function packageStage(p: WoPackage | undefined) {
  *  package yet, a draft, approved, printed (no forms back yet), some forms
  *  back, every form back (ready to file), filed. A package the list or a
  *  file says is drafted or approved counts as that. */
+/** The packages one after another, in the work order list's order as it's
+ *  filtered ("Exchangers"): each by its key and how it's named. */
+export interface PackageWalk {
+  items: Array<{ key: string; label: string }>;
+  /** What the list is narrowed to, in words ("Exchangers · Draft"); empty: all of it. */
+  said: string;
+}
+
+/** Where one package is in a walk, and the way to the one before and after. */
+export interface PackageNav {
+  at: number;
+  of: number;
+  said: string;
+  prev: { key: string; label: string } | null;
+  next: { key: string; label: string } | null;
+  /** Open that package; `stepOut`: straight on its step-out. */
+  go: (key: string, opts?: { stepOut?: boolean }) => void;
+}
+
+/** A package's place in a walk; null when it isn't in it, or it's the only one. */
+export function navIn(walk: PackageWalk, key: string, go: PackageNav["go"]): PackageNav | null {
+  const i = walk.items.findIndex((x) => x.key === key);
+  if (i < 0 || walk.items.length < 2) return null;
+  return { at: i + 1, of: walk.items.length, said: walk.said, prev: walk.items[i - 1] ?? null, next: walk.items[i + 1] ?? null, go };
+}
+
 export type PackageState = "none" | "draft" | "approved" | "printed" | "partial" | "back" | "filed";
 export const PACKAGE_STATES: PackageState[] = ["none", "draft", "approved", "printed", "partial", "back", "filed"];
 export const PACKAGE_STATE_WORDS: Record<PackageState, string> = {

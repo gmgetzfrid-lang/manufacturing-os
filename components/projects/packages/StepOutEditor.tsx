@@ -19,7 +19,8 @@ import SignedImg from "@/components/assets/SignedImg";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { sayError } from "@/components/projects/sayError";
 import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
-import { sayPackagesChanged, updatePackage, type WoPackage } from "@/lib/woPackages";
+import { sayPackagesChanged, updatePackage, type PackageNav, type WoPackage } from "@/lib/woPackages";
+import PackageNavBar from "@/components/projects/packages/PackageNavBar";
 import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import {
   COMMON_STEPS, CRAFTS, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
@@ -33,7 +34,7 @@ const MAIN_CRAFTS = CRAFTS.slice(0, 6);
 /** A step or question is one line of text, however it's typed or pasted. */
 const oneLine = (v: string) => v.replace(/\s*\n+\s*/g, " ");
 
-export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, coverPhoto, others, meta, projectType, actorEmail, canEdit, onClose }: {
+export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, coverPhoto, others, meta, projectType, actorEmail, canEdit, onClose, nav }: {
   orgId: string; projectId: string; pkg: WoPackage;
   /** The package's work orders as the list has them. */
   group: ScopeWO[];
@@ -49,6 +50,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   actorEmail?: string;
   canEdit: boolean;
   onClose: () => void;
+  /** The step-outs before and after this one in the list as filtered. */
+  nav?: PackageNav | null;
 }) {
   const start = useMemo(() => stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group, drawings }), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [so, setSo] = useState<StepOut>(start);
@@ -56,7 +59,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(pkg.stepOut?.updatedAt ?? null);
   const [err, setErr] = useState<string | null>(null);
-  const [leaving, setLeaving] = useState(false);
+  // Leaving with changes not saved: where to (closing, or another package's step-out).
+  const [leaving, setLeaving] = useState<null | { then: () => void; to?: string }>(null);
   const [preview, setPreview] = useState<ShownPdf | null>(null);
   const [removed, setRemoved] = useState<{ words: string; steps: JobStep[] } | null>(null);
   const [factsOpen, setFactsOpen] = useState(!pkg.stepOut);
@@ -108,7 +112,12 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     } catch (e) { setErr(sayError(e)); return false; }
     finally { setSaving(false); }
   };
-  const close = () => { if (dirty) setLeaving(true); else onClose(); };
+  const close = () => { if (dirty) setLeaving({ then: onClose }); else onClose(); };
+  const goTo = (to: { key: string; label: string }) => {
+    if (!nav) return;
+    const then = () => nav.go(to.key);
+    if (dirty) setLeaving({ then, to: to.label }); else then();
+  };
   const look = async () => {
     try {
       const pdf = await stepOutPdf({ ...meta, projectType }, so);
@@ -244,6 +253,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
           <button type="button" onClick={close} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 shrink-0 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
         </div>
         <div className="sm:hidden flex items-center gap-2">{actions}</div>
+        {nav && <PackageNavBar nav={nav} disabled={saving} onGo={goTo} />}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar lg:grid lg:grid-cols-[minmax(280px,360px)_1fr] lg:overflow-hidden">
@@ -604,14 +614,14 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
 
       {/* Leaving with changes not saved: ask. */}
       {leaving && (
-        <Modal onClose={() => setLeaving(false)} size="sm" labelledBy="so-leave" zIndex={460}>
+        <Modal onClose={() => setLeaving(null)} size="sm" labelledBy="so-leave" zIndex={460}>
           <div className="p-5 grid gap-3">
             <h3 id="so-leave" className="text-section font-semibold text-[var(--color-text)]">Save the step-out?</h3>
-            <p className="text-body text-[var(--color-text-muted)]">Your changes to the steps aren&apos;t saved yet.</p>
+            <p className="text-body text-[var(--color-text-muted)]">Your changes to the steps aren&apos;t saved yet.{leaving.to ? ` Next is ${leaving.to}.` : ""}</p>
             <div className="flex flex-wrap justify-end gap-2">
-              <Button variant="ghost" onClick={() => setLeaving(false)}>Keep editing</Button>
-              <Button variant="secondary" onClick={() => { setLeaving(false); onClose(); }}>Close without saving</Button>
-              <Button loading={saving} onClick={() => void save().then((ok) => { if (ok) { setLeaving(false); onClose(); } })}>Save and close</Button>
+              <Button variant="ghost" onClick={() => setLeaving(null)}>Keep editing</Button>
+              <Button variant="secondary" onClick={() => { const l = leaving; setLeaving(null); l.then(); }}>{leaving.to ? "Go on without saving" : "Close without saving"}</Button>
+              <Button loading={saving} onClick={() => { const l = leaving; void save().then((ok) => { if (ok) { setLeaving(null); l.then(); } }); }}>{leaving.to ? "Save and go on" : "Save and close"}</Button>
             </div>
           </div>
         </Modal>

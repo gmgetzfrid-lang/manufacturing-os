@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { coverPhotos, draftPackage, formsFor, joinPath, marksToPages, markedPages, moveItem, packageStage, pagesToMarks, packageState, packageWords, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
+import { coverPhotos, draftPackage, navIn, formsFor, joinPath, marksToPages, markedPages, moveItem, packageStage, pagesToMarks, packageState, packageWords, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import type { ScopeWO } from "@/lib/woIntake";
 
 const wo = (o: Partial<ScopeWO>): ScopeWO => ({ wo: "400101", what: "Pull and clean bundle", equipment: "E-101", tag: "E-101", equipmentName: "Overhead Exchanger", category: "Exchanger", notes: "", conditional: false, drafted: false, approved: false, ...o });
@@ -161,5 +161,19 @@ describe("marks drawn on a package stay on their sheet", () => {
     const kept = pagesToMarks({ 3: rect }, ["cover", "contents:0", "item:a:signed:0"], undefined, items);
     expect(marksToPages(kept, ["cover", "contents:0", "item:a:0"])).toEqual({});
     expect(markedPages({ markups: kept } as WoPackage)).toBe(1);
+  });
+});
+
+describe("navIn (going through packages one by one)", () => {
+  const walk = { items: [{ key: "1", label: "WO 1 · X-1" }, { key: "2", label: "WO 2 · X-2" }, { key: "3", label: "WO 3 · X-3" }], said: "Exchangers" };
+  const go = () => undefined;
+  it("says where it is and what's before and after", () => {
+    expect(navIn(walk, "2", go)).toMatchObject({ at: 2, of: 3, said: "Exchangers", prev: { key: "1" }, next: { key: "3" } });
+    expect(navIn(walk, "1", go)).toMatchObject({ at: 1, prev: null, next: { key: "2" } });
+    expect(navIn(walk, "3", go)).toMatchObject({ at: 3, prev: { key: "2" }, next: null });
+  });
+  it("nothing when it isn't in the list or is the only one", () => {
+    expect(navIn(walk, "9", go)).toBeNull();
+    expect(navIn({ items: [walk.items[0]], said: "" }, "1", go)).toBeNull();
   });
 });

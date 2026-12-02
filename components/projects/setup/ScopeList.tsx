@@ -30,7 +30,8 @@ import { InlineAddRow, type AddField } from "@/components/ui/InlineAddRow";
 import Timeline, { type TimelineItem, type TimelineTone } from "@/components/ui/Timeline";
 import UserAvatar from "@/components/ui/UserAvatar";
 import { loadScope, readSheets, saveScope, scheduleFacts, LIST_ACCEPT, OPEN_SCHEDULE_IMPORT, TYPED_SOURCE, type RemovedWO, type ScheduleFacts, type ScopeChange, type ScopeState } from "@/lib/scopeStore";
-import { draftMissing, kitItem, loadKit, loadPackages, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type ProjectPackages } from "@/lib/woPackages";
+import { draftMissing, kitItem, loadKit, loadPackages, navIn, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type PackageWalk, type ProjectPackages } from "@/lib/woPackages";
+import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import PackagesBar from "@/components/projects/packages/PackagesBar";
 import WoRegister from "@/components/projects/setup/WoRegister";
 import PackageBuilder from "@/components/projects/packages/PackageBuilder";
@@ -73,6 +74,20 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
   const [kit, setKit] = useState<PackageKit | null>(null);
   const [pkgs, setPkgs] = useState<ProjectPackages | null>(null);
   const [building, setBuilding] = useState<string | null>(null);
+  // Going through packages one by one: the list's order as it's filtered
+  // (kept from when a package opened, so one that moves to another tab as
+  // it's built stays in the run), and whether to land on the step-out.
+  const [liveWalk, setLiveWalk] = useState<PackageWalk>({ items: [], said: "" });
+  const [walk, setWalk] = useState<PackageWalk | null>(null);
+  const [soFirst, setSoFirst] = useState(false);
+  const openPackage = (key: string, opts?: { stepOut?: boolean }) => {
+    setWalk((w) => w ?? liveWalk);
+    setSoFirst(!!opts?.stepOut);
+    setBuilding(key);
+  };
+  const closePackage = () => { setBuilding(null); setWalk(null); setSoFirst(false); };
+  // The site codebook: each work order's unit and equipment type.
+  const [book, setBook] = useState<Codebook | null>(null);
   const [kitOpen, setKitOpen] = useState(false);
   // Opened for one part of the kit (the bill of materials), from a package.
   const [kitFocus, setKitFocus] = useState<"bom" | undefined>(undefined);
@@ -89,6 +104,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
     loadScope(projectId).then(setScope, () => setScope(null));
     scheduleFacts(projectId).then(setFacts, () => setFacts(null));
     loadKit(orgId).then(setKit, () => setKit(EMPTY_KIT));
+    loadCodebook(orgId).then(setBook, () => setBook(EMPTY_CODEBOOK));
     loadPkgs();
   }, [projectId, orgId, loadPkgs]);
   useEffect(() => { load(); }, [load]);
@@ -106,6 +122,16 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
     const k = new URLSearchParams(window.location.search).get("package");
     if (k) setBuilding(k);
   }, []);
+  // The open package stays in the address: a phone that reloads comes back to it.
+  const urlRead = useRef(false);
+  useEffect(() => {
+    if (!urlRead.current) { urlRead.current = true; return; }
+    try {
+      const u = new URL(window.location.href);
+      if (building) u.searchParams.set("package", building); else u.searchParams.delete("package");
+      if (u.href !== window.location.href) window.history.replaceState(window.history.state, "", u.href);
+    } catch { /* a convenience */ }
+  }, [building]);
 
   const vs = useMemo(() => (scope ? scheduleMatch(scope.items, facts) : null), [scope, facts]);
 
@@ -357,7 +383,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
     scope: n ? undefined : { label: "Add the work", run: () => { document.getElementById("add-work")?.scrollIntoView({ behavior: "smooth", block: "center" }); (document.querySelector("#add-work input") as HTMLInputElement | null)?.focus(); } },
     pkg: pkgMissing.length && kitEmpty ? { label: "Set up the package kit", run: () => setKitOpen(true) }
       : pkgMissing.length ? { label: pkgMissing.length === groupsByKey.size ? `Build the ${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"} from the kit` : `Build the other ${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"}`, run: () => void buildAll(), alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
-      : firstDraft ? { label: `Check and approve ${firstDraft.wos[0] ? `WO ${firstDraft.wos[0]}` : firstDraft.equipment}`, run: () => setBuilding(firstDraft.key) }
+      : firstDraft ? { label: `Check and approve ${firstDraft.wos[0] ? `WO ${firstDraft.wos[0]}` : firstDraft.equipment}`, run: () => openPackage(firstDraft.key) }
       : firstWithout ? { label: `Attach the package for ${firstWithout.tag || (isTypedItem(firstWithout.wo) ? firstWithout.what.slice(0, 28) : `WO ${firstWithout.wo}`)}`, run: () => { if (home?.place) document.getElementById(`wo-${firstWithout.wo}`)?.scrollIntoView({ behavior: "smooth", block: "center" }); pickPackage(firstWithout.wo); } }
       : approved < n ? { label: "Approve the packages", run: () => document.getElementById("scope-list")?.scrollIntoView({ behavior: "smooth" }) } : undefined,
     sched: !canMake ? { label: facts?.steps ? "Import the schedule again" : "Import the schedule", run: importSched }
@@ -506,8 +532,8 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
 
         {/* Every work order on its own row, with all the list says about it. */}
         <WoRegister projectId={projectId} items={scope.items} canManage={canManage} attaching={attaching} noPkg={!!sc.skipped?.includes("pkg")}
-          onSched={vs ? onSched : null} byWo={facts?.byWo} since={since} packages={pkgs?.packages}
-          onBuild={(k) => setBuilding(k)} onAttach={(wo) => pickPackage(wo)} onApprove={(wo) => void approve(wo)}
+          onSched={vs ? onSched : null} byWo={facts?.byWo} since={since} packages={pkgs?.packages} book={book}
+          onBuild={openPackage} onWalk={setLiveWalk} onAttach={(wo) => pickPackage(wo)} onApprove={(wo) => void approve(wo)}
           onRemove={(x) => void remove(x)} onSave={(x, v) => saveEdit(x, v)} />
         {/* Taken off the scope, with why: each can be put back. Quiet: the
             number struck through, the why in quotes, who as an avatar. */}
@@ -571,8 +597,9 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
       {building && kit && pkgs && scope && (() => {
         const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building) : null);
         return g ? (
-          <PackageBuilder orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
-            uid={uid} group={g} kit={kit} all={pkgs} onClose={() => setBuilding(null)} onOpenKit={openKit}
+          <PackageBuilder key={building} orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
+            uid={uid} group={g} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit}
+            nav={navIn(walk ?? liveWalk, building, openPackage)} openStepOut={soFirst}
             onMarkScope={(what) => markScope(g.map((x) => x.wo), what)} />
         ) : null;
       })()}

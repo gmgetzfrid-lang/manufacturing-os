@@ -9,19 +9,27 @@
 // all; a search finds a WO, a tag, a name or words (and what's in its
 // package), and tabs show the work orders whose package is at one stage
 // (no package, draft, approved, printed, some or all forms back, filed).
+// Unit and equipment type pick the work on one kind of equipment (all the
+// exchangers), read from each equipment number with the site codebook
+// (lib/woClass); the packages shown can then be gone through one by one,
+// Previous and Next, and "Write the step-outs" opens the first without one.
 // Every row shows: no "show all". A table where there's room, a card per
 // WO on a phone.
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronDown, FileText, Package, Paperclip, Pencil, Search, X } from "lucide-react";
+import { Check, ChevronDown, FileText, ListChecks, Package, Paperclip, Pencil, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
 import { field as fieldCls } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { SubTabs } from "@/components/projects/SubTabs";
+import { WoClassSelects } from "@/components/projects/WoClassFilter";
 import { byCategory, isTypedItem, packageGroup, packageGroups, type ScopeWO, type WoOnSchedule } from "@/lib/woIntake";
-import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packageWords, type PackageState, type WoPackage } from "@/lib/woPackages";
+import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packageWords, type PackageState, type PackageWalk, type WoPackage } from "@/lib/woPackages";
+import { classChoices, classPasses, scopeClass, typeLabel, unitLabel, NONE } from "@/lib/woClass";
+import { stepOutStarted } from "@/lib/stepOut";
+import type { Codebook } from "@/lib/codebook";
 
 type GroupBy = "category" | "equipment" | "none";
 const GROUP_WORDS: Record<GroupBy, string> = { category: "Category", equipment: "Equipment", none: "None" };
@@ -48,7 +56,12 @@ export interface RegisterProps {
   /** When the first RFQ went out: WOs added after it are scope growth. */
   since?: string;
   packages?: Record<string, WoPackage>;
-  onBuild: (key: string) => void;
+  /** The site codebook: each work order's unit and equipment type, for picking them. */
+  book?: Codebook | null;
+  /** Open a package (`stepOut`: straight on its step-out). */
+  onBuild: (key: string, opts?: { stepOut?: boolean }) => void;
+  /** The packages shown, in order: for Previous and Next in the package. */
+  onWalk?: (walk: PackageWalk) => void;
   onAttach: (wo: string) => void;
   onApprove: (wo: string) => void;
   onRemove: (x: ScopeWO) => void;
@@ -85,6 +98,30 @@ export default function WoRegister(p: RegisterProps) {
     try { const v = window.sessionStorage.getItem(stateKey) as PackageState | null; return v && PACKAGE_STATES.includes(v) ? v : "all"; } catch { return "all"; }
   });
   const setStateShown = (v: PackageState | "all") => { setStateShownState(v); try { window.sessionStorage.setItem(stateKey, v); } catch { /* a convenience */ } };
+  // Unit and equipment type, from each equipment number ("2030.39": unit
+  // 20, type 30) with the codebook; kept while you're in the app too.
+  const pickKey = `mfgos:scope-class:${projectId}`;
+  const [pick, setPickState] = useState<{ units: string[]; types: string[] }>(() => {
+    try {
+      const v = JSON.parse(window.sessionStorage.getItem(pickKey) ?? "null") as { units?: unknown; types?: unknown } | null;
+      return v && Array.isArray(v.units) && Array.isArray(v.types) ? { units: v.units.map(String), types: v.types.map(String) } : { units: [], types: [] };
+    } catch { return { units: [], types: [] }; }
+  });
+  const setPick = (v: { units: string[]; types: string[] }) => { setPickState(v); try { window.sessionStorage.setItem(pickKey, JSON.stringify(v)); } catch { /* a convenience */ } };
+  const book = p.book ?? null;
+  const classes = useMemo(() => new Map(book ? items.map((x) => [x.wo, scopeClass(x, book)]) : []), [items, book]);
+  const choices = useMemo(() => {
+    if (!book) return { units: [], types: [] };
+    const c = classChoices(classes.values(), book);
+    // A unit to pick only when the work is on two or more.
+    return { ...c, units: c.units.filter((u) => u.code !== NONE).length > 1 ? c.units : [] };
+  }, [classes, book]);
+  const classOn = !!book && (pick.units.length > 0 || pick.types.length > 0);
+  const inScope = useMemo(() => (classOn ? items.filter((x) => classPasses(classes.get(x.wo), pick.units, pick.types)) : items), [items, classOn, classes, pick]);
+  const pickWords = !classOn ? "" : [
+    ...pick.types.map((t) => (t === NONE ? "No type set" : typeLabel(t, book!))),
+    ...pick.units.map((u) => (u === NONE ? "No unit" : unitLabel(u, book!))),
+  ].join(", ");
 
   // Each work order's package (shared by the WOs on its equipment) and where it stands.
   const byWo = useMemo(() => {
@@ -97,17 +134,17 @@ export default function WoRegister(p: RegisterProps) {
   }, [items, p.packages]);
   const counts = useMemo(() => {
     const c = Object.fromEntries(PACKAGE_STATES.map((k) => [k, 0])) as Record<PackageState, number>;
-    for (const x of items) c[byWo.get(x.wo)?.state ?? "none"]++;
+    for (const x of inScope) c[byWo.get(x.wo)?.state ?? "none"]++;
     return c;
-  }, [items, byWo]);
+  }, [inScope, byWo]);
   const filterOn = !p.noPkg && stateShown !== "all";
 
   const query = q.trim().toLowerCase();
   const words = query.split(/\s+/).filter(Boolean);
   const shown = useMemo(() => {
     const ws = query.split(/\s+/).filter(Boolean);
-    if (!ws.length && !filterOn) return items;
-    return items.filter((x) => {
+    if (!ws.length && !filterOn) return inScope;
+    return inScope.filter((x) => {
       const at = byWo.get(x.wo);
       if (filterOn && (at?.state ?? "none") !== stateShown) return false;
       if (!ws.length) return true;
@@ -115,9 +152,9 @@ export default function WoRegister(p: RegisterProps) {
         at?.pkg ? packageWords(at.pkg) : "", x.pkg?.label ?? "", p.noPkg ? "" : PACKAGE_STATE_WORDS[at?.state ?? "none"]].join(" ").toLowerCase();
       return ws.every((w) => hay.includes(w));
     });
-  }, [items, query, filterOn, stateShown, byWo, p.noPkg]);
-  const narrowed = words.length > 0 || filterOn;
-  const clear = () => { setQ(""); setStateShown("all"); };
+  }, [inScope, query, filterOn, stateShown, byWo, p.noPkg]);
+  const narrowed = words.length > 0 || filterOn || classOn;
+  const clear = () => { setQ(""); setStateShown("all"); setPick({ units: [], types: [] }); };
 
   const groups = useMemo(() => {
     if (groupBy === "none") return [{ key: "all", title: "", sub: "", items: shown }];
@@ -136,6 +173,31 @@ export default function WoRegister(p: RegisterProps) {
   const typedOnly = items.every((x) => isTypedItem(x.wo));
   const second = groupBy === "equipment" ? "Category" : "Equipment";
 
+  // The packages shown, in the order they're on screen: gone through one by
+  // one from inside a package. Packages not built yet only for who builds them.
+  const said = [pickWords, filterOn ? PACKAGE_STATE_WORDS[stateShown as PackageState] : "", words.length ? `“${q.trim()}”` : ""].filter(Boolean).join(" · ");
+  const walk = useMemo<PackageWalk>(() => {
+    const out: PackageWalk["items"] = [];
+    if (p.noPkg) return { items: out, said };
+    const seen = new Set<string>();
+    for (const g of groups) {
+      for (const c of clusters(g.items, byWo)) {
+        if (seen.has(c.key)) continue;
+        seen.add(c.key);
+        if (!p.packages?.[c.key] && (!p.canManage || c.items.some((x) => x.pkg))) continue;
+        const f = c.items[0];
+        out.push({ key: c.key, label: isTypedItem(f.wo) ? f.what : `WO ${f.wo}${f.tag ? ` · ${f.tag}` : ""}` });
+      }
+    }
+    return { items: out, said };
+  }, [groups, byWo, p.noPkg, p.packages, p.canManage, said]);
+  const walkSig = `${walk.said}|${walk.items.map((w) => `${w.key}=${w.label}`).join(",")}`;
+  const { onWalk } = p;
+  useEffect(() => { onWalk?.(walk); }, [walkSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The step-outs still to write, in that order: the button opens the first.
+  const soLeft = walk.items.filter((w) => !stepOutStarted(p.packages?.[w.key]?.stepOut));
+  const soFirst = (p.canManage ? soLeft[0] : undefined) ?? walk.items[0];
+
   return (
     <div className="@container">
       {/* Find and group. */}
@@ -144,6 +206,8 @@ export default function WoRegister(p: RegisterProps) {
           <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" />
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or package" placeholder={typedOnly ? "Find a job, equipment or words" : "Find a WO, equipment, package or words"} className={`${fieldCls} pl-9`} />
         </div>
+        <WoClassSelects c={{ ready: !!book, choices }} units={pick.units} types={pick.types}
+          onUnits={(units) => setPick({ ...pick, units })} onTypes={(types) => setPick({ ...pick, types })} />
         <div className="flex items-center gap-2">
           <span id="wr-group" className="text-body text-[var(--color-text-muted)]">Group by</span>
           <div role="radiogroup" aria-labelledby="wr-group" className={bandSeg}>
@@ -158,6 +222,11 @@ export default function WoRegister(p: RegisterProps) {
             <button type="button" onClick={clear} className="min-h-9 pointer-coarse:min-h-11 px-1 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear</button>
           </span>
         )}
+        {soFirst && (
+          <Button variant="secondary" className="ml-auto" onClick={() => p.onBuild(soFirst.key, { stepOut: true })}>
+            <ListChecks className="w-4 h-4" /> {p.canManage && soLeft.length ? `Write the step-outs (${soLeft.length} left)` : "Go through the step-outs"}
+          </Button>
+        )}
       </div>
 
       {/* Where each package stands: a tab per stage that has any (and the one you're on). */}
@@ -165,7 +234,7 @@ export default function WoRegister(p: RegisterProps) {
         <div className="px-5">
           <SubTabs label="Packages" size="sm" value={stateShown} onChange={setStateShown}
             items={[
-              { id: "all" as const, label: "All", count: items.length },
+              { id: "all" as const, label: "All", count: inScope.length },
               ...PACKAGE_STATES.filter((k) => counts[k] > 0 || k === stateShown).map((k) => ({ id: k, label: PACKAGE_STATE_WORDS[k], count: counts[k] })),
             ]} />
         </div>
@@ -183,7 +252,7 @@ export default function WoRegister(p: RegisterProps) {
       <div className="border-t border-[var(--color-border)]">
         {!shown.length && (
           <p className="px-5 py-4 text-body text-[var(--color-text-muted)]">
-            No work order{filterOn ? ` ${STATE_PHRASE[stateShown as PackageState]}` : ""}{words.length ? <> matches &ldquo;{q.trim()}&rdquo;</> : ""}.{" "}
+            No work order{classOn ? ` on ${pickWords}` : ""}{filterOn ? ` ${STATE_PHRASE[stateShown as PackageState]}` : ""}{words.length ? <> matches &ldquo;{q.trim()}&rdquo;</> : ""}.{" "}
             <button type="button" onClick={clear} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Show all {items.length}</button>
           </p>
         )}

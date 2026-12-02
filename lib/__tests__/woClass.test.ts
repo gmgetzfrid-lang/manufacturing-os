@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { EMPTY_CODEBOOK, type Codebook, type CodebookEntry } from "@/lib/codebook";
 import type { Milestone } from "@/types/schema";
 import {
-  decodeSiteCode, codesIn, codeOf, typeOfTag, classifyWorkOrder, classesFor, classOfStep, classPasses, classChoices, EQUIP_UNIT, EQUIP_TYPE, NONE,
+  decodeSiteCode, codesIn, codeOf, typeOfTag, classifyWorkOrder, classesFor, classOfStep, classPasses, classChoices, scopeClass, EQUIP_UNIT, EQUIP_TYPE, NONE,
 } from "@/lib/woClass";
 import { matchWorkOrders, setupOrders, undecided } from "@/lib/projectEquipment";
 
@@ -212,5 +212,31 @@ describe("two pieces of one name in a unit", () => {
     expect(r[0]).toMatchObject({ state: "found", byId: true, asset: { id: "v5" } });
     expect(r[0].clash).toBeUndefined();
     expect(r[0].listedAs).toBeUndefined();
+  });
+});
+
+describe("scopeClass (a row of the work order list)", () => {
+  it("reads the type from the equipment number", () => {
+    expect(scopeClass({ equipment: "2030.39", tag: "X-39" }, book)).toMatchObject({ unit: "20", type: "30", typeFrom: "code", code: "2030.39" });
+    expect(scopeClass({ equipment: "2010.04", tag: "V-4" }, book)).toMatchObject({ unit: "20", type: "10", typeFrom: "code" });
+  });
+  it("finds a code written in the equipment text", () => {
+    expect(scopeClass({ equipment: "X-39 (2030.39)" }, book)).toMatchObject({ unit: "20", type: "30" });
+  });
+  it("no code: the tag's letters (V is Vessels in this codebook)", () => {
+    expect(scopeClass({ equipment: "20 - Crude", tag: "V-7" }, book)).toMatchObject({ unit: null, type: "10", typeFrom: "tag" });
+  });
+  it("a type the codebook doesn't have gives way to a tag that says one", () => {
+    expect(scopeClass({ equipment: "2079.01", tag: "V-9" }, book)).toMatchObject({ unit: "20", type: "10", typeFrom: "tag" });
+    expect(scopeClass({ equipment: "2079.01" }, book)).toMatchObject({ unit: "20", type: "79", typeFrom: "code" });
+  });
+  it("nothing to go on, or no codebook: no type", () => {
+    expect(scopeClass({ equipment: "20 - Crude" }, book)).toMatchObject({ unit: null, type: null });
+    expect(scopeClass({ equipment: "2030.39", tag: "X-39" }, EMPTY_CODEBOOK)).toMatchObject({ unit: null, type: null });
+  });
+  it("filters and counts like the schedule views", () => {
+    const cls = ["2030.01", "2030.02", "2010.04", "20 - Crude"].map((equipment) => scopeClass({ equipment }, book));
+    expect(cls.filter((c) => classPasses(c, [], ["30"]))).toHaveLength(2);
+    expect(classChoices(cls, book).types.map((t) => [t.label, t.n])).toEqual([["Exchangers", 2], ["Vessels", 1], ["No type set", 1]]);
   });
 });

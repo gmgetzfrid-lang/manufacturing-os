@@ -201,6 +201,22 @@ export function classOfStep(m: Milestone, byId: Map<string, Milestone>, classes:
   return null;
 }
 
+/** A work order as the work order list has it (lib/woIntake): its unit and
+ *  type from its equipment number ("2030.39" is unit 20, type 30), else a
+ *  site code written in it, else its tag's letters (X-39). A code whose
+ *  type the codebook doesn't have yet gives way to a tag that says one. */
+export function scopeClass(x: { equipment?: string | null; tag?: string | null }, book: Codebook): WoClass {
+  const raw = String(x.equipment ?? "").trim();
+  const dec = decodeSiteCode(raw, book) ?? codesIn(raw).map((c) => decodeSiteCode(c, book)).find((d) => !!d) ?? null;
+  const tagType = dec?.typeKnown ? null : typeOfTag(x.tag || null, book);
+  const type = tagType ? tagType.code : dec?.type ?? null;
+  return {
+    unit: dec?.unit ?? null, unitFrom: dec?.unit ? "code" : null,
+    type, typeFrom: tagType ? "tag" : type ? "code" : null,
+    code: dec?.code ?? null,
+  };
+}
+
 /** "No unit" / "No type" are choices too: work with nothing set. */
 export const NONE = "-";
 

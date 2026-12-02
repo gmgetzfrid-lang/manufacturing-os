@@ -21,6 +21,8 @@ import {
   ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Trash2, Upload, X, Eye,
 } from "lucide-react";
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
+import PackageNavBar from "@/components/projects/packages/PackageNavBar";
+import type { PackageNav } from "@/lib/woPackages";
 import { hoursRange, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
 import { useProjectType } from "@/lib/shiftTimesStore";
 import { Button } from "@/components/ui/Button";
@@ -65,7 +67,7 @@ const STATUS: Record<WoPackage["status"], { word: string; dot: string }> = {
 const when = (iso: string, tz?: string) => new Date(iso).toLocaleString("en-US", { timeZone: tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default function PackageBuilder({
-  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, group, kit, all, onClose, onMarkScope, onOpenKit,
+  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, group, kit, all, onClose, onMarkScope, onOpenKit, nav, openStepOut = false,
 }: {
   orgId: string; projectId: string; projectName: string; workspace: string; logoUrl?: string | null; tz?: string;
   /** The signed-in person (filing a file to the equipment makes a controlled document). */
@@ -80,6 +82,10 @@ export default function PackageBuilder({
   onMarkScope: (what: "drafted" | "approved") => Promise<void>;
   /** Open the package kit (for its bill of materials, when asked). */
   onOpenKit: (focus?: "bom") => void;
+  /** The packages before and after it in the list as filtered: Previous and Next. */
+  nav?: PackageNav | null;
+  /** Open on its step-out (going through the step-outs one by one). */
+  openStepOut?: boolean;
 }) {
   const key = group[0].wo;
   const pkg = all.packages[key];
@@ -191,7 +197,7 @@ export default function PackageBuilder({
   const [tocAfter, setTocAfter] = useState<number | null>(0);
   // The step-out: always page 2 (and on, when it runs long); its editor.
   const [soPages, setSoPages] = useState(1);
-  const [stepOutOpen, setStepOutOpen] = useState(false);
+  const [stepOutOpen, setStepOutOpen] = useState(openStepOut);
   // The kind of project: the step-out's phases are named for it.
   const ptype = useProjectType(projectId, projectName);
   const sheetKey = pkg ? JSON.stringify([pkg.items.map((i) => [i.id, i.title, i.kind, !!i.cover, !!i.path]), pkg.wos, pkg.equipment, pkg.description ?? "", pkg.status, !!kit.cover, !!kit.toc, projectName, pkg.stepOut?.updatedAt ?? "", pkg.stepOut?.steps?.length ?? 0]) : "";
@@ -209,9 +215,11 @@ export default function PackageBuilder({
     return () => { live = false; };
   }, [sheetKey, coverLh]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const navBar = nav ? <PackageNavBar nav={nav} disabled={!!busy} onGo={(to) => nav.go(to.key)} /> : null;
+
   if (!pkg) {
     return (
-      <Sheet onClose={onClose} title={group.some((x) => /^\d/.test(x.wo)) ? `WO ${group.map((x) => x.wo).join(", ")}` : group[0].what} sub="Drafting the package from the kit…">
+      <Sheet onClose={onClose} nav={navBar} title={group.some((x) => /^\d/.test(x.wo)) ? `WO ${group.map((x) => x.wo).join(", ")}` : group[0].what} sub="Drafting the package from the kit…">
         {error && <ErrorNote title={error} />}
       </Sheet>
     );
@@ -465,7 +473,7 @@ export default function PackageBuilder({
   return (
     <>
     {/* While the package is open in the viewer, the viewer is the screen. */}
-    {!shown && <Sheet onClose={onClose} dismissable={!busy} dropping={dropping} onDragState={setDropping} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
+    {!shown && <Sheet onClose={onClose} nav={navBar} dismissable={!busy} dropping={dropping} onDragState={setDropping} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
       footer={!canManage ? null : (
         <>
           {!filed && <Button variant="secondary" onClick={() => void preview()} disabled={!!busy}><Eye className="w-4 h-4" /> Preview</Button>}
@@ -741,7 +749,8 @@ export default function PackageBuilder({
             coverPhoto={(() => { const p = kit.cover ? null : coverPhotos(items)[0]; return p?.path ? { path: p.path, title: p.title } : null; })()}
             others={Object.values(all.packages ?? {}).filter((p) => p.key !== key).map((p) => p.stepOut)}
             meta={{ workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), timeZone: tz }}
-            projectType={ptype} actorEmail={actorEmail} canEdit={canManage} onClose={() => setStepOutOpen(false)} />
+            projectType={ptype} actorEmail={actorEmail} canEdit={canManage} onClose={() => setStepOutOpen(false)}
+            nav={nav ? { ...nav, go: (k) => nav.go(k, { stepOut: true }) } : null} />
     )}
     {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary}
       onPrinted={shown.mode === "print" ? () => printed(shown.drawings) : undefined}
@@ -752,8 +761,10 @@ export default function PackageBuilder({
 
 /** The package's dialog: the app's one dialog shell (drawn over the whole
  *  page, Escape closes the top dialog only). */
-function Sheet({ title, sub, footer, onClose, dismissable = true, onFiles, dropping, onDragState, children }: {
+function Sheet({ title, sub, nav, footer, onClose, dismissable = true, onFiles, dropping, onDragState, children }: {
   title: React.ReactNode; sub?: React.ReactNode; footer?: React.ReactNode; onClose: () => void; dismissable?: boolean;
+  /** Previous and Next, under the title. */
+  nav?: React.ReactNode;
   /** Files dropped from the computer anywhere on the package. */
   onFiles?: (files: FileList) => void; dropping?: boolean; onDragState?: (on: boolean) => void;
   children: React.ReactNode;
@@ -762,13 +773,16 @@ function Sheet({ title, sub, footer, onClose, dismissable = true, onFiles, dropp
   const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
   return (
     <Modal onClose={onClose} size="xl" dismissable={dismissable} labelledBy="pb-title">
-      <div className="px-5 sm:px-6 pt-4 pb-3 border-b border-[var(--color-border)] flex items-start gap-3 shrink-0">
-        <div className="flex-1 min-w-0">
-          <div className="text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Work package</div>
-          <h2 id="pb-title" className="font-display text-section font-semibold text-[var(--color-text)] truncate">{title}</h2>
-          {sub && <p className="mt-0.5 text-body text-[var(--color-text-muted)]">{sub}</p>}
+      <div className="px-5 sm:px-6 pt-4 pb-3 border-b border-[var(--color-border)] grid gap-2 shrink-0">
+        <div className="flex items-start gap-3">
+          <div className="flex-1 min-w-0">
+            <div className="text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Work package</div>
+            <h2 id="pb-title" className="font-display text-section font-semibold text-[var(--color-text)] truncate">{title}</h2>
+            {sub && <p className="mt-0.5 text-body text-[var(--color-text-muted)]">{sub}</p>}
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
         </div>
-        <button type="button" onClick={onClose} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
+        {nav}
       </div>
       <div className="relative px-5 sm:px-6 py-4 grid gap-4 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start"
         onDragOver={onFiles ? (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; if (!dropping) onDragState?.(true); } : undefined}
