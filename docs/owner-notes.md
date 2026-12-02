@@ -113,6 +113,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 ## Mistakes log (newest first; add one line each time he corrects something)
 
+- Dec 2: "everything needs to be in production." I pushed the step-out decisions (he'd said "push production") but left the equipment-type filter and one-by-one step-outs on preview and asked him to say push. Pushed. Lesson: when he's asked for production, finished and checked work in the same run goes too; don't park part of it on preview.
+
 - Dec 2: The step-out's phases were hardcoded PRE / TAR / POST, "Before the turnaround", for every project. Fixed: named from the project's type (turnaround: TAR; outage and shutdown: their own word; anything else: JOB, "Before the job"); steps kept under the old name read as the middle phase. Lesson 64.
 
 - Dec 2: The package's print looked dry and plain (boxed status, black rules, one size of everything), its QR looked different from the drawings' QR, and its landing page looked different from the drawings' verify page. Rebuilt: the cover and contents use the app's type steps, ink and state colors, tracked labels and a dot-and-word status, the photo has the app's rounded corners and shares the text's left edge, the QR is the piece that shrinks; one QR look for everything the app draws (lib/brandQr) and one verdict page for everything a printed QR opens. Lesson 63.
