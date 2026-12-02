@@ -23,7 +23,8 @@ import {
 import { drawQrPdf, pdfQrLook, qrLevelFor, qrMaker, roundRect, type PdfQrLook, type QrCode, type QrLevel, type QrStyle } from "@/lib/brandQr";
 import type { PDFFont, PDFPage, PDFImage } from "pdf-lib";
 import type { Letterhead, LhItem, LhLayer, LhPara } from "@/lib/letterhead";
-import { PHASES, crewWords, hoursWord, orderedSteps, stepHours, stepOutTotals, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
+import { crewWords, hoursWord, orderedSteps, phasesFor, stepHours, stepOutTotals, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
+import type { ProjectType } from "@/lib/projectType";
 
 /** "stepout": the package's step-out, drawn here (lib/stepOut), always
  *  page 2 when it's the first part. */
@@ -70,6 +71,8 @@ export interface PackMeta {
   /** The cover QR in the workspace's colors with its logo in the middle
    *  (more error correction, so it still scans). Without it: plain black. */
   qrStyle?: QrStyle | null;
+  /** The kind of project (lib/projectType): the step-out names its phases for it. */
+  projectType?: ProjectType | null;
 }
 
 export interface CoverPhoto { bytes: Uint8Array; mime: "image/jpeg" | "image/png"; caption?: string }
@@ -1510,14 +1513,14 @@ function drawStepOutTableHead(P: PDFPage, fonts: Fonts, top: number): number {
 }
 
 /** The step-out's lines, laid out before anything is drawn. */
-function stepOutRows(fonts: Fonts, so: StepOut | undefined, dense = false, blanks = 16): SRow[] {
+function stepOutRows(fonts: Fonts, meta: PackMeta, so: StepOut | undefined, dense = false, blanks = 16): SRow[] {
   const steps = orderedSteps(so?.steps).filter((st) => st.task.trim());
   if (!steps.length) return Array.from({ length: blanks }, () => ({ kind: "blank" as const, h: SO.blankH }));
   const c = soCols();
   const taskW = c.crew - 14 - c.task;
   const rows: SRow[] = [];
   let n = 0;
-  for (const ph of PHASES) {
+  for (const ph of phasesFor(meta.projectType)) {
     const mine = steps.filter((st) => st.phase === ph.id);
     if (!mine.length) continue;
     rows.push({ kind: "phase", phase: ph.id, hours: mine.reduce((a, st) => a + stepHours(st), 0), h: dense ? SO.densePhaseH : SO.phaseH });
@@ -1535,12 +1538,12 @@ function stepOutLayout(fonts: Fonts, meta: PackMeta, so: StepOut): SRow[][] {
   // Not written yet: ruled rows to fill in by hand, as many as fill the page.
   if (!so.steps?.some((st) => st.task.trim())) {
     const room = drawStepOutHead(null, fonts, meta, so, 0) - SO.tableHead - SO.bottom - SO.totalH;
-    return [stepOutRows(fonts, so, false, Math.max(6, Math.min(20, Math.floor(room / SO.blankH))))];
+    return [stepOutRows(fonts, meta, so, false, Math.max(6, Math.min(20, Math.floor(room / SO.blankH))))];
   }
   // Set closer when that keeps it to one page (a step-out reads best whole).
-  const loose = stepOutPaginate(fonts, meta, so, stepOutRows(fonts, so));
+  const loose = stepOutPaginate(fonts, meta, so, stepOutRows(fonts, meta, so));
   if (loose.length === 1) return loose;
-  const close = stepOutPaginate(fonts, meta, so, stepOutRows(fonts, so, true));
+  const close = stepOutPaginate(fonts, meta, so, stepOutRows(fonts, meta, so, true));
   return close.length < loose.length ? close : loose;
 }
 
@@ -1599,7 +1602,7 @@ function addStepOut(out: PDFDocument, fonts: Fonts, meta: PackMeta, so: StepOut 
     let top = drawStepOutTableHead(P, fonts, drawStepOutHead(P, fonts, meta, data, pi));
     for (const r of rows) {
       if (r.kind === "phase") {
-        const ph = PHASES.find((x) => x.id === r.phase)!;
+        const ph = phasesFor(meta.projectType).find((x) => x.id === r.phase)!;
         P.drawRectangle({ x: SO.M, y: top - r.h + 2, width: SO.R - SO.M, height: r.h - 4, color: SURFACE2 });
         const base = top - r.h / 2 - 3;
         const w = caps(P, ph.code, c.no + 6, base, bold, INK);

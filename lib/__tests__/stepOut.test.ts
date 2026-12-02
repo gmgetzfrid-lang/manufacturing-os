@@ -1,8 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { PDFDocument, PDFArray, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { assemblePackage, contentsAfterCover, stepOutPages, type PackPart } from "@/lib/packagePdf";
+import { PROJECT_TYPES, DEFAULT_PROJECT_TYPE } from "@/lib/projectType";
 import {
-  crewWords, hoursWord, orderedSteps, phraseCovered, scopePhrases, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
+  crewWords, hoursWord, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
   type JobStep, type StepOut,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -11,12 +12,12 @@ const step = (id: string, phase: JobStep["phase"], task: string, crew: string[],
 
 // A made-up job, shaped like a real step-out.
 const steps: JobStep[] = [
-  step("a", "tar", "Permit / verify LOTO", ["OPS"], null),
+  step("a", "during", "Permit / verify LOTO", ["OPS"], null),
   step("b", "pre", "Scaffold access", ["SCAFF"], 0),
-  step("c", "tar", "Install (1) 4\"300 slip blind", ["MECH", "MECH"], 4),
-  step("d", "tar", "Break (4) 3\"300 flanges", ["MECH", "MECH", "MECH"], 9),
+  step("c", "during", "Install (1) 4\"300 slip blind", ["MECH", "MECH"], 4),
+  step("d", "during", "Break (4) 3\"300 flanges", ["MECH", "MECH", "MECH"], 9),
   step("e", "post", "Clean work area", ["MECH", "MECH"], 1),
-  step("f", "tar", "Internal inspection", ["INSP"], 2.5),
+  step("f", "during", "Internal inspection", ["INSP"], 2.5),
   step("g", "pre", "Gather & stage material", ["MECH", "MECH"], 2),
 ];
 
@@ -27,7 +28,7 @@ describe("step-out", () => {
     const t = stepOutTotals({ steps });
     expect(t.steps).toBe(7);
     expect(t.hours).toBe(8 + 27 + 2 + 2.5 + 4);
-    expect(t.byPhase).toEqual({ pre: 4, tar: 37.5, post: 2 });
+    expect(t.byPhase).toEqual({ pre: 4, during: 37.5, post: 2 });
     expect(t.byCraft[0]).toEqual({ craft: "MECH", hours: 8 + 27 + 2 + 4 });   // person-hours
     expect(t.byCraft.map((c) => c.craft)).toEqual(expect.arrayContaining(["OPS", "SCAFF", "INSP"]));
   });
@@ -39,6 +40,21 @@ describe("step-out", () => {
     expect(hoursWord(null)).toBe("–");
     expect(hoursWord(2.5)).toBe("2.5");
     expect(hoursWord(36)).toBe("36");
+  });
+
+  it("names its phases for the kind of project, not always a turnaround", () => {
+    const words = (t: Parameters<typeof phasesFor>[0]) => phasesFor(t).map((p) => `${p.code}: ${p.word}`);
+    expect(words(PROJECT_TYPES[0])).toEqual(["PRE: Before the turnaround", "TAR: During the turnaround", "POST: After the turnaround"]);
+    expect(words(PROJECT_TYPES[1])).toEqual(["PRE: Before the outage", "OUTAGE: During the outage", "POST: After the outage"]);
+    expect(words(PROJECT_TYPES[2])[1]).toBe("S/D: During the shutdown");
+    for (const t of [PROJECT_TYPES[3], PROJECT_TYPES[4], PROJECT_TYPES[5], DEFAULT_PROJECT_TYPE, null]) {
+      expect(words(t)).toEqual(["PRE: Before the job", "JOB: During the job", "POST: After the job"]);
+    }
+    // Steps kept under the old name for the middle phase read as it.
+    const old = [{ id: "o", phase: "tar", task: "Pull bundle", crew: ["MECH"], hours: 2 }] as unknown as JobStep[];
+    expect(orderedSteps(old)[0].phase).toBe("during");
+    expect(stepOutTotals({ steps: old }).byPhase.during).toBe(2);
+    expect(stepOutWithDefaults({ steps: old }, {}).steps[0].phase).toBe("during");
   });
 
   it("orders steps phase by phase, keeping the order within a phase", () => {
@@ -64,8 +80,8 @@ describe("step-out", () => {
   });
 
   it("offers steps from the project's other step-outs, the most used first", () => {
-    const others: StepOut[] = [{ steps: [step("1", "tar", "Torque all flanges", [], 1)] }, { steps: [step("2", "tar", "torque all flanges", [], 1), step("3", "tar", "Remove blinds", [], 1)] }];
-    expect(stepsUsedElsewhere(others, "tar")).toEqual(["Torque all flanges", "Remove blinds"]);
+    const others: StepOut[] = [{ steps: [step("1", "during", "Torque all flanges", [], 1)] }, { steps: [step("2", "during", "torque all flanges", [], 1), step("3", "during", "Remove blinds", [], 1)] }];
+    expect(stepsUsedElsewhere(others, "during")).toEqual(["Torque all flanges", "Remove blinds"]);
     expect(stepsUsedElsewhere(others, "pre")).toEqual([]);
   });
 });
@@ -96,9 +112,14 @@ describe("step-out on paper", () => {
     expect(res.anchors).toEqual(["cover", "item:stepout:0", "item:f1:0"]);
     const doc = await PDFDocument.load(res.pdf);
     const p2 = text(doc, 1);
-    for (const s of ["STEP-OUT", "WO 900101", "V-9 (4400.01)", "12-ABC", "Yes · 40 ton", "PRE", "TAR", "POST", "Break (4) 3\"300 flanges", "3 MECH", "27", "43.5 hrs", "Page 2 of 3"]) {
+    for (const s of ["STEP-OUT", "WO 900101", "V-9 (4400.01)", "12-ABC", "Yes · 40 ton", "PRE", "JOB", "During the job", "POST", "Break (4) 3\"300 flanges", "3 MECH", "27", "43.5 hrs", "Page 2 of 3"]) {
       expect(p2, s).toContain(hex(s));
     }
+    expect(p2).not.toContain(hex("turnaround"));
+    // On a turnaround: TAR, "During the turnaround".
+    const ta = await PDFDocument.load((await assemblePackage({ ...meta, projectType: PROJECT_TYPES[0] }, [stepOutPart(so)])).pdf);
+    expect(text(ta, 1)).toContain(hex("During the turnaround"));
+    expect(text(ta, 1)).toContain(hex("TAR"));
     expect(text(doc, 0)).toContain(hex("Step-out"));                   // in the contents, on the cover
   });
 
@@ -128,7 +149,7 @@ describe("step-out on paper", () => {
   });
 
   it("a long step-out runs onto more pages, the totals on the last", async () => {
-    const long = Array.from({ length: 70 }, (_, i) => step(`x${i}`, i < 10 ? "pre" : "tar", `Step number ${i + 1}`, ["MECH"], 1));
+    const long = Array.from({ length: 70 }, (_, i) => step(`x${i}`, i < 10 ? "pre" : "during", `Step number ${i + 1}`, ["MECH"], 1));
     const n = await stepOutPages(meta, { steps: long });
     expect(n).toBeGreaterThan(1);
     const res = await assemblePackage(meta, [stepOutPart({ steps: long })]);

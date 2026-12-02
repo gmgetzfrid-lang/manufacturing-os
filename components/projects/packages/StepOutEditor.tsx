@@ -22,15 +22,16 @@ import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/Pa
 import { sayPackagesChanged, updatePackage, type WoPackage } from "@/lib/woPackages";
 import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import {
-  COMMON_STEPS, CRAFTS, PHASES, crewWords, hoursWord, newStepId, orderedSteps, phraseCovered, scopePhrases, stepHours,
+  COMMON_STEPS, CRAFTS, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
   stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere, type JobStep, type StepOut, type StepPhase,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
+import type { ProjectType } from "@/lib/projectType";
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const MAIN_CRAFTS = CRAFTS.slice(0, 6);
 
-export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, coverPhoto, others, meta, actorEmail, canEdit, onClose }: {
+export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, coverPhoto, others, meta, projectType, actorEmail, canEdit, onClose }: {
   orgId: string; projectId: string; pkg: WoPackage;
   /** The package's work orders as the list has them. */
   group: ScopeWO[];
@@ -41,6 +42,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   /** The project's other step-outs: their steps are offered as you type. */
   others: Array<StepOut | undefined>;
   meta: PackMeta;
+  /** The kind of project: the phases are named for it (PRE, TAR, POST for a turnaround; PRE, JOB, POST otherwise). */
+  projectType: ProjectType;
   actorEmail?: string;
   canEdit: boolean;
   onClose: () => void;
@@ -84,12 +87,13 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const close = () => { if (dirty) setLeaving(true); else onClose(); };
   const look = async () => {
     try {
-      const pdf = await stepOutPdf(meta, so);
+      const pdf = await stepOutPdf({ ...meta, projectType }, so);
       setPreview({ pdf, fileName: `Step-out ${meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment}.pdf`, title: meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment, kicker: "Step-out · page 2 · as it prints" });
     } catch (e) { setErr(sayError(e)); }
   };
 
   // ── The add bar ──
+  const PHASES = phasesFor(projectType);
   const lastPhase = so.steps.length ? so.steps[so.steps.length - 1].phase : "pre";
   const [qPhase, setQPhase] = useState<StepPhase>(lastPhase);
   const [qTask, setQTask] = useState("");

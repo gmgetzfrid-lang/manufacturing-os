@@ -19,6 +19,7 @@ import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { sayError } from "@/components/projects/sayError";
 import { supabase } from "@/lib/supabase";
 import { packageGroups, type ScopeWO } from "@/lib/woIntake";
+import { useProjectType } from "@/lib/shiftTimesStore";
 import {
   joinPath, packageStage, sayPackagesChanged, updatePackages,
   type PackageKit, type ProjectPackages,
@@ -39,6 +40,8 @@ export default function PackagesBar({
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [panel, setPanel] = useState<null | "link" | "folder" | "security">(null);
+  // The kind of project: each package's step-out names its phases for it.
+  const ptype = useProjectType(projectId, projectName);
   const [company, setCompany] = useState("");
   const [folder, setFolder] = useState(all.folder ?? "");
   // The approved packages as one file, shown with Print; marked printed
@@ -68,7 +71,7 @@ export default function PackagesBar({
       const problems: string[] = [];
       for (const [i, p] of approvedOnly.entries()) {
         setBusy(`Putting together ${i + 1} of ${approvedOnly.length}`);
-        const b = await buildPackagePdf({ orgId, projectId, projectName, workspace, logoUrl, pkg: p, kit, tz, who: { email: actorEmail }, group: items.filter((x) => p.wos.includes(x.wo)), withQr: true, signed: false });
+        const b = await buildPackagePdf({ orgId, projectId, projectName, workspace, logoUrl, pkg: p, kit, tz, who: { email: actorEmail }, group: items.filter((x) => p.wos.includes(x.wo)), projectType: ptype, withQr: true, signed: false });
         const src = await PDFDocument.load(b.pdf);
         for (const pg of await merged.copyPages(src, src.getPageIndices())) merged.addPage(pg);
         done.push({ key: p.key, drawings: b.drawings });
@@ -109,7 +112,7 @@ export default function PackagesBar({
       for (const [i, p] of complete.entries()) {
         setBusy(`Filing ${i + 1} of ${complete.length}`);
         try {
-          const b = await buildPackagePdf({ orgId, projectId, projectName, workspace, logoUrl, pkg: p, kit, tz, who: { email: actorEmail }, group: items.filter((x) => p.wos.includes(x.wo)), withQr: false, signed: true, filing: true });
+          const b = await buildPackagePdf({ orgId, projectId, projectName, workspace, logoUrl, pkg: p, kit, tz, who: { email: actorEmail }, group: items.filter((x) => p.wos.includes(x.wo)), projectType: ptype, withQr: false, signed: true, filing: true });
           await writeToFolder(dir, b.fileName, b.pdf);
           const at = new Date().toISOString();
           await updatePackages(orgId, projectId, (a) => ({ ...a, packages: { ...a.packages, [p.key]: { ...a.packages[p.key], status: "filed", filed: { path: joinPath(path, b.fileName), at, by: actorEmail ?? "", pages: b.pages, bytes: b.pdf.byteLength, how: "folder" }, updatedAt: at } } }));

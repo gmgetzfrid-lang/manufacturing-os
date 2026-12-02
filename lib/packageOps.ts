@@ -19,6 +19,7 @@ import { letterheadFor } from "@/lib/letterheadStore";
 import { qrStyleFor } from "@/lib/workspaceQr";
 import { stepOutWithDefaults } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
+import type { ProjectType } from "@/lib/projectType";
 import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, bomRows } from "@/lib/bom";
 import { fillBom } from "@/lib/bomForm";
@@ -141,6 +142,8 @@ export interface BuildInput {
   marks?: boolean;
   /** The package's work orders as the list has them: the step-out's facts start from them. */
   group?: ScopeWO[];
+  /** The kind of project: the step-out names its phases for it. */
+  projectType?: ProjectType | null;
   onStep?: (words: string) => void;
 }
 export interface Built {
@@ -244,7 +247,7 @@ export async function buildPackagePdf(input: BuildInput): Promise<Built> {
   const qrStyle = await qrStyleFor(input.orgId);
   const meta = {
     workspace: input.workspace, project: input.projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description,
-    printedAt: new Date(), timeZone: input.tz, logo, landingUrl, qrStyle, preparedBy: input.who.email ?? undefined, letterhead, coverPhotos: cover,
+    printedAt: new Date(), timeZone: input.tz, logo, landingUrl, qrStyle, projectType: input.projectType ?? null, preparedBy: input.who.email ?? undefined, letterhead, coverPhotos: cover,
     status: input.filing || pkg.status === "filed" ? "Filed" : pkg.status === "draft" ? "Draft" : pkg.status === "approved" ? "Approved" : "Issued",
   };
   const out = await assemblePackage(meta, parts, templates);

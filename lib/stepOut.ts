@@ -2,22 +2,42 @@
 //
 // The step-out: page 2 of every work package. The job's steps in order,
 // so the crew knows what to expect: each step's phase (before, during or
-// after the turnaround), what's done, who does it (one craft per person:
+// after the job: named for the kind of project, see phasesFor), what's
+// done, who does it (one craft per person:
 // MECH, MECH, INSP), the hours each, and the total; with the job's facts
 // (unit, equipment, drawing, estimator) and its conditions (supplied air,
 // a crane and its size, a firewatch or holewatch). Kept on the package
 // (WoPackage.stepOut); printed by lib/packagePdf.
 
 import type { ScopeWO } from "@/lib/woIntake";
+import { typeWord, unitsDown, type ProjectType } from "@/lib/projectType";
 
-export type StepPhase = "pre" | "tar" | "post";
+export type StepPhase = "pre" | "during" | "post";
+export interface PhaseName { id: StepPhase; code: string; word: string }
 
-export const PHASES: Array<{ id: StepPhase; code: string; word: string }> = [
-  { id: "pre", code: "PRE", word: "Before the turnaround" },
-  { id: "tar", code: "TAR", word: "During the turnaround" },
-  { id: "post", code: "POST", word: "After the turnaround" },
-];
-export const PHASE_CODE: Record<StepPhase, string> = { pre: "PRE", tar: "TAR", post: "POST" };
+/** The phases, named for the kind of project (lib/projectType: set in
+ *  Setup, else read from the project's name). A turnaround's are PRE, TAR,
+ *  POST ("Before the turnaround"); an outage's or a shutdown's take its
+ *  own word; any other project, a small job, a capital project, is PRE,
+ *  JOB, POST ("Before the job"). */
+export function phasesFor(type?: ProjectType | null): PhaseName[] {
+  const down = !!type && unitsDown(type);
+  const w = down ? typeWord(type) : "job";
+  const turnaround = !!type && (/turn[\s-]*around/i.test(type.word) || /^(TA|TAR|T\/A)$/i.test(type.short.trim()));
+  const short = type?.short.trim().toUpperCase() ?? "";
+  const mid = !down ? "JOB" : turnaround ? "TAR" : short && short.length <= 6 ? short : "JOB";
+  return [
+    { id: "pre", code: "PRE", word: `Before the ${w}` },
+    { id: "during", code: mid, word: `During the ${w}` },
+    { id: "post", code: "POST", word: `After the ${w}` },
+  ];
+}
+
+/** A step's phase as kept ("tar", from before the phases were named for
+ *  the project, is the middle one). */
+export function phaseOf(p: unknown): StepPhase {
+  return p === "pre" || p === "post" ? p : "during";
+}
 
 /** One step. `crew`: one craft per person (["MECH", "MECH"]); `hours`:
  *  each person's hours (null: not estimated, as for a step another crew does). */
@@ -55,7 +75,7 @@ export const CRAFTS: Array<{ code: string; word: string }> = [
 /** Steps most jobs have, by phase, to add with a tap. */
 export const COMMON_STEPS: Record<StepPhase, string[]> = {
   pre: ["Scaffold access", "Gather & stage material", "Pre-fab spools", "Set up laydown area"],
-  tar: [
+  during: [
     "Permit / verify LOTO", "Install blinds", "Break flanges", "Open manways", "Pull bundle", "Hydroblast clean",
     "API 510 internal inspection", "Repairs per inspection", "Close manways", "Remove blinds", "Torque all flanges",
     "Leak test", "Comp QC/QM documentation",
@@ -81,8 +101,8 @@ export function crewWords(crew: string[] | undefined): string {
 
 /** The steps in print order: phase by phase, each phase as entered. */
 export function orderedSteps(steps: JobStep[] | undefined): JobStep[] {
-  const rank: Record<StepPhase, number> = { pre: 0, tar: 1, post: 2 };
-  return (steps ?? []).map((s, i) => ({ s, i })).sort((a, b) => rank[a.s.phase] - rank[b.s.phase] || a.i - b.i).map((x) => x.s);
+  const rank: Record<StepPhase, number> = { pre: 0, during: 1, post: 2 };
+  return (steps ?? []).map((s, i) => ({ s: { ...s, phase: phaseOf(s.phase) }, i })).sort((a, b) => rank[a.s.phase] - rank[b.s.phase] || a.i - b.i).map((x) => x.s);
 }
 
 export interface StepOutTotals {
@@ -94,7 +114,7 @@ export interface StepOutTotals {
 }
 
 export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): StepOutTotals {
-  const byPhase: Record<StepPhase, number> = { pre: 0, tar: 0, post: 0 };
+  const byPhase: Record<StepPhase, number> = { pre: 0, during: 0, post: 0 };
   const craft = new Map<string, number>();
   let hours = 0, steps = 0;
   for (const s of so?.steps ?? []) {
@@ -102,7 +122,7 @@ export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): St
     steps += 1;
     const h = stepHours(s);
     hours += h;
-    byPhase[s.phase] = (byPhase[s.phase] ?? 0) + h;
+    byPhase[phaseOf(s.phase)] += h;
     for (const c of s.crew ?? []) { const k = c.trim().toUpperCase(); if (k) craft.set(k, (craft.get(k) ?? 0) + (num(s.hours) ?? 0)); }
   }
   return { steps, hours, byPhase, byCraft: [...craft].map(([c, h]) => ({ craft: c, hours: h })).sort((a, b) => b.hours - a.hours) };
@@ -141,7 +161,7 @@ export function stepOutWithDefaults(
     drawingNo: pick(so?.drawingNo, (ctx.drawings ?? [])[0] ?? ""),
     opsSystem: pick(so?.opsSystem, first?.equipmentName ?? ""),
     estimator: pick(so?.estimator, ctx.estimator ?? ""),
-    steps: so?.steps ?? [],
+    steps: (so?.steps ?? []).map((s) => ({ ...s, phase: phaseOf(s.phase) })),
   };
 }
 
@@ -151,7 +171,7 @@ export function stepsUsedElsewhere(others: Array<StepOut | undefined>, phase?: S
   const seen = new Map<string, { task: string; n: number }>();
   for (const so of others) {
     for (const s of so?.steps ?? []) {
-      if (phase && s.phase !== phase) continue;
+      if (phase && phaseOf(s.phase) !== phase) continue;
       const k = s.task.trim().toLowerCase();
       if (!k) continue;
       const hit = seen.get(k);

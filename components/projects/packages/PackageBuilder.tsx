@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
 import { hoursWord, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
+import { useProjectType } from "@/lib/shiftTimesStore";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
@@ -191,6 +192,8 @@ export default function PackageBuilder({
   // The step-out: always page 2 (and on, when it runs long); its editor.
   const [soPages, setSoPages] = useState(1);
   const [stepOutOpen, setStepOutOpen] = useState(false);
+  // The kind of project: the step-out's phases are named for it.
+  const ptype = useProjectType(projectId, projectName);
   const sheetKey = pkg ? JSON.stringify([pkg.items.map((i) => [i.id, i.title, i.kind, !!i.cover, !!i.path]), pkg.wos, pkg.equipment, pkg.description ?? "", pkg.status, !!kit.cover, !!kit.toc, projectName, pkg.stepOut?.updatedAt ?? "", pkg.stepOut?.steps?.length ?? 0]) : "";
   useEffect(() => {
     if (!pkg || coverLh === undefined) return;
@@ -198,7 +201,7 @@ export default function PackageBuilder({
     const shown = new Set(kit.cover ? [] : coverPhotos(pkg.items).map((i) => i.id));
     const parts = pkg.items.filter((i) => !shown.has(i.id)).map((i) => ({ title: i.title, kind: i.kind === "form" || i.kind === "drawing" || i.kind === "photo" ? i.kind : "file" as const }));
     const status = pkg.status === "filed" ? "Filed" : pkg.status === "draft" ? "Draft" : pkg.status === "approved" ? "Approved" : "Issued";
-    const meta = { workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), status, letterhead: coverLh?.lh ?? null };
+    const meta = { workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), status, letterhead: coverLh?.lh ?? null, projectType: ptype };
     void Promise.all([
       contentsAfterCover(meta, [{ title: "Step-out", kind: "stepout" as const }, ...parts], shown.size, { cover: !!kit.cover, toc: !!kit.toc }),
       stepOutPages(meta, stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group })),
@@ -288,7 +291,7 @@ export default function PackageBuilder({
 
   // ── The main button, by where it stands ──
   const build = async (opts: { withQr: boolean; signed: boolean; filing?: boolean; marks?: boolean }) => buildPackagePdf({
-    orgId, projectId, projectName, workspace, logoUrl, pkg, kit, tz, who: { email: actorEmail }, group, ...opts, onStep: setStep,
+    orgId, projectId, projectName, workspace, logoUrl, pkg, kit, tz, who: { email: actorEmail }, group, projectType: ptype, ...opts, onStep: setStep,
   });
   // Opened in the app's drawing viewer (PackagePdfView): its marks shown as
   // marks that can still change, not printed on (marks: false).
@@ -738,7 +741,7 @@ export default function PackageBuilder({
             coverPhoto={(() => { const p = kit.cover ? null : coverPhotos(items)[0]; return p?.path ? { path: p.path, title: p.title } : null; })()}
             others={Object.values(all.packages ?? {}).filter((p) => p.key !== key).map((p) => p.stepOut)}
             meta={{ workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), timeZone: tz }}
-            actorEmail={actorEmail} canEdit={canManage} onClose={() => setStepOutOpen(false)} />
+            projectType={ptype} actorEmail={actorEmail} canEdit={canManage} onClose={() => setStepOutOpen(false)} />
     )}
     {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary}
       onPrinted={shown.mode === "print" ? () => printed(shown.drawings) : undefined}
