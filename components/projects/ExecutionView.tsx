@@ -25,6 +25,7 @@
 // WBS — all write through to the same audited mutations.
 
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { isPhoneNow } from "@/hooks/useIsMobile";
 import { SubTabs } from "@/components/projects/SubTabs";
 import {
   ChevronDown, ChevronRight as ChevronRightIcon, ChevronLeft,
@@ -212,7 +213,20 @@ export default function ExecutionView({
   const [drag, setDrag] = useState<{ id: string; deltaDays: number } | null>(null);
   // Work: the timeline, calendar or work orders (the last one picked).
   // Today is the shift's screen; Reports, every report.
-  const [workLayout, setLayout] = useState<"timeline" | "calendar" | "wo">("timeline");
+  // Which view: the one last picked on this device; a phone starts on the
+  // work order list (a timeline needs a wide screen; it's one tap away).
+  const [workLayout, setLayoutState] = useState<"timeline" | "calendar" | "wo">(() => {
+    if (typeof window === "undefined") return "timeline";
+    try {
+      const v = window.localStorage.getItem("mfgos:work-layout");
+      if (v === "timeline" || v === "calendar" || v === "wo") return v;
+    } catch { /* private mode */ }
+    return isPhoneNow() ? "wo" : "timeline";
+  });
+  const setLayout = (v: "timeline" | "calendar" | "wo") => {
+    setLayoutState(v);
+    try { window.localStorage.setItem("mfgos:work-layout", v); } catch { /* a convenience */ }
+  };
   const layout: "timeline" | "calendar" | "wo" | "reports" | "shift" = mode === "today" ? "shift" : mode === "reports" ? "reports" : workLayout;
   // A report opened from the Shift tab or Work orders, set to its shift or work order.
   const [reportLink, setReportLink] = useState<ReportLink | null>(null);

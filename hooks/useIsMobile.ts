@@ -25,3 +25,10 @@ export function useIsMobile(): boolean {
 
   return isMobile;
 }
+
+/** A phone, upright (under 640 px wide) or turned sideways (a short touch
+ *  screen). Read once, where a list picks how much to show at first. */
+export const PHONE_QUERY = "(max-width: 639px), (max-height: 500px) and (pointer: coarse)";
+export function isPhoneNow(): boolean {
+  return typeof window !== "undefined" && !!window.matchMedia?.(PHONE_QUERY).matches;
+}

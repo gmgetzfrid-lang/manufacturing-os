@@ -44,7 +44,7 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 23. **Huge forms.** Adding a line should feel like adding a row in a spreadsheet. Ask only what the app runs on. (Nov 24)
 24. **Losing function when restyling.** A restyle never drops a button or a feature (the equipment column's pills with photo and carousel buttons). (Nov 20)
 25. **Sideways scrolling and random scroll bars.** Columns wrap down; nothing scrolls sideways; no stray scroll bars. (Nov 20)
-26. **Having to scroll for little information.** A short screen fits one phone screen; everything lines up on one left edge. (Nov 25, the phone sign-in)
+26. **Having to scroll for little information.** A short screen fits one phone screen; everything lines up on one left edge. A screen used in the field is laid out for the phone, not the desk stacked: the tabs stay in reach, a long list opens as its groups, rows are cards, and a wide view (a timeline) is not where a phone starts. Measure it in phone screens of scroll. (Nov 25, the phone sign-in; Dec 2, the project page)
 27. **Noise.** Anything that doesn't help him act goes (the DATE/REV row on the sign-in). (Nov 25)
 
 ## 5. Showing data
@@ -112,6 +112,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 ---
 
 ## Mistakes log (newest first; add one line each time he corrects something)
+
+- Dec 2: "im trying to use this on mobile... lots of scrolling... scroll side ways... this needs a mobile focused UI." The project page on a phone was the desk layout stacked: the header filled most of the first screen, the tabs scrolled away, Plan was 43 phone screens (work order cards about 330 px tall, every group open, 60 task rows), the phase chips wrapped to two rows, and Work opened on a timeline that scrolls sideways. Fixed: a slim header on phones, the tabs pinned at the top while you scroll (a new tab starts at its top), the phase as one picker, work order cards about half as tall, groups folded into an overview, 20 task rows at a time, and Work opens on the work order list on a phone. Plan is now 11 screens. Lesson 26.
 
 - Dec 2: "everything needs to be in production." I pushed the step-out decisions (he'd said "push production") but left the equipment-type filter and one-by-one step-outs on preview and asked him to say push. Pushed. Lesson: when he's asked for production, finished and checked work in the same run goes too; don't park part of it on preview.
 

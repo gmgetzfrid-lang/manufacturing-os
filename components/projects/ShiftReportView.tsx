@@ -1332,7 +1332,7 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
       {/* Narrow screens: one row that scrolls sideways (the next name shows
           in part) and stays at the top while the report scrolls, with step
           look-up at its end. Wide screens: a column beside the report. */}
-      <div className="xl:hidden sticky top-0 z-20 border-b border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur pl-2 pr-2 sm:pl-3 py-1 flex items-center gap-2">
+      <div className="xl:hidden sticky top-[var(--page-stick-h,0px)] z-20 border-b border-[var(--color-border)] bg-[var(--color-surface)]/95 backdrop-blur pl-2 pr-2 sm:pl-3 py-1 flex items-center gap-2">
         <SectionNav sections={sections} current={presenting} folded={isFolded} onGo={goTo} />
         {meeting === "turnover" && <TaskSearch idx={qlIndex} fmt={ctx} onPick={openLook} compact />}
       </div>

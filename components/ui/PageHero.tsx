@@ -12,7 +12,7 @@
 // header, on the same white. Below, on the page color, sections are a
 // heading and their content on a white sheet, full width.
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 import { CountUp } from "@/components/ui/CountUp";
@@ -70,6 +70,8 @@ export function PageHero({
   size = "lg",
   compactOnPhone = false,
   slim = false,
+  slimOnPhone = false,
+  stick = false,
   className = "",
 }: {
   /** Where you are (e.g. "Documents / Drawings"). */
@@ -99,24 +101,63 @@ export function PageHero({
   /** The tabs under an overview: the answer and its short line small,
    *  the facts in one line under it (no big number). */
   slim?: boolean;
+  /** On a phone, the slim look even on the overview: the answer and its
+   *  line small, the facts in one line (the content starts on screen one). */
+  slimOnPhone?: boolean;
+  /** On a phone and tablet, the row marked `data-stick` in `children` (the
+   *  tabs) stays at the top of the screen while the page scrolls under it;
+   *  the rest of the header scrolls away. */
+  stick?: boolean;
   /** Kept for older callers; the header never overlaps content now. */
   overlap?: boolean;
   className?: string;
 }) {
   const big = compactOnPhone || slim
     ? "text-section"
-    : size === "lg" ? "text-title" : "text-section sm:text-title";
+    : size === "lg" ? (slimOnPhone ? "text-section sm:text-title" : "text-title") : "text-section sm:text-title";
   const phoneHide = compactOnPhone ? "max-sm:hidden" : "";
   const list = (facts ?? []).slice(0, 4);
   const hi = heroIndex(list, factsHero);
   const hero = hi >= 0 ? list[hi] : null;
   const rest = list.filter((_, i) => i !== hi);
+  // The stuck row: the header's top is set so only that row stays in sight
+  // (globals.css .page-top[data-stick]); the page's own sticky rows sit
+  // under it (--page-stick-h).
+  const topRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const top = topRef.current;
+    if (!stick || !top) return;
+    const frame = top.parentElement;
+    const measure = () => {
+      const row = top.querySelector<HTMLElement>("[data-stick]");
+      if (!row) return;
+      const t = top.getBoundingClientRect(), r = row.getBoundingClientRect();
+      top.style.setProperty("--stick-top", `${Math.round(t.top - r.top)}px`);
+      // Only where it sticks (globals.css: under 768 px, or a phone sideways).
+      if (window.matchMedia("(max-width: 767px), (max-height: 500px) and (pointer: coarse)").matches) frame?.style.setProperty("--page-stick-h", `${Math.round(t.bottom - r.top)}px`);
+      else frame?.style.removeProperty("--page-stick-h");
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(top);
+    return () => { ro.disconnect(); frame?.style.removeProperty("--page-stick-h"); };
+  }, [stick]);
+  const inlineFacts = (cls: string) => (
+    <dl className={`mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-body ${cls}`}>
+      {list.map((f, i) => (
+        <div key={i} className="inline-flex items-baseline gap-1.5 min-w-0">
+          <dt className="text-[var(--color-text-muted)]">{f.label}</dt>
+          <dd className={`font-semibold tabular-nums whitespace-nowrap ${factColor(f)}`}>{f.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
   const backCls = "-ml-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg grid place-items-center shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_7%,transparent)] transition-colors";
   return (
     <>
       {/* The header's own white surface: an empty layer behind it, spread
           to the column's edges and up to the top bar (globals.css). */}
-      <div className="page-top">
+      <div ref={topRef} className="page-top" data-stick={stick ? "" : undefined}>
       <div aria-hidden className="page-top-sheet" />
       <header className={`page-head relative -mt-2 ${className}`}>
         {(back || kicker || tools) && (
@@ -138,20 +179,13 @@ export function PageHero({
           <div className="min-w-0 flex-1 basis-[300px]">
             <h1 className={`font-display ${big} leading-[1.2] font-semibold tracking-[-0.005em] text-[var(--color-text)] [overflow-wrap:anywhere]`}>{title}</h1>
             {sub && (slim
-              ? <p className="mt-0.5 text-body leading-snug text-[var(--color-text-muted)] max-w-[90ch]">{sub}</p>
-              : <p className={`${phoneHide} mt-1.5 text-reading leading-snug text-[var(--color-text-muted)] max-w-[72ch]`}>{sub}</p>)}
-            {slim && list.length > 0 && (
-              <dl className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-body">
-                {list.map((f, i) => (
-                  <div key={i} className="inline-flex items-baseline gap-1.5 min-w-0">
-                    <dt className="text-[var(--color-text-muted)]">{f.label}</dt>
-                    <dd className={`font-semibold tabular-nums whitespace-nowrap ${factColor(f)}`}>{f.value}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
+              // A phone keeps the answer and its facts; the long line is on the overview.
+              ? <p className={`mt-0.5 text-body leading-snug text-[var(--color-text-muted)] max-w-[90ch] ${slimOnPhone ? "max-sm:hidden" : ""}`}>{sub}</p>
+              : <p className={`${phoneHide} mt-1.5 text-reading leading-snug text-[var(--color-text-muted)] max-w-[72ch] ${slimOnPhone ? "max-sm:mt-0.5 max-sm:text-body" : ""}`}>{sub}</p>)}
+            {slim && list.length > 0 && inlineFacts("")}
+            {!slim && slimOnPhone && list.length > 0 && inlineFacts("sm:hidden")}
             {!slim && list.length > 0 && (
-              <dl className={`${phoneHide} mt-4 flex flex-wrap items-end gap-x-7 gap-y-3`}>
+              <dl className={`${phoneHide} ${slimOnPhone ? "max-sm:hidden" : ""} mt-4 flex flex-wrap items-end gap-x-7 gap-y-3`}>
                 {hero && (
                   <div className="min-w-0 sm:mr-2">
                     <dt className="text-body text-[var(--color-text-muted)] truncate">{hero.label}</dt>

@@ -211,6 +211,17 @@ function ProjectDetail() {
     const t = tabOf(search?.get("tab"));
     if (t) setTabState(t);
   }, [search]);
+  // A phone with the tabs pinned at the top: a new tab starts at its own
+  // top, under the tabs, not as far down as the last one was scrolled.
+  useEffect(() => {
+    const top = document.querySelector<HTMLElement>(".page-top[data-stick]");
+    const body = top?.parentElement?.querySelector<HTMLElement>(":scope > .page-body");
+    const sc = top?.closest<HTMLElement>("main") ?? null;
+    if (!top || !body || !sc || getComputedStyle(top).position !== "sticky") return;
+    const row = top.querySelector<HTMLElement>("[data-stick]");
+    const d = body.getBoundingClientRect().top - (sc.getBoundingClientRect().top + (row?.offsetHeight ?? 0) + 12);
+    if (d < 0) sc.scrollTop += d;
+  }, [asked]);
   // Where the work stands (the Close-out tab's dot), and, no tab asked
   // for, where to open: Plan until work starts (a step started or any
   // progress), then Shift, then Close-out once every step is done (or the
@@ -838,6 +849,8 @@ function ProjectDetail() {
         sub={sub}
         facts={heroFacts}
         slim={tab !== "plan"}
+        slimOnPhone
+        stick
         primary={primary}
         tools={<>
           {project.id && project.orgId && uid && (
@@ -869,8 +882,8 @@ function ProjectDetail() {
           </div>
         )}
         {lineSteps && lineSteps.length > 1 && (
-          <div className="max-w-[860px]" aria-label="Phases">
-            <StepLine onDark compact={tab !== "plan"} steps={lineSteps} />
+          <div className={`max-w-[860px] ${tab !== "plan" ? "max-sm:hidden" : ""}`} aria-label="Phases">
+            <StepLine onDark compact={tab !== "plan" || narrow} steps={lineSteps} />
           </div>
         )}
         {/* Sent here for one step (from the Inbox): what is asked comes
@@ -884,7 +897,7 @@ function ProjectDetail() {
             week, all in sight (a phone scrolls the strip sideways). The two
             rare ones sit under More, with the one open in sight. Switching
             cross-fades where the browser can. */}
-        <div className="mt-5 sm:mt-6 flex items-end border-b border-[var(--color-border)]">
+        <div data-stick className="mt-4 sm:mt-6 flex items-end border-b border-[var(--color-border)]">
           <TabStrip>
             {mainShown.map((t) => (
               <TabButton key={t.id} active={tab === t.id} onClick={() => switchTab(t.id)}>{t.label}</TabButton>
@@ -926,18 +939,26 @@ function ProjectDetail() {
       <PageBody>
         {/* Which phase this tab shows, in sight right above what it filters,
             with each phase's step count; the chosen one is marked. */}
-        {phases.length > 0 && (isScheduleTab(tab) || tab === "costs") && (
-          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Phase shown">
-            <span className="text-body font-medium text-[var(--color-text-muted)] mr-1">Showing</span>
-            {[{ id: null as string | null, name: "All phases", steps: (standings ?? []).reduce((n, s) => n + s.steps, 0) },
-              ...phases.map((ph) => ({ id: ph.id as string | null, name: ph.name, steps: standings?.find((s) => s.id === ph.id)?.steps ?? 0 }))].map((o) => (
-              <button key={o.id ?? "all"} type="button" aria-pressed={(phase ?? null) === o.id} onClick={() => setPhase(o.id)} className="ui-chip">
-                {o.name}
-                {standings && <span className="tabular-nums font-normal text-[var(--color-text-muted)]">{o.steps} steps</span>}
-              </button>
-            ))}
-          </div>
-        )}
+        {phases.length > 0 && (isScheduleTab(tab) || tab === "costs") && (() => {
+          const opts = [{ id: null as string | null, name: "All phases", steps: (standings ?? []).reduce((n, s) => n + s.steps, 0) },
+            ...phases.map((ph) => ({ id: ph.id as string | null, name: ph.name, steps: standings?.find((s) => s.id === ph.id)?.steps ?? 0 }))];
+          return (
+            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Phase shown">
+              <span className="text-body font-medium text-[var(--color-text-muted)] mr-1">Showing</span>
+              {opts.map((o) => (
+                <button key={o.id ?? "all"} type="button" aria-pressed={(phase ?? null) === o.id} onClick={() => setPhase(o.id)} className="ui-chip max-sm:!hidden">
+                  {o.name}
+                  {standings && <span className="tabular-nums font-normal text-[var(--color-text-muted)]">{o.steps} steps</span>}
+                </button>
+              ))}
+              {/* A phone: one picker on one row (the chips wrapped to two). */}
+              <select value={phase ?? ""} onChange={(e) => setPhase(e.target.value || null)} aria-label="Phase shown"
+                className={`sm:hidden min-w-0 flex-1 h-11 rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${phase ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-[var(--color-border-strong)] bg-[var(--color-surface)]"}`}>
+                {opts.map((o) => <option key={o.id ?? "all"} value={o.id ?? ""}>{o.name}{standings ? ` · ${o.steps} steps` : ""}</option>)}
+              </select>
+            </div>
+          );
+        })()}
         {/* The work is done: what's left to close, as one path. */}
         {tab === "plan" && closing && (
           <ClosePath close={close} standings={standings} when={when} />

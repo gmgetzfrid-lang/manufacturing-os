@@ -17,6 +17,7 @@
 // WO on a phone.
 
 import React, { useEffect, useMemo, useState } from "react";
+import { isPhoneNow } from "@/hooks/useIsMobile";
 import Link from "next/link";
 import { Check, ChevronDown, FileText, ListChecks, Package, Paperclip, Pencil, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -80,7 +81,7 @@ const eqKey = (x: ScopeWO) => x.equipment || x.tag || `wo:${x.wo}`;
 const eqTitle = (x: ScopeWO) => [x.tag, x.equipmentName].filter(Boolean).join(" ") || x.equipment || "No equipment";
 
 /** Rows: a table where the list is wide, a card per WO where it isn't. */
-const ROW_GRID = "grid gap-x-4 gap-y-1 [grid-template-columns:minmax(0,1fr)_auto] [grid-template-areas:'wo_menu'_'work_work'_'eq_eq'_'meta_meta'_'status_status'] @4xl:[grid-template-columns:6.5rem_minmax(0,2.3fr)_minmax(0,1.5fr)_7.5rem_minmax(0,1.5fr)_2.75rem] @4xl:[grid-template-areas:'wo_work_eq_meta_status_menu'] @4xl:items-start";
+const ROW_GRID = "grid gap-x-4 gap-y-1 [grid-template-columns:minmax(0,1fr)_auto] [grid-template-areas:'wo_menu'_'work_menu'_'eq_eq'_'meta_meta'_'status_status'] @4xl:[grid-template-columns:6.5rem_minmax(0,2.3fr)_minmax(0,1.5fr)_7.5rem_minmax(0,1.5fr)_2.75rem] @4xl:[grid-template-areas:'wo_work_eq_meta_status_menu'] @4xl:items-start";
 
 export default function WoRegister(p: RegisterProps) {
   const { projectId, items } = p;
@@ -91,6 +92,9 @@ export default function WoRegister(p: RegisterProps) {
   const setGroupBy = (g: GroupBy) => { setGroupByState(g); try { window.localStorage.setItem(storeKey, g); } catch { /* a convenience */ } };
   const [q, setQ] = useState("");
   const [shut, setShut] = useState<Record<string, boolean>>({});
+  // A phone: a long list opens as its groups with their counts (a tap opens
+  // one), not 40 screens of rows; a search or filter opens them all.
+  const [fold] = useState(isPhoneNow);
   // Which packages are shown: kept while you're in the app (L3), said with
   // "N of M" and a Clear whenever it hides any (L1).
   const stateKey = `mfgos:scope-pkg:${projectId}`;
@@ -257,7 +261,7 @@ export default function WoRegister(p: RegisterProps) {
           </p>
         )}
         {groups.map((g) => {
-          const closed = !!shut[g.key] && !narrowed;
+          const closed = (shut[g.key] ?? (fold && groups.length > 1 && shown.length > 12)) && !narrowed;
           return (
             <section key={g.key} aria-label={g.title || "Work orders"} className="border-b border-[var(--color-border)] last:border-b-0">
               {g.title && (
@@ -313,13 +317,14 @@ function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: Sc
   const dot = !pkg ? "" : pkg.status === "filed" ? "bg-[var(--state-released)]" : pkg.status === "issued" ? "bg-[var(--state-held)]" : pkg.status === "approved" ? "bg-[var(--state-locked)]" : "bg-[var(--color-text-faint)]";
   return (
     <li className="border-t border-[var(--color-border)] first:border-t-0" aria-label={`One package for ${all.length} ${what}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 pt-3">
+      <div className="flex items-start gap-3 px-5 pt-3">
         <span aria-hidden className="shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-md bg-[var(--color-surface-2)] text-[var(--color-text)]"><Package className="w-4 h-4" /></span>
-        <span className="min-w-0 text-body text-[var(--color-text)]">
+        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="min-w-0 flex-1 basis-[16rem] pt-1 text-body text-[var(--color-text)]">
           <b className="font-semibold">One package</b> for {all.length === items.length ? `these ${all.length}` : `${all.length} (${items.length} shown)`} {what}
           {eq && <span className="text-[var(--color-text-muted)]"> · {eq}</span>}
         </span>
-        <span className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {pkg ? (
             <>
               <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s && s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
@@ -332,6 +337,7 @@ function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: Sc
             <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]"><span aria-hidden className="w-2 h-2 rounded-full bg-[var(--color-text-faint)]" />No package yet</span>
           )}
         </span>
+        </div>
       </div>
       {/* Its work orders, joined to the heading by a line down the left. */}
       <ul className="ml-[2.1rem] mr-0 mb-2 border-l-2 border-[var(--color-border-strong)]">
@@ -395,15 +401,15 @@ function Row({ x, p, groupBy, inPackage = false }: { x: ScopeWO; p: RegisterProp
           <span><span className="@4xl:hidden text-[var(--color-text-muted)]">Category: </span>{x.category}</span>
         ) : (
           <>
-            <div>{x.tag && <span className="ui-id mr-1.5">{x.tag}</span>}{x.equipmentName || (x.tag ? "" : x.equipment) || <span className="text-[var(--color-text-muted)]">No equipment</span>}</div>
-            {x.equipment && x.equipment !== x.equipmentName && (x.tag || x.equipmentName) && <div className="text-caption tabular-nums text-[var(--color-text-muted)]">{x.equipment}</div>}
+            <div className="inline @4xl:block">{x.tag && <span className="ui-id mr-1.5">{x.tag}</span>}{x.equipmentName || (x.tag ? "" : x.equipment) || <span className="text-[var(--color-text-muted)]">No equipment</span>}</div>
+            {x.equipment && x.equipment !== x.equipmentName && (x.tag || x.equipmentName) && <div className="inline @4xl:block text-caption tabular-nums text-[var(--color-text-muted)]"><span aria-hidden className="@4xl:hidden"> · </span>{x.equipment}</div>}
             {groupBy === "none" && <div className="text-caption text-[var(--color-text-muted)]">{x.category}</div>}
           </>
         )}
       </div>
 
       {/* When and by whom it was added. */}
-      <div className="[grid-area:meta] min-w-0 text-caption text-[var(--color-text-muted)] flex flex-wrap gap-x-1.5 @4xl:block">
+      <div className="[grid-area:meta] min-w-0 text-caption text-[var(--color-text-muted)] hidden @xl:flex flex-wrap gap-x-1.5 @4xl:block">
         {x.added || x.addedBy ? (
           <>
             <span className="@4xl:hidden">Added</span>
@@ -414,7 +420,7 @@ function Row({ x, p, groupBy, inPackage = false }: { x: ScopeWO; p: RegisterProp
       </div>
 
       {/* Its package (shared with the other WOs on the equipment) and the schedule. */}
-      <div className="[grid-area:status] min-w-0 grid gap-1 justify-items-start text-caption text-[var(--color-text-muted)]">
+      <div className="[grid-area:status] min-w-0 flex flex-wrap items-center gap-x-3 gap-y-1 @4xl:grid @4xl:gap-1 @4xl:justify-items-start text-caption text-[var(--color-text-muted)] empty:hidden">
         {inPackage ? (
           // The package is said once, on its block; here only what's this WO's own.
           !pkg && !x.pkg && (x.approved || x.drafted)
@@ -453,7 +459,7 @@ function Row({ x, p, groupBy, inPackage = false }: { x: ScopeWO; p: RegisterProp
         {schedSaid && <span className={sched?.cancelled ? "font-medium text-[var(--state-held-text)]" : sched && sched.done === sched.steps ? "font-medium text-[var(--state-released-text)]" : ""}>{schedSaid}</span>}
       </div>
 
-      <div className="[grid-area:menu] justify-self-end self-start">
+      <div className="[grid-area:menu] justify-self-end self-start @max-4xl:-mt-2.5 @max-4xl:-mr-2">
         {menu.length > 0 && <MoreMenu items={menu} label={typed ? `${x.what}: more` : `WO ${x.wo}: more`} iconOnly triggerClass="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]" />}
       </div>
 

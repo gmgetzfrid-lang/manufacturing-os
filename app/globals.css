@@ -482,6 +482,14 @@ body {
 .page-top:has(> .page-top-kids > :last-child.border-b, > .page-top-kids > :last-child > :last-child.border-b) { padding-bottom: 0; }
 .page-top:has(> .page-top-kids > :last-child.border-b, > .page-top-kids > :last-child > :last-child.border-b) > .page-top-sheet { bottom: 1px; }
 .page-top-kids > :last-child.border-b, .page-top-kids > :last-child > :last-child.border-b { margin-bottom: 0; }
+/* A header whose tab row stays in sight (PageHero stick): on a phone or a
+   tablet the header slides up with the page until only that row is left,
+   then stays at the top while the content scrolls under it. The page's own
+   sticky rows sit under it (top: var(--page-stick-h)). A phone turned
+   sideways counts too (a short touch screen). */
+@media (max-width: 767px), (max-height: 500px) and (pointer: coarse) {
+  .page-top[data-stick] { position: sticky; top: var(--stick-top, 0px); z-index: 30; }
+}
 
 /* ── Icons, counts, tags, statuses ────────────────────────────────
    Quiet by default, so color keeps its meaning.

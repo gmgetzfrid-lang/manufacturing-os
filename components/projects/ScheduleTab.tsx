@@ -22,6 +22,7 @@
 import { OPEN_SCHEDULE_IMPORT } from "@/lib/scopeStore";
 import { sharedLoad, lastLoaded } from "@/lib/warmLoads";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isPhoneNow } from "@/hooks/useIsMobile";
 import { createPortal } from "react-dom";
 import { Flag, Plus, Loader2, Check, Calendar, ChevronRight, Upload, Eye, EyeOff, Clock, Trash2, RotateCcw, MoreHorizontal } from "lucide-react";
 import DiscoveryTag from "@/components/projects/DiscoveryTag";
@@ -442,7 +443,9 @@ export default function ScheduleTab({ orgId, projectId, projectName, projectStat
   ) : null;
 
   // The Plan list shows its first rows; "Show N more" brings the rest.
-  const [rowLimit, setRowLimit] = useState(ROW_STEP);
+  // A phone shows 20 rows at a time (a screen or three), a desk 60.
+  const [rowStep] = useState(() => isPhoneNow() ? 20 : ROW_STEP);
+  const [rowLimit, setRowLimit] = useState(rowStep);
 
   // A task just added: scroll it into view and mark it for a moment.
   const [justAdded, setJustAdded] = useState<string | null>(null);
@@ -699,8 +702,8 @@ export default function ScheduleTab({ orgId, projectId, projectName, projectStat
               {/* A long schedule ends with "Show N more", so it's plain there's more. */}
               {planningRows.length > rowLimit && (
                 <div className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] flex flex-wrap items-center gap-2">
-                  <button type="button" onClick={() => setRowLimit((n) => n + ROW_STEP)} className={QUIET}>
-                    Show {Math.min(ROW_STEP, planningRows.length - rowLimit)} more
+                  <button type="button" onClick={() => setRowLimit((n) => n + rowStep)} className={QUIET}>
+                    Show {Math.min(rowStep, planningRows.length - rowLimit)} more
                   </button>
                   <button type="button" onClick={() => setRowLimit(Infinity)} className={QUIET}>
                     Show all {planningRows.length}
