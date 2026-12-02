@@ -23,7 +23,7 @@ import { sayPackagesChanged, updatePackage, type WoPackage } from "@/lib/woPacka
 import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import {
   COMMON_STEPS, CRAFTS, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
-  stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere, type JobStep, type StepOut, type StepPhase,
+  stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere, type JobStep, type OtherCondition, type StepOut, type StepPhase,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
 import type { ProjectType } from "@/lib/projectType";
@@ -71,12 +71,25 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const change = (fn: (s: StepOut) => StepOut) => { setSo(fn); setDirty(true); setErr(null); };
   const set = <K extends keyof StepOut>(k: K, v: StepOut[K]) => change((s) => ({ ...s, [k]: v }));
   const setStep = (id: string, patch: Partial<JobStep>) => change((s) => ({ ...s, steps: s.steps.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+  // An "Other" condition: changed, added (the blank one, once it's named) or removed (null).
+  // The blank one keeps its id once it's named, so typing in it never loses its place.
+  const [blankId] = useState(newStepId);
+  const setOther = (id: string, patch: Partial<OtherCondition> | null) => change((s) => {
+    const list = s.otherConditions ?? [];
+    if (patch === null) return { ...s, otherConditions: list.filter((c) => c.id !== id) };
+    if (!list.some((c) => c.id === id)) return { ...s, otherConditions: [...list, { id, name: "", needed: null, ...patch }] };
+    return { ...s, otherConditions: list.map((c) => (c.id === id ? { ...c, ...patch } : c)) };
+  });
 
   const save = async (): Promise<boolean> => {
     setSaving(true); setErr(null);
     try {
       const at = new Date().toISOString();
-      const clean: StepOut = { ...so, steps: so.steps.filter((x) => x.task.trim()).map((x) => ({ ...x, task: x.task.trim() })), updatedAt: at, updatedBy: actorEmail ?? "" };
+      const clean: StepOut = {
+        ...so, steps: so.steps.filter((x) => x.task.trim()).map((x) => ({ ...x, task: x.task.trim() })),
+        otherConditions: (so.otherConditions ?? []).filter((c) => c.name.trim()).map((c) => ({ ...c, name: c.name.trim() })),
+        updatedAt: at, updatedBy: actorEmail ?? "",
+      };
       await updatePackage(orgId, projectId, pkg.key, (p) => ({ ...p, stepOut: clean }));
       sayPackagesChanged(projectId);
       setSo(clean); setDirty(false); setSavedAt(at);
@@ -252,7 +265,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
               <span className="flex-1 min-w-0">
                 <span id="so-facts" className="block text-reading font-semibold text-[var(--color-text)]">The job</span>
                 {!factsOpen && <span className="block text-body text-[var(--color-text-muted)] truncate">
-                  {[so.unit && `Unit ${so.unit}`, so.drawingNo && `Drawing ${so.drawingNo}`, so.estimator && `Estimated by ${so.estimator}`, so.crane ? `Crane${so.craneSize ? ` ${so.craneSize}` : ""}` : "", so.suppliedAir ? "Supplied air" : "", so.firewatch ? "Firewatch" : ""].filter(Boolean).join(" · ") || "Unit, drawing, estimator, conditions"}
+                  {[so.unit && `Unit ${so.unit}`, so.drawingNo && `Drawing ${so.drawingNo}`, so.estimator && `Estimated by ${so.estimator}`, so.crane ? `Crane${so.craneSize ? ` ${so.craneSize}` : ""}` : "", so.suppliedAir ? "Supplied air" : "", so.firewatch ? "Firewatch" : "", ...(so.otherConditions ?? []).filter((c) => c.needed && c.name.trim()).map((c) => c.name.trim())].filter(Boolean).join(" · ") || "Unit, drawing, estimator, conditions"}
                 </span>}
               </span>
               <ChevronDown aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${factsOpen ? "rotate-180" : ""}`} />
@@ -271,14 +284,30 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                     </div>
                   ))}
                 </div>
-                <div className="grid gap-3 sm:grid-cols-3">
+                <div className="grid gap-x-3 gap-y-4 sm:grid-cols-3">
                   <YesNo id="so-air" label="Supplied air" value={so.suppliedAir} disabled={!editable} onChange={(v) => set("suppliedAir", v)} />
-                  <div className="grid gap-2">
+                  <div className="grid gap-2 content-start">
                     <YesNo id="so-crane" label="Crane" value={so.crane} disabled={!editable} onChange={(v) => set("crane", v)} />
                     {so.crane && <input aria-label="Crane size" disabled={!editable} value={so.craneSize ?? ""} placeholder="Size, e.g. 40 ton" onChange={(e) => set("craneSize", e.target.value)} className={fieldCls} />}
                   </div>
                   <YesNo id="so-fire" label="Firewatch / holewatch" value={so.firewatch} disabled={!editable} onChange={(v) => set("firewatch", v)} />
+                  {/* Anything else the job needs: named, then No or Yes. One blank to start; more on Add another. */}
+                  {(so.otherConditions?.length ? so.otherConditions : [{ id: blankId, name: "", needed: null }]).map((c, i) => (
+                    <div key={c.id} className="grid gap-2 content-start">
+                      <div className="flex items-center gap-2 min-h-6">
+                        <label htmlFor={`so-other-${c.id}`} className={`${labelCls} !mb-0 flex-1`}>Other{i ? ` ${i + 1}` : ""}</label>
+                        {editable && (so.otherConditions ?? []).some((x) => x.id === c.id) && <button type="button" onClick={() => setOther(c.id, null)} aria-label={`Remove ${c.name || "this condition"}`}
+                          className="w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 -my-1 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"><X aria-hidden className="w-4 h-4" /></button>}
+                      </div>
+                      <input id={`so-other-${c.id}`} disabled={!editable} value={c.name} placeholder="What is it, e.g. Vac truck" onChange={(e) => setOther(c.id, { name: e.target.value })} className={fieldCls} />
+                      <YesNo id={`so-other-yn-${c.id}`} label={c.name.trim() ? `${c.name.trim()} needed` : "Needed"} quiet value={c.needed} disabled={!editable || !c.name.trim()} onChange={(v) => setOther(c.id, { needed: v })} />
+                    </div>
+                  ))}
                 </div>
+                {editable && (so.otherConditions ?? []).every((c) => c.name.trim()) && (so.otherConditions?.length ?? 0) > 0 && (
+                  <button type="button" onClick={() => set("otherConditions", [...(so.otherConditions ?? []), { id: newStepId(), name: "", needed: null }])}
+                    className="justify-self-start min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline"><Plus aria-hidden className="inline w-4 h-4 -mt-0.5 mr-1" />Add another condition</button>
+                )}
               </div>
             )}
           </section>
@@ -430,14 +459,15 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
 }
 
 /** No or Yes, side by side (unset until one is picked). */
-function YesNo({ id, label, value, disabled, onChange }: { id: string; label: string; value: boolean | null | undefined; disabled?: boolean; onChange: (v: boolean) => void }) {
+function YesNo({ id, label, quiet, value, disabled, onChange }: { id: string; label: string; quiet?: boolean; value: boolean | null | undefined; disabled?: boolean; onChange: (v: boolean) => void }) {
   return (
     <div>
-      <div id={id} className={labelCls}>{label}</div>
+      {/* `quiet`: the label is for screen readers (the field above names it). */}
+      <div id={id} className={quiet ? "sr-only" : labelCls}>{label}</div>
       <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-lg border border-[var(--color-border-strong)] p-0.5">
         {([[false, "No"], [true, "Yes"]] as const).map(([v, w]) => (
           <button key={w} type="button" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}
-            className={`h-9 pointer-coarse:h-11 min-w-[3.5rem] px-3 rounded-md text-body font-medium ${value === v ? (v ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-text)] text-[var(--color-surface)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>{w}</button>
+            className={`h-9 pointer-coarse:h-11 min-w-[3.5rem] px-3 rounded-md text-body font-medium disabled:opacity-50 disabled:cursor-not-allowed ${value === v ? (v ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-text)] text-[var(--color-surface)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>{w}</button>
         ))}
       </div>
     </div>

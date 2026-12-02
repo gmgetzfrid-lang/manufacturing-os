@@ -106,7 +106,11 @@ const stepOutPart = (so: StepOut): PackPart => ({ id: "stepout", title: "Step-ou
 describe("step-out on paper", () => {
   it("is page 2, its steps by phase, the hours added up; the contents list it", async () => {
     const one = await onePage();
-    const so: StepOut = { rev: "0", unit: "12-ABC", equipmentNo: "V-9 (4400.01)", crane: true, craneSize: "40 ton", suppliedAir: false, firewatch: false, estimator: "Pat Example", steps };
+    const so: StepOut = {
+      rev: "0", unit: "12-ABC", equipmentNo: "V-9 (4400.01)", crane: true, craneSize: "40 ton", suppliedAir: false, firewatch: false, estimator: "Pat Example", steps,
+      // Other conditions, by their own names (a blank one isn't printed).
+      otherConditions: [{ id: "o1", name: "Vac truck", needed: true }, { id: "o2", name: "", needed: true }, { id: "o3", name: "Nitrogen purge", needed: false }],
+    };
     const res = await assemblePackage(meta, [stepOutPart(so), { id: "f1", title: "Flange log", kind: "form", bytes: one, mime: "application/pdf" }]);
     expect(res.toc.map((t) => [t.title, t.page])).toEqual([["Step-out", 2], ["Flange log", 3]]);
     expect(res.anchors).toEqual(["cover", "item:stepout:0", "item:f1:0"]);
@@ -116,6 +120,8 @@ describe("step-out on paper", () => {
       expect(p2, s).toContain(hex(s));
     }
     expect(p2).not.toContain(hex("turnaround"));
+    expect(p2).toContain(hex("VAC TRUCK"));
+    expect(p2).toContain(hex("NITROGEN PURGE"));
     // On a turnaround: TAR, "During the turnaround".
     const ta = await PDFDocument.load((await assemblePackage({ ...meta, projectType: PROJECT_TYPES[0] }, [stepOutPart(so)])).pdf);
     expect(text(ta, 1)).toContain(hex("During the turnaround"));

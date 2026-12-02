@@ -39,6 +39,9 @@ export function phaseOf(p: unknown): StepPhase {
   return p === "pre" || p === "post" ? p : "during";
 }
 
+/** A condition of the job beyond the usual three: what it is, and whether it's needed. */
+export interface OtherCondition { id: string; name: string; needed: boolean | null }
+
 /** One step. `crew`: one craft per person (["MECH", "MECH"]); `hours`:
  *  each person's hours (null: not estimated, as for a step another crew does). */
 export interface JobStep { id: string; phase: StepPhase; task: string; crew: string[]; hours: number | null }
@@ -54,6 +57,8 @@ export interface StepOut {
   crane?: boolean | null;
   craneSize?: string;
   firewatch?: boolean | null;
+  /** Anything else the job needs on site, named ("Vac truck", "Nitrogen purge"). */
+  otherConditions?: OtherCondition[];
   drawingNo?: string;
   /** The operations system ("Feed drum"). */
   opsSystem?: string;

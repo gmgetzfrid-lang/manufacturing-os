@@ -1488,15 +1488,18 @@ function drawStepOutHead(P: PDFPage | null, fonts: Fonts, meta: PackMeta, so: St
     ["Supplied air", yes(so.suppliedAir)],
     ["Crane", yes(so.crane, String(so.craneSize ?? "").trim() || undefined)],
     ["Firewatch / holewatch", yes(so.firewatch)],
+    // Anything else the job needs, by its own name.
+    ...(so.otherConditions ?? []).filter((c) => c.name.trim()).map((c) => [plain(bold, c.name, 60), yes(c.needed)] as [string, { word: string; on: boolean }]),
   ];
   const cw = W / 3;
   conds.forEach(([label, v], i) => {
-    const x = M + i * cw;
-    caps(P, label, x, y, bold);
-    if (v.on) dotWord(P, plain(bold, v.word, 60), STATE_HELD, x, y - 15, bold);
-    else if (P) text(P, v.word, x, y - 15, PT.body, reg, MUTED);
+    const x = M + (i % 3) * cw;
+    const cy = y - Math.floor(i / 3) * 38;
+    caps(P, clip(bold, label.toUpperCase(), PT.small, cw - 16), x, cy, bold);
+    if (v.on) dotWord(P, plain(bold, v.word, 60), STATE_HELD, x, cy - 15, bold);
+    else if (P) text(P, v.word, x, cy - 15, PT.body, reg, MUTED);
   });
-  return y - 15 - 30;
+  return y - (Math.ceil(conds.length / 3) - 1) * 38 - 15 - 30;
 }
 
 /** The table's heading row. */
