@@ -21,7 +21,7 @@ import {
   ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Trash2, Upload, X, Eye,
 } from "lucide-react";
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
-import { hoursWord, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
+import { hoursRange, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
 import { useProjectType } from "@/lib/shiftTimesStore";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -457,7 +457,7 @@ export default function PackageBuilder({
   const toList = () => document.getElementById("pb-contents")?.scrollIntoView({ behavior: "smooth", block: "start" });
   const flow: FlowStep[] = [
     { title: "Cover", done: coverDone, meta: kit.cover ? "Your kit's cover" : coverDone ? `${coverPhotos(items).length === 1 ? "Photo" : "Photos"} on it` : "Add the equipment's photo", go: toList },
-    { title: "Step-out", done: soStarted, meta: soStarted ? `${soTotals.steps} steps · ${hoursWord(soTotals.hours)} hrs` : "Write the job's steps", go: () => setStepOutOpen(true) },
+    { title: "Step-out", done: soStarted, meta: soStarted ? `${soTotals.steps} steps · ${hoursRange(soTotals.hours, soTotals.upTo)} hrs` : "Write the job's steps", go: () => setStepOutOpen(true) },
     { title: "Forms and drawings", done: listed.length > 0, meta: listed.length ? `${listed.length} item${listed.length === 1 ? "" : "s"}` : "Add the kit's forms and the drawings", go: toList },
     { title: pkg.status === "draft" ? "Approve and print" : "Print", done: pkg.status === "issued", meta: pkg.issuedAt ? `Printed ${when(pkg.issuedAt, tz)}` : "Preview it, then print", go: () => void preview() },
   ];
@@ -601,7 +601,7 @@ export default function PackageBuilder({
           <span className="min-w-0 flex-1 basis-56">
             <span className="block text-reading text-[var(--color-text)]">Step-out</span>
             <span className="block text-caption text-[var(--color-text-muted)] tabular-nums">
-              Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${hoursWord(soTotals.hours)} hrs${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
+              Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${hoursRange(soTotals.hours, soTotals.upTo)} hrs${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
             </span>
           </span>
           <Button variant="secondary" onClick={() => setStepOutOpen(true)}>{soStarted ? (canManage && !filed ? "Edit" : "Open") : "Write the step-out"}</Button>

@@ -3,7 +3,7 @@ import { PDFDocument, PDFArray, PDFRawStream, decodePDFRawStream } from "pdf-lib
 import { assemblePackage, contentsAfterCover, stepOutPages, type PackPart } from "@/lib/packagePdf";
 import { PROJECT_TYPES, DEFAULT_PROJECT_TYPE } from "@/lib/projectType";
 import {
-  crewWords, hoursWord, liftingWords, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
+  crewWords, hoursRange, hoursWord, liftingWords, orderedSteps, phasesFor, stepPlan, phraseCovered, scopePhrases, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
   type JobStep, type StepOut,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -64,6 +64,33 @@ describe("step-out", () => {
     expect(liftingWords({ crane: false, carryDeck: false, forklift: false })).toEqual([]);   // none needed
     expect(liftingWords({})).toBeNull();                                                     // not said yet
     expect(liftingWords({ crane: false })).toEqual([]);                                      // an older "Crane: No"
+  });
+
+  it("forks the job at a decision: the planned hours take its shortest way, 'up to' its longest and every if-needed step", () => {
+    const fork: JobStep[] = [
+      step("p", "during", "Pull bundle", ["MECH", "MECH", "MECH"], 6),
+      step("i", "during", "Inspect bundle", ["INSP"], 2),
+      { ...step("d", "during", "Reuse the old bundle or swap in a spare?", [], null), kind: "decision", why: "No one knows yet if there's a spare", options: [{ id: "r", word: "Reuse" }, { id: "s", word: "Swap" }] },
+      { ...step("r1", "during", "Set old bundle", ["MECH", "MECH", "MECH"], 6), path: { decision: "d", option: "r" } },
+      { ...step("s1", "during", "Get spare bundle", ["MECH", "MECH"], 2), path: { decision: "d", option: "s" } },
+      { ...step("s2", "during", "Set new bundle", ["MECH", "MECH", "MECH"], 8), path: { decision: "d", option: "s" } },
+      step("t", "during", "Torque all flanges", ["MECH", "MECH"], 4),
+      { ...step("m", "during", "Retube channel head", ["WELD", "WELD"], 6), maybe: true, why: "the channel head fails" },
+      // A step left on a way whose decision is gone reads as always done.
+      { ...step("o", "post", "Clean up", ["MECH"], 1), path: { decision: "gone", option: "x" } },
+    ];
+    const t = stepOutTotals({ steps: fork });
+    expect(t.steps).toBe(8);
+    expect(t.decisions).toBe(1);
+    expect(t.hours).toBe(18 + 2 + 18 + 8 + 1);                 // reuse is the shorter way
+    expect(t.upTo).toBe(18 + 2 + 28 + 8 + 12 + 1);             // swap, and the retube if needed
+    expect(hoursRange(t.hours, t.upTo)).toBe("47, up to 69");
+    expect(hoursRange(4, 4)).toBe("4");
+    // Read in order: the decision, then each way with its steps (7a, 7b ...), numbering going on after.
+    const lines = stepPlan(fork).flatMap((p) => p.lines).map((l) => (l.kind === "step" ? `${l.no} ${l.step.task}` : l.kind === "decision" ? `? ${l.step.task}` : `IF ${l.option.word}`));
+    expect(lines).toEqual(["1 Pull bundle", "2 Inspect bundle", "? Reuse the old bundle or swap in a spare?", "IF Reuse", "3a Set old bundle", "IF Swap", "3b Get spare bundle", "3c Set new bundle", "4 Torque all flanges", "5 Retube channel head", "6 Clean up"]);
+    // Decisions aren't offered as steps on other packages.
+    expect(stepsUsedElsewhere([{ steps: fork }], "during")).not.toContain("Reuse the old bundle or swap in a spare?");
   });
 
   it("orders steps phase by phase, keeping the order within a phase", () => {
@@ -132,6 +159,19 @@ describe("step-out on paper", () => {
     expect(p2).toContain(hex("VAC TRUCK"));
     expect(p2).toContain(hex("NITROGEN PURGE"));
     expect(p2).not.toContain(hex("Forklift"));
+    // A decision on paper: the question, a box for each way, each way's steps.
+    const forked: StepOut = { steps: [
+      step("p", "during", "Pull bundle", ["MECH", "MECH", "MECH"], 6),
+      { ...step("d", "during", "Reuse or swap the bundle?", [], null), kind: "decision", why: "No one knows yet if there's a spare", options: [{ id: "r", word: "Reuse" }, { id: "s", word: "Swap" }] },
+      { ...step("r1", "during", "Set old bundle", ["MECH", "MECH", "MECH"], 6), path: { decision: "d", option: "r" } },
+      { ...step("s1", "during", "Set new bundle", ["MECH", "MECH", "MECH"], 8), path: { decision: "d", option: "s" } },
+      { ...step("m", "during", "Retube channel head", ["WELD", "WELD"], 6), maybe: true, why: "it fails inspection" },
+    ] };
+    const fd = await PDFDocument.load((await assemblePackage(meta, [stepOutPart(forked)])).pdf);
+    const f2 = text(fd, 1);
+    for (const s2 of ["Decide: Reuse or swap the bundle?", "No one knows yet if there's a spare", "Reuse", "Swap", "IF REUSE", "IF SWAP", "2a", "2b", "If needed: it fails inspection", "(12)", "36 hrs", "up to 54 hrs"]) {
+      expect(f2, s2).toContain(hex(s2));
+    }
     // On a turnaround: TAR, "During the turnaround".
     const ta = await PDFDocument.load((await assemblePackage({ ...meta, projectType: PROJECT_TYPES[0] }, [stepOutPart(so)])).pdf);
     expect(text(ta, 1)).toContain(hex("During the turnaround"));

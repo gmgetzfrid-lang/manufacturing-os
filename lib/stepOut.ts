@@ -55,9 +55,28 @@ export function liftingWords(so: Pick<StepOut, "crane" | "craneSize" | "carryDec
 /** A condition of the job beyond the usual three: what it is, and whether it's needed. */
 export interface OtherCondition { id: string; name: string; needed: boolean | null }
 
+/** One way a decision can go ("Reuse", "Swap"). */
+export interface DecisionOption { id: string; word: string }
+
 /** One step. `crew`: one craft per person (["MECH", "MECH"]); `hours`:
  *  each person's hours (null: not estimated, as for a step another crew does). */
-export interface JobStep { id: string; phase: StepPhase; task: string; crew: string[]; hours: number | null }
+export interface JobStep {
+  id: string; phase: StepPhase; task: string; crew: string[]; hours: number | null;
+  /** "decision": a fork in the job (its task is the question: "Reuse the
+   *  old bundle or swap in a spare?"), with its paths; steps on a path
+   *  are done only if the job goes that way. */
+  kind?: "step" | "decision";
+  options?: DecisionOption[];
+  /** A decision: why it isn't settled yet ("No one knows yet if there's a
+   *  spare bundle"). An if-needed step: what it depends on. */
+  why?: string;
+  /** Done only if needed: its hours count only toward the "up to" total. */
+  maybe?: boolean;
+  /** On one path of a decision. */
+  path?: { decision: string; option: string };
+}
+
+export const isDecision = (s: Pick<JobStep, "kind">) => s.kind === "decision";
 
 export interface StepOut {
   rev?: string;
@@ -129,26 +148,108 @@ export function orderedSteps(steps: JobStep[] | undefined): JobStep[] {
 }
 
 export interface StepOutTotals {
+  /** Steps (not decisions). */
   steps: number;
+  /** The planned hours: every step that's always done, and each
+   *  decision's shortest path. */
   hours: number;
+  /** At most: each decision's longest path, and every if-needed step. */
+  upTo: number;
   byPhase: Record<StepPhase, number>;
-  /** Hours per craft, the most first; crafts on steps with no hours show 0. */
+  byPhaseUpTo: Record<StepPhase, number>;
+  decisions: number;
+  /** Hours per craft on the planned path, the most first; crafts on steps with no hours show 0. */
   byCraft: Array<{ craft: string; hours: number }>;
 }
 
+/** The path a step is on, when its decision and that way still exist. */
+function pathOf(s: JobStep, decisions: Map<string, JobStep>): { decision: JobStep; option: DecisionOption } | null {
+  if (!s.path) return null;
+  const d = decisions.get(s.path.decision);
+  const o = d?.options?.find((x) => x.id === s.path!.option);
+  return d && o ? { decision: d, option: o } : null;
+}
+
 export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): StepOutTotals {
+  const live = (so?.steps ?? []).filter((s) => s.task.trim());
+  const decisions = new Map(live.filter(isDecision).map((d) => [d.id, d]));
   const byPhase: Record<StepPhase, number> = { pre: 0, during: 0, post: 0 };
+  const byPhaseUpTo: Record<StepPhase, number> = { pre: 0, during: 0, post: 0 };
   const craft = new Map<string, number>();
-  let hours = 0, steps = 0;
-  for (const s of so?.steps ?? []) {
-    if (!s.task.trim()) continue;
+  const addCraft = (s: JobStep) => { for (const c of s.crew ?? []) { const k = c.trim().toUpperCase(); if (k) craft.set(k, (craft.get(k) ?? 0) + (num(s.hours) ?? 0)); } };
+  let steps = 0;
+  for (const s of live) {
+    if (isDecision(s)) continue;
     steps += 1;
+    if (pathOf(s, decisions)) continue;
+    const ph = phaseOf(s.phase);
     const h = stepHours(s);
-    hours += h;
-    byPhase[phaseOf(s.phase)] += h;
-    for (const c of s.crew ?? []) { const k = c.trim().toUpperCase(); if (k) craft.set(k, (craft.get(k) ?? 0) + (num(s.hours) ?? 0)); }
+    byPhaseUpTo[ph] += h;
+    if (s.maybe) continue;
+    byPhase[ph] += h;
+    addCraft(s);
   }
-  return { steps, hours, byPhase, byCraft: [...craft].map(([c, h]) => ({ craft: c, hours: h })).sort((a, b) => b.hours - a.hours) };
+  // Each decision: its shortest way is planned, its longest the most it can take.
+  for (const d of decisions.values()) {
+    const ph = phaseOf(d.phase);
+    const ways = (d.options ?? []).map((o) => {
+      const mine = live.filter((s) => !isDecision(s) && s.path?.decision === d.id && s.path.option === o.id);
+      return { mine, planned: mine.filter((s) => !s.maybe).reduce((a, s) => a + stepHours(s), 0), most: mine.reduce((a, s) => a + stepHours(s), 0) };
+    });
+    if (!ways.length) continue;
+    const least = ways.reduce((a, w) => (w.planned < a.planned ? w : a), ways[0]);
+    byPhase[ph] += least.planned;
+    byPhaseUpTo[ph] += Math.max(...ways.map((w) => w.most));
+    for (const s of least.mine) if (!s.maybe) addCraft(s);
+  }
+  const sum = (r: Record<StepPhase, number>) => r.pre + r.during + r.post;
+  return {
+    steps, hours: sum(byPhase), upTo: sum(byPhaseUpTo), byPhase, byPhaseUpTo, decisions: decisions.size,
+    byCraft: [...craft].map(([c, h]) => ({ craft: c, hours: h })).sort((a, b) => b.hours - a.hours),
+  };
+}
+
+/** Hours with their most when it's more: "52", "52, up to 76". */
+export function hoursRange(hours: number, upTo: number): string {
+  return upTo > hours + 1e-9 ? `${hoursWord(hours)}, up to ${hoursWord(upTo)}` : hoursWord(hours);
+}
+
+/** A line of the step-out as it reads: a step (with its printed number:
+ *  "7", or "7a" on a decision's path), a decision, or the head of one of
+ *  its paths. */
+export type StepLine =
+  | { kind: "step"; step: JobStep; no: string; onPath: boolean }
+  | { kind: "decision"; step: JobStep }
+  | { kind: "path"; decision: JobStep; option: DecisionOption; hours: number };
+
+/** The step-out in reading order, phase by phase: each decision followed
+ *  by its paths, way by way, each with its steps. Steps are numbered on
+ *  through the phases; a decision's path steps share the next number with
+ *  a letter (7a, 7b, 7c) and numbering goes on after them. */
+export function stepPlan(steps: JobStep[] | undefined): Array<{ phase: StepPhase; lines: StepLine[] }> {
+  const live = orderedSteps(steps).filter((s) => s.task.trim());
+  const decisions = new Map(live.filter(isDecision).map((d) => [d.id, d]));
+  let n = 0;
+  const out: Array<{ phase: StepPhase; lines: StepLine[] }> = [];
+  for (const phase of ["pre", "during", "post"] as StepPhase[]) {
+    const lines: StepLine[] = [];
+    for (const s of live) {
+      if (s.phase !== phase || pathOf(s, decisions)) continue;
+      if (!isDecision(s)) { n += 1; lines.push({ kind: "step", step: s, no: String(n), onPath: false }); continue; }
+      lines.push({ kind: "decision", step: s });
+      const onIt = live.filter((x) => !isDecision(x) && x.path?.decision === s.id);
+      const base = n + 1;
+      let letter = 0;
+      for (const o of s.options ?? []) {
+        const mine = onIt.filter((x) => x.path!.option === o.id);
+        lines.push({ kind: "path", decision: s, option: o, hours: mine.filter((x) => !x.maybe).reduce((a, x) => a + stepHours(x), 0) });
+        for (const x of mine) lines.push({ kind: "step", step: x, no: `${base}${String.fromCharCode(97 + (letter++ % 26))}`, onPath: true });
+      }
+      if (letter) n = base;
+    }
+    if (lines.length) out.push({ phase, lines });
+  }
+  return out;
 }
 
 /** Hours as they read: 4, 2.5, "–" for none. */
@@ -194,7 +295,7 @@ export function stepsUsedElsewhere(others: Array<StepOut | undefined>, phase?: S
   const seen = new Map<string, { task: string; n: number }>();
   for (const so of others) {
     for (const s of so?.steps ?? []) {
-      if (phase && phaseOf(s.phase) !== phase) continue;
+      if (isDecision(s) || (phase && phaseOf(s.phase) !== phase)) continue;
       const k = s.task.trim().toLowerCase();
       if (!k) continue;
       const hit = seen.get(k);

@@ -10,7 +10,7 @@
 // Save keeps it on the package; the page prints from it (lib/packagePdf).
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, Eye, GripVertical, ImageOff, Minus, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, CornerDownRight, Eye, GitFork, GripVertical, ImageOff, Minus, Plus, Trash2, X } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
@@ -23,13 +23,15 @@ import { sayPackagesChanged, updatePackage, type WoPackage } from "@/lib/woPacka
 import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import {
   COMMON_STEPS, CRAFTS, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
-  liftingWords, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere, type JobStep, type OtherCondition, type StepOut, type StepPhase,
+  hoursRange, isDecision, liftingWords, stepOutTotals, stepOutWithDefaults, stepPlan, stepsUsedElsewhere, type DecisionOption, type JobStep, type OtherCondition, type StepOut, type StepPhase,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
 import type { ProjectType } from "@/lib/projectType";
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const MAIN_CRAFTS = CRAFTS.slice(0, 6);
+/** A step or question is one line of text, however it's typed or pasted. */
+const oneLine = (v: string) => v.replace(/\s*\n+\s*/g, " ");
 
 export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, coverPhoto, others, meta, projectType, actorEmail, canEdit, onClose }: {
   orgId: string; projectId: string; pkg: WoPackage;
@@ -56,7 +58,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const [err, setErr] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [preview, setPreview] = useState<ShownPdf | null>(null);
-  const [removed, setRemoved] = useState<{ step: JobStep; at: number } | null>(null);
+  const [removed, setRemoved] = useState<{ words: string; steps: JobStep[] } | null>(null);
   const [factsOpen, setFactsOpen] = useState(!pkg.stepOut);
   const [ctxOpen, setCtxOpen] = useState(true);
   const [crewOpen, setCrewOpen] = useState<string | null>(null);
@@ -85,8 +87,17 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     setSaving(true); setErr(null);
     try {
       const at = new Date().toISOString();
+      const kept = so.steps.filter((x) => x.task.trim());
+      const ways = new Map(kept.filter(isDecision).map((d) => [d.id, new Set((d.options ?? []).map((o) => o.id))]));
       const clean: StepOut = {
-        ...so, steps: so.steps.filter((x) => x.task.trim()).map((x) => ({ ...x, task: x.task.trim() })),
+        ...so,
+        steps: kept.map((x) => {
+          const t: JobStep = { ...x, task: x.task.trim() };
+          if (isDecision(t)) t.options = (t.options ?? []).map((o, i) => ({ ...o, word: o.word.trim() || `Way ${i + 1}` }));
+          if (t.path && !ways.get(t.path.decision)?.has(t.path.option)) delete t.path;
+          if (!t.maybe) delete t.why;
+          return t;
+        }),
         otherConditions: (so.otherConditions ?? []).filter((c) => c.name.trim()).map((c) => ({ ...c, name: c.name.trim() })),
         updatedAt: at, updatedBy: actorEmail ?? "",
       };
@@ -112,19 +123,37 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const [qTask, setQTask] = useState("");
   const [qCrew, setQCrew] = useState<string[]>([]);
   const [qHours, setQHours] = useState("");
+  // A step, or a decision (its question, why it isn't settled, its ways).
+  const [qMode, setQMode] = useState<"step" | "decision">("step");
+  const [qWhy, setQWhy] = useState("");
+  const [qWays, setQWays] = useState<string[]>(["", ""]);
+  // Adding steps onto one way of a decision.
+  const [qPath, setQPath] = useState<{ decision: string; option: string } | null>(null);
   const taskIn = useRef<HTMLInputElement>(null);
+  const toBar = () => requestAnimationFrame(() => { document.getElementById("so-add")?.scrollIntoView({ behavior: "smooth", block: "end" }); taskIn.current?.focus({ preventScroll: true }); });
+  const pathDecision = qPath ? so.steps.find((x) => x.id === qPath.decision && isDecision(x)) : undefined;
+  const pathWay = pathDecision?.options?.find((o) => o.id === qPath?.option);
   const add = (task = qTask) => {
     const t = task.trim();
     if (!t) { taskIn.current?.focus(); return; }
+    if (qMode === "decision") {
+      const id = newStepId();
+      const options: DecisionOption[] = qWays.map((w, i) => ({ id: newStepId(), word: w.trim() || `Way ${i + 1}` }));
+      change((s) => ({ ...s, steps: [...s.steps, { id, phase: qPhase, task: t, crew: [], hours: null, kind: "decision", options, ...(qWhy.trim() ? { why: qWhy.trim() } : {}) }] }));
+      // Straight on to the first way's steps.
+      setQMode("step"); setQWhy(""); setQWays(["", ""]); setQTask("");
+      setQPath({ decision: id, option: options[0].id });
+      taskIn.current?.focus();
+      return;
+    }
     const h = qHours.trim() === "" ? null : Math.max(0, Number(qHours));
-    change((s) => ({ ...s, steps: [...s.steps, { id: newStepId(), phase: qPhase, task: t, crew: qCrew, hours: Number.isFinite(h as number) ? h : null }] }));
+    const path = pathDecision && pathWay ? { decision: pathDecision.id, option: pathWay.id } : undefined;
+    change((s) => ({ ...s, steps: [...s.steps, { id: newStepId(), phase: pathDecision ? pathDecision.phase : qPhase, task: t, crew: qCrew, hours: Number.isFinite(h as number) ? h : null, ...(path ? { path } : {}) }] }));
     setQTask("");
     taskIn.current?.focus();
   };
-  const addTo = (ph: StepPhase) => {
-    setQPhase(ph);
-    requestAnimationFrame(() => { document.getElementById("so-add")?.scrollIntoView({ behavior: "smooth", block: "end" }); taskIn.current?.focus({ preventScroll: true }); });
-  };
+  const addTo = (ph: StepPhase) => { setQPhase(ph); setQPath(null); setQMode("step"); toBar(); };
+  const addToWay = (decision: string, option: string) => { setQPath({ decision, option }); setQMode("step"); toBar(); };
 
   const ordered = orderedSteps(so.steps);
   const totals = stepOutTotals(so);
@@ -146,15 +175,33 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const scope = group.map((w) => ({ wo: w, items: scopePhrases(w.equipment ? w.what.split(w.equipment).join(" ") : w.what).map((p) => ({ p, done: phraseCovered(p, so.steps) })) }));
   const scopeLeft = scope.reduce((n, x) => n + x.items.filter((i) => !i.done).length, 0);
 
+  // The steps a step moves among: its phase, and its way when it's on one.
+  const liveWays = new Set(so.steps.filter(isDecision).flatMap((d) => (d.options ?? []).map((o) => `${d.id}:${o.id}`)));
+  const wayOf = (x: JobStep) => (x.path && liveWays.has(`${x.path.decision}:${x.path.option}`) ? `${x.path.decision}:${x.path.option}` : "");
+  const siblings = (list: JobStep[], me: JobStep) => list.filter((x) => x.phase === me.phase && wayOf(x) === wayOf(me));
   const move = (id: string, dir: -1 | 1) => change((s) => {
     const list = orderedSteps(s.steps);
-    const i = list.findIndex((x) => x.id === id);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= list.length || list[j].phase !== list[i].phase) return s;
+    const me = list.find((x) => x.id === id);
+    if (!me) return s;
+    const sib = siblings(list, me);
+    const other = sib[sib.indexOf(me) + dir];
+    if (!other) return s;
+    const i = list.indexOf(me), j = list.indexOf(other);
     const next = [...list];
     [next[i], next[j]] = [next[j], next[i]];
     return { ...s, steps: next };
   });
+  const removeWith = (words: string, ids: Set<string>) => { setRemoved({ words, steps: so.steps }); change((s) => ({ ...s, steps: s.steps.filter((x) => !ids.has(x.id)) })); };
+  const setWay = (decisionId: string, optionId: string, word: string | null) => change((s) => ({
+    ...s,
+    steps: s.steps.flatMap((x) => {
+      if (x.id === decisionId) return [{ ...x, options: word === null ? (x.options ?? []).filter((o) => o.id !== optionId) : (x.options ?? []).map((o) => (o.id === optionId ? { ...o, word } : o)) }];
+      // A way taken off takes its steps with it (Undo brings them back).
+      if (word === null && x.path?.decision === decisionId && x.path.option === optionId) return [];
+      return [x];
+    }),
+  }));
+  const numbers = new Map(stepPlan(so.steps).flatMap((p) => p.lines).flatMap((l) => (l.kind === "step" ? [[l.step.id, l.no] as const] : [])));
   const [drag, setDrag] = useState<string | null>(null);
   const dropOn = (targetId: string) => change((s) => {
     if (!drag || drag === targetId) return s;
@@ -162,7 +209,11 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     const from = list.findIndex((x) => x.id === drag);
     const to = list.findIndex((x) => x.id === targetId);
     if (from < 0 || to < 0) return s;
-    const moving = { ...list[from], phase: list[to].phase };
+    if (isDecision(list[from])) return s;
+    // Dropped on a step: it joins that step's phase and way; on a decision: before it, on no way.
+    const target = list[to];
+    const moving: JobStep = { ...list[from], phase: target.phase };
+    if (!isDecision(target) && wayOf(target)) moving.path = target.path; else delete moving.path;
     const next = list.filter((x) => x.id !== drag);
     next.splice(next.findIndex((x) => x.id === targetId) + (from < to ? 1 : 0), 0, moving);
     return { ...s, steps: next };
@@ -228,7 +279,13 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                     <div className="font-display text-reading font-semibold text-[var(--color-text)]">WO {wo.wo}</div>
                     <p className="text-body text-[var(--color-text)]">{wo.what}</p>
                     {wo.notes && <p className="text-body text-[var(--color-text-muted)]">{wo.notes}</p>}
-                    {wo.conditional && <p className="flex items-center gap-1.5 text-caption text-[var(--color-text)]"><span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-held)]" />Depends on what&apos;s found</p>}
+                    {wo.conditional && (
+                      <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-[var(--color-text)]">
+                        <span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-held)]" />Depends on what&apos;s found
+                        {editable && <button type="button" onClick={() => { setQMode("decision"); setQPath(null); setQPhase(PHASES[1].id); setQTask("What's found on inspection?"); setQWhy(`WO ${wo.wo} depends on what's found`); setQWays(["As found", "More work"]); toBar(); }}
+                          className="min-h-8 pointer-coarse:min-h-11 px-1 font-medium text-[var(--color-accent-text)] hover:underline">Add a decision for it</button>}
+                      </p>
+                    )}
                     {items.length > 0 && (
                       <ul className="mt-1 grid gap-1">
                         {items.map(({ p, done }) => (
@@ -313,77 +370,147 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
           <section aria-labelledby="so-steps" className="grid gap-3">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h3 id="so-steps" className="font-display text-section font-semibold text-[var(--color-text)]">Steps</h3>
-              <span className="text-body text-[var(--color-text-muted)] tabular-nums">{totals.steps} step{totals.steps === 1 ? "" : "s"} · <b className="font-semibold text-[var(--color-text)]">{hoursWord(totals.hours)} hrs</b></span>
+              <span className="text-body text-[var(--color-text-muted)] tabular-nums">{totals.steps} step{totals.steps === 1 ? "" : "s"}{totals.decisions ? ` · ${totals.decisions} decision${totals.decisions === 1 ? "" : "s"}` : ""} · <b className="font-semibold text-[var(--color-text)]">{hoursRange(totals.hours, totals.upTo)} hrs</b></span>
               {totals.byCraft.length > 0 && <span className="text-caption text-[var(--color-text-muted)] tabular-nums">{totals.byCraft.map((c) => `${c.craft} ${hoursWord(c.hours)}`).join(" · ")}</span>}
             </div>
 
             {removed && (
               <p role="status" className="flex items-center gap-3 text-body text-[var(--color-text)]">
-                Step removed: {removed.step.task}
-                <button type="button" className="min-h-11 font-medium text-[var(--color-accent-text)] hover:underline" onClick={() => { const r = removed; setRemoved(null); change((s) => { const next = [...s.steps]; next.splice(Math.min(r.at, next.length), 0, r.step); return { ...s, steps: next }; }); }}>Undo</button>
+                Removed: {removed.words}
+                <button type="button" className="min-h-11 font-medium text-[var(--color-accent-text)] hover:underline" onClick={() => { const r = removed; setRemoved(null); change((s) => ({ ...s, steps: r.steps })); }}>Undo</button>
               </p>
             )}
 
             {ordered.length > 0 && (
-              <div aria-hidden className="hidden sm:grid grid-cols-[1.5rem_1fr_9rem_5.5rem_3.5rem_2.75rem] gap-x-2 px-3 -mb-1 text-caption font-medium text-[var(--color-text-muted)]">
+              <div aria-hidden className="hidden sm:grid grid-cols-[2rem_1fr_9rem_5.5rem_3.5rem_2.75rem] gap-x-2 px-3 -mb-1 text-caption font-medium text-[var(--color-text-muted)]">
                 <span>#</span><span>Step</span><span className="px-2">Crew</span><span>Hrs each</span><span className="text-right">Total</span><span />
               </div>
             )}
             {PHASES.map((ph) => {
-              const mine = ordered.filter((x) => x.phase === ph.id);
-              if (!mine.length) return null;
+              const top = ordered.filter((x) => x.phase === ph.id && !wayOf(x));
+              if (!top.length) return null;
+              const stepRow = (st: JobStep) => {
+                const n = numbers.get(st.id) ?? "";
+                const sib = siblings(ordered, st);
+                const at = sib.indexOf(st);
+                const decision = wayOf(st) ? ordered.find((x) => x.id === st.path!.decision) : undefined;
+                const menu: MoreItem[] = [
+                  ...(at > 0 ? [{ icon: <ArrowUp aria-hidden className="w-4 h-4" />, label: "Move up", onClick: () => move(st.id, -1) }] : []),
+                  ...(at < sib.length - 1 ? [{ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: "Move down", onClick: () => move(st.id, 1) }] : []),
+                  st.maybe
+                    ? { icon: <Check aria-hidden className="w-4 h-4" />, label: "Always done (not only if needed)", onClick: () => setStep(st.id, { maybe: false }) }
+                    : { icon: <GitFork aria-hidden className="w-4 h-4" />, label: "Only if needed", onClick: () => setStep(st.id, { maybe: true }) },
+                  ...(decision
+                    ? [
+                      ...(decision.options ?? []).filter((o) => o.id !== st.path!.option).map((o) => ({ icon: <CornerDownRight aria-hidden className="w-4 h-4" />, label: `Move to IF ${o.word || "this way"}`, onClick: () => setStep(st.id, { path: { decision: decision.id, option: o.id } }) })),
+                      { icon: <ArrowUp aria-hidden className="w-4 h-4" />, label: "Take it off the decision (always done)", onClick: () => change((s) => ({ ...s, steps: s.steps.map((x) => { if (x.id !== st.id) return x; const { path: _p, ...rest } = x; void _p; return rest; }) })) },
+                    ]
+                    : PHASES.filter((p) => p.id !== st.phase).map((p) => ({ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: `Move to ${p.code} (${p.word.toLowerCase()})`, onClick: () => setStep(st.id, { phase: p.id }) }))),
+                  { icon: <Copy aria-hidden className="w-4 h-4" />, label: "Copy the step", onClick: () => change((s) => { const i = s.steps.findIndex((x) => x.id === st.id); const next = [...s.steps]; next.splice(i + 1, 0, { ...st, id: newStepId() }); return { ...s, steps: next }; }) },
+                  { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: "Remove the step", tone: "bad", line: true, onClick: () => removeWith(st.task || "a step", new Set([st.id])) },
+                ];
+                return (
+                  <li key={st.id} draggable={editable} onDragStart={() => setDrag(st.id)} onDragEnd={() => setDrag(null)}
+                    onDragOver={(e) => { if (drag) e.preventDefault(); }} onDrop={() => { dropOn(st.id); setDrag(null); }}
+                    className={`px-2 sm:px-3 py-2 grid gap-2 ${drag === st.id ? "opacity-50" : ""}`}>
+                    <div className="grid grid-cols-[2rem_1fr_auto] sm:grid-cols-[2rem_1fr_9rem_5.5rem_3.5rem_auto] items-center gap-x-2 gap-y-2">
+                      <span className="flex items-center text-body text-[var(--color-text-muted)] tabular-nums">
+                        <GripVertical aria-hidden className="w-3.5 h-3.5 -ml-1 hidden sm:block pointer-coarse:hidden cursor-grab" />{n}
+                      </span>
+                      <div className="min-w-0">
+                        <textarea rows={1} aria-label={`Step ${n}`} disabled={!editable} value={st.task} onChange={(e) => setStep(st.id, { task: oneLine(e.target.value) })}
+                          className="block w-full min-w-0 min-h-10 pointer-coarse:min-h-11 py-2 pointer-coarse:py-2.5 resize-none [field-sizing:content] px-2 -mx-2 rounded-md bg-transparent text-reading text-[var(--color-text)] border border-transparent hover:border-[var(--color-border)] focus:border-[var(--color-border-control)] focus:bg-[var(--color-surface)] outline-none" />
+                      </div>
+                      <button type="button" disabled={!editable} onClick={() => setCrewOpen((v) => (v === st.id ? null : st.id))} aria-expanded={crewOpen === st.id}
+                        className="col-start-2 sm:col-start-auto justify-self-start sm:justify-self-stretch min-h-10 pointer-coarse:min-h-11 px-2 rounded-md text-left text-body text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] tabular-nums">
+                        {crewWords(st.crew) || <span className="text-[var(--color-accent-text)]">Add the crew</span>}
+                      </button>
+                      <label className="col-start-2 sm:col-start-auto flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]">
+                        <input type="number" inputMode="decimal" min={0} step={0.5} disabled={!editable} aria-label={`Hours each, step ${n}`} value={st.hours ?? ""} placeholder="–"
+                          onChange={(e) => setStep(st.id, { hours: e.target.value === "" ? null : Math.max(0, Number(e.target.value)) })}
+                          className={`${fieldCls} !w-16 text-right tabular-nums`} /><span className="sm:hidden">hrs each</span>
+                        <span className="sm:hidden ml-2 text-body text-[var(--color-text-muted)] tabular-nums">= <b className="font-semibold text-[var(--color-text)]">{st.maybe ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</b> hrs</span>
+                      </label>
+                      <span className={`hidden sm:block text-right text-reading font-semibold tabular-nums ${st.maybe ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`} title={st.maybe ? "Only if needed: in the \"up to\" hours" : undefined}>{st.maybe && stepHours(st) ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</span>
+                      {editable ? <MoreMenu items={menu} iconOnly label={`More for step ${n}`} /> : <span />}
+                    </div>
+                    {/* Only if needed: what it depends on. */}
+                    {st.maybe && (
+                      <div className="sm:ml-10 flex items-center gap-2">
+                        <span className="shrink-0 inline-flex items-center h-6 px-2 rounded-md text-caption font-semibold uppercase tracking-[0.06em] bg-[color-mix(in_srgb,var(--state-held)_14%,var(--color-surface))] text-[var(--state-held-text)]">If needed</span>
+                        <input aria-label={`What step ${n} depends on`} disabled={!editable} value={st.why ?? ""} placeholder="If what, e.g. the channel head fails inspection"
+                          onChange={(e) => setStep(st.id, { why: e.target.value })} className={`${fieldCls} !h-9 pointer-coarse:!h-11`} />
+                      </div>
+                    )}
+                    {crewOpen === st.id && editable && (
+                      <div className="sm:ml-10">
+                        <CrewPicker crew={st.crew} onChange={(crew) => setStep(st.id, { crew })} />
+                      </div>
+                    )}
+                  </li>
+                );
+              };
+              const decisionCard = (d: JobStep) => {
+                const sib = siblings(ordered, d);
+                const at = sib.indexOf(d);
+                const onIt = ordered.filter((x) => !isDecision(x) && x.path?.decision === d.id);
+                const menu: MoreItem[] = [
+                  ...(at > 0 ? [{ icon: <ArrowUp aria-hidden className="w-4 h-4" />, label: "Move up", onClick: () => move(d.id, -1) }] : []),
+                  ...(at < sib.length - 1 ? [{ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: "Move down", onClick: () => move(d.id, 1) }] : []),
+                  { icon: <Plus aria-hidden className="w-4 h-4" />, label: "Add a way", onClick: () => setStep(d.id, { options: [...(d.options ?? []), { id: newStepId(), word: "" }] }) },
+                  { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: onIt.length ? `Remove the decision and its ${onIt.length} step${onIt.length === 1 ? "" : "s"}` : "Remove the decision", tone: "bad", line: true,
+                    onClick: () => removeWith(d.task || "a decision", new Set([d.id, ...onIt.map((x) => x.id)])) },
+                ];
+                return (
+                  <li key={d.id} className="px-2 sm:px-3 py-3 grid gap-2 bg-[color-mix(in_srgb,var(--state-held)_5%,var(--color-surface))]">
+                    <div className="grid grid-cols-[2rem_1fr_auto] items-start gap-x-2">
+                      <span aria-hidden className="mt-3 ml-1 w-3 h-3 rotate-45 bg-[var(--state-held)]" />
+                      <div className="min-w-0 grid gap-1">
+                        <span className="text-caption font-semibold uppercase tracking-[0.06em] text-[var(--state-held-text)]">Decide</span>
+                        <textarea rows={1} aria-label="What has to be decided" disabled={!editable} value={d.task} onChange={(e) => setStep(d.id, { task: oneLine(e.target.value) })}
+                          className="block w-full min-w-0 min-h-10 pointer-coarse:min-h-11 py-2 pointer-coarse:py-2.5 resize-none [field-sizing:content] px-2 -mx-2 rounded-md bg-transparent text-reading font-semibold text-[var(--color-text)] border border-transparent hover:border-[var(--color-border)] focus:border-[var(--color-border-control)] focus:bg-[var(--color-surface)] outline-none" />
+                        <textarea rows={1} aria-label="Why it isn't settled yet" disabled={!editable} value={d.why ?? ""} placeholder="Why it isn't settled yet (optional), e.g. no one knows if there's a spare"
+                          onChange={(e) => setStep(d.id, { why: oneLine(e.target.value) })}
+                          className="block w-full min-w-0 min-h-9 pointer-coarse:min-h-11 py-2 pointer-coarse:py-2.5 resize-none [field-sizing:content] px-2 -mx-2 rounded-md bg-transparent text-body text-[var(--color-text-muted)] border border-transparent hover:border-[var(--color-border)] focus:border-[var(--color-border-control)] focus:bg-[var(--color-surface)] outline-none" />
+                      </div>
+                      {editable ? <MoreMenu items={menu} iconOnly label="More for this decision" /> : <span />}
+                    </div>
+                    {/* Its ways: each with its own steps. */}
+                    {(d.options ?? []).map((o, oi) => {
+                      const mine = onIt.filter((x) => x.path!.option === o.id);
+                      const hrs = mine.filter((x) => !x.maybe).reduce((a, x) => a + stepHours(x), 0);
+                      return (
+                        <div key={o.id} className="sm:ml-8 border-l-2 border-[var(--state-held)] pl-2 sm:pl-3 grid gap-1">
+                          <div className="flex items-center gap-2 min-h-10">
+                            <span className="text-caption font-semibold uppercase tracking-[0.06em] text-[var(--color-text)]">If</span>
+                            <input aria-label={`Way ${oi + 1}`} disabled={!editable} value={o.word} placeholder={oi === 0 ? "e.g. Reuse" : "e.g. Swap"} onChange={(e) => setWay(d.id, o.id, e.target.value)}
+                              className={`${fieldCls} !h-9 pointer-coarse:!h-11 !w-44 font-semibold`} />
+                            <span className="flex-1 text-caption text-[var(--color-text-muted)] tabular-nums">{mine.length} step{mine.length === 1 ? "" : "s"}{hrs ? ` · ${hoursWord(hrs)} hrs` : ""}</span>
+                            {editable && (d.options?.length ?? 0) > 2 && <button type="button" onClick={() => { setRemoved({ words: `the way "${o.word || `Way ${oi + 1}`}"`, steps: so.steps }); setWay(d.id, o.id, null); }} aria-label={`Remove the way ${o.word || oi + 1}`}
+                              className="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X aria-hidden className="w-4 h-4" /></button>}
+                          </div>
+                          {mine.length > 0 && <ol className="divide-y divide-[var(--color-border)] rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">{mine.map(stepRow)}</ol>}
+                          {editable && <button type="button" onClick={() => addToWay(d.id, o.id)} className="justify-self-start min-h-10 pointer-coarse:min-h-11 px-1 text-body font-medium text-[var(--color-accent-text)] hover:underline">
+                            <Plus aria-hidden className="inline w-4 h-4 -mt-0.5 mr-1" />Add a step if {o.word || `way ${oi + 1}`}
+                          </button>}
+                        </div>
+                      );
+                    })}
+                  </li>
+                );
+              };
               return (
                 <div key={ph.id} className="rounded-xl border border-[var(--color-border)] overflow-hidden">
                   <div className="flex items-center gap-3 px-3 py-2 bg-[var(--color-surface-2)]">
                     <span className="text-caption font-semibold uppercase tracking-[0.08em] text-[var(--color-text)]">{ph.code}</span>
                     <span className="flex-1 text-body text-[var(--color-text-muted)]">{ph.word}</span>
-                    <span className="text-caption font-medium text-[var(--color-text-muted)] tabular-nums">{hoursWord(totals.byPhase[ph.id])} hrs</span>
+                    <span className="text-caption font-medium text-[var(--color-text-muted)] tabular-nums">{hoursRange(totals.byPhase[ph.id], totals.byPhaseUpTo[ph.id])} hrs</span>
                   </div>
                   <ol className="divide-y divide-[var(--color-border)]">
-                    {mine.map((st) => {
-                      const n = ordered.indexOf(st) + 1;
-                      const idx = ordered.findIndex((x) => x.id === st.id);
-                      const menu: MoreItem[] = [
-                        ...(idx > 0 && ordered[idx - 1].phase === st.phase ? [{ icon: <ArrowUp aria-hidden className="w-4 h-4" />, label: "Move up", onClick: () => move(st.id, -1) }] : []),
-                        ...(idx < ordered.length - 1 && ordered[idx + 1].phase === st.phase ? [{ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: "Move down", onClick: () => move(st.id, 1) }] : []),
-                        ...PHASES.filter((p) => p.id !== st.phase).map((p) => ({ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: `Move to ${p.code} (${p.word.toLowerCase()})`, onClick: () => setStep(st.id, { phase: p.id }) })),
-                        { icon: <Copy aria-hidden className="w-4 h-4" />, label: "Copy the step", onClick: () => change((s) => { const i = s.steps.findIndex((x) => x.id === st.id); const next = [...s.steps]; next.splice(i + 1, 0, { ...st, id: newStepId() }); return { ...s, steps: next }; }) },
-                        { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: "Remove the step", tone: "bad", line: true, onClick: () => { const at = so.steps.findIndex((x) => x.id === st.id); setRemoved({ step: st, at }); change((s) => ({ ...s, steps: s.steps.filter((x) => x.id !== st.id) })); } },
-                      ];
-                      return (
-                        <li key={st.id} draggable={editable} onDragStart={() => setDrag(st.id)} onDragEnd={() => setDrag(null)}
-                          onDragOver={(e) => { if (drag) e.preventDefault(); }} onDrop={() => { dropOn(st.id); setDrag(null); }}
-                          className={`px-2 sm:px-3 py-2 grid gap-2 ${drag === st.id ? "opacity-50" : ""}`}>
-                          <div className="grid grid-cols-[1.5rem_1fr_auto] sm:grid-cols-[1.5rem_1fr_9rem_5.5rem_3.5rem_auto] items-center gap-x-2 gap-y-2">
-                            <span className="flex items-center text-body text-[var(--color-text-muted)] tabular-nums">
-                              <GripVertical aria-hidden className="w-3.5 h-3.5 -ml-1 hidden sm:block pointer-coarse:hidden cursor-grab" />{n}
-                            </span>
-                            <input aria-label={`Step ${n}`} disabled={!editable} value={st.task} onChange={(e) => setStep(st.id, { task: e.target.value })}
-                              className="min-w-0 h-10 pointer-coarse:h-11 px-2 -mx-2 rounded-md bg-transparent text-reading text-[var(--color-text)] border border-transparent hover:border-[var(--color-border)] focus:border-[var(--color-border-control)] focus:bg-[var(--color-surface)] outline-none" />
-                            <button type="button" disabled={!editable} onClick={() => setCrewOpen((v) => (v === st.id ? null : st.id))} aria-expanded={crewOpen === st.id}
-                              className="col-start-2 sm:col-start-auto justify-self-start sm:justify-self-stretch min-h-10 pointer-coarse:min-h-11 px-2 rounded-md text-left text-body text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] tabular-nums">
-                              {crewWords(st.crew) || <span className="text-[var(--color-accent-text)]">Add the crew</span>}
-                            </button>
-                            <label className="col-start-2 sm:col-start-auto flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]">
-                              <input type="number" inputMode="decimal" min={0} step={0.5} disabled={!editable} aria-label={`Hours each, step ${n}`} value={st.hours ?? ""} placeholder="–"
-                                onChange={(e) => setStep(st.id, { hours: e.target.value === "" ? null : Math.max(0, Number(e.target.value)) })}
-                                className={`${fieldCls} !w-16 text-right tabular-nums`} /><span className="sm:hidden">hrs each</span>
-                              <span className="sm:hidden ml-2 text-body text-[var(--color-text-muted)] tabular-nums">= <b className="font-semibold text-[var(--color-text)]">{hoursWord(stepHours(st))}</b> hrs</span>
-                            </label>
-                            <span className="hidden sm:block text-right text-reading font-semibold text-[var(--color-text)] tabular-nums">{hoursWord(stepHours(st))}</span>
-                            {editable ? <MoreMenu items={menu} iconOnly label={`More for step ${n}`} /> : <span />}
-                          </div>
-                          {crewOpen === st.id && editable && (
-                            <div className="sm:ml-8">
-                              <CrewPicker crew={st.crew} onChange={(crew) => setStep(st.id, { crew })} />
-                            </div>
-                          )}
-                        </li>
-                      );
-                    })}
+                    {top.map((x) => (isDecision(x) ? decisionCard(x) : stepRow(x)))}
                   </ol>
                   {editable && <button type="button" onClick={() => addTo(ph.id)} className="w-full min-h-11 px-3 text-left text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)] border-t border-[var(--color-border)]">
-                    <Plus aria-hidden className="inline w-4 h-4 -mt-0.5 mr-1" />Add a step to {ph.code}
+                    <Plus aria-hidden className="inline w-4 h-4 -mt-0.5 mr-1" />Add to {ph.code}
                   </button>}
                 </div>
               );
@@ -393,8 +520,23 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
             {editable && (
               <form id="so-add" aria-label="Add a step" className="rounded-xl border-2 border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 sm:p-4 grid gap-3 scroll-mb-6 shadow-[var(--shadow-control)]"
                 onSubmit={(e) => { e.preventDefault(); add(); }}>
+                <div role="radiogroup" aria-label="What to add" className="inline-flex justify-self-start rounded-lg border border-[var(--color-border-strong)] p-0.5">
+                  {([["step", "A step"], ["decision", "A decision"]] as const).map(([m, w]) => (
+                    <button key={m} type="button" role="radio" aria-checked={qMode === m} onClick={() => { setQMode(m); if (m === "decision") setQPath(null); taskIn.current?.focus(); }}
+                      className={`h-9 pointer-coarse:h-11 px-3 rounded-md text-body font-medium inline-flex items-center gap-1.5 ${qMode === m ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
+                      {m === "decision" && <GitFork aria-hidden className="w-4 h-4" />}{w}
+                    </button>
+                  ))}
+                </div>
+                {qMode === "step" && pathDecision && pathWay ? (
+                  <div className="flex items-center gap-2 rounded-lg border-l-2 border-[var(--state-held)] bg-[color-mix(in_srgb,var(--state-held)_6%,var(--color-surface))] px-3 py-2">
+                    <CornerDownRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--state-held-text)]" />
+                    <span className="flex-1 min-w-0 text-body text-[var(--color-text)]">Adding steps <b className="font-semibold">if {pathWay.word || "this way"}</b><span className="text-[var(--color-text-muted)]"> · {pathDecision.task}</span></span>
+                    <button type="button" onClick={() => setQPath(null)} className="shrink-0 min-h-10 pointer-coarse:min-h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">Done with this way</button>
+                  </div>
+                ) : (
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-body font-medium text-[var(--color-text)] mr-1">{so.steps.length ? "Next step" : "First step"}</span>
+                  <span className="text-body font-medium text-[var(--color-text)] mr-1">{qMode === "decision" ? "Decide in" : so.steps.length ? "Next step" : "First step"}</span>
                   <div role="radiogroup" aria-label="Phase" className="inline-flex rounded-lg border border-[var(--color-border-strong)] p-0.5">
                     {PHASES.map((p) => (
                       <button key={p.id} type="button" role="radio" aria-checked={qPhase === p.id} onClick={() => setQPhase(p.id)} title={p.word}
@@ -403,11 +545,12 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                   </div>
                   <span className="text-caption text-[var(--color-text-muted)]">{PHASES.find((p) => p.id === qPhase)?.word}</span>
                 </div>
+                )}
                 <div>
-                  <label htmlFor="so-new" className="sr-only">What&apos;s done</label>
+                  <label htmlFor="so-new" className="sr-only">{qMode === "decision" ? "What has to be decided" : "What's done"}</label>
                   <input id="so-new" ref={taskIn} value={qTask} onChange={(e) => setQTask(e.target.value)} autoComplete="off"
-                    placeholder={'What\'s done, e.g. Install (1) 4"300 slip blind'} className={`${fieldCls} !h-12 text-reading`} />
-                  {suggestions.length > 0 && (
+                    placeholder={qMode === "decision" ? "What has to be decided, e.g. Reuse the old bundle or swap in a spare?" : 'What\'s done, e.g. Install (1) 4"300 slip blind'} className={`${fieldCls} !h-12 text-reading`} />
+                  {qMode === "step" && suggestions.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Steps to start from">
                       {suggestions.map((sug) => (
                         <button key={sug} type="button" className="ui-chip" onClick={() => { setQTask(sug); taskIn.current?.focus(); }}>{sug}</button>
@@ -415,6 +558,28 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                     </div>
                   )}
                 </div>
+                {qMode === "decision" ? (
+                  <div className="grid gap-3">
+                    <div>
+                      <label htmlFor="so-why" className={labelCls}>Why it isn&apos;t settled yet <span className="font-normal text-[var(--color-text-muted)]">(optional)</span></label>
+                      <input id="so-why" value={qWhy} onChange={(e) => setQWhy(e.target.value)} placeholder="e.g. No one knows yet if there's a spare bundle" className={fieldCls} />
+                    </div>
+                    <div>
+                      <div className={labelCls}>The ways it can go</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {qWays.map((w, i) => (
+                          <span key={i} className="inline-flex items-center gap-1.5">
+                            <span className="text-caption font-semibold uppercase tracking-[0.06em] text-[var(--color-text-muted)]">If</span>
+                            <input aria-label={`Way ${i + 1}`} value={w} onChange={(e) => setQWays((v) => v.map((x, j) => (j === i ? e.target.value : x)))} placeholder={i === 0 ? "e.g. Reuse" : i === 1 ? "e.g. Swap" : "Another way"} className={`${fieldCls} !w-36`} />
+                            {qWays.length > 2 && <button type="button" aria-label={`Remove way ${i + 1}`} onClick={() => setQWays((v) => v.filter((_, j) => j !== i))} className="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X aria-hidden className="w-4 h-4" /></button>}
+                          </span>
+                        ))}
+                        <button type="button" onClick={() => setQWays((v) => [...v, ""])} className="min-h-10 pointer-coarse:min-h-11 px-1 text-body font-medium text-[var(--color-accent-text)] hover:underline">Add a way</button>
+                      </div>
+                    </div>
+                    <Button type="submit" variant="secondary" className="justify-self-start !h-11"><GitFork aria-hidden className="w-4 h-4" /> Add the decision</Button>
+                  </div>
+                ) : (
                 <div className="grid gap-3 sm:grid-cols-[1fr_auto] items-end">
                   <div>
                     <div className="text-body font-medium text-[var(--color-text)] mb-1.5">Crew <span className="font-normal text-[var(--color-text-muted)]">{crewWords(qCrew) || "tap a craft for each person"}</span></div>
@@ -429,6 +594,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                     <Button type="submit" variant="secondary" className="!h-11"><Plus aria-hidden className="w-4 h-4" /> Add step</Button>
                   </div>
                 </div>
+                )}
               </form>
             )}
             {!editable && !so.steps.length && <p className="text-body text-[var(--color-text-muted)]">No steps written.</p>}

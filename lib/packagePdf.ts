@@ -23,7 +23,7 @@ import {
 import { drawQrPdf, pdfQrLook, qrLevelFor, qrMaker, roundRect, type PdfQrLook, type QrCode, type QrLevel, type QrStyle } from "@/lib/brandQr";
 import type { PDFFont, PDFPage, PDFImage } from "pdf-lib";
 import type { Letterhead, LhItem, LhLayer, LhPara } from "@/lib/letterhead";
-import { crewWords, hoursWord, liftingWords, orderedSteps, phasesFor, stepHours, stepOutTotals, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
+import { crewWords, hoursRange, hoursWord, liftingWords, phasesFor, stepHours, stepOutTotals, stepPlan, type DecisionOption, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
 import type { ProjectType } from "@/lib/projectType";
 
 /** "stepout": the package's step-out, drawn here (lib/stepOut), always
@@ -1433,11 +1433,13 @@ async function addImagePage(out: PDFDocument, bytes: Uint8Array, kind: "png" | "
 /** A line of the step-out's table: a phase's band, a step, or a blank row
  *  to write in by hand. */
 type SRow =
-  | { kind: "phase"; phase: StepPhase; hours: number; h: number }
-  | { kind: "step"; n: number; step: JobStep; lines: string[]; crew: string; h: number; d?: boolean }
+  | { kind: "phase"; phase: StepPhase; hours: number; upTo: number; h: number }
+  | { kind: "step"; no: string; step: JobStep; lines: string[]; crew: string; why: string; onPath: boolean; h: number; d?: boolean }
+  | { kind: "decision"; step: JobStep; lines: string[]; why: string; boxesBelow: boolean; h: number }
+  | { kind: "path"; option: DecisionOption; hours: number; h: number }
   | { kind: "blank"; h: number };
 
-const SO = { M: 60, R: 552, bottom: 64, tableHead: 20, totalH: 46, phaseH: 24, rowH: 22, blankH: 24, line2: 13, denseH: 18, denseLine2: 12, densePhaseH: 20 };
+const SO = { M: 60, R: 552, bottom: 64, tableHead: 20, totalH: 56, phaseH: 24, rowH: 22, blankH: 24, line2: 13, denseH: 18, denseLine2: 12, densePhaseH: 20, pathH: 20, whyH: 12 };
 const soCols = () => ({ no: SO.M, task: SO.M + 26, crew: SO.R - 160, each: SO.R - 58, total: SO.R });
 
 /** The top of the step-out's first page: what job it is, its facts and
@@ -1531,24 +1533,55 @@ function drawStepOutTableHead(P: PDFPage, fonts: Fonts, top: number): number {
 }
 
 /** The step-out's lines, laid out before anything is drawn. */
+/** The tick boxes for a decision's ways, as wide as they draw. */
+function boxesWidth(fonts: Fonts, options: DecisionOption[]): number {
+  return options.reduce((a, o) => a + 10 + 4 + fonts.reg.widthOfTextAtSize(plain(fonts.reg, o.word, 40), PT.body) + 14, 0);
+}
+
 function stepOutRows(fonts: Fonts, meta: PackMeta, so: StepOut | undefined, dense = false, blanks = 16): SRow[] {
-  const steps = orderedSteps(so?.steps).filter((st) => st.task.trim());
-  if (!steps.length) return Array.from({ length: blanks }, () => ({ kind: "blank" as const, h: SO.blankH }));
+  const plan = stepPlan(so?.steps);
+  if (!plan.length) return Array.from({ length: blanks }, () => ({ kind: "blank" as const, h: SO.blankH }));
   const c = soCols();
   const taskW = c.crew - 14 - c.task;
+  const totals = stepOutTotals(so);
   const rows: SRow[] = [];
-  let n = 0;
-  for (const ph of phasesFor(meta.projectType)) {
-    const mine = steps.filter((st) => st.phase === ph.id);
-    if (!mine.length) continue;
-    rows.push({ kind: "phase", phase: ph.id, hours: mine.reduce((a, st) => a + stepHours(st), 0), h: dense ? SO.densePhaseH : SO.phaseH });
-    for (const step of mine) {
-      n += 1;
-      const lines = wrap(fonts.reg, plain(fonts.reg, step.task, 400), PT.body, taskW, 3);
-      rows.push({ kind: "step", n, step, lines, crew: clip(fonts.reg, crewWords(step.crew), PT.body, c.each - 44 - c.crew), h: dense ? SO.denseH + (lines.length - 1) * SO.denseLine2 : SO.rowH + (lines.length - 1) * SO.line2, ...(dense ? { d: true } : {}) });
+  for (const { phase, lines } of plan) {
+    rows.push({ kind: "phase", phase, hours: totals.byPhase[phase], upTo: totals.byPhaseUpTo[phase], h: dense ? SO.densePhaseH : SO.phaseH });
+    for (const ln of lines) {
+      if (ln.kind === "step") {
+        const step = ln.step;
+        const lines2 = wrap(fonts.reg, plain(fonts.reg, step.task, 400), PT.body, taskW, 3);
+        const why = step.maybe ? plain(fonts.reg, step.why ? `If needed: ${step.why}` : "If needed", 200) : "";
+        const h = (dense ? SO.denseH + (lines2.length - 1) * SO.denseLine2 : SO.rowH + (lines2.length - 1) * SO.line2) + (why ? SO.whyH : 0);
+        rows.push({ kind: "step", no: ln.no, step, lines: lines2, crew: clip(fonts.reg, crewWords(step.crew), PT.body, c.each - 44 - c.crew), why, onPath: ln.onPath, h, ...(dense ? { d: true } : {}) });
+      } else if (ln.kind === "decision") {
+        // The question beside its tick boxes when they fit, else the boxes under it.
+        const opts = ln.step.options ?? [];
+        const bw = boxesWidth(fonts, opts);
+        const q = plain(fonts.bold, `Decide: ${ln.step.task}`, 400);
+        const besideW = SO.R - c.task - bw - 16;
+        const beside = besideW >= 160 && wrap(fonts.bold, q, PT.body, besideW, 3).length <= 2;
+        const lines2 = wrap(fonts.bold, q, PT.body, beside ? besideW : SO.R - c.task, 3);
+        const why = plain(fonts.reg, ln.step.why ?? "", 200);
+        rows.push({ kind: "decision", step: ln.step, lines: lines2, why, boxesBelow: !beside, h: 26 + (lines2.length - 1) * SO.line2 + (beside ? 0 : 18) + (why ? SO.whyH + 2 : 0) });
+      } else {
+        rows.push({ kind: "path", option: ln.option, hours: ln.hours, h: SO.pathH });
+      }
     }
   }
   return rows;
+}
+
+/** A decision's tick boxes: a box and its word for each way. */
+function drawBoxes(P: PDFPage, fonts: Fonts, options: DecisionOption[], x: number, base: number): void {
+  let at = x;
+  for (const o of options) {
+    P.drawRectangle({ x: at, y: base - 1, width: 9, height: 9, borderColor: INK, borderWidth: 0.9 });
+    at += 13;
+    const w = plain(fonts.reg, o.word, 40);
+    text(P, w, at, base, PT.body, fonts.reg, INK);
+    at += fonts.reg.widthOfTextAtSize(w, PT.body) + 14;
+  }
 }
 
 /** The step-out's pages: rows onto pages by height, the totals on the last. */
@@ -1625,15 +1658,40 @@ function addStepOut(out: PDFDocument, fonts: Fonts, meta: PackMeta, so: StepOut 
         const base = top - r.h / 2 - 3;
         const w = caps(P, ph.code, c.no + 6, base, bold, INK);
         text(P, ph.word, c.no + 6 + w + 10, base, PT.small, reg, MUTED);
-        if (r.hours) textRight(P, `${hoursWord(r.hours)} hrs`, c.total, base, PT.small, bold, MUTED);
+        if (r.hours || r.upTo) textRight(P, `${hoursRange(r.hours, r.upTo)} hrs`, c.total, base, PT.small, bold, MUTED);
       } else if (r.kind === "step") {
         const base = top - (r.d ? 12.5 : 15);
-        text(P, String(r.n), c.no, base, PT.body, reg, MUTED);
-        r.lines.forEach((line, i) => text(P, line, c.task, base - i * (r.d ? SO.denseLine2 : SO.line2), PT.body, reg, INK));
+        const step = r.d ? SO.denseLine2 : SO.line2;
+        text(P, r.no, c.no + (r.onPath ? 8 : 0), base, PT.body, reg, MUTED);
+        r.lines.forEach((line, i) => text(P, line, c.task + (r.onPath ? 8 : 0), base - i * step, PT.body, reg, INK));
+        if (r.why) text(P, clip(reg, r.why, PT.small, c.crew - 14 - c.task), c.task + (r.onPath ? 8 : 0), base - (r.lines.length - 1) * step - 13, PT.small, bold, STATE_HELD);
         text(P, r.crew, c.crew, base, PT.body, reg, MUTED);
         textRight(P, hoursWord(r.step.hours), c.each, base, PT.body, reg, MUTED);
-        textRight(P, hoursWord(stepHours(r.step)), c.total, base, PT.body, bold, INK);
+        // An if-needed step's hours aren't in the planned total: in brackets.
+        const h = hoursWord(stepHours(r.step));
+        textRight(P, r.step.maybe && h !== "–" ? `(${h})` : h, c.total, base, PT.body, bold, r.step.maybe ? MUTED : INK);
+        if (r.onPath) P.drawLine({ start: { x: c.no + 2, y: top }, end: { x: c.no + 2, y: top - r.h }, thickness: 1.2, color: STATE_HELD });
+        rule(P, SO.M + (r.onPath ? 8 : 0), SO.R, top - r.h, 0.5, HAIR);
+      } else if (r.kind === "decision") {
+        // A diamond, the question, the ways to tick, and why it isn't settled.
+        const base = top - 16;
+        const cx = c.no + 5, cy = base + 3.5;
+        P.drawSvgPath(`M0 -5 L5 0 L0 5 L-5 0 Z`, { x: cx, y: cy, color: STATE_HELD });
+        r.lines.forEach((line, i) => text(P, line, c.task, base - i * SO.line2, PT.body, bold, INK));
+        const opts = r.step.options ?? [];
+        if (r.boxesBelow) drawBoxes(P, fonts, opts, c.task, base - r.lines.length * SO.line2 - 5);
+        else drawBoxes(P, fonts, opts, SO.R - boxesWidth(fonts, opts) + 14, base);
+        if (r.why) {
+          const wy = base - (r.lines.length - 1) * SO.line2 - (r.boxesBelow ? 18 : 0) - 14;
+          text(P, clip(reg, r.why, PT.small, SO.R - c.task), c.task, wy, PT.small, reg, MUTED);
+        }
         rule(P, SO.M, SO.R, top - r.h, 0.5, HAIR);
+      } else if (r.kind === "path") {
+        // The head of one way: IF REUSE, and its hours.
+        const base = top - 13;
+        P.drawLine({ start: { x: c.no + 2, y: top }, end: { x: c.no + 2, y: top - r.h }, thickness: 1.2, color: STATE_HELD });
+        caps(P, `If ${plain(bold, r.option.word, 40)}`, c.task + 8, base, bold, INK);
+        if (r.hours) textRight(P, `${hoursWord(r.hours)} hrs`, c.total, base, PT.small, bold, MUTED);
       } else {
         rule(P, SO.M, SO.R, top - r.h, 0.5, HAIR);
       }
@@ -1647,8 +1705,10 @@ function addStepOut(out: PDFDocument, fonts: Fonts, meta: PackMeta, so: StepOut 
       if (totals.steps) {
         text(P, `${totals.steps} step${totals.steps === 1 ? "" : "s"}`, c.crew, base, PT.body, reg, MUTED);
         textRight(P, `${hoursWord(totals.hours)} hrs`, c.total, base, PT.title, bold, INK);
+        // Decisions and if-needed steps: the most it can take.
+        if (totals.upTo > totals.hours) textRight(P, `up to ${hoursWord(totals.upTo)} hrs`, c.total, base - 16, PT.small, bold, STATE_HELD);
         const by = totals.byCraft.map((x) => `${x.craft} ${x.hours ? `${hoursWord(x.hours)} hrs` : "–"}`).join("  ·  ");
-        if (by) text(P, clip(reg, `By craft:  ${by}`, PT.small, SO.R - c.task), c.task, base - 16, PT.small, reg, MUTED);
+        if (by) text(P, clip(reg, `By craft:  ${by}`, PT.small, SO.R - c.task - 90), c.task, base - 16, PT.small, reg, MUTED);
       }
     }
   });
