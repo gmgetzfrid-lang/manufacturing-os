@@ -136,14 +136,14 @@ describe("packagePdf", () => {
     expect(size(doc, 7)).toEqual([612, 792]);           // JPEG stored wide, EXIF says turn it: portrait
 
     const cover = pageText(doc, 0);
-    expect(cover).toContain(hex("Work package"));
+    expect(cover).toContain(hex("WORK PACKAGE"));
     expect(cover).toContain(hex("WO 400101, 400102"));
     expect(cover).toContain(hex("Nov 25, 2026 2:30 PM"));
     expect(cover).toContain(hex("6 items · 9 pages"));
     expect(cover).toContain(hex("Scan for this package"));
-    expect(cover).toContain(hex("Contents"));
+    expect(cover).toContain(hex("CONTENTS"));
     expect(cover).toContain(hex("Hydro test sheet"));
-    expect(cover).toContain(hex("(signed)"));
+    expect(cover).toContain(hex("Signed"));
 
     const p5 = pageText(doc, 4);
     expect(p5).toContain(hex("Page 5 of 9"));
@@ -197,7 +197,7 @@ describe("packagePdf", () => {
     expect(pageText(doc, 1)).toContain(hex("This file couldn't be added: Flange log."));
     expect(pageText(doc, 1)).toContain(hex("Add it again."));
     expect(pageText(doc, 2)).toContain(hex("It has a password."));
-    expect(pageText(doc, 0)).toContain(hex("(couldn't be added)"));
+    expect(pageText(doc, 0)).toContain(hex("Missing"));             // a red dot and the word, in the kind column
   });
 
   it("fills a cover template's fields by name and flattens them", async () => {
@@ -284,7 +284,7 @@ describe("packagePdf", () => {
     }
     const last = res.toc[res.toc.length - 1];
     expect(last.page + last.pages - 1).toBe(res.pages);
-    expect(pageText(doc, 2)).toContain(hex("Contents (continued)"));
+    expect(pageText(doc, 2)).toContain(hex("CONTENTS, CONTINUED"));
     // Each part's first page says it is that part, on that page.
     for (const t of [res.toc[0], res.toc[20], last]) {
       const text = pageText(doc, t.page - 1);
@@ -355,7 +355,7 @@ describe("packagePdf", () => {
     const one = await PDFDocument.load((await assemblePackage({ ...meta, letterhead, coverPhotos: [{ bytes: makeJpeg(60, 40, 1), mime: "image/jpeg", caption: "Bundle pulled" }] }, parts)).pdf);
     const t1 = pageText(one, 0);
     expect(t1).toContain(hex("7724 E. Panama Lane"));
-    expect(t1).toContain(hex("Work package"));
+    expect(t1).toContain(hex("WORK PACKAGE"));
     expect(t1).toContain(hex("Bundle pulled"));
     expect(images(one)).toBe(2);                         // the letterhead's logo and the photo
     expect(one.getPageCount()).toBe(2);                  // the cover with its contents, the form: the photo took no page
@@ -392,7 +392,7 @@ describe("packagePdf", () => {
     expect(cover).toContain(hex("Item 1"));
     expect(cover).toContain(hex("Continued on page 2"));
     expect(cover).not.toContain(hex("Item 30"));
-    expect(pageText(bd, 1)).toContain(hex("Contents (continued)"));
+    expect(pageText(bd, 1)).toContain(hex("CONTENTS, CONTINUED"));
     expect(pageText(bd, 1)).toContain(hex("Item 30"));
     expect(await contentsAfterCover(meta, few, 0)).toBe(0);
     expect(await contentsAfterCover(meta, many, 0)).toBe(1);
@@ -427,7 +427,7 @@ describe("packagePdf", () => {
     expect(contrast(ink.eye, "#ffffff")).toBeGreaterThanOrEqual(4.5);     // the light blue, darkened to read
     expect(qrInks("#f5d90a", null).color).not.toBe("#f5d90a");             // a yellow brand: its deep shade
     const images = (doc: PDFDocument) => doc.getPage(0).node.Resources()?.lookup(PDFName.of("XObject"), PDFDict)?.keys().length ?? 0;
-    const branded = await PDFDocument.load((await assemblePackage({ ...meta, qrStyle: { ...ink, logo: { bytes: makePng(20, 20), mime: "image/png" } } }, parts)).pdf);
+    const branded = await PDFDocument.load((await assemblePackage({ ...meta, qrStyle: { ...ink, logo: { bytes: makePng(20, 20), width: 20, height: 20 } } }, parts)).pdf);
     const plainQr = await PDFDocument.load((await assemblePackage(meta, parts)).pdf);
     expect(images(branded)).toBe(images(plainQr) + 1);                     // the logo in the code
     // The dots in the brand's navy (0, 9, 114). (The page text is read upper-cased.)

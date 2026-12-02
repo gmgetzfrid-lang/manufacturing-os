@@ -11,6 +11,7 @@ import { useRole } from "@/components/providers/RoleContext";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { getOrgBranding, saveOrgBranding, type OrgBranding } from "@/lib/orgBranding";
 import { getSignedUrlForPath } from "@/lib/storage";
+import { rememberWorkspaceBrand } from "@/lib/workspaceQr";
 
 interface OrgBrandingCtx {
   branding: OrgBranding | null;
@@ -35,13 +36,15 @@ export function OrgBrandingProvider({ children }: { children: React.ReactNode })
   const applyBranding = useCallback(async (b: OrgBranding | null) => {
     setBranding(b);
     applyOrgPalette(b?.palette ?? null);
+    // Every QR the app draws from here on wears this workspace's look.
+    rememberWorkspaceBrand(activeOrgId ?? null, b);
     if (b?.logoPath) {
       try { setLogoUrl(await getSignedUrlForPath(b.logoPath, 604800)); }
       catch { setLogoUrl(null); }
     } else {
       setLogoUrl(null);
     }
-  }, [applyOrgPalette]);
+  }, [applyOrgPalette, activeOrgId]);
 
   const load = useCallback(async () => {
     if (!activeOrgId) { void applyBranding(null); return; }

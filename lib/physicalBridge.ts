@@ -16,7 +16,9 @@
 // already has — no options to configure, sensible layout defaults, and the
 // download triggers immediately. All client-side (pdf-lib + qrcode).
 
-import { PDFDocument, StandardFonts, rgb, PDFFont, PDFPage, PDFImage } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, PDFFont, PDFPage } from "pdf-lib";
+import { drawQrPdf, pdfQrLook, qrCode, qrLevelFor } from "@/lib/brandQr";
+import { workspaceQrStyle } from "@/lib/workspaceQr";
 import { publicOrigin } from "@/lib/publicOrigin";
 import { assetHref } from "@/lib/equipmentIdentity";
 
@@ -25,11 +27,16 @@ const MUTED = rgb(0.42, 0.47, 0.53);
 const AMBER = rgb(0.7, 0.35, 0.02);
 const RED = rgb(0.75, 0.11, 0.11);
 
-async function qrPng(doc: PDFDocument, url: string): Promise<PDFImage | null> {
+/** A code in the app's one QR look (lib/brandQr), in the open workspace's
+ *  colors with its logo when it's big enough. Drawn where it's placed;
+ *  left off (never fails the print) when it can't be made. */
+async function qrPng(doc: PDFDocument, url: string): Promise<{ draw: (page: PDFPage, o: { x: number; y: number; width: number; height: number }) => void } | null> {
   try {
-    const { toDataURL } = await import("qrcode");
-    const dataUrl = await toDataURL(url, { margin: 1, width: 512 });
-    return await doc.embedPng(dataUrl);
+    const style = await workspaceQrStyle().catch(() => null);
+    const code = await qrCode(url, qrLevelFor(style));
+    if (!code) return null;
+    const look = await pdfQrLook(doc, style);
+    return { draw: (page, o) => drawQrPdf(page, code, o.x, o.y, Math.min(o.width, o.height), look) };
   } catch {
     return null;
   }
@@ -89,7 +96,7 @@ export async function printEquipmentLabels(assets: LabelAsset[]): Promise<void> 
     const pad = 8;
     const qrSize = h - pad * 2;
     page.drawRectangle({ x, y, width: w, height: h, borderColor: MUTED, borderWidth: 0.75, color: rgb(1, 1, 1) });
-    if (qr) page.drawImage(qr, { x: x + pad, y: y + pad, width: qrSize, height: qrSize });
+    if (qr) qr.draw(page, { x: x + pad, y: y + pad, width: qrSize, height: qrSize });
     const tx = x + pad + qrSize + pad;
     const maxW = w - (tx - x) - pad;
     page.drawText(fit(asset.tag, bold, 20, maxW), { x: tx, y: y + h - pad - 20, size: 20, font: bold, color: INK });
@@ -166,7 +173,7 @@ export async function printHoldCard(input: HoldCardInput): Promise<void> {
 
   const qr = await qrPng(doc, `${origin()}/verify-hold/${input.holdId}`);
   if (qr) {
-    page.drawImage(qr, { x: 452, y: 60, width: 130, height: 130 });
+    qr.draw(page, { x: 452, y: 60, width: 130, height: 130 });
     page.drawText("SCAN: is this hold", { x: 452, y: 46, size: 9, font: bold, color: INK });
     page.drawText("still active?", { x: 452, y: 35, size: 9, font: bold, color: INK });
   }
@@ -224,7 +231,7 @@ export async function printTicketTraveler(input: TravelerInput): Promise<void> {
   const verifyTarget = `${origin()}/verify-ticket/${input.ticketRowId}${input.deliverableRev ? `?r=${encodeURIComponent(input.deliverableRev)}` : ""}`;
   const qr = await qrPng(doc, verifyTarget);
   if (qr) {
-    page.drawImage(qr, { x: 420, y: 520, width: 150, height: 150 });
+    qr.draw(page, { x: 420, y: 520, width: 150, height: 150 });
     page.drawText("SCAN TO VERIFY REVISION", { x: 424, y: 505, size: 9, font: bold, color: INK });
   }
 
@@ -277,7 +284,7 @@ export async function buildPackageCover(input: PackageCoverInput): Promise<PDFDo
   // "SCAN BEFORE STARTING WORK".
   const qr = await qrPng(doc, `${origin()}/verify-package/${input.packageId}`);
   if (qr) {
-    page.drawImage(qr, { x: 440, y: 80, width: 130, height: 130 });
+    qr.draw(page, { x: 440, y: 80, width: 130, height: 130 });
     page.drawText("SCAN BEFORE STARTING WORK", { x: 428, y: 66, size: 9, font: bold, color: AMBER });
     page.drawText("No login needed. Green = this pack is current.", { x: 428, y: 54, size: 8, font: regular, color: MUTED });
     page.drawText("Red = a sheet changed since printing - get the new one.", { x: 428, y: 44, size: 8, font: regular, color: MUTED });

@@ -15,29 +15,20 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Camera, CheckCircle2, CircleAlert, Clock, FilePlus2, Search, Upload } from "lucide-react";
-import { PageHero, PageBody, Card } from "@/components/ui/PageHero";
-import { PublicBar } from "@/components/marketing/PublicChrome";
 import { Button } from "@/components/ui/Button";
-import { SkeletonText } from "@/components/ui/Skeleton";
+import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
 import DocScanner from "@/components/scan/DocScanner";
 import { friendlyError } from "@/lib/friendlyError";
 import { tryUpload } from "@/lib/uploadRetry";
 import type { ReturnsPackage, ReturnsView } from "@/app/api/package-returns/resolve/route";
 
-const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+// The same page as every printed QR opens (components/public/Verdict):
+// the drawings' verdict fills the screen, the facts and the returns on
+// white cards under it.
+const Card = VerdictCard;
 
-function Shell({ kicker, title, sub, children }: { kicker: React.ReactNode; title: React.ReactNode; sub?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="min-h-dvh bg-[var(--color-canvas)]">
-      <PublicBar />
-      <div className="mx-auto w-full max-w-2xl px-2 sm:px-6 pt-6 sm:pt-8 pb-16">
-        <PageHero kicker={kicker} title={title} sub={sub} size="md" />
-        <PageBody>{children}</PageBody>
-      </div>
-    </div>
-  );
-}
+const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 /** What the scan or file is for: one of the package's blank forms, or new pages. */
 type Target = { itemId: string; title: string } | { itemId: "add"; title: string };
@@ -45,6 +36,7 @@ type Target = { itemId: string; title: string } | { itemId: "add"; title: string
 export default function PackageReturns({ code, token }: { code?: string; token?: string }) {
   const q = code ? `c=${encodeURIComponent(code)}` : `t=${encodeURIComponent(token ?? "")}`;
   const [view, setView] = useState<ReturnsView | null>(null);
+  const [checkedAt, setCheckedAt] = useState<string>(() => new Date().toISOString());
   const [state, setState] = useState<"loading" | "ok" | "error">("loading");
   const [problem, setProblem] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
@@ -68,7 +60,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       const res = await fetch(`/api/package-returns/resolve?${q}`, { cache: "no-store" });
       const body = (await res.json().catch(() => null)) as (ReturnsView & { error?: string }) | null;
       if (!res.ok || !body || body.error) { setProblem(body?.error ?? "This page couldn't be opened just now."); setState("error"); return; }
-      setView(body); setState("ok");
+      setView(body); setState("ok"); setCheckedAt(new Date().toISOString());
       if (body.scope === "package" && body.packages[0]) setOpen(body.packages[0].key);
     } catch { setProblem("This page couldn't be opened just now. Check the signal and try again."); setState("error"); }
   }, [q]);
@@ -127,22 +119,22 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     setPending(out);
   };
 
-  if (state === "loading") return <Shell kicker="Package returns" title="Opening the package."><Card><SkeletonText lines={4} /></Card></Shell>;
+  if (state === "loading") return <VerdictPage tone="neutral"><VerdictLoading words="Checking the package…" /></VerdictPage>;
   if (state === "error" || !view) {
     return (
-      <Shell kicker="Package returns" title="Couldn't open it.">
-        <Card>
-          <p className="text-reading text-[var(--color-text)]">{problem}</p>
-          <Button variant="secondary" className="mt-3" onClick={() => { setState("loading"); void refresh(); }}>Try again</Button>
-        </Card>
-      </Shell>
+      <VerdictPage tone="neutral">
+        <VerdictError title="Can't open this package" error={problem}
+          hint="If this QR came from a printed work package, ask your project contact before working from it."
+          onRetry={() => { setState("loading"); void refresh(); }} />
+      </VerdictPage>
     );
   }
 
   // ── The project's packages: pick one ──
   if (!pkg) {
     return (
-      <Shell kicker={`${view.orgName ?? ""}${view.orgName ? " · " : ""}${view.projectName}`} title="Return signed forms" sub={`For ${view.company}. Pick the work order.`}>
+      <VerdictPage tone="neutral">
+        <VerdictHead title="Return signed forms">{`${view.projectName}. For ${view.company}: pick the work order.`}</VerdictHead>
         <Card>
           <label htmlFor="pr-find" className={kitLabel}>Find a work order</label>
           <div className="relative">
@@ -167,7 +159,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             {!shown.length && <li className="text-body text-[var(--color-text-muted)]">{view.packages.length ? "No package matches that." : "No packages are out for returns yet."}</li>}
           </ul>
         </Card>
-      </Shell>
+      </VerdictPage>
     );
   }
 
@@ -210,24 +202,45 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       )}
     </Card>
   );
+  const tone: VerdictTone = !pkg.drawings.length ? "neutral" : stale.length ? "stop" : "current";
+  const job = pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment;
   return (
-    <Shell kicker={`${view.projectName}${view.scope === "project" ? ` · ${view.company}` : ""}`}
-      title={pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment}
-      sub={pkg.wos.length ? pkg.equipment : pkg.description}>
-      {view.scope === "project" && <button type="button" onClick={() => { setOpen(null); setMsg(null); }} className="mb-3 text-body font-medium text-[var(--color-accent-text)] hover:underline min-h-11">All work orders</button>}
+    <VerdictPage tone={tone}>
+      {view.scope === "project" && <button type="button" onClick={() => { setOpen(null); setMsg(null); }} className="mb-4 min-h-11 text-reading font-medium text-[var(--color-ink-fg)] underline underline-offset-2">All work orders</button>}
+      {!pkg.drawings.length
+        ? <VerdictHead title={job}>{pkg.wos.length ? pkg.equipment : pkg.description}</VerdictHead>
+        : stale.length
+          ? <VerdictHead mark="x" title="Drawings changed">{`${stale.length} of ${pkg.drawings.length} drawing${pkg.drawings.length === 1 ? " has" : "s have"} a newer revision. Get the new print before working from ${stale.length === 1 ? "it" : "them"}.`}</VerdictHead>
+          : <VerdictHead mark="check" title="Current">{pkg.drawings.length === 1 ? "The drawing in this package is the current revision." : `All ${pkg.drawings.length} drawings in this package are the current revision.`}</VerdictHead>}
 
-      {pkg.drawings.length > 0 && (
-        <Card>
-          {stale.length ? (
-            <div role="alert" className="flex items-start gap-2 text-reading">
-              <span aria-hidden className="mt-2 w-2 h-2 rounded-full bg-[var(--state-overdue)] shrink-0" />
-              <p className="text-[var(--color-text)]"><b>{stale.length} drawing{stale.length === 1 ? " has" : "s have"} a newer revision.</b> {stale.map((d) => `${d.title}: now rev ${d.currentRev ?? "?"} (printed rev ${d.rev ?? "?"})`).join("; ")}. Get the new print before working from it.</p>
-            </div>
-          ) : (
-            <p className="flex items-center gap-2 text-reading text-[var(--color-text)]"><CheckCircle2 aria-hidden className="w-5 h-5 text-[var(--state-released)]" /> All {pkg.drawings.length} drawing{pkg.drawings.length === 1 ? " is" : "s are"} the current revision.</p>
-          )}
-        </Card>
-      )}
+      {/* The facts card: the package, and each drawing as printed. */}
+      <Card>
+        <VerdictFact label="Work package" sub={pkg.wos.length ? [pkg.equipment, pkg.description].filter(Boolean).join(" · ") : pkg.description}>{job}</VerdictFact>
+        <div className="pt-2 border-t border-[var(--color-border)]">
+          <VerdictFact label="Project">{view.projectName}</VerdictFact>
+        </div>
+        {pkg.drawings.length > 0 && (
+          <div className="pt-2 border-t border-[var(--color-border)]">
+            <div className="text-body font-medium text-[var(--color-text-muted)]">Drawings</div>
+            <ul className="mt-1 grid gap-1.5">
+              {pkg.drawings.map((d, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span aria-hidden className={`mt-2 w-2 h-2 rounded-full shrink-0 ${d.current ? "bg-[var(--state-released)]" : "bg-[var(--state-overdue)]"}`} />
+                  <span className="min-w-0">
+                    <span className="block text-reading text-[var(--color-text)]">{d.title}</span>
+                    <span className={`block text-body ${d.current ? "text-[var(--color-text-muted)]" : "font-medium text-[var(--state-overdue-text)]"}`}>
+                      {d.current ? `Rev ${d.rev ?? "?"} · current` : `Printed rev ${d.rev ?? "?"} · now rev ${d.currentRev ?? "?"}`}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Card>
+      <VerdictChecked at={checkedAt} onCheck={() => void refresh()} />
+
+      <div className="mt-8 grid gap-3">
 
       {sendOpen ? whoBox : (
         <Card>
@@ -236,10 +249,11 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       )}
 
       <Card>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h2 className="text-section font-semibold text-[var(--color-text)] flex-1 min-w-0">Signed forms <span className="text-body font-normal text-[var(--color-text-muted)] tabular-nums">{pkg.forms.length - blanks} of {pkg.forms.length} back</span></h2>
-          {sendOpen && <Button onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning("auto"); }} disabled={busy}><Camera className="w-4 h-4" /> Scan a signed form</Button>}
+        <div className="flex items-baseline gap-3">
+          <h2 className="text-section font-semibold text-[var(--color-text)] flex-1 min-w-0">Signed forms</h2>
+          <span className="shrink-0 text-body text-[var(--color-text-muted)] tabular-nums">{pkg.forms.length - blanks} of {pkg.forms.length} back</span>
         </div>
+        {sendOpen && <Button className="w-full" onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning("auto"); }} disabled={busy}><Camera className="w-4 h-4" /> Scan a signed form</Button>}
         {sendOpen && <p className="mt-1 text-body text-[var(--color-text-muted)]">Lay the form flat in good light. The project team checks it before it goes in the package.</p>}
         {pkg.waiting > 0 && <p className="mt-1 flex items-center gap-1.5 text-body text-[var(--color-text)]"><Clock aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />{pkg.waiting} sent and waiting for the project team.</p>}
         {msg && (msg.tone === "ok"
@@ -322,6 +336,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             scanned(out);
           }} />
       )}
-    </Shell>
+      </div>
+    </VerdictPage>
   );
 }

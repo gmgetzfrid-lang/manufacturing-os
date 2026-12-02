@@ -11,8 +11,7 @@
 import { friendlyError } from "@/lib/friendlyError";
 import React, { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
-import { CheckCircle2, XCircle, Loader2, ShieldQuestion, RefreshCw } from "lucide-react";
-import { PublicSignature } from "@/components/marketing/PublicChrome";
+import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 
 interface VerifyResult {
   docNumber: string | null;
@@ -62,96 +61,56 @@ export default function VerifyPage() {
   const fmt = (iso: string | null) =>
     iso ? new Date(iso).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : "-";
 
+  const tone: VerdictTone = loading || error || !result ? "neutral" : result.notYetEffective ? "held" : result.isCurrent ? "current" : "stop";
   return (
-    <div className={`min-h-dvh flex flex-col items-center justify-center p-6 transition-colors duration-500 ${
-      loading || error ? "bg-[var(--color-ink)]" : result?.notYetEffective ? "bg-[color-mix(in_srgb,var(--state-held)_78%,black)]" : result?.isCurrent ? "bg-[color-mix(in_srgb,var(--state-released)_78%,black)]" : "bg-[color-mix(in_srgb,var(--state-overdue)_78%,black)]"
-    }`}>
-      <div className="w-full max-w-sm text-center">
-        {loading ? (
-          <div className="text-[var(--color-ink-fg)]/90">
-            <Loader2 className="w-14 h-14 mx-auto animate-spin mb-4" />
-            <div className="text-body font-medium ">Checking revision…</div>
-          </div>
-        ) : error ? (
-          <div className="text-[var(--color-ink-fg)]/90">
-            <ShieldQuestion className="w-16 h-16 mx-auto mb-4 opacity-80" />
-            <h1 className="text-[34px] leading-[1.05] tracking-[-0.02em] font-bold mb-3">Can&apos;t verify this code</h1>
-            <p className="text-reading opacity-90">{error}</p>
-            <p className="text-body opacity-70 mt-4">
-              If this QR came from a printed drawing, contact Document Control before using the print.
-            </p>
-            <button
-              onClick={() => void check()}
-              className="mt-6 inline-flex items-center gap-2 h-11 px-4 rounded-lg bg-[var(--color-ink-fg)]/15 hover:bg-[var(--color-ink-fg)]/25 text-reading font-medium"
-            >
-              <RefreshCw className="w-4 h-4" /> Try again
-            </button>
-          </div>
-        ) : result && (
-          <>
-            {/* THE VERDICT — readable at arm's length in a plant. */}
-            {result.notYetEffective ? (
-              <ShieldQuestion className="w-24 h-24 mx-auto text-[var(--color-ink-fg)] mb-4 animate-in zoom-in duration-300" strokeWidth={2.5} />
-            ) : result.isCurrent ? (
-              <CheckCircle2 className="w-24 h-24 mx-auto text-[var(--color-ink-fg)] mb-4 animate-in zoom-in duration-300" strokeWidth={2.5} />
-            ) : (
-              <XCircle className="w-24 h-24 mx-auto text-[var(--color-ink-fg)] mb-4 animate-in zoom-in duration-300" strokeWidth={2.5} />
-            )}
-            <h1 className="text-[40px] font-bold text-[var(--color-ink-fg)] leading-[1.03] tracking-[-0.03em] mb-3">
-              {result.notYetEffective ? "Not in effect yet" : result.isCurrent ? "Current" : "Do not use"}
-            </h1>
-            <p className="text-[var(--color-ink-fg)]/90 text-reading font-medium mb-6">
-              {result.notYetEffective
-                ? `This is the latest revision, but it comes into force ${result.effectiveDate ? new Date(result.effectiveDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "later"}. Until then, keep working to the prior in-force revision.`
-                : result.isCurrent
-                ? "This print matches the current revision."
-                : result.docStatus === "Superseded" || result.docStatus === "Archived"
-                  ? `This document has been ${result.docStatus?.toLowerCase()}.`
-                  : `This print is Rev ${result.printedRev ?? "?"}. The current revision is Rev ${result.currentRev ?? "?"}.`}
-            </p>
+    <VerdictPage tone={tone}>
+      {loading ? (
+        <VerdictLoading words="Checking revision…" />
+      ) : error ? (
+        <VerdictError title="Can't verify this code" error={error}
+          hint="If this QR came from a printed drawing, contact Document Control before using the print." onRetry={() => void check()} />
+      ) : result && (
+        <>
+          {/* THE VERDICT — readable at arm's length in a plant. */}
+          <VerdictHead mark={result.notYetEffective ? "question" : result.isCurrent ? "check" : "x"}
+            title={result.notYetEffective ? "Not in effect yet" : result.isCurrent ? "Current" : "Do not use"}>
+            {result.notYetEffective
+              ? `This is the latest revision, but it comes into force ${result.effectiveDate ? new Date(result.effectiveDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "later"}. Until then, keep working to the prior in-force revision.`
+              : result.isCurrent
+              ? "This print matches the current revision."
+              : result.docStatus === "Superseded" || result.docStatus === "Archived"
+                ? `This document has been ${result.docStatus?.toLowerCase()}.`
+                : `This print is Rev ${result.printedRev ?? "?"}. The current revision is Rev ${result.currentRev ?? "?"}.`}
+          </VerdictHead>
 
-            {/* The facts card */}
-            <div className="bg-[var(--color-surface)] rounded-xl ui-float p-5 text-left space-y-3">
+          {/* The facts card */}
+          <VerdictCard>
+            <VerdictFact label="Document" sub={result.title}>{result.docNumber ?? "-"}</VerdictFact>
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[var(--color-border)]">
               <div>
-                <div className="text-body font-medium text-[var(--color-text-muted)]">Document</div>
-                <div className="text-reading font-medium text-[var(--color-text)]">{result.docNumber ?? "-"}</div>
-                {result.title && <div className="text-body text-[var(--color-text-muted)] mt-0.5">{result.title}</div>}
+                <div className="text-body font-medium text-[var(--color-text-muted)]">This print</div>
+                <div className={`text-reading font-medium ${result.isCurrent ? "text-[var(--state-released-text)]" : "text-[var(--state-overdue-text)]"}`}>
+                  Rev {result.printedRev ?? "?"}
+                </div>
+                <div className="text-caption text-[var(--color-text-muted)]">issued {fmt(result.printedAt)}</div>
               </div>
-              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[var(--color-border)]">
-                <div>
-                  <div className="text-body font-medium text-[var(--color-text-muted)]">This print</div>
-                  <div className={`text-reading font-medium ${result.isCurrent ? "text-[var(--state-released-text)]" : "text-[var(--state-overdue-text)]"}`}>
-                    Rev {result.printedRev ?? "?"}
-                  </div>
-                  <div className="text-caption text-[var(--color-text-muted)]">issued {fmt(result.printedAt)}</div>
-                </div>
-                <div>
-                  <div className="text-body font-medium text-[var(--color-text-muted)]">Current</div>
-                  <div className="text-reading font-medium text-[var(--color-text)]">Rev {result.currentRev ?? "?"}</div>
-                  <div className="text-caption text-[var(--color-text-muted)]">issued {fmt(result.currentIssuedAt)}</div>
-                </div>
+              <div>
+                <div className="text-body font-medium text-[var(--color-text-muted)]">Current</div>
+                <div className="text-reading font-medium text-[var(--color-text)]">Rev {result.currentRev ?? "?"}</div>
+                <div className="text-caption text-[var(--color-text-muted)]">issued {fmt(result.currentIssuedAt)}</div>
               </div>
-              {!result.isCurrent && (
-                <div className="pt-2 border-t border-[var(--color-border)] text-body text-[var(--color-text)] leading-relaxed">
-                  Get the current revision from Document Control before performing any work
-                  from this drawing. Mark this print &ldquo;SUPERSEDED&rdquo; or destroy it.
-                </div>
-              )}
             </div>
+            {!result.isCurrent && (
+              <div className="pt-2 border-t border-[var(--color-border)] text-body text-[var(--color-text)] leading-relaxed">
+                Get the current revision from Document Control before performing any work
+                from this drawing. Mark this print &ldquo;SUPERSEDED&rdquo; or destroy it.
+              </div>
+            )}
+          </VerdictCard>
 
-            <div className="mt-5 text-caption text-[var(--color-ink-fg)]/90">
-              Checked {new Date(result.checkedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} by document control.
-            </div>
-            <button
-              onClick={() => void check()}
-              className="mt-3 inline-flex items-center gap-1.5 h-11 px-4 rounded-lg bg-[var(--color-ink-fg)]/15 hover:bg-[var(--color-ink-fg)]/25 text-[var(--color-ink-fg)] text-reading font-medium"
-            >
-              <RefreshCw className="w-4 h-4" /> Check again
-            </button>
-          </>
-        )}
-      </div>
-      <PublicSignature />
-    </div>
+          <VerdictChecked at={result.checkedAt} onCheck={() => void check()} />
+        </>
+      )}
+    </VerdictPage>
   );
 }

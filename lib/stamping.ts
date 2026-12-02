@@ -23,6 +23,8 @@
 // placements. The pure math lives in lib/stampLayout.ts (unit-tested).
 
 import { PDFDocument, rgb, StandardFonts, degrees, PDFFont, PDFPage } from "pdf-lib";
+import { drawQrPdf, pdfQrLook, qrCode, type PdfQrLook, type QrCode, type QrStyle } from "@/lib/brandQr";
+import { workspaceQrStyle } from "@/lib/workspaceQr";
 import {
   fitRotatedTextSize, centerRotatedText, wrapToWidth,
   pickQrCorner, pickFooterEdge, placeQr,
@@ -42,6 +44,8 @@ export type StampOptions = {
    *  the field can scan the PRINT and instantly see whether it's still the
    *  current revision. Paper that verifies itself. */
   verifyUrl?: string;
+  /** The QR's look (lib/brandQr); the open workspace's when not given. */
+  qrStyle?: QrStyle | null;
   /** The original PDF bytes. When provided (and a DOM exists), each page is
    *  rasterized at thumbnail size to find its empty regions so the QR and
    *  footer land where the drawing ISN'T. Omit → conventional placements. */
@@ -242,12 +246,14 @@ export async function applyStampToPdfDoc(pdfDoc: PDFDocument, opts: StampOptions
   // Verification QR — generated once, embedded on every page. Failure to
   // generate must never fail the stamp (the copy still goes out, just
   // without the scan affordance).
-  let qrImage: Awaited<ReturnType<typeof pdfDoc.embedPng>> | null = null;
+  // The same look as every code the app prints (lib/brandQr); no logo:
+  // it's small and sits on linework.
+  let qrImage: QrCode | null = null;
+  let qrLook: PdfQrLook | null = null;
   if (opts.verifyUrl) {
     try {
-      const { toDataURL } = await import("qrcode");
-      const dataUrl = await toDataURL(opts.verifyUrl, { margin: 1, width: 256 });
-      qrImage = await pdfDoc.embedPng(dataUrl);
+      qrImage = await qrCode(opts.verifyUrl, "M");
+      qrLook = await pdfQrLook(pdfDoc, opts.qrStyle !== undefined ? opts.qrStyle : await workspaceQrStyle().catch(() => null));
     } catch (e) {
       console.warn("[stamping] QR generation failed (stamp continues without it)", e);
     }
@@ -279,12 +285,12 @@ export async function applyStampToPdfDoc(pdfDoc: PDFDocument, opts: StampOptions
         color: rgb(1, 1, 1),
         opacity: 0.92,
       });
-      page.drawImage(qrImage, { x: q.qrX, y: q.qrY, width: q.qrSize, height: q.qrSize });
+      drawQrPdf(page, qrImage, q.qrX, q.qrY, q.qrSize, qrLook, { logo: false });
       page.drawText("SCAN TO VERIFY", {
         x: q.labelX, y: q.labelY,
         size: q.labelSize,
         font,
-        color: rgb(0.25, 0.25, 0.25),
+        color: rgb(0x4f / 255, 0x5b / 255, 0x6b / 255),
         opacity: 0.9,
       });
     }

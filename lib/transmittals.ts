@@ -16,6 +16,8 @@
 import { supabase } from "@/lib/supabase";
 import { logAuditAction } from "@/lib/audit";
 import { openPrintWindow } from "@/lib/evidencePack";
+import { logoDataUrl, qrCode, qrLevelFor, qrSvg } from "@/lib/brandQr";
+import { workspaceQrStyle } from "@/lib/workspaceQr";
 import { queueExternalEmail } from "@/lib/notifications";
 
 export type TransmittalStatus = "draft" | "issued" | "acknowledged" | "voided";
@@ -101,7 +103,7 @@ const fmtDate = (v: unknown): string => {
  * Render the printable transmittal cover sheet (print-to-PDF). Pure — takes a
  * fully-formed Transmittal and returns a self-contained HTML document.
  */
-export function renderTransmittalSheet(t: Transmittal, opts?: { portalUrl?: string | null; qrDataUrl?: string | null }): string {
+export function renderTransmittalSheet(t: Transmittal, opts?: { portalUrl?: string | null; qrDataUrl?: string | null; qrSvg?: string | null }): string {
   const itemRows = (t.items ?? []).map((it, i) => `
     <tr>
       <td class="muted">${i + 1}</td>
@@ -187,7 +189,7 @@ export function renderTransmittalSheet(t: Transmittal, opts?: { portalUrl?: stri
 
   ${opts?.portalUrl ? `
   <div style="margin-top:24px;display:flex;gap:16px;align-items:center;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;background:#fafafa">
-    ${opts.qrDataUrl ? `<img src="${opts.qrDataUrl}" alt="Portal QR" style="width:92px;height:92px" />` : ""}
+    ${opts.qrSvg ? `<div style="width:92px;height:92px;flex:none">${opts.qrSvg}</div>` : opts.qrDataUrl ? `<img src="${opts.qrDataUrl}" alt="Portal QR" style="width:92px;height:92px" />` : ""}
     <div>
       <div style="font-weight:700;font-size:14px;color:#0f172a">Recipient portal: download and acknowledge online</div>
       <div class="mono" style="font-size:12px;color:#334155;margin-top:4px;word-break:break-all">${esc(opts.portalUrl)}</div>
@@ -311,15 +313,17 @@ export async function sendTransmittalEmail(t: Transmittal, actor: TransmittalAct
  *  the electronic acknowledgment path are one artifact. */
 export async function openTransmittalSheet(t: Transmittal): Promise<void> {
   let portalUrl: string | null = null;
-  let qrDataUrl: string | null = null;
+  let qrSvgMarkup: string | null = null;
   if (t.portalToken && t.status !== "voided") {
     portalUrl = transmittalPortalUrl(t.portalToken);
     try {
-      const { toDataURL } = await import("qrcode");
-      qrDataUrl = await toDataURL(portalUrl, { margin: 1, width: 184 });
+      // The app's one QR look, in the workspace's colors with its logo.
+      const style = await workspaceQrStyle().catch(() => null);
+      const code = await qrCode(portalUrl, qrLevelFor(style));
+      if (code) qrSvgMarkup = qrSvg(code, style, { logoHref: logoDataUrl(style?.logo), title: "Portal QR" });
     } catch { /* sheet still opens without the QR */ }
   }
-  openPrintWindow(renderTransmittalSheet(t, { portalUrl, qrDataUrl }));
+  openPrintWindow(renderTransmittalSheet(t, { portalUrl, qrSvg: qrSvgMarkup }));
 }
 
 // ─── Data layer (resilient to the table not being migrated yet) ─────────────

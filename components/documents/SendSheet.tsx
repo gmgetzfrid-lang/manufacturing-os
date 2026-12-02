@@ -34,6 +34,7 @@ import {
 import { uploadToPath } from "@/lib/storage";
 
 import { friendlyError } from "@/lib/friendlyError";
+import { qrSrcToPng, useWorkspaceQr } from "@/components/ui/QrBadge";
 export interface SendDoc { id: string; documentNumber: string | null; title: string | null; rev: string | null; libraryId: string }
 export interface SendSheetProps {
   orgId: string;
@@ -471,26 +472,17 @@ function MadeStep({ made, docs, until, withCode, copied, copy, showQr, setShowQr
   showQr: boolean;
   setShowQr: (v: boolean) => void;
 }) {
-  const [qr, setQr] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        const { toDataURL } = await import("qrcode");
-        const url = await toDataURL(made.url, { margin: 2, width: 720, errorCorrectionLevel: "M" });
-        if (alive) setQr(url);
-      } catch { if (alive) setQr(null); }
-    })();
-    return () => { alive = false; };
-  }, [made.url]);
+  // The app's one QR look (the same as every printed code).
+  const qr = useWorkspaceQr(made.url);
 
   const what = docs.length === 1 ? docLine(docs[0]) : `${docs.length} documents`;
   const fileBase = `link-${made.recipient.replace(/[^\w]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "qr"}`;
 
-  const downloadQr = () => {
-    if (!qr) return;
+  const downloadQr = async () => {
+    const png = qr ? await qrSrcToPng(qr, 720) : null;
+    if (!png) return;
     const a = document.createElement("a");
-    a.href = qr; a.download = `${fileBase}.png`;
+    a.href = png; a.download = `${fileBase}.png`;
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
   };
 
@@ -564,7 +556,7 @@ function MadeStep({ made, docs, until, withCode, copied, copy, showQr, setShowQr
             : <div className="w-[260px] h-[260px] flex items-center justify-center text-[var(--color-text-muted)]"><Loader2 className="w-5 h-5 animate-spin" /></div>}
           <p className="mt-2 text-body text-[var(--color-text-muted)] text-center">They scan it with a phone camera to open the link.</p>
           <div className="mt-3 grid grid-cols-2 gap-2 w-full max-w-[320px]">
-            <button type="button" onClick={downloadQr} disabled={!qr} className={`${btnQuiet} h-11`}><Download className="w-4 h-4" /> Download PNG</button>
+            <button type="button" onClick={() => void downloadQr()} disabled={!qr} className={`${btnQuiet} h-11`}><Download className="w-4 h-4" /> Download PNG</button>
             <button type="button" onClick={printQr} disabled={!qr} className={`${btnQuiet} h-11`}><Printer className="w-4 h-4" /> Print</button>
           </div>
         </div>

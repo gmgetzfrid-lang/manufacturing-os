@@ -95,6 +95,7 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 ---
 62. **A printed sheet uses its page.** The package cover holds the contents with it on one page: the job, the photo (it keeps its room: under the job for a short list, beside it for a longer one), the list, and only what truly doesn't fit runs onto the next page. A QR on paper is small and in a corner, in the workspace's colors with its logo in the middle, and is proven to scan (two decoders, print resolutions, blurred and tilted) before it ships. The builder's page numbers are worked out the same way the print is, so they never disagree. (Dec 1: "with better formatting this can all be one page and why is the QR code so big and obvious"; "dont forget space for the image")
+63. **One kind of thing has one shared piece, on paper too.** Every QR the app draws (package cover, drawing stamp, form codes, labels, hold cards, transmittals, the codes on screen) comes from `lib/brandQr` in the workspace's look; every page a printed QR opens is built from `components/public/Verdict`. Printed packages follow the design rules like a screen does: the app's type steps, ink and state colors, tracked-caps labels, status as a dot and a word, space instead of lines on short lists. Before adding a second way to do something, grep for the first. (Dec 2: "the qr code for the package is different than the qr code for the drawings ... things are getting scattered again"; "we dont want to be tacky or cartoon like but we want to be cohesive and stylish")
 
 ## Before you say "done" (every time)
 
@@ -110,6 +111,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 ---
 
 ## Mistakes log (newest first; add one line each time he corrects something)
+
+- Dec 2: The package's print looked dry and plain (boxed status, black rules, one size of everything), its QR looked different from the drawings' QR, and its landing page looked different from the drawings' verify page. Rebuilt: the cover and contents use the app's type steps, ink and state colors, tracked labels and a dot-and-word status, the photo has the app's rounded corners and shares the text's left edge, the QR is the piece that shrinks; one QR look for everything the app draws (lib/brandQr) and one verdict page for everything a printed QR opens. Lesson 63.
 
 - Dec 1: The package cover and its contents were two pages with lots of empty space, and the cover's QR was big, plain black and the loudest thing on it. Rebuilt: the contents are on the cover (photo under or beside the job so it keeps its room; the list sets closer before anything runs on); the QR is 76 pt in the bottom corner, navy dots and blue eyes from the workspace's colors with its logo in the middle, and the builder's page numbers match the print. Checked the QR decodes from the app's own PDF. Lesson 62.
 

@@ -13,11 +13,10 @@ import { supabase } from "@/lib/supabase";
 import { getSignedUrlForPath, deleteFile } from "@/lib/storage";
 import { applyStampToPdfDoc } from "@/lib/stamping";
 import { publicOrigin } from "@/lib/publicOrigin";
-import { assemblePackage, suggestFileName, type CoverPhoto, type PackMeta, type PackPart, type KitTemplates } from "@/lib/packagePdf";
+import { assemblePackage, suggestFileName, type CoverPhoto, type PackPart, type KitTemplates } from "@/lib/packagePdf";
 import { coverPhotos, marksToPages, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import { letterheadFor } from "@/lib/letterheadStore";
-import { getOrgBranding } from "@/lib/orgBranding";
-import { qrInks } from "@/lib/brandColors";
+import { qrStyleFor } from "@/lib/workspaceQr";
 import { listMaterials, type Material } from "@/lib/materials";
 import { bomLinesFor, bomRows } from "@/lib/bom";
 import { fillBom } from "@/lib/bomForm";
@@ -153,23 +152,6 @@ export interface Built {
   anchors: string[];
 }
 
-/** The cover QR in the workspace's colors, its logo in the middle (the
- *  logo as the app serves it: margin cut off, on its own background when
- *  it needs one). Plain black when the workspace has neither. */
-async function qrStyleFor(orgId: string): Promise<PackMeta["qrStyle"]> {
-  const b = await getOrgBranding(orgId).catch(() => null);
-  let logo: { bytes: Uint8Array; mime: "image/png" } | null = null;
-  if (b?.logoPath) {
-    try {
-      const res = await fetch(`/api/brand/logo?ws=${encodeURIComponent(orgId)}&plate=1`);
-      if (res.ok && /png/.test(res.headers.get("content-type") ?? "")) logo = { bytes: new Uint8Array(await res.arrayBuffer()), mime: "image/png" };
-    } catch { /* no logo in the middle */ }
-  }
-  const p = b?.palette;
-  if (!p?.primary && !logo) return null;
-  return { ...qrInks(p?.primary, p?.secondary, p?.deep), logo };
-}
-
 /** The package's PDF, in its order. */
 export async function buildPackagePdf(input: BuildInput): Promise<Built> {
   const { pkg, kit } = input;
@@ -247,7 +229,7 @@ export async function buildPackagePdf(input: BuildInput): Promise<Built> {
     try { landingUrl = packageUrl((await packageCodes(input.projectId, [pkg.key]))[pkg.key]); }
     catch (e) { problems.push(`The cover's QR: ${(e as Error).message}`); }
   }
-  const qrStyle = landingUrl ? await qrStyleFor(input.orgId) : null;
+  const qrStyle = await qrStyleFor(input.orgId);
   const meta = {
     workspace: input.workspace, project: input.projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description,
     printedAt: new Date(), timeZone: input.tz, logo, landingUrl, qrStyle, preparedBy: input.who.email ?? undefined, letterhead, coverPhotos: cover,
