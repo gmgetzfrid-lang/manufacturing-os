@@ -39,7 +39,19 @@ import { formatBytes } from "@/lib/formatBytes";
 
 export type DropZoneVariant = "box" | "compact" | "wrap";
 
-export interface DropZoneProps {
+/** Files held before they're sent are shown, and each one can be taken
+ *  back out: a zone given `files` must be given `onRemove` too. */
+type Held =
+  | { files?: undefined; onRemove?: undefined }
+  | {
+      /** The picked files: one shows in the zone (Replace and an X), many are listed under it, each with an X. */
+      files: File[];
+      onRemove: (index: number) => void;
+    };
+
+export type DropZoneProps = DropZoneBase & Held;
+
+interface DropZoneBase {
   /** The files this place takes (already checked against accept and size). */
   onFiles: (files: File[]) => void;
   /** As for <input accept>: ".pdf", "image/*", ".xlsx,.csv". */
@@ -65,9 +77,6 @@ export interface DropZoneProps {
   chooseLabel?: string;
   /** The app's camera on touch screens, for places that take pictures. */
   photos?: boolean | { title?: string; max?: number; facing?: CameraFacing; label?: string; doneLabel?: (n: number) => string };
-  /** Hold the picked files: shown under the zone, each with a remove X. */
-  files?: File[];
-  onRemove?: (index: number) => void;
   /** Takes nothing right now, and says why: while a file is over it and
    *  when one is let go ("Two photos fill the cover. Take one off first."). */
   refuse?: string | null;
