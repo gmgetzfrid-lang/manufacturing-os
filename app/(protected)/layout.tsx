@@ -4,6 +4,8 @@ import React from "react";
 import { supabase } from "@/lib/supabase";
 import Sidebar from "@/components/navigation/Sidebar";
 import TopBar from "@/components/navigation/TopBar";
+import BottomTabs from "@/components/navigation/BottomTabs";
+import SpotlightTracker from "@/components/ui/SpotlightTracker";
 import GlobalCommandPalette from "@/components/navigation/GlobalCommandPalette";
 import { RoleProvider, useRole } from "@/components/providers/RoleContext";
 import { OrgBrandingProvider } from "@/components/providers/OrgBrandingProvider";
@@ -133,7 +135,11 @@ const ProtectedContent = ({ children }: { children: React.ReactNode }) => {
           {/* "Staged: 3 documents" on every Documents page while something is
               staged: its own row under the page, never over its last rows. */}
           <StagingTray />
+          {/* Phone: the five daily places under the thumb (the menu keeps
+              the rest). Under the page, never over its last rows. */}
+          <BottomTabs />
         </div>
+        <SpotlightTracker />
       </div>
     </div>
   );

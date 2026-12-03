@@ -12,6 +12,8 @@ interface Toast {
   title: string;
   message?: string;
   duration?: number;
+  /** One button on the toast, such as Undo: it runs, then the toast closes. */
+  action?: { label: string; onClick: () => void };
 }
 
 interface ToastContextValue {
@@ -37,9 +39,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const showToast = useCallback(({ type, title, message, duration = 5000 }: Omit<Toast, "id">) => {
+  const showToast = useCallback(({ type, title, message, duration = 5000, action }: Omit<Toast, "id">) => {
     const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => [...prev, { id, type, title, message, duration }]);
+    setToasts((prev) => [...prev, { id, type, title, message, duration, action }]);
 
     if (duration > 0) {
       setTimeout(() => {
@@ -87,6 +89,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               )}
             </div>
 
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => { toast.action?.onClick(); removeToast(toast.id); }}
+                className="shrink-0 -my-1 h-9 pointer-coarse:h-11 px-3 rounded-lg text-body font-semibold text-[var(--color-link)] hover:bg-[var(--color-surface-2)] transition-colors"
+              >
+                {toast.action.label}
+              </button>
+            )}
             <button 
               onClick={() => removeToast(toast.id)}
               className="text-[var(--color-text-faint)] hover:text-[var(--color-text)] transition-colors"

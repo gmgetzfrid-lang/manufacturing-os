@@ -7,7 +7,8 @@
 // Where you are is the page's own job: every page opens on a header whose
 // small label says where you are (and its back arrow goes up a level), so
 // this strip doesn't repeat it. It keeps what is the same everywhere: the
-// menu (phone), search (⌘K), Inbox, density, theme and the bell.
+// menu (phone), search (⌘K), Inbox (a phone has it in the bottom tabs),
+// the bell, and You (appearance, rows, profile) as your avatar.
 
 import React from "react";
 import Link from "next/link";
@@ -16,7 +17,6 @@ import { Search, Command, Inbox, Menu } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import NotificationBell from "@/components/notifications/NotificationBell";
 import ThemeMenu from "@/components/navigation/ThemeMenu";
-import DensityToggle from "@/components/navigation/DensityToggle";
 
 /** True once the page under the bar has scrolled: the column's own
  *  scroller, or a page's main area that scrolls by itself (a library),
@@ -99,13 +99,13 @@ export default function TopBar({ onOpenMobileNav }: { onOpenMobileNav?: () => vo
           href="/inbox"
           aria-label="Inbox"
           title="Inbox"
-          className="relative w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-full text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"
+          className="max-md:hidden relative w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-full text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"
         >
           <Inbox className="w-4 h-4" />
         </Link>
-        <DensityToggle />
+        {/* On phones the Inbox tab carries this badge (BottomTabs). */}
+        {uid && <div className="max-md:hidden"><NotificationBell variant="header" /></div>}
         <ThemeMenu />
-        {uid && <NotificationBell variant="header" />}
       </div>
     </header>
   );

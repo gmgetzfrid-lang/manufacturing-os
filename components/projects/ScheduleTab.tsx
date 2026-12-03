@@ -473,7 +473,7 @@ export default function ScheduleTab({ orgId, projectId, projectName, projectStat
       {error && (
         // Above every panel and day list, so a failed save is never hidden
         // behind the thing you were working in.
-        <div className="ui-float ui-float-in fixed bottom-4 max-sm:bottom-[calc(6rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[400] w-[min(36rem,92vw)] flex items-start gap-3 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl px-4 py-3">
+        <div className="ui-float ui-float-in fixed bottom-[calc(1rem_+_var(--tabbar-h,0px))] left-1/2 -translate-x-1/2 z-[400] w-[min(36rem,92vw)] flex items-start gap-3 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl px-4 py-3">
           <ErrorNote compact className="flex-1" title={error} next="" />
           <button onClick={() => setError(null)} className="shrink-0 -my-1 inline-flex items-center justify-center h-8 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">Dismiss</button>
         </div>

@@ -19,13 +19,13 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Bell, CheckCheck, Loader2, CircleAlert } from "lucide-react";
 import { useTicketNotifications } from "@/hooks/useTicketNotifications";
+import { useInboxBadge } from "@/hooks/useInboxBadge";
 import { useNotificationCenter } from "@/components/notifications/NotificationCenter";
 import { useNotificationsSeen } from "@/components/notifications/seen";
 import { badgeText } from "@/lib/badge";
 import { friendlyError } from "@/lib/friendlyError";
 import { SkeletonRows } from "@/components/ui/Skeleton";
-import { buildNeeds, needsFacts } from "@/components/cockpit/needsYou";
-import NeedsTable, { isNewSince } from "@/components/cockpit/NeedsTable";
+import NeedsTable from "@/components/cockpit/NeedsTable";
 import { rowBtn, link, FactLine } from "@/components/cockpit/ui";
 
 interface NotificationBellProps {
@@ -43,15 +43,8 @@ export default function NotificationBell({ collapsed, variant = "sidebar" }: Not
   // before the bell is marked seen).
   const [listSeen, setListSeen] = useState<number>(0);
   const isHeader = variant === "header";
-  const rows = useMemo(() => buildNeeds(items), [items]);
-  const facts = needsFacts(rows);
-
-  // The number is only what waits on a decision. While the feed reloads it
-  // holds its last value instead of dropping to 0 and back.
-  const [held, setHeld] = useState(0);
-  if (!loading && held !== facts.yourTurn) setHeld(facts.yourTurn);
-  const decisions = loading ? Math.max(held, facts.yourTurn) : facts.yourTurn;
-  const changed = decisions === 0 && rows.some((r) => !r.yourTurn && isNewSince(r, seenAt ?? 0));
+  // The badge's number and dot: the same rule as the phone's Inbox tab.
+  const { rows, facts, decisions, changed } = useInboxBadge();
   const [markError, setMarkError] = useState<string | null>(null);
 
   const show = React.useCallback(() => {

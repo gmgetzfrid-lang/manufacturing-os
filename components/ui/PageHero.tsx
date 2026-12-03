@@ -206,16 +206,11 @@ export function PageHero({
           {primary && <div className="max-sm:hidden shrink-0">{primary}</div>}
         </div>
       </header>
+      {/* On a phone the one action sits under the header, full width: the
+          bottom of the screen belongs to the tabs (BottomTabs). */}
+      {primary && <div className="sm:hidden mt-4 [&>*]:w-full">{primary}</div>}
       {children && <div className={`page-top-kids relative mt-4 ${compactOnPhone ? "max-sm:mt-2" : ""}`}>{children}</div>}
       </div>
-      {primary && (
-        // On a phone the one action sits where a thumb reaches it (above the
-        // staged tray when that shows: --staged-tray-h), clear of the home
-        // indicator.
-        <div className="sm:hidden fixed inset-x-0 bottom-[var(--staged-tray-h,0px)] z-40 px-4 pt-3 pb-[calc(12px+env(safe-area-inset-bottom))] bg-[color-mix(in_srgb,var(--color-surface)_94%,transparent)] border-t border-[var(--color-border)] shadow-[0_-6px_16px_-10px_rgb(15_23_42/0.18)] [&>*]:w-full">
-          {primary}
-        </div>
-      )}
     </>
   );
 }

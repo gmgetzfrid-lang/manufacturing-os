@@ -15,9 +15,9 @@ function apply(d: Density) {
   if (typeof document !== "undefined") document.documentElement.setAttribute("data-density", d);
 }
 
-export default function DensityToggle() {
+/** The saved density, applied to the page on load; `set` changes and keeps it. */
+export function useDensity(): { density: Density; set: (d: Density) => void } {
   const [density, setDensity] = React.useState<Density>("comfortable");
-
   React.useEffect(() => {
     try {
       const saved = (localStorage.getItem(KEY) as Density | null) ?? "comfortable";
@@ -25,14 +25,17 @@ export default function DensityToggle() {
       apply(saved);
     } catch { /* ignore */ }
   }, []);
-
-  const toggle = () => {
-    const next: Density = density === "comfortable" ? "compact" : "comfortable";
+  const set = React.useCallback((next: Density) => {
     setDensity(next);
     apply(next);
     try { localStorage.setItem(KEY, next); } catch { /* ignore */ }
-  };
+  }, []);
+  return { density, set };
+}
 
+export default function DensityToggle() {
+  const { density, set } = useDensity();
+  const toggle = () => set(density === "comfortable" ? "compact" : "comfortable");
   return (
     <button
       onClick={toggle}

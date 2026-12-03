@@ -18,8 +18,8 @@ export default function UndoToastHost({
 }) {
   if (toasts.length === 0) return null;
   return (
-    // Above the phone's bottom bar (the page's one action), clear of the thumb.
-    <div className="fixed bottom-4 max-sm:bottom-24 left-1/2 -translate-x-1/2 z-[280] flex flex-col items-center gap-2 pointer-events-none">
+    // Above the phone's bottom tabs (--tabbar-h), clear of the thumb.
+    <div className="fixed bottom-[calc(1rem_+_var(--tabbar-h,0px))] left-1/2 -translate-x-1/2 z-[280] flex flex-col items-center gap-2 pointer-events-none">
       {toasts.map((t) => {
         const Icon = t.tone === "warning" ? AlertTriangle : t.tone === "success" ? CheckCircle2 : Info;
         const accent = t.tone === "warning" ? "text-[var(--state-held)]" : t.tone === "success" ? "text-[var(--state-released)]" : "text-[var(--color-ink-muted)]";

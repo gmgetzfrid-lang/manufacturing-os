@@ -70,7 +70,7 @@ export default function ServiceWorkerManager() {
   };
 
   return (
-    <div className="fixed bottom-[calc(16px+env(safe-area-inset-bottom))] left-4 z-[200] flex flex-col gap-2 pointer-events-none">
+    <div className="fixed bottom-[calc(16px+max(env(safe-area-inset-bottom),var(--tabbar-h,0px)))] left-4 z-[200] flex flex-col gap-2 pointer-events-none">
       {offline && (
         <div role="status" className="ui-float pointer-events-auto inline-flex items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] text-body font-medium px-3 py-1.5">
           <WifiOff aria-hidden className="w-3.5 h-3.5 text-[var(--state-held)]" />

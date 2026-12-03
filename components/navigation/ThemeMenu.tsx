@@ -1,16 +1,25 @@
 "use client";
 
-// ThemeMenu: the top-bar control for light/dark and the colors (the pair
-// that sets the mood plus the one action color; see PalettePicker).
+// ThemeMenu: the "You" menu at the top bar's right end, shown as your
+// avatar: light/dark, row density, the colors (the pair that sets the mood
+// plus the one action color; see PalettePicker) and your profile. Settings
+// live in the account menu, never in the top bar's row of buttons or the
+// bottom tabs (design rule L7).
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Sun, Moon } from "lucide-react";
+import Link from "next/link";
+import { Sun, Moon, Rows3, Rows4, UserRound } from "lucide-react";
+import { useRole } from "@/components/providers/RoleContext";
+import UserAvatar from "@/components/ui/UserAvatar";
+import { useDensity } from "@/components/navigation/DensityToggle";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import PalettePicker from "@/components/branding/PalettePicker";
 
 export default function ThemeMenu() {
   const { mode, palette, toggleMode, setPalette, paletteLocked } = useTheme();
+  const { uid, userEmail } = useRole();
+  const { density, set: setDensity } = useDensity();
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const [pos, setPos] = useState<{ top: number; right: number }>({ top: 0, right: 0 });
@@ -36,11 +45,12 @@ export default function ThemeMenu() {
       <button
         ref={btnRef}
         onClick={openMenu}
-        title="Appearance"
-        aria-label="Appearance"
-        className="relative w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-full text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"
+        title="You: appearance and profile"
+        aria-label="You: appearance and profile"
+        aria-expanded={open}
+        className="relative w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-full hover:bg-[var(--color-surface-2)] transition-colors"
       >
-        {mode === "dark" ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+        <UserAvatar uid={uid ?? undefined} email={userEmail ?? undefined} size={30} />
       </button>
 
       {open && typeof document !== "undefined" && createPortal(
@@ -51,22 +61,41 @@ export default function ThemeMenu() {
             style={{ top: pos.top, right: pos.right }}
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="flex items-center gap-3 mb-3 pb-3 border-b border-[var(--color-border)]">
+              <UserAvatar uid={uid ?? undefined} email={userEmail ?? undefined} size={40} />
+              <div className="min-w-0 flex-1">
+                <div className="text-body font-semibold truncate">{userEmail ?? "You"}</div>
+                <Link href="/profile" onClick={() => setOpen(false)} className="inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-link)] hover:underline">
+                  <UserRound aria-hidden className="w-4 h-4" /> Your profile
+                </Link>
+              </div>
+            </div>
             <div className="text-body font-medium text-[var(--color-text-faint)] mb-2">Appearance</div>
 
             {/* Light / Dark segmented toggle */}
             <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[var(--color-surface-2)] border border-[var(--color-border)]">
               <button
                 onClick={() => mode !== "light" && toggleMode()}
-                className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-caption font-medium transition-colors ${mode === "light" ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-text-muted)]"}`}
+                className={`inline-flex items-center justify-center gap-1.5 py-1.5 pointer-coarse:py-2.5 rounded-lg text-caption font-medium transition-colors ${mode === "light" ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-text-muted)]"}`}
               >
                 <Sun className="w-3.5 h-3.5" /> Light
               </button>
               <button
                 onClick={() => mode !== "dark" && toggleMode()}
-                className={`inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-caption font-medium transition-colors ${mode === "dark" ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-text-muted)]"}`}
+                className={`inline-flex items-center justify-center gap-1.5 py-1.5 pointer-coarse:py-2.5 rounded-lg text-caption font-medium transition-colors ${mode === "dark" ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-text-muted)]"}`}
               >
                 <Moon className="w-3.5 h-3.5" /> Dark
               </button>
+            </div>
+
+            <div className="text-body font-medium text-[var(--color-text-faint)] mt-3 mb-2">Rows</div>
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-xl bg-[var(--color-surface-2)] border border-[var(--color-border)]">
+              {(["comfortable", "compact"] as const).map((d) => (
+                <button key={d} type="button" aria-pressed={density === d} onClick={() => setDensity(d)}
+                  className={`inline-flex items-center justify-center gap-1.5 py-1.5 pointer-coarse:py-2.5 rounded-lg text-caption font-medium transition-colors ${density === d ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-text-muted)]"}`}>
+                  {d === "comfortable" ? <Rows3 className="w-3.5 h-3.5" /> : <Rows4 className="w-3.5 h-3.5" />} {d === "comfortable" ? "Roomy" : "Compact"}
+                </button>
+              ))}
             </div>
 
             <div className="mt-3 pt-3 border-t border-[var(--color-border)]">

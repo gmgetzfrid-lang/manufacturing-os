@@ -1172,3 +1172,63 @@ html.vt-on .side-marker { view-transition-name: side-marker; }
 .ui-draw-icon :is(path, line, polyline, rect, circle, ellipse) { stroke-dasharray: 120; stroke-dashoffset: 0; animation: icon-draw .9s var(--ease-fluid) .1s both; }
 @keyframes icon-draw { from { stroke-dashoffset: 120; } }
 @media (prefers-reduced-motion: reduce) { .ui-draw-icon :is(path, line, polyline, rect, circle, ellipse) { animation: none; } }
+
+/* ── Big-app layout pieces (Dec 3 redesign) ─────────────────────────────
+   Phone bottom tabs (components/navigation/BottomTabs): anything pinned to
+   the screen's bottom adds --tabbar-h so it sits above the tabs. */
+:root { --tabbar-h: 0px; }
+@media (max-width: 767.98px) { :root { --tabbar-h: calc(60px + env(safe-area-inset-bottom, 0px)); } }
+.bottom-tabs-pill.is-ready { transition: transform .32s var(--ease-spring), width .32s var(--ease-spring), opacity .15s ease; }
+
+@layer components {
+  /* A card answers the mouse: a soft light follows the pointer
+     (SpotlightTracker sets --mx/--my). Desktop only; nothing on touch. */
+  .ui-spot { position: relative; }
+  .ui-spot::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+    transition: opacity .25s ease;
+    background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--color-accent) 11%, transparent), transparent 60%);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .ui-spot:hover::after { opacity: 1; }
+    /* A card you can open lifts a little under the mouse. */
+    .ui-lift { transition: transform .2s var(--ease-fluid), box-shadow .2s var(--ease-fluid), border-color .2s; }
+    .ui-lift:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+  }
+
+  /* A row of cards swiped sideways on a phone, running to the screen's
+     edges; from a tablet up, a plain row of --deck-cols columns that
+     scrolls only when there are more. */
+  .ui-deck {
+    display: grid; grid-auto-flow: column; grid-auto-columns: min(84%, 320px); gap: 12px;
+    overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none;
+    margin-inline: -16px; padding: 4px 16px 12px; scroll-padding-inline: 16px;
+  }
+  .ui-deck::-webkit-scrollbar { display: none; }
+  .ui-deck > * { scroll-snap-align: start; min-width: 0; }
+  @media (min-width: 640px) {
+    .ui-deck { margin-inline: 0; padding-inline: 0; scroll-padding-inline: 0;
+      grid-auto-columns: calc((100% - (var(--deck-cols, 3) - 1) * 12px) / var(--deck-cols, 3)); }
+  }
+
+  /* Rings and bars fill as they appear (half a second, with the numbers'
+     CountUp); with reduced motion they are simply there. */
+  .ui-ring-draw { animation: ui-ring-draw .5s var(--ease-fluid) backwards .08s; }
+  .ui-seg-draw { animation: ui-seg-draw .5s var(--ease-fluid) backwards .08s; }
+  .ui-grow { transform-origin: left center; animation: ui-grow .5s var(--ease-fluid) backwards .08s; }
+
+  /* A row with actions under it: swipe it left on a phone (SwipeRow). */
+  .ui-swipe { display: grid; grid-template-columns: 100% auto; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .ui-swipe::-webkit-scrollbar { display: none; }
+  .ui-swipe > :first-child { scroll-snap-align: start; }
+  .ui-swipe > :last-child { scroll-snap-align: end; display: flex; }
+  @media (hover: hover) and (pointer: fine) { .ui-swipe { grid-template-columns: 100%; overflow: hidden; } .ui-swipe > :last-child { display: none; } }
+}
+@keyframes ui-ring-draw { from { stroke-dashoffset: var(--ring-full, 0); } }
+@keyframes ui-grow { from { transform: scaleX(0); } }
+@keyframes ui-seg-draw { from { stroke-dasharray: 0 var(--ring-c, 1000); } }
+@media (prefers-reduced-motion: reduce) {
+  .ui-ring-draw, .ui-seg-draw, .ui-grow { animation: none; }
+  .bottom-tabs-pill.is-ready { transition: none; }
+  .ui-lift:hover { transform: none; }
+}

@@ -49,7 +49,7 @@ export default function BackupIndicator() {
   const finished = p.phase === "done" || p.phase === "cancelled" || p.phase === "failed";
 
   return (
-    <div className="fixed bottom-5 left-5 z-[300] w-[340px] max-w-[calc(100vw-2.5rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-2xl p-3.5 animate-in slide-in-from-bottom-4">
+    <div className="fixed bottom-[calc(1.25rem_+_var(--tabbar-h,0px))] left-5 z-[300] w-[340px] max-w-[calc(100vw-2.5rem)] rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-2xl p-3.5 animate-in slide-in-from-bottom-4">
       <div className="flex items-center gap-2 mb-2">
         {p.phase === "failed" ? (
           <AlertTriangle className="w-4 h-4 text-[var(--state-overdue-text)] shrink-0" />
