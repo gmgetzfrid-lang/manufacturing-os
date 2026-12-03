@@ -70,10 +70,15 @@ export default function UploadIndicator() {
         next[e.id] = { id: e.id, name: e.name, percent: 0, status: "error", error: e.error, retry: e.retry, _t: prev[e.id]?._t ?? Date.now() };
       } else if (e.kind === "retrying") {
         if (next[e.id]) next[e.id] = { ...next[e.id], status: "uploading", percent: 0, retrying: true, retry: undefined, error: undefined };
+      } else if (e.kind === "dropped") {
+        for (const [k, v] of Object.entries(next)) if (v.name === e.name && v.status === "error") delete next[k];
       } else if (next[e.id]) {
         next[e.id] = { ...next[e.id], status: "done", percent: 100, retrying: false };
         window.setTimeout(() => setItems((p) => { if (p[e.id]?.status !== "done") return p; const n = { ...p }; delete n[e.id]; return n; }), 2500);
       }
+      // The same file went through another way (its row's own Try again):
+      // a failed card left for it would say it didn't, so it goes.
+      if (e.kind === "done") for (const [k, v] of Object.entries(next)) if (k !== e.id && v.name === e.name && v.status === "error" && v.retry) delete next[k];
       return next;
     });
   }), []);

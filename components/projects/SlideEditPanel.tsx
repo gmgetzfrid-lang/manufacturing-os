@@ -42,13 +42,15 @@ export default function SlideEditPanel({ edit, slideKey, slideNo, rowKey, rowKin
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // What a Remove left where: an equipment photo stays with its equipment.
+  const [left, setLeft] = useState<{ slide: string; text: string } | null>(null);
   const here = slideKey ? edit.picsOf(slideKey) : { pics: [], chosen: false, room: 0, why: "This slide has no room for pictures." };
   const tags = slideKey ? edit.tagsOf(slideKey) : [];
   const [upTag, setUpTag] = useState<string>("");
   const onSlide = edit.options.filter((o) => tags.some((t) => normalizeTag(t) === normalizeTag(o.tag)));
   const others = edit.options.filter((o) => !onSlide.includes(o));
   const run = async (what: string, f: () => Promise<void>) => {
-    setBusy(what); setErr(null); setSaved(false);
+    setBusy(what); setErr(null); setSaved(false); setLeft(null);
     try { await f(); setSaved(true); } catch (e) { setErr(sayError(e)); } finally { setBusy(null); }
   };
   const plain = (p: SlidePicChoice & { url?: string }): SlidePicChoice => ({ path: p.path, caption: p.caption, ...(p.tag ? { tag: p.tag } : {}) });
@@ -57,7 +59,11 @@ export default function SlideEditPanel({ edit, slideKey, slideNo, rowKey, rowKin
     await edit.setPics(slideKey, next);
     setPicking(false);
   });
-  const remove = (path: string) => slideKey && run(`rm:${path}`, () => edit.setPics(slideKey, here.pics.filter((p) => p.path !== path).map(plain)));
+  const remove = (path: string) => slideKey && run(`rm:${path}`, async () => {
+    const tag = here.pics.find((p) => p.path === path)?.tag;
+    await edit.setPics(slideKey, here.pics.filter((p) => p.path !== path).map(plain));
+    if (tag) setLeft({ slide: slideKey, text: `Taken off the slide. It stays in ${tag}'s photos.` });
+  });
   const reset = () => slideKey && run("reset", () => edit.setPics(slideKey, null));
   const upload = (f: File | undefined) => f && slideKey && run("upload", async () => {
     const pic = await edit.upload(f, upTag || null);
@@ -98,17 +104,25 @@ export default function SlideEditPanel({ edit, slideKey, slideNo, rowKey, rowKin
               <ul className="mt-2 space-y-2">
                 {here.pics.map((p) => (
                   <li key={p.path} className="flex items-center gap-3 rounded-lg ring-1 ring-[var(--color-border)] p-2">
-                    <div className="w-20 shrink-0">{p.url ? (/* eslint-disable-next-line @next/next/no-img-element */ <img src={p.url} alt="" className={thumb} />) : <SignedImg path={p.path} alt="" className={thumb} />}</div>
+                    <div className="w-20 shrink-0">
+                      {p.url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={p.url} alt="" className={thumb} />
+                      ) : <SignedImg path={p.path} alt="" className={thumb} />}
+                    </div>
                     <div className="min-w-0 flex-1">
                       <div className="text-body font-medium truncate">{p.caption || "Picture"}</div>
                       <div className="text-caption text-[var(--color-text-muted)]">{here.chosen ? "You picked it" : "The app picked it"}</div>
                     </div>
-                    <button type="button" onClick={() => void remove(p.path)} disabled={!!busy} className={btnRow} aria-label={`Take ${p.caption || "this picture"} off the slide`}>
+                    <button type="button" onClick={() => void remove(p.path)} disabled={!!busy} className={btnRow}
+                      aria-label={`Take ${p.caption || "this picture"} off the slide${p.tag ? `. It stays in ${p.tag}'s photos` : ""}`}
+                      title={p.tag ? `Takes it off this slide. It stays in ${p.tag}'s photos.` : "Takes it off this slide."}>
                       <Trash2 className="w-4 h-4" /> Remove
                     </button>
                   </li>
                 ))}
               </ul>
+              {left && left.slide === slideKey && <p role="status" className="mt-1.5 text-body text-[var(--color-text-muted)]">{left.text}</p>}
               <div className="mt-3 flex flex-wrap gap-2">
                 {!picking && <button type="button" onClick={() => setPicking(true)} disabled={!!busy || full} className={btnQuiet}><ImagePlus className="w-4 h-4" /> Add a picture</button>}
                 {here.chosen && <button type="button" onClick={() => void reset()} disabled={!!busy} className={btnQuiet}><RotateCcw className="w-4 h-4" /> Use the app&apos;s picks</button>}

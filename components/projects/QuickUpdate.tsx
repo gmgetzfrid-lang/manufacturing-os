@@ -158,7 +158,7 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
   // again. One that fails never stops the others.
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [fileBusy, setFileBusy] = useState<string | null>(null);
-  const [files, setFiles] = useState<Array<{ key: string; file: File; chars: number | null; error: string | null }>>([]);
+  const [files, setFiles] = useState<Array<{ key: string; file: File; chars: number | null; words?: string; error: string | null }>>([]);
   /** One file's words (a picture or scanned page copied out by the AI). */
   const readOne = async (f: File): Promise<string> => {
     const r = await readNoteFile(f);
@@ -183,13 +183,13 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
     const cur = store.get(draftKey(projectId)) ?? "";
     setDraft([cur.trim(), words].filter(Boolean).join("\n\n"));
   };
-  const markFile = (key: string, patch: { chars: number | null; error: string | null }) => setFiles((cur) => cur.map((x) => (x.key === key ? { ...x, ...patch } : x)));
+  const markFile = (key: string, patch: { chars: number | null; words?: string; error: string | null }) => setFiles((cur) => cur.map((x) => (x.key === key ? { ...x, ...patch } : x)));
   const readFile = async (key: string, f: File): Promise<number | null> => {
     setFileBusy(`Reading ${f.name}…`);
     try {
-      const words = await tryUpload(f.name, () => readOne(f), { onRetried: (w) => { appendWords(w); markFile(key, { chars: w.length, error: null }); } }, key);
+      const words = await tryUpload(f.name, () => readOne(f), { onRetried: (w) => { appendWords(w); markFile(key, { chars: w.length, words: w, error: null }); } }, key);
       appendWords(words);
-      markFile(key, { chars: words.length, error: null });
+      markFile(key, { chars: words.length, words, error: null });
       return f.lastModified || 0;
     } catch (e) { markFile(key, { chars: null, error: sayError(e) }); return null; }
     finally { setFileBusy(null); }
@@ -205,6 +205,23 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
     // A file typed up over a shift: which shift, from when it was last saved
     // (said plainly, and changeable).
     if (latest && from.id === "now") setFrom({ id: "shift", w: shiftAt(Math.min(latest, Date.now()), tz, times), auto: true });
+  };
+  // Take a file back out: its words leave the box, what was typed stays.
+  // Words changed in the box can't be found, so they stay and it says so.
+  const removeFile = (key: string) => {
+    const f = files.find((x) => x.key === key);
+    const left = files.filter((x) => x.key !== key);
+    setFiles(left);
+    if (!left.some((x) => x.words) && from.id === "shift" && from.auto) setFrom({ id: "now" });
+    if (!f?.words) return;
+    const at = note.lastIndexOf(f.words);
+    if (at < 0) { setErr(`The words from ${f.file.name} were changed in the box, so they're still there. Take them out by hand.`); return; }
+    setDraft([note.slice(0, at).trimEnd(), note.slice(at + f.words.length).trimStart()].filter(Boolean).join("\n\n"));
+  };
+  // Clear: the box, the files read into it, and the shift picked from them.
+  const clearAll = () => {
+    setDraft(""); setFiles([]);
+    if (from.id === "shift" && from.auto) setFrom({ id: "now" });
   };
   // What's folded in More details, and how much of it is set.
   const aboutShown = !!note.trim() || !!parts?.length;
@@ -439,7 +456,7 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
               className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-body font-medium hover:bg-[var(--color-accent-hover)] disabled:opacity-50">
               {busy ? <><Loader2 className="w-4 h-4 animate-spin" /> {progress ?? "Reading…"}</> : parts?.length ? `Read all ${parts.filter((p) => !skip.has(p.key)).length} shift${parts.filter((p) => !skip.has(p.key)).length === 1 ? "" : "s"}` : "Read it"}
             </button>
-            {note && !busy && <button type="button" onClick={() => setDraft("")} className="inline-flex items-center justify-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">Clear</button>}
+            {(note || files.length > 0) && !busy && <button type="button" onClick={clearAll} className="inline-flex items-center justify-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">Clear</button>}
             {!canSpeak && <span className="text-caption text-[var(--color-text-muted)]">To talk, use the mic on your keyboard.</span>}
           </div>
           {listening && (
@@ -466,6 +483,12 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
                       <button type="button" disabled={!!fileBusy || busy} onClick={() => void readFile(f.key, f.file)}
                         className="shrink-0 h-8 px-2.5 rounded-md border border-[var(--color-border-strong)] font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">Try again</button>
                     )}
+                    {/* Still reading: its words aren't in the box yet to take out. */}
+                    <button type="button" disabled={busy || (f.chars == null && !f.error)} onClick={() => removeFile(f.key)}
+                      aria-label={`Remove ${f.file.name}${f.words ? " and its words" : ""}`} title={f.words ? "Remove it and its words" : "Remove"}
+                      className="ui-press shrink-0 h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 grid place-items-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">
+                      <X aria-hidden className="w-4 h-4" />
+                    </button>
                   </li>
                 ))}
               </ul>

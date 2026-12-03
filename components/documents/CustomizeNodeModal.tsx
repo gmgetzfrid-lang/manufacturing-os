@@ -6,18 +6,19 @@ import { useToast } from "@/components/providers/ToastProvider";
 // description. Mirrors SharePoint's library/folder customization, tied
 // to the workspace palette via the "brand" duotone tint.
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { X, Check, Loader2, ImageIcon } from "lucide-react";
 import DropZone from "@/components/ui/DropZone";
 import { NODE_ICON_KEYS, NodeIcon } from "@/lib/nodeIcons";
 import NodeCover, { type NodeAppearanceLike } from "@/components/documents/NodeCover";
-import { uploadToPath } from "@/lib/storage";
+import { getSignedUrlForPath, uploadToPath } from "@/lib/storage";
 import { tryUpload } from "@/lib/uploadRetry";
 import { useEscapeClose } from "@/components/documents/useEscapeClose";
 
 import { friendlyError } from "@/lib/friendlyError";
 import { FieldError } from "@/components/ui/Field";
+import { btnRow } from "@/components/admin/kit";
 const COLOR_SWATCHES = ["#4f46e5", "#2563eb", "#0ea5e9", "#0d9488", "#059669", "#65a30d", "#ca8a04", "#ea580c", "#dc2626", "#7c3aed", "#475569", "#78716c"];
 
 export interface CustomizeValue {
@@ -33,6 +34,37 @@ export interface CustomizeValue {
   bgTint?: "brand" | "neutral";
   bgImagePath?: string;
   bgOpacity?: number;     // 0.05..0.35
+}
+
+const isLink = (s: string) => /^(https?:|data:|blob:)/i.test(s);
+
+/** A small picture of the image picked: a link as it is, an upload signed. */
+function Thumb({ src }: { src: string }) {
+  const direct = isLink(src);
+  const [signed, setSigned] = useState<{ path: string; url: string } | null>(null);
+  useEffect(() => {
+    if (direct) return;
+    let live = true;
+    getSignedUrlForPath(src, 3600).then((url) => { if (live) setSigned({ path: src, url }); }).catch(() => { /* the icon stays */ });
+    return () => { live = false; };
+  }, [src, direct]);
+  const url = direct ? src : signed?.path === src ? signed.url : undefined;
+  return (
+    <span className="shrink-0 w-14 h-10 rounded-md overflow-hidden ring-1 ring-[var(--color-border-strong)] bg-[var(--color-surface-2)] grid place-items-center">
+      {/* eslint-disable-next-line @next/next/no-img-element -- a pasted link or a signed storage URL */}
+      {url ? <img key={url} src={url} alt="" className="w-full h-full object-cover" draggable={false} onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} /> : <ImageIcon aria-hidden className="w-4 h-4 text-[var(--color-text-faint)]" />}
+    </span>
+  );
+}
+
+/** "Cover image removed. Undo", right where it was. */
+function UndoLine({ text, onUndo }: { text: string; onUndo: () => void }) {
+  return (
+    <div role="status" className="mt-2 flex items-center gap-3">
+      <span className="min-w-0 flex-1 text-body text-[var(--color-text-muted)]">{text}</span>
+      <button type="button" onClick={onUndo} className={btnRow}>Undo</button>
+    </div>
+  );
 }
 
 export default function CustomizeNodeModal({
@@ -57,11 +89,18 @@ export default function CustomizeNodeModal({
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [bgUploading, setBgUploading] = useState(false);
+  // The image just taken off (cover or background), for Undo.
+  const [taken, setTaken] = useState<{ kind: "cover" | "bg"; patch: Partial<CustomizeValue> } | null>(null);
 
   if (!open || typeof document === "undefined") return null;
 
   const preview: NodeAppearanceLike = { color: v.color, icon: v.icon, coverImageUrl: v.coverImageUrl, coverTint: v.coverTint };
   const set = (patch: Partial<CustomizeValue>) => setV((p) => ({ ...p, ...patch }));
+  const removeCover = () => { setTaken({ kind: "cover", patch: { coverImageUrl: v.coverImageUrl } }); set({ coverImageUrl: undefined }); };
+  // The background stays on Image, so another can go in.
+  const removeBg = () => { setTaken({ kind: "bg", patch: { bgImagePath: v.bgImagePath } }); set({ bgImagePath: undefined }); };
+  const undoTaken = () => { if (taken) set(taken.patch); setTaken(null); };
+  const forget = (kind: "cover" | "bg") => setTaken((t) => (t?.kind === kind ? null : t));
 
   const handleUpload = async (file: File) => {
     if (!storagePrefix) return;
@@ -71,7 +110,8 @@ export default function CustomizeNodeModal({
       const rand = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}`;
       const path = `${storagePrefix.replace(/\/+$/, "")}/covers/${rand}.${ext}`;
       // Wrapped for "Try again" on the corner card with the same image.
-      await tryUpload(file.name, () => uploadToPath(file, path, { contentType: file.type }), { onRetried: () => set({ coverImageUrl: path }) });
+      await tryUpload(file.name, () => uploadToPath(file, path, { contentType: file.type }), { onRetried: () => { forget("cover"); set({ coverImageUrl: path }); } });
+      forget("cover");
       set({ coverImageUrl: path }); // stored as a storage path; NodeCover signs it
     } catch (e) {
       showToast({ type: "error", title: "The image didn't upload", message: e instanceof Error ? e.message : "Try again." });
@@ -87,7 +127,7 @@ export default function CustomizeNodeModal({
       const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "");
       const rand = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}`;
       const path = `${storagePrefix.replace(/\/+$/, "")}/backgrounds/${rand}.${ext}`;
-      const apply = () => set({ bgImagePath: path, bgType: "image", bgOpacity: v.bgOpacity ?? 0.18, bgTint: v.bgTint ?? "neutral" });
+      const apply = () => { forget("bg"); set({ bgImagePath: path, bgType: "image", bgOpacity: v.bgOpacity ?? 0.18, bgTint: v.bgTint ?? "neutral" }); };
       await tryUpload(file.name, () => uploadToPath(file, path, { contentType: file.type }), { onRetried: apply });
       apply();
     } catch (e) {
@@ -159,7 +199,7 @@ export default function CustomizeNodeModal({
           <div>
             <label className="text-body font-medium text-[var(--color-text-faint)] flex items-center gap-1.5"><ImageIcon className="w-3 h-3" /> Cover image</label>
             <div className="mt-1 space-y-2">
-              <input aria-label="Cover image URL" value={v.coverImageUrl ?? ""} onChange={(e) => set({ coverImageUrl: e.target.value || undefined })}
+              <input aria-label="Cover image URL" value={v.coverImageUrl ?? ""} onChange={(e) => { forget("cover"); set({ coverImageUrl: e.target.value || undefined }); }}
                 placeholder={storagePrefix ? "Paste a link, or add an image below" : "https://…/photo.jpg"}
                 className="w-full min-w-0 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-body text-[var(--color-text)]" />
               {storagePrefix && (
@@ -167,9 +207,14 @@ export default function CustomizeNodeModal({
                   onFiles={(fs) => void handleUpload(fs[0])} />
               )}
             </div>
-            {v.coverImageUrl && !/^(https?:|data:|blob:)/i.test(v.coverImageUrl) && (
-              <p className="text-body text-[var(--color-text-muted)] mt-1">Uploaded image · stored securely</p>
+            {v.coverImageUrl && (
+              <div className="mt-2 flex items-center gap-3">
+                <Thumb src={v.coverImageUrl} />
+                <span className="min-w-0 flex-1 truncate text-body text-[var(--color-text-muted)]">{isLink(v.coverImageUrl) ? "Linked image" : "Uploaded image · stored securely"}</span>
+                <button type="button" onClick={removeCover} className={btnRow} aria-label="Remove cover image">Remove</button>
+              </div>
             )}
+            {taken?.kind === "cover" && !v.coverImageUrl && <UndoLine text="Cover image removed." onUndo={undoTaken} />}
           </div>
 
           {/* page header size */}
@@ -218,7 +263,14 @@ export default function CustomizeNodeModal({
                 <DropZone variant="compact" accept="image/*" what={v.bgImagePath ? "a new background image" : "a background image"}
                   chooseLabel={v.bgImagePath ? "Replace image" : "Choose an image"} disabled={!storagePrefix}
                   busy={bgUploading ? "Uploading" : false} onFiles={(fs) => void handleBgUpload(fs[0])} />
-                {v.bgImagePath && <p className="text-body text-[var(--color-text-muted)]">Image set</p>}
+                {v.bgImagePath && (
+                  <div className="flex items-center gap-3">
+                    <Thumb src={v.bgImagePath} />
+                    <span className="min-w-0 flex-1 truncate text-body text-[var(--color-text-muted)]">Background image</span>
+                    <button type="button" onClick={removeBg} className={btnRow} aria-label="Remove background image">Remove</button>
+                  </div>
+                )}
+                {taken?.kind === "bg" && !v.bgImagePath && <UndoLine text="Background image removed." onUndo={undoTaken} />}
                 <label className="block text-body text-[var(--color-text-muted)]">
                   Strength {Math.round((v.bgOpacity ?? 0.18) * 100)}%
                   <input type="range" min={5} max={35} value={Math.round((v.bgOpacity ?? 0.18) * 100)}

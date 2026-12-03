@@ -236,6 +236,9 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
   const [uploading, setUploading] = useState<File | null>(null);
   // A file that didn't go through is kept, so Try again needs no re-picking.
   const [failed, setFailed] = useState<File | null>(null);
+  // PDFs filed in Documents from here: taking one off this list (or Back,
+  // or Cancel) doesn't unfile it, so say so and link to it.
+  const [kept, setKept] = useState<Array<{ id: string; label: string; href: string }>>([]);
   const upload = async (file: File | null | undefined) => {
     if (!file) return;
     setFailed(null);
@@ -250,6 +253,8 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
         const d = await uploadProjectFile({ orgId, projectId, projectName: projectName ?? home?.name ?? "Project", file, prefix: kind === "pssr" ? "PSSR" : kind === "mi" ? "MI" : kind === "qaqc" ? "QAQC" : "CHECKLIST",
           title: file.name.replace(/\.pdf$/i, ""), part, actorUserId: actor.uid, actorEmail: actor.email });
         filed = true;
+        const href = `/documents/${home?.place?.libraryId ?? ""}?doc=${d.documentId}`;
+        setKept((k) => [...k.filter((x) => x.id !== d.documentId), { id: d.documentId, label: d.label, href }]);
         return { id: d.documentId, label: d.label };
       }, { onRetried: (p) => { setFailed(null); setErr(null); setDoc(p); void read(p); } });
       setDoc(picked);
@@ -366,6 +371,14 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
             </button>
             <button onClick={onCancel} className="inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">Cancel</button>
           </div>
+          {kept.map((k) => (
+            <p key={k.id} className="text-body text-[var(--color-text-muted)]">
+              {k.id === doc?.id
+                ? <>Filed in Documents as {k.label}. It stays there even if you take it off here or cancel.</>
+                : <>{k.label} stays in Documents. An Admin or Document Controller can delete it there.</>}{" "}
+              <Link href={k.href} className="font-medium text-[var(--color-accent-text)] hover:underline">Open it</Link>
+            </p>
+          ))}
           {results.length > 0 && !doc && (
             <ul className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)] overflow-hidden">
               {results.map((d) => (

@@ -14,12 +14,13 @@
 // every drawing in the package is still the current revision.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Camera, CheckCircle2, CircleAlert, Clock, FilePlus2, Search, Upload } from "lucide-react";
+import { Camera, CheckCircle2, CircleAlert, Clock, FilePlus2, Search, Send, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
 import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import DropZone from "@/components/ui/DropZone";
+import FileThumb from "@/components/ui/FileThumb";
 import DocScanner from "@/components/scan/DocScanner";
 import { friendlyError } from "@/lib/friendlyError";
 import { tryUpload } from "@/lib/uploadRetry";
@@ -50,6 +51,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const [addTitle, setAddTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  // Files dropped or chosen wait here, each with an X, until Send: once
+  // sent, only the project team can turn one down (nothing is deleted).
+  const [tray, setTray] = useState<{ id: string; target: Target; file: File }[]>([]);
   // Who's sending, and the crew code: asked once, kept on this phone.
   const [who, setWho] = useState<{ name: string; company: string; crew: string }>(() => {
     try { const v = JSON.parse(window.localStorage.getItem("mfgos:returns-sender") ?? "{}") as Partial<{ name: string; company: string; crew: string }>; return { name: v.name ?? "", company: v.company ?? "", crew: v.crew ?? "" }; } catch { return { name: "", company: "", crew: "" }; }
@@ -78,9 +82,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   }, [view, find]);
 
   const ready = who.name.trim().length >= 2 && who.company.trim().length >= 2 && (!view?.crewCode || /^\d{6}$/.test(who.crew.trim()));
-  const send = async (target: Target, file: File) => {
-    if (!pkg) return;
-    if (!ready) { setAskWho(true); setMsg({ tone: "err", text: view?.crewCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return; }
+  const send = async (target: Target, file: File, quiet = false): Promise<boolean> => {
+    if (!pkg) return false;
+    if (!ready) { setAskWho(true); setMsg({ tone: "err", text: view?.crewCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return false; }
     setBusy(true); setMsg(null);
     try {
       const form = new FormData();
@@ -99,15 +103,37 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         if (!res.ok || !b?.ok) throw new Error(b?.error || `It didn't go through (HTTP ${res.status}).`);
         return b.message;
       });
-      setMsg({ tone: "ok", text: message ?? "Sent." });
+      if (!quiet) setMsg({ tone: "ok", text: message ?? "Sent." });
       setPending(null); setAddTitle("");
-      await refresh();
+      if (!quiet) await refresh();
+      return true;
     } catch (e) {
       const t = friendlyError(e);
       if (/crew code/i.test(t)) setAskWho(true);
-      setMsg({ tone: "err", text: /wait|too many|paused|locked|closed|replaced|filed|opens once/i.test(t) ? t : `${t} The scan is kept: tap Send again.` });
+      setMsg({ tone: "err", text: /wait|too many|paused|locked|closed|replaced|filed|opens once/i.test(t) ? t : `${t} ${quiet ? "It's kept below" : "The scan is kept"}: tap Send again.` });
+      return false;
     } finally { setBusy(false); }
   };
+  // Held to send: a form keeps one file (a new one replaces it); new pages add up.
+  const hold = (target: Target, files: File[]) => {
+    setMsg(null);
+    setTray((t) => {
+      const add = files.map((file) => ({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, target, file }));
+      return target.itemId === "add" ? [...t, ...add] : [...t.filter((x) => x.target.itemId !== target.itemId), add[0]];
+    });
+  };
+  const sendTray = async () => {
+    if (!ready) { setAskWho(true); setMsg({ tone: "err", text: view?.crewCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return; }
+    let sent = 0;
+    for (const x of tray) {
+      if (!(await send(x.target, x.file, true))) break;
+      sent += 1;
+      setTray((t) => t.filter((y) => y.id !== x.id));
+    }
+    if (sent) { await refresh(); if (sent === tray.length) setMsg({ tone: "ok", text: `Sent ${sent === 1 ? "it" : `all ${sent}`}. The project team checks ${sent === 1 ? "it" : "them"} before ${sent === 1 ? "it goes" : "they go"} in the package.` }); }
+  };
+  // Another package opened: what was held was for the last one.
+  useEffect(() => { setTray([]); }, [open]);
   const pdfFile = (pdf: Uint8Array, name: string) => new File([pdf as BlobPart], `${name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "scan"}.pdf`, { type: "application/pdf" });
 
   // A scan is back: its code says which form it is; else ask.
@@ -244,7 +270,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       </Card>
       <VerdictChecked at={checkedAt} onCheck={() => void refresh()} />
 
-      <div className="mt-8 grid gap-3">
+      <div className="mt-8 grid grid-cols-[minmax(0,1fr)] gap-3">
 
       {sendOpen ? whoBox : (
         <Card>
@@ -257,7 +283,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           <h2 className="text-section font-semibold text-[var(--color-text)] flex-1 min-w-0">Signed forms</h2>
           <span className="shrink-0 text-body text-[var(--color-text-muted)] tabular-nums">{pkg.forms.length - blanks} of {pkg.forms.length} back</span>
         </div>
-        {sendOpen && <Button className="w-full" onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning("auto"); }} disabled={busy}><Camera className="w-4 h-4" /> Scan a signed form</Button>}
+        {sendOpen && <Button className="w-full" variant={tray.length ? "secondary" : "primary"} onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning("auto"); }} disabled={busy}><Camera className="w-4 h-4" /> Scan a signed form</Button>}
         {sendOpen && <p className="mt-1 text-body text-[var(--color-text-muted)]">Lay the form flat in good light. The project team checks it before it goes in the package.</p>}
         {pkg.waiting > 0 && <p className="mt-1 flex items-center gap-1.5 text-body text-[var(--color-text)]"><Clock aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />{pkg.waiting} sent and waiting for the project team.</p>}
         {msg && (msg.tone === "ok"
@@ -291,19 +317,19 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           </div>
         )}
 
-        <ul className="mt-4 grid gap-1">
+        <ul className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-1">
           {pkg.forms.map((f) => (
             <li key={f.id}>
               {/* A signed copy dropped on the form's row goes in as that form. */}
               <DropZone variant="wrap" accept={RETURN_ACCEPT} kinds="PDF, JPEG or PNG" what={`the signed ${f.title}`}
                 disabled={!sendOpen || busy} inputId={`pr-up-${f.id}`}
                 letGo={() => `Let go to send it as ${f.title}`}
-                onFiles={(fs) => void send({ itemId: f.id, title: f.title }, fs[0])}
+                onFiles={(fs) => hold({ itemId: f.id, title: f.title }, fs.slice(0, 1))}
                 className="flex items-center gap-3 min-h-12 py-1 rounded-lg">
               <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${f.signed ? "bg-[var(--state-released)]" : "bg-[var(--color-text-faint)]"}`} />
               <span className="min-w-0 flex-1">
-                <span className="block text-reading text-[var(--color-text)] truncate">{f.title}</span>
-                <span className="block text-caption text-[var(--color-text-muted)]">{f.waiting ? "Sent, waiting for the project team" : f.signed ? `Signed copy in, ${when(f.signed.at)}` : "Blank"}</span>
+                <span className="block text-reading text-[var(--color-text)] break-words sm:truncate">{f.title}</span>
+                <span className="block text-caption text-[var(--color-text-muted)]">{tray.some((x) => x.target.itemId === f.id) ? "Ready to send, below" : f.waiting ? "Sent, waiting for the project team" : f.signed ? `Signed copy in, ${when(f.signed.at)}` : "Blank"}</span>
               </span>
               {sendOpen && <>
                 <button type="button" disabled={busy} onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning({ itemId: f.id, title: f.title }); }} aria-label={`Scan ${f.title}`}
@@ -322,6 +348,30 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         </ul>
       </Card>
 
+      {sendOpen && tray.length > 0 && <Card>
+        <h2 className="text-reading font-semibold text-[var(--color-text)]">Ready to send</h2>
+        <p className="mt-0.5 text-body text-[var(--color-text-muted)]">Nothing has gone yet. Take out anything that&apos;s wrong, then send.</p>
+        <ul className="mt-2 grid gap-1" aria-label="Ready to send">
+          {tray.map((x) => (
+            <li key={x.id} className="flex items-center gap-3 min-w-0 py-1">
+              <FileThumb file={x.file} size={36} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-body font-medium text-[var(--color-text)]" title={x.file.name}>{x.file.name}</span>
+                <span className="block text-caption text-[var(--color-text-muted)]">{x.target.itemId === "add" ? "As new pages" : `As the signed ${x.target.title}`}</span>
+              </span>
+              <button type="button" disabled={busy} onClick={() => setTray((t) => t.filter((y) => y.id !== x.id))} aria-label={`Take out ${x.file.name}`} title="Take it out"
+                className="shrink-0 w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:opacity-50">
+                <X aria-hidden className="w-4 h-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Button onClick={() => void sendTray()} loading={busy} disabled={busy}><Send className="w-4 h-4" /> {tray.length === 1 ? "Send it" : `Send all ${tray.length}`}</Button>
+          {tray.length > 1 && <button type="button" disabled={busy} onClick={() => setTray([])} className="min-h-11 px-2 text-body text-[var(--color-text-muted)] hover:underline disabled:opacity-50">Take them all out</button>}
+        </div>
+      </Card>}
+
       {sendOpen && <Card>
         <h2 className="text-reading font-semibold text-[var(--color-text)]">Other pages</h2>
         <p className="mt-0.5 text-body text-[var(--color-text-muted)]">A chart, a photo, anything else that belongs with this package.</p>
@@ -330,7 +380,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         )}
         <DropZone className="mt-3" variant="compact" multiple accept={RETURN_ACCEPT} kinds="PDF, JPEG or PNG" what="files" hint={null}
           chooseLabel="Upload files" disabled={busy}
-          onFiles={(fs) => void (async () => { for (const file of fs) await send({ itemId: "add", title: file.name.replace(/\.[a-z0-9]+$/i, "") }, file); })()} />
+          onFiles={(fs) => { for (const file of fs) hold({ itemId: "add", title: file.name.replace(/\.[a-z0-9]+$/i, "") }, [file]); }} />
         <div className="mt-2 flex flex-wrap gap-2">
           <TakePhotosButton title="Photos for this package" disabled={busy}
             doneLabel={(n) => `Send ${n} photo${n === 1 ? "" : "s"}`}

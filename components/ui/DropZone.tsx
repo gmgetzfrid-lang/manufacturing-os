@@ -36,6 +36,7 @@ import FileThumb from "@/components/ui/FileThumb";
 import { useFileDrag } from "@/hooks/useFileDrag";
 import { checkFiles, describeAccept, hintLine, letGoWords } from "@/lib/fileDrop";
 import { formatBytes } from "@/lib/formatBytes";
+import { dropUploadRetry } from "@/lib/uploadRetry";
 
 export type DropZoneVariant = "box" | "compact" | "wrap";
 
@@ -388,7 +389,7 @@ export default function DropZone({
           />
         )}
         {held && onRemove && !busy && (
-          <button type="button" onClick={() => onRemove(0)} disabled={off} aria-label={`Remove ${held.name}`} title="Remove"
+          <button type="button" onClick={() => { dropUploadRetry(held.name); onRemove(0); }} disabled={off} aria-label={`Remove ${held.name}`} title="Remove"
             className="ui-press shrink-0 -mr-1 h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">
             <X aria-hidden className="w-4 h-4" />
           </button>
@@ -408,7 +409,7 @@ export default function DropZone({
                 <span className="text-caption text-[var(--color-text-muted)]">{formatBytes(f.size)}</span>
               </span>
               {onRemove && (
-                <button type="button" onClick={() => onRemove(i)} disabled={!!busy} aria-label={`Remove ${f.name}`} title="Remove"
+                <button type="button" onClick={() => { dropUploadRetry(f.name); onRemove(i); }} disabled={!!busy} aria-label={`Remove ${f.name}`} title="Remove"
                   className="ui-press shrink-0 h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">
                   <X aria-hidden className="w-4 h-4" />
                 </button>

@@ -34,7 +34,6 @@ import EquipmentTablePanel from "@/components/knowledge/EquipmentTablePanel";
 import AnswerTestEditor from "@/components/knowledge/AnswerTestEditor";
 import CandidateTablePanel from "@/components/knowledge/answer/CandidateTablePanel";
 import { Modal, ModalHeader } from "@/components/ui/Modal";
-import FileThumb from "@/components/ui/FileThumb";
 import DropZone from "@/components/ui/DropZone";
 import { useDraft } from "@/hooks/useDraft";
 
@@ -1129,12 +1128,14 @@ function SettleBox({ items, inline, onAttach, onRethink, primary }: {
   onRethink?: () => void;
   primary: boolean;
 }) {
-  const [added, setAdded] = useState<File[]>([]);
+  // The files go to the question box below, which lists each one with an X
+  // to take it out; no second copy of them here that couldn't follow that.
+  const [added, setAdded] = useState(0);
   const take = (list: FileList | File[] | null) => {
     const files = list ? [...list] : [];
     if (files.length === 0 || !onAttach) return;
     onAttach(files);
-    setAdded((a) => [...a, ...files]);
+    setAdded((n) => n + files.length);
   };
   const { best, needs } = settleParts(items);
   if (needs.length === 0 && best.length === 0) return null;
@@ -1160,22 +1161,12 @@ function SettleBox({ items, inline, onAttach, onRethink, primary }: {
       {onAttach && (
         <DropZone variant="compact" multiple inputId="settle-drop" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
           kinds="PDF or image" what="the document, or a photo of the page" photos={{ title: "Photo of the page" }}
-          hint={added.length > 0 ? "Added below. It goes with the next ask." : "PDF or image, read for this question, not added to the library"}
+          hint={added > 0 ? "Added to the question box below, where its X takes it out. It goes with the next ask." : "PDF or image, read for this question, not added to the library"}
           onFiles={take} />
-      )}
-      {added.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5">
-          {added.map((f, i) => (
-            <li key={`${f.name}-${i}`} className="inline-flex items-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] pl-1 pr-2 py-1 text-body font-medium text-[var(--color-text)] max-w-[260px]">
-              <FileThumb file={f} size={32} />
-              <span className="min-w-0 flex flex-col leading-tight"><span className="truncate">{f.name}</span><span className="font-normal text-caption text-[var(--color-text-muted)]">{f.size >= 1048576 ? `${(f.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(f.size / 1024))} KB`}</span></span>
-            </li>
-          ))}
-        </ul>
       )}
       {onRethink && (
         <button type="button" onClick={onRethink} className={act(primary)}>
-          <RefreshCw className="w-4 h-4" /> {added.length > 0 ? "Ask again with what I added" : "Ask again"}
+          <RefreshCw className="w-4 h-4" /> {added > 0 ? "Ask again with what I added" : "Ask again"}
         </button>
       )}
     </section>

@@ -12,7 +12,9 @@ import { UploadCancelledError } from "@/lib/storage";
 export type UploadRetryEvent =
   | { kind: "failed"; id: string; name: string; error: string; retry: () => void }
   | { kind: "retrying"; id: string; name: string }
-  | { kind: "done"; id: string; name: string };
+  | { kind: "done"; id: string; name: string }
+  /** The person took the file out where it lives: its failed card goes too. */
+  | { kind: "dropped"; id: string; name: string };
 
 type Listener = (e: UploadRetryEvent) => void;
 const listeners = new Set<Listener>();
@@ -25,6 +27,12 @@ export function subscribeUploadRetries(l: Listener): () => void {
 
 function emit(e: UploadRetryEvent) {
   listeners.forEach((l) => { try { l(e); } catch { /* a broken listener must not break uploads */ } });
+}
+
+/** A failed file was taken out on its own row (its X): drop the corner
+ *  card's "Try again" for it, so nothing offers to send what was removed. */
+export function dropUploadRetry(name: string): void {
+  emit({ kind: "dropped", id: "", name });
 }
 
 export async function tryUpload<T>(

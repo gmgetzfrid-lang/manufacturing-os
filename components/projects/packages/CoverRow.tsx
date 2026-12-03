@@ -39,6 +39,8 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
   const [theirs, setTheirs] = useState<AssetPhoto[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Taken off the cover, with an Undo: what it was and where it sat.
+  const [off, setOff] = useState<{ it: PkgItem; at: number; gone: boolean } | null>(null);
   // The equipment's own photos, once the picker opens.
   useEffect(() => {
     if (!picking || !asset || theirs) return;
@@ -63,15 +65,33 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
       : `made for it, with your logo${tail ? `${join}${tail}` : ""}`;
   const pkgPhotos = items.filter((i) => i.kind === "photo" && !i.cover && i.path);
 
-  const putOn = (it: PkgItem) => change("Putting it on the cover", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, cover: true } : x)) }));
-  const takeOff = (it: PkgItem) => change("Taking it off the cover", (p) => ({
-    ...p,
-    // A registry photo was only borrowed: it leaves the package. One of the package's own goes back to a page.
-    items: it.shared ? p.items.filter((x) => x.id !== it.id) : p.items.map((x) => (x.id === it.id ? { ...x, cover: false } : x)),
-  }));
-  const borrow = (ph: AssetPhoto) => change("Putting it on the cover", (p) => ({
+  const putOn = (it: PkgItem) => (setOff(null), change("Putting it on the cover", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, cover: true } : x)) })));
+  // A registry photo was only borrowed, and one added straight onto the cover was never a page:
+  // both leave the package. One of the package's own pages goes back to being a page.
+  const leaves = (it: PkgItem) => !!(it.shared || it.coverOnly);
+  const takeOff = async (it: PkgItem) => {
+    const at = items.findIndex((x) => x.id === it.id);
+    const gone = leaves(it);
+    await change(gone ? "Removing the photo" : "Taking it off the cover", (p) => ({
+      ...p,
+      items: gone ? p.items.filter((x) => x.id !== it.id) : p.items.map((x) => (x.id === it.id ? { ...x, cover: false } : x)),
+    }));
+    setOff({ it, at, gone });
+  };
+  const undoOff = async () => {
+    if (!off) return;
+    const { it, at } = off;
+    setOff(null);
+    await change("Putting it back on the cover", (p) => {
+      const rest = p.items.filter((x) => x.id !== it.id);
+      const next = [...rest];
+      next.splice(Math.min(Math.max(at, 0), rest.length), 0, { ...it, cover: true });
+      return { ...p, items: next };
+    });
+  };
+  const borrow = (ph: AssetPhoto) => (setOff(null), change("Putting it on the cover", (p) => ({
     ...p, items: [...p.items, { id: newItemId(), kind: "photo", title: ph.caption?.trim() || `${asset?.tag ?? "Equipment"} photo`, path: ph.file_url, mime: ph.content_type ?? "image/jpeg", pages: 1, cover: true, shared: true }],
-  }));
+  })));
   const upload = async (f: File | undefined) => {
     if (!f) return;
     const mime = f.type;
@@ -80,7 +100,8 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
     try {
       const path = packageFilePath(orgId, projectId, pkgKey, mime === "image/png" ? "png" : "jpg");
       await uploadToPath(f, path, { contentType: mime });
-      await change("Putting it on the cover", (p) => ({ ...p, items: [...p.items, { id: newItemId(), kind: "photo", title: f.name.replace(/\.[a-z0-9]+$/i, ""), path, mime, pages: 1, cover: true }] }));
+      await change("Putting it on the cover", (p) => ({ ...p, items: [...p.items, { id: newItemId(), kind: "photo", title: f.name.replace(/\.[a-z0-9]+$/i, ""), path, mime, pages: 1, cover: true, coverOnly: true }] }));
+      setOff(null);
     } catch (e) { setErr(e instanceof Error ? e.message : "The photo didn't upload."); }
     finally { setBusy(false); }
   };
@@ -120,7 +141,9 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
                   <div className="relative h-24 rounded-md overflow-hidden border border-[var(--color-border)] bg-[var(--color-surface)]">
                     {it.path && <Thumb path={it.path} alt={it.title} />}
                     {canEdit && (
-                      <button type="button" onClick={() => void takeOff(it)} aria-label={`Take ${it.title} off the cover`}
+                      <button type="button" onClick={() => void takeOff(it)}
+                        aria-label={leaves(it) ? `Remove ${it.title}` : `Take ${it.title} off the cover (it goes back to a page)`}
+                        title={leaves(it) ? "Remove" : "Take off the cover: back to a page"}
                         className="absolute top-1 right-1 w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md bg-[var(--color-surface)]/90 text-[var(--color-text)] hover:bg-[var(--color-surface)]">
                         <X aria-hidden className="w-4 h-4" />
                       </button>
@@ -130,6 +153,12 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
                 </li>
               ))}
             </ul>
+          )}
+          {off && canEdit && (
+            <p role="status" className="flex flex-wrap items-center gap-x-2 text-body text-[var(--color-text)]">
+              <span className="min-w-0">{off.gone ? `${off.it.title} is removed.` : `${off.it.title} is a page of its own again.`}</span>
+              <button type="button" onClick={() => void undoOff()} className={link}>Undo</button>
+            </p>
           )}
           {canEdit && !full && !picking && (
             <button type="button" onClick={() => setPicking(true)} className={`${link} justify-self-start`}>

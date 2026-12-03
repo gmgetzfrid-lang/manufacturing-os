@@ -9,7 +9,7 @@
 // shows where it lands.
 
 import React from "react";
-import { Check, RefreshCw, ArrowLeftRight } from "lucide-react";
+import { Check, RefreshCw, ArrowLeftRight, Undo2 } from "lucide-react";
 import { PALETTE_PRESETS, sideOf, deepOf, type Palette } from "@/components/providers/ThemeProvider";
 import { signalScale, isColorful, deepFor, accentFor, accentUsesOwn, logoTriplets, tripletGap, paintTriplet, type Triplet } from "@/lib/brandColors";
 import { extractLogoColors } from "@/lib/logoTheme";
@@ -86,6 +86,10 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
   const [reading, setReading] = React.useState(false);
   const [found, setFound] = React.useState<string[] | null>(null);
   const [note, setNote] = React.useState<string | null>(null);
+  // The logo read here (shown in the zone, with Replace and an X that
+  // clears its suggestions), and the colors from before it, for Undo.
+  const [logo, setLogo] = React.useState<File | null>(null);
+  const [before, setBefore] = React.useState<Palette | null>(null);
   const fromLogo = found ?? logoColors ?? null;
   const usable = React.useMemo(() => (fromLogo ?? []).filter(isColorful).slice(0, 6), [fromLogo]);
   const suggestions = React.useMemo(() => logoTriplets(fromLogo ?? []), [fromLogo]);
@@ -106,7 +110,7 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
   const [tooClose, setTooClose] = React.useState(false);
 
   const pick = (primary: string, name: string, id: string, secondary?: string) => {
-    setSel(null); setTooClose(false);
+    setSel(null); setTooClose(false); setBefore(null);
     onChange({ id, name, primary, secondary: secondary ?? primary, side });
   };
   const show = (i: number) => { setAt(i); setSel(null); setTooClose(false); onChange(paletteFromTriplet(suggestions[i], side)); };
@@ -123,15 +127,22 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
   };
 
   const readLogo = async (file: File) => {
+    const prev = value;
     setReading(true); setNote(null);
     try {
       const colors = (await extractLogoColors(file)).map((c) => c.hex);
-      setFound(colors);
+      setFound(colors); setLogo(file);
       const best = logoTriplets(colors)[0];
-      if (best) { setAt(0); setSel(null); setTooClose(false); onChange(paletteFromTriplet(best, side)); }
+      if (best) { setAt(0); setSel(null); setTooClose(false); setBefore((b) => b ?? prev); onChange(paletteFromTriplet(best, side)); }
       else setNote("That logo has no strong color (only black, white or grey), so the colors stay as they are.");
     } catch { setNote("Couldn't read that image. Try a PNG or SVG."); }
     finally { setReading(false); }
+  };
+  // Take the logo back out: its suggestions go; the colors stay (Undo puts them back).
+  const clearLogo = () => { setLogo(null); setFound(null); setAt(-1); setSel(null); setNote(null); };
+  const undoLogo = () => {
+    if (!before) return;
+    setSel(null); setTooClose(false); onChange(before); setBefore(null);
   };
 
   const swatch = ({ role, label }: { role: Role; label: string }) => {
@@ -239,8 +250,18 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
           {logoButton && (
             <div>
               <DropZone variant="compact" accept="image/png,image/jpeg,image/svg+xml,image/webp" what="a logo"
-                chooseLabel="Use colors from a logo" inputRef={fileRef} disabled={disabled}
-                busy={reading ? "Reading the logo" : false} onFiles={(fs) => void readLogo(fs[0])} />
+                chooseLabel={logo ? undefined : "Use colors from a logo"} inputRef={fileRef} disabled={disabled}
+                busy={reading ? "Reading the logo" : false} onFiles={(fs) => void readLogo(fs[0])}
+                files={logo ? [logo] : []} onRemove={clearLogo} />
+            </div>
+          )}
+          {before && (
+            <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="text-body text-[var(--color-text-muted)]">Colors set from the logo.</span>
+              <button type="button" disabled={disabled} onClick={undoLogo} className={btnQuiet}
+                aria-label="Undo: put back the colors from before the logo">
+                <Undo2 aria-hidden className="w-4 h-4" /> Undo
+              </button>
             </div>
           )}
           {note && <p role="status" className="text-body text-[var(--color-text-muted)]">{note}</p>}

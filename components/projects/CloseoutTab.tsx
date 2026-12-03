@@ -12,6 +12,7 @@
 // is; each phase has its own PSSR.
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Check, UploadCloud, ArrowRight, Loader2, Plus, FileText, ChevronDown, ChevronUp, CircleAlert } from "lucide-react";
 import type { Milestone } from "@/types/schema";
 import { listMilestones } from "@/lib/milestones";
@@ -59,6 +60,7 @@ import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { fileSize } from "@/components/projects/cost/FilePreview";
 import { sayError } from "@/components/projects/sayError";
+import { appConfirm } from "@/components/providers/DialogProvider";
 
 const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 // Where the punch list and change order steps come from: the app's own rule.
@@ -383,6 +385,35 @@ export default function CloseoutTab({ orgId, projectId, projectName, projectStat
     }, { onRetried: () => reload() });
     reload();
   };
+  // The attached files' names and where they open in Documents.
+  const [docs, setDocs] = useState<Map<string, { name: string; number: string; href: string }>>(new Map());
+  const docKey = useMemo(() => [...new Set((items ?? []).map((i) => i.documentId).filter((x): x is string => !!x))].sort().join(","), [items]);
+  useEffect(() => {
+    if (!docKey) return;
+    let live = true;
+    void supabase.from("documents").select("id, document_number, title, library_id").in("id", docKey.split(","))
+      .then(({ data }) => {
+        if (!live) return;
+        setDocs(new Map(((data ?? []) as Array<Record<string, unknown>>).map((d) => [String(d.id), {
+          name: String(d.title || d.document_number || "Document"),
+          number: String(d.document_number || ""),
+          href: `/documents/${String(d.library_id ?? "")}?doc=${String(d.id)}`,
+        }])));
+      });
+    return () => { live = false; };
+  }, [docKey]);
+  // Take the file back off: the item waits for its file again, and the
+  // file itself stays filed in Documents.
+  const detach = async (it: TurnoverItem, name: string) => {
+    if (!(await appConfirm({
+      title: `Detach the file from ${it.name}?`,
+      message: `${it.status === "received" ? `${it.name} goes back to Needed. ` : ""}The file${name ? ` ${name}` : ""} stays in Documents.`,
+      confirmLabel: "Detach the file",
+    }))) return;
+    void run(it.id, () => it.status === "received"
+      ? reviewTurnoverItem({ item: it, status: "open", documentId: null, note: `Detached ${name || "the file"}`, actor })
+      : attachTurnoverDocument({ item: it, documentId: null, documentLabel: name || null, actor }));
+  };
   const invoiced = money0 ? money0.entries.filter((e) => e.status !== "void" && (e.entry_type === "actual" || e.entry_type === "adjustment")).reduce((s, e) => s + Number(e.amount ?? 0), 0) : 0;
   const left = [
     !allWorkDone, !pssrOk, items && required.length > inCount, snap && snap.punchOpen > 0, snap && snap.openChangeOrders > 0,
@@ -527,9 +558,11 @@ export default function CloseoutTab({ orgId, projectId, projectName, projectStat
           )}
           {items.map((it) => (
             <TurnoverRow key={it.id} it={it} canManage={canManage} busy={busy === it.id}
+              doc={it.documentId ? docs.get(it.documentId) ?? null : null}
               onRequired={() => void run(it.id, () => updateTurnoverItem({ item: it, patch: { required: !it.required }, actor }))}
               onAccept={() => void run(it.id, () => reviewTurnoverItem({ item: it, status: "accepted", actor }))}
-              onFile={(file) => attachFile(it, file)} />
+              onFile={(file) => attachFile(it, file)}
+              onDetach={(name) => void detach(it, name)} />
           ))}
           {canManage && (
             <div className="py-2 flex items-center gap-2 flex-wrap">
@@ -961,8 +994,8 @@ const STATUS: Record<TurnoverItem["status"], { word: string; pill: string }> = {
 };
 
 /** One turnover document: needed for this job or not, where it stands,
- *  and attach the file or accept it. */
-function TurnoverRow({ it, canManage, busy, onRequired, onAccept, onFile }: { it: TurnoverItem; canManage: boolean; busy: boolean; onRequired: () => void; onAccept: () => void; onFile: (f: File) => Promise<void> }) {
+ *  and attach the file, open it, detach it or accept it. */
+function TurnoverRow({ it, doc, canManage, busy, onRequired, onAccept, onFile, onDetach }: { it: TurnoverItem; doc: { name: string; number: string; href: string } | null; canManage: boolean; busy: boolean; onRequired: () => void; onAccept: () => void; onFile: (f: File) => Promise<void>; onDetach: (name: string) => void }) {
   const file = useRef<HTMLInputElement | null>(null);
   // The file going up for this row, and one that didn't, kept for Try again.
   const [sending, setSending] = useState<File | null>(null);
@@ -975,16 +1008,22 @@ function TurnoverRow({ it, canManage, busy, onRequired, onAccept, onFile }: { it
     finally { setSending(null); }
   };
   const st = it.required ? STATUS[it.status] : { word: "Not for this job", pill: "is-muted" };
-  const small = "shrink-0 inline-flex items-center h-8 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50";
+  const small = "shrink-0 inline-flex items-center h-8 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50";
+  // The attached file by its own name (it was filed as "<item> - <file>").
+  const shown = doc ? (doc.name.startsWith(`${it.name} - `) ? doc.name.slice(it.name.length + 3) : doc.name) : "";
+  // Taken back before it's accepted; an accepted one is reopened on Quality first.
+  const canDetach = canManage && !!it.documentId && it.status !== "accepted" && it.status !== "waived";
   return (
     <DropZone variant="wrap" what={`the ${it.name}`} inputRef={file} disabled={!canAttach || busy || !!sending}
       onFiles={(fs) => void send(fs[0])} className="rounded-lg">
-    <div className={`py-2 flex items-center gap-3 text-body ${it.required ? "" : "opacity-60"}`}>
+    {/* Wraps on a narrow phone: the state and buttons drop under the name rather than squeeze it to a letter a line. */}
+    <div className={`py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-body ${it.required ? "" : "opacity-60"}`}>
       <button type="button" role="switch" aria-checked={it.required} aria-label={`${it.name} needed for this job`} disabled={!canManage || busy} onClick={onRequired}
         className={`ui-hit relative w-9 h-5 rounded-full shrink-0 transition-colors ${it.required ? "bg-[var(--color-main)]" : "bg-[var(--color-border-strong)]"} disabled:opacity-60`}>
         <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-[var(--color-surface)] shadow transition-all ${it.required ? "left-[18px]" : "left-0.5"}`} />
       </button>
-      <span className="min-w-0 flex-1 break-words leading-snug text-[var(--color-text)]" title={it.description ?? undefined}>{it.name}</span>
+      <span className="min-w-[8rem] flex-1 break-words leading-snug text-[var(--color-text)]" title={it.description ?? undefined}>{it.name}</span>
+      <span className="ml-auto flex items-center gap-3">
       <span className={`shrink-0 ui-pill ${st.pill}`}>
         {(busy || sending) && <Loader2 className="w-3 h-3 animate-spin" />}
         {st.word}
@@ -995,7 +1034,19 @@ function TurnoverRow({ it, canManage, busy, onRequired, onAccept, onFile }: { it
       {canManage && it.required && it.status === "received" && (
         <button type="button" disabled={busy} onClick={onAccept} className={small}>Accept</button>
       )}
+      </span>
     </div>
+    {it.documentId && !sending && (
+      <div className="pb-2 flex items-center gap-2 min-w-0 text-body">
+        <FileText aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+        {doc
+          ? <Link href={doc.href} title={doc.number ? `${doc.number} · open in Documents` : "Open in Documents"} className="min-w-0 truncate font-medium text-[var(--color-accent-text)] hover:underline">{shown}</Link>
+          : <span className="min-w-0 truncate text-[var(--color-text-muted)]">File attached</span>}
+        {canDetach && (
+          <button type="button" disabled={busy} onClick={() => onDetach(shown)} aria-label={`Detach ${shown || "the file"} from ${it.name}`} className={`${small} ml-auto`}>Detach</button>
+        )}
+      </div>
+    )}
     {(sending || failed) && (
       <div className="pb-2 flex items-center gap-2 text-body">
         <FileThumb file={(sending ?? failed!.file)} size={28} />

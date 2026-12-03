@@ -1054,6 +1054,45 @@ export default function TicketDetailView() {
     }
   };
 
+  // Taking a file back off the request: who added it (or an admin) while
+  // the request is open. Issued files and drafts already sent for review
+  // stay: they're the record. The history notes the removal.
+  const canRemoveFile = (f: TicketAttachment) => !!ticket && canAddFile && !ticket.archivedAt
+    && !['CLOSED', 'CANCELED'].includes(ticket.status) && f.type !== 'Final'
+    && (f.type !== 'Draft' || f.status === 'staged')
+    && (isAdmin || (!!userEmail && f.uploadedBy === userEmail));
+  const removeFile = async (f: TicketAttachment) => {
+    const orgId = activeOrgId;
+    if (!ticketId || !orgId) return;
+    const ok = await appConfirm({
+      title: `Remove ${f.name}?`,
+      message: "It comes off this request. The request's history keeps a note that it was removed.",
+      tone: "danger", confirmLabel: "Remove file",
+    });
+    if (!ok) return;
+    try {
+      const now = new Date().toISOString();
+      const { data: cur, error: readErr } = await supabase.from('tickets').select('attachments, history').eq('id', ticketId).single();
+      if (readErr) throw readErr;
+      const left = ((cur?.attachments as TicketAttachment[] | null) ?? []).filter((a) => (f.id ? a.id !== f.id : a.name !== f.name || a.url !== f.url));
+      const historyEntry = { action: 'File Removed', user: userEmail || 'Unknown', role: activeRole, date: now, details: `Removed ${f.type} file: ${f.name}` };
+      const { error: upErr } = await supabase.from('tickets').update({
+        attachments: left, last_modified: now,
+        history: [...((cur?.history as unknown[] | null) ?? []), historyEntry],
+      }).eq('id', ticketId);
+      if (upErr) throw upErr;
+      setTicket((t) => (t ? { ...t, attachments: left } : t));
+      if (viewerFile && (viewerFile.id ? viewerFile.id === f.id : viewerFile.name === f.name)) setViewerFile(null);
+      await logAuditAction({
+        action: 'TICKET_FILE_REMOVE', resourceId: ticketId, resourceType: 'ticket',
+        orgId, userId: uid || 'unknown', userEmail: userEmail || 'unknown', userRole: activeRole,
+        details: { fileName: f.name, fileType: f.type },
+      });
+    } catch (err) {
+      await appAlert({ title: `${f.name} wasn't removed`, message: friendlyError(err) });
+    }
+  };
+
   // Drop a file anywhere on the Files card: it asks what kind it is, then adds it.
   const filesInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -1951,11 +1990,19 @@ export default function TicketDetailView() {
                           {fmtDay(r.file.uploadedAt)}{r.file.uploadedBy ? ` by ${shortName(r.file.uploadedBy)}` : ''}
                         </td>
                         <td className="pr-3 py-1.5 whitespace-nowrap text-right">
+                          <span className="inline-flex items-center gap-1">
                           {r.redline && (
                             <button type="button" onClick={() => { setFileToRedline(r.file); setShowRedlineEditor(true); }} className={`${heroQuiet} h-8`}>
                               <Pen className="w-3.5 h-3.5" /> Redline
                             </button>
                           )}
+                          {canRemoveFile(r.file) && (
+                            <button type="button" onClick={() => void removeFile(r.file)} aria-label={`Remove ${r.file.name}`} title="Remove"
+                              className="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--state-overdue-text)]">
+                              <Trash2 aria-hidden className="w-4 h-4" />
+                            </button>
+                          )}
+                          </span>
                         </td>
                       </tr>
                     ))}

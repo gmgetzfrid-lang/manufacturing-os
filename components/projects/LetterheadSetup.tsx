@@ -5,7 +5,7 @@
 // the report's place marked; nudge the margins; print a test page.
 
 import React, { useState } from "react";
-import { FileUp, Loader2, Printer, Trash2, CircleAlert } from "lucide-react";
+import { FileUp, Loader2, Printer, Trash2, CircleAlert, X } from "lucide-react";
 import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
 import SlideTemplateSetup from "@/components/branding/SlideTemplateSetup";
 import { saveSlidesChoice, useSlidesChoice } from "@/lib/slidesChoice";
@@ -18,8 +18,8 @@ import { fileSize } from "@/components/projects/cost/FilePreview";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { sayError } from "@/components/projects/sayError";
 
-const btn = "inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] text-caption font-medium px-3.5 py-2 shadow-sm disabled:opacity-50";
-const quiet = "inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] text-caption font-medium text-[var(--color-text)] px-3 py-2 hover:bg-[var(--color-surface-2)] disabled:opacity-50";
+const btn = "inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] text-caption font-medium px-3.5 py-2 pointer-coarse:min-h-11 shadow-sm disabled:opacity-50";
+const quiet = "inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] text-caption font-medium text-[var(--color-text)] px-3 py-2 pointer-coarse:min-h-11 hover:bg-[var(--color-surface-2)] disabled:opacity-50";
 const ACCEPT = ".docx,.pdf,.png,.jpg,.jpeg,.webp";
 
 /** A page of the letterhead, shrunk to `width` px, with the report's place
@@ -191,6 +191,12 @@ export function LetterheadStep({ projectId, canManage }: { projectId: string; ca
               </button>
             )}
             {canManage && draft && saved && <button type="button" onClick={() => { setDraft(null); setErr(null); }} className={quiet}>Undo changes</button>}
+            {/* A first letterhead not saved yet: take it back out, to the zone. */}
+            {canManage && draft && !saved && (
+              <button type="button" onClick={() => { setDraft(null); setErr(null); setFailed(null); }} disabled={!!busy} className={quiet}>
+                <X className="w-4 h-4" /> Discard
+              </button>
+            )}
             {canManage && saved && !draft && (
               <button type="button" onClick={() => void remove()} disabled={!!busy} className={`${quiet} text-[var(--state-overdue-text)]`}>
                 {busy === "remove" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />} {busy === "remove" ? "Removing" : "Remove"}

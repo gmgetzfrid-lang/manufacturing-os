@@ -97,6 +97,8 @@ export interface PkgItem {
   cover?: boolean;
   /** A photo of the equipment from the registry: used here, never deleted with the package. */
   shared?: boolean;
+  /** Added straight onto the cover (never a page): taking it off the cover takes it out of the package. */
+  coverOnly?: boolean;
 }
 
 /** Photos that go on the cover: two at most, in package order. */

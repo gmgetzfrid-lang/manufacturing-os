@@ -3,14 +3,17 @@
 // LogoUploadModal: add or change the workspace logo straight from the side
 // menu (Admins only). Colors, the palette and the slide template live at
 // /admin/branding; this only handles the logo so nobody has to hunt for
-// the page.
+// the page. A new logo saves at once, with Undo on the toast after: the
+// old logo's file is kept, so Undo points the workspace back at it.
 
 import React, { useRef, useState } from "react";
 import Link from "next/link";
-import { Upload, CircleAlert } from "lucide-react";
+import { Upload, CircleAlert, X } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
+import type { OrgBranding } from "@/lib/orgBranding";
 import { appConfirm } from "@/components/providers/DialogProvider";
+import { useToast } from "@/components/providers/ToastProvider";
 import { uploadToPath } from "@/lib/storage";
 import { tryUpload } from "@/lib/uploadRetry";
 import DropZone from "@/components/ui/DropZone";
@@ -26,6 +29,7 @@ import { said } from "@/components/admin/said";
 export default function LogoUploadModal({ onClose }: { onClose: () => void }) {
   const { activeOrgId } = useRole();
   const { branding, logoUrl, save } = useOrgBranding();
+  const { showToast } = useToast();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<"upload" | "remove" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +44,7 @@ export default function LogoUploadModal({ onClose }: { onClose: () => void }) {
       const ext = (file.name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "");
       const rand = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}`;
       const path = `orgs/${activeOrgId}/branding/logo-${rand}.${ext}`;
+      const before: OrgBranding = { ...branding };
       // Upload, then point the workspace at it. Safe to repeat: same file,
       // same path, and saving the logo again just sets it again.
       await tryUpload(file.name, async () => {
@@ -47,6 +52,21 @@ export default function LogoUploadModal({ onClose }: { onClose: () => void }) {
         await save({ ...branding, logoPath: path, logoShape: shape });
       });
       onClose();
+      // Take it back: the logo from before (or none) is set again.
+      showToast({
+        type: "success",
+        title: before.logoPath ? "Logo replaced" : "Logo added",
+        duration: 10000,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            save(before).then(
+              () => showToast({ type: "success", title: before.logoPath ? "The old logo is back" : "Logo taken off" }),
+              (e) => showToast({ type: "error", title: "Couldn't undo the logo", message: said(e) }),
+            );
+          },
+        },
+      });
     } catch (e) {
       setError(said(e, "The logo didn't upload."));
       setBusy(null);
@@ -103,7 +123,13 @@ export default function LogoUploadModal({ onClose }: { onClose: () => void }) {
               <span className="block text-body text-[var(--color-text-muted)]">{formatBytes(picked.size)}{busy === "upload" ? ", uploading" : ""}</span>
             </span>
             {!busy && error && (
-              <Button size="sm" variant="secondary" onClick={() => void pick(picked)}>Try again</Button>
+              <>
+                <Button size="sm" variant="secondary" onClick={() => void pick(picked)}>Try again</Button>
+                <button type="button" onClick={() => { setPicked(null); setError(null); }} aria-label={`Remove ${picked.name}`} title="Remove"
+                  className="ui-press shrink-0 h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+                  <X aria-hidden className="w-4 h-4" />
+                </button>
+              </>
             )}
           </div>
         )}

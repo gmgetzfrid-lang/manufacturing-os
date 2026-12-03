@@ -244,18 +244,21 @@ function InvoicesSection({ orgId, projectId, canManage, actor, accounts, parties
     onChanged();
   };
 
-  // Void from the row's menu: the confirm names the invoice and the action.
-  const voidInvoice = async (doc: CostDocument) => {
+  // Void from the row's menu (or the drop's own line): the confirm names
+  // the invoice and the action. True once it's voided.
+  const voidInvoice = async (doc: CostDocument): Promise<boolean> => {
     const what = `${doc.vendorName ?? doc.fileName ?? "this"} invoice${doc.docNumber ? ` ${doc.docNumber}` : ""}`;
     if (!(await appConfirm({
       title: `Void the ${what}?`,
       message: `${doc.totalAmount != null ? `${fmtMoney(doc.totalAmount, doc.currency ?? "USD")}. ` : ""}It stays on the record but leaves every list, and nothing is posted from it.`,
       tone: "danger", confirmLabel: "Void invoice",
-    }))) return;
+    }))) return false;
     setBusy(doc.id); setErr(null);
     const res = await voidCostDoc({ doc, actor });
     setBusy(null);
-    if (!res.ok) setErr(res.error ?? "Couldn't void it."); else onChanged();
+    if (!res.ok) { setErr(res.error ?? "Couldn't void it."); return false; }
+    onChanged();
+    return true;
   };
 
   const rows = useMemo(() => invoices.map((doc) => ({
@@ -367,10 +370,10 @@ function InvoicesSection({ orgId, projectId, canManage, actor, accounts, parties
               {(() => {
                 const more: MoreItem[] = doc.status === "draft" ? [
                   { icon: <Pencil className="w-4 h-4" />, label: "Type the total", onClick: () => typeTotal(doc) },
-                  { icon: <Ban className="w-4 h-4" />, label: "Void invoice", tone: "bad", line: true, onClick: () => voidInvoice(doc) },
+                  { icon: <Ban className="w-4 h-4" />, label: "Void invoice", tone: "bad", line: true, onClick: () => { void voidInvoice(doc); } },
                 ] : doc.status === "parsed" ? [
                   ...(correcting !== doc.id ? [{ icon: <Pencil className="w-4 h-4" />, label: "Correct what was read", onClick: () => setCorrecting(doc.id) }] : []),
-                  { icon: <Ban className="w-4 h-4" />, label: "Void invoice", tone: "bad", line: true, onClick: () => voidInvoice(doc) },
+                  { icon: <Ban className="w-4 h-4" />, label: "Void invoice", tone: "bad", line: true, onClick: () => { void voidInvoice(doc); } },
                 ] : doc.status === "posted" && moving !== doc.id && accounts.length > 1 ? [
                   { icon: <ArrowRightLeft className="w-4 h-4" />, label: "Move to another budget line", onClick: () => setMoving(doc.id) },
                 ] : [];
@@ -416,7 +419,8 @@ function InvoicesSection({ orgId, projectId, canManage, actor, accounts, parties
   const list = (
     <>
       {canManage && (
-        <InvoiceDrop orgId={orgId} projectId={projectId} actor={actor} onDone={onChanged} setErr={setErr} />
+        <InvoiceDrop orgId={orgId} projectId={projectId} actor={actor} onDone={onChanged} setErr={setErr}
+          onVoid={(doc) => voidInvoice(invoices.find((d) => d.id === doc.id) ?? doc)} />
       )}
       {rows.length === 0 ? (
         framed ? <div className="px-4 pb-4 text-body text-[var(--color-text-muted)]">No invoices in yet.</div> : null
@@ -480,10 +484,12 @@ function InvoicesSection({ orgId, projectId, canManage, actor, accounts, parties
 /** Many invoices at once: upload each, then read it straight away. Each
  *  file has its own line and its own Try again; one failing never stops
  *  the rest. */
-type InvoiceJob = { key: string; file: File; state: "waiting" | "uploading" | "reading" | "done" | "failed"; error?: string; docId?: string };
-function InvoiceDrop({ orgId, projectId, actor, onDone, setErr }: {
+type InvoiceJob = { key: string; file: File; state: "waiting" | "uploading" | "reading" | "done" | "failed"; error?: string; docId?: string; doc?: CostDocument };
+function InvoiceDrop({ orgId, projectId, actor, onDone, setErr, onVoid }: {
   orgId: string; projectId: string; actor: Actor;
   onDone: () => void; setErr: (m: string | null) => void;
+  /** Void an invoice that went in (the list's own Void and confirm); true once voided. */
+  onVoid: (doc: CostDocument) => Promise<boolean>;
 }) {
   const [jobs, setJobs] = useState<InvoiceJob[]>([]);
   const working = jobs.some((j) => j.state === "waiting" || j.state === "uploading" || j.state === "reading");
@@ -502,7 +508,7 @@ function InvoiceDrop({ orgId, projectId, actor, onDone, setErr }: {
           if (!up.ok || !up.doc) throw new Error(up.error ?? "It didn't upload.");
           id = up.doc.id;
           docId = id;
-          patch(job.key, { docId: id });
+          patch(job.key, { docId: id, doc: up.doc });
         }
         patch(job.key, { state: "reading", error: undefined });
         try { await readCostDoc(orgId, projectId, id); }
@@ -547,7 +553,14 @@ function InvoiceDrop({ orgId, projectId, actor, onDone, setErr }: {
               {j.state === "failed" && (
                 <>
                   <button type="button" onClick={() => void retry(j)} className="shrink-0 h-7 pointer-coarse:h-11 px-2.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">Try again</button>
-                  <button type="button" onClick={() => setJobs((js) => js.filter((x) => x.key !== j.key))} aria-label={`Remove ${j.file.name} from the list`} className="ui-hit shrink-0 p-1 text-[var(--color-text-faint)] hover:text-[var(--color-text)]"><X className="w-3.5 h-3.5" /></button>
+                  {/* It went in but wasn't read: take it back with the list's Void.
+                      Nothing went in: the line is all there is to remove. */}
+                  {j.doc ? (
+                    <button type="button" onClick={() => void onVoid(j.doc!).then((gone) => { if (gone) setJobs((js) => js.filter((x) => x.key !== j.key)); })}
+                      aria-label={`Void ${j.file.name}`} className="shrink-0 h-7 pointer-coarse:h-11 px-2.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">Void</button>
+                  ) : (
+                    <button type="button" onClick={() => setJobs((js) => js.filter((x) => x.key !== j.key))} aria-label={`Remove ${j.file.name} from the list`} className="ui-hit shrink-0 p-1 text-[var(--color-text-faint)] hover:text-[var(--color-text)]"><X className="w-3.5 h-3.5" /></button>
+                  )}
                 </>
               )}
             </li>

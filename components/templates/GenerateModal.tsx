@@ -14,6 +14,8 @@ import {
   X, Loader2, Sparkles, Download, FileText, ChevronRight, AlertTriangle, Table2,
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
+import { appConfirm } from "@/components/providers/DialogProvider";
+import { escapeStackBusy } from "@/hooks/useEscapeClose";
 import { friendlyError } from "@/lib/friendlyError";
 import { useRole } from "@/components/providers/RoleContext";
 import { Button } from "@/components/ui/Button";
@@ -120,9 +122,30 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
     } finally { setBusy(null); }
   };
 
-  // Escape closes, as the X does (not while something is running).
+  // Take the spreadsheet back out, to pick another or none. Drafts made
+  // from it go too, so ask first when there are some.
+  const clearSource = async () => {
+    const name = picked?.name ?? source?.name ?? "the spreadsheet";
+    if (docs.length > 0 && !(await appConfirm({
+      title: `Remove ${name}?`,
+      message: `The ${docs.length} drafted document${docs.length === 1 ? "" : "s"} from it go too.`,
+      confirmLabel: "Remove spreadsheet",
+    }))) return;
+    setSource(null); setPicked(null); setUploadError(null);
+    setSheetNames([]); setSheet(""); setRowCount(null);
+    setDocs([]); setMapping(null); setNextOffset(null); setCost(0);
+  };
+  const removeX = (name: string) => (
+    <button type="button" onClick={() => void clearSource()} disabled={busy !== null} aria-label={`Remove ${name}`} title="Remove"
+      className="ui-press shrink-0 h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">
+      <X aria-hidden className="w-4 h-4" />
+    </button>
+  );
+
+  // Escape closes, as the X does (not while something is running, and not
+  // while a dialog over it, like Remove's confirm, takes the Escape).
   React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && busy === null) onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && busy === null && !escapeStackBusy()) onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [busy, onClose]);
@@ -213,6 +236,7 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
                       {busy === "upload" ? ", uploading" : source && rowCount !== null ? `, ${rowCount} rows` : ""}
                     </span>
                   </span>
+                  {busy !== "upload" && removeX(picked.name)}
                 </span>
               ) : source && (
                 <span className="inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)]">
@@ -220,6 +244,7 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
                   {rowCount !== null && (
                     <span className="text-[var(--color-text-muted)] font-normal">· {rowCount} rows</span>
                   )}
+                  {removeX(source.name)}
                 </span>
               )}
             </div>

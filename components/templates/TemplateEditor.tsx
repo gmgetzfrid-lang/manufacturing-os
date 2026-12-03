@@ -27,6 +27,20 @@ import {
 
 const KIND_LABEL: Record<string, string> = { docx: "Word (.docx)", xlsx: "Excel (.xlsx)" };
 
+// The words read from each example, kept with it, so taking an example off
+// takes its words too. Saved as one text, the examples' words in order.
+const SEP = "\n\n---\n\n";
+/** A saved template's words, tied back to its Word examples when they line
+ *  up one to one; otherwise kept as they are (read again on removal). */
+function splitExampleWords(text: string, files: Array<{ key: string; name: string }>) {
+  const docx = files.filter((f) => /\.docx$/i.test(f.name));
+  const parts = text ? text.split(SEP) : [];
+  if (parts.length > 0 && parts.length === docx.length) {
+    return { words: Object.fromEntries(docx.map((f, i) => [f.key, parts[i]])) as Record<string, string>, other: "" };
+  }
+  return { words: {} as Record<string, string>, other: text };
+}
+
 export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
   orgId: string;
   template: OutputTemplate | null;          // null = new
@@ -44,7 +58,11 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
     template?.templateFileKey ? { key: template.templateFileKey, name: template.templateFileName ?? "template" } : null,
   );
   const [examples, setExamples] = useState<Array<{ key: string; name: string }>>(template?.exampleFiles ?? []);
-  const [exampleText, setExampleText] = useState(template?.exampleText ?? "");
+  const [seed] = useState(() => splitExampleWords(template?.exampleText ?? "", template?.exampleFiles ?? []));
+  const [exampleWords, setExampleWords] = useState<Record<string, string>>(seed.words);
+  // Words not tied to any example (an older template's), kept as they are.
+  const [otherText, setOtherText] = useState(seed.other);
+  const exampleText = [otherText, ...examples.map((ex) => exampleWords[ex.key] ?? "")].filter((t) => t.trim()).join(SEP);
   const [placeholders, setPlaceholders] = useState<Placeholder[]>(template?.placeholders ?? []);
   const [loops, setLoops] = useState<string[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -116,7 +134,7 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
       // an .xlsx example is stored but not distilled.
       if (/\.docx$/i.test(file.name)) {
         const analysis = await analyzeTemplateFile(orgId, up.key, "docx");
-        setExampleText((prev) => (prev ? `${prev}\n\n---\n\n` : "") + analysis.preview);
+        setExampleWords((m) => ({ ...m, [up.key]: analysis.preview }));
         const words = analysis.preview.trim() ? analysis.preview.trim().split(/\s+/).length : 0;
         showToast({ type: "success", title: `${file.name} attached as a style example. Read ${words.toLocaleString()} words.` });
       } else {
@@ -137,6 +155,28 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
     catch (e) { showToast({ type: "error", title: "Couldn't read the example", message: friendlyError(e) }); }
     finally { setBusy(null); }
   };
+
+  // An example taken off takes its words. An older one whose words aren't
+  // tied to it yet is read again, and its words come out of the text.
+  const removeExample = async (ex: { key: string; name: string }) => {
+    setExamples((prev) => prev.filter((p) => p.key !== ex.key));
+    if (ex.key in exampleWords) {
+      setExampleWords((m) => { const next = { ...m }; delete next[ex.key]; return next; });
+      return;
+    }
+    if (!otherText.trim() || !/\.docx$/i.test(ex.name)) return;
+    setBusy("unread");
+    try {
+      const { preview } = await analyzeTemplateFile(orgId, ex.key, "docx");
+      setOtherText((t) => t.split(SEP).filter((part) => part !== preview).join(SEP));
+    } catch (e) {
+      showToast({ type: "error", title: `Couldn't take out the words from ${ex.name}`, message: friendlyError(e) });
+    } finally { setBusy(null); }
+  };
+
+  // The blank template taken back out: the zone is back to choose another.
+  // Its fill points stay, so their settings carry to the next file.
+  const clearTemplateFile = () => { setTemplateFile(null); setAnalysisNote(null); setLoops([]); };
 
   // Escape closes, as the X does (not while a file is going up).
   React.useEffect(() => {
@@ -224,6 +264,10 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
                   <span className="text-body font-medium px-1.5 py-0.5 rounded bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[var(--color-text-muted)]">
                     {KIND_LABEL[kind]}
                   </span>
+                  <button type="button" onClick={clearTemplateFile} disabled={busy !== null} aria-label={`Remove ${templateFile.name}`} title="Remove"
+                    className="ui-press shrink-0 h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">
+                    <X aria-hidden className="w-4 h-4" />
+                  </button>
                 </span>
               )}
             </div>
@@ -303,8 +347,8 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
                 <span key={ex.key} className="inline-flex items-center gap-1.5 text-body font-medium px-2 py-1 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
                   {pickedFiles[ex.key] ? <FileThumb file={pickedFiles[ex.key]} size={28} /> : <FileText className="w-3 h-3" />} {ex.name}
                   {pickedFiles[ex.key] && <span className="font-normal text-[var(--color-text-muted)]">{(pickedFiles[ex.key].size / 1024).toFixed(0)} KB</span>}
-                  <button onClick={() => setExamples((prev) => prev.filter((p) => p.key !== ex.key))} aria-label={`Remove ${ex.name}`}
-                    className="ui-hit text-[var(--color-text-muted)] hover:text-[var(--state-overdue-text)]"><Trash2 className="w-3 h-3" /></button>
+                  <button type="button" onClick={() => void removeExample(ex)} disabled={busy !== null} aria-label={`Remove ${ex.name}`}
+                    className="ui-hit text-[var(--color-text-muted)] hover:text-[var(--state-overdue-text)] disabled:opacity-50"><Trash2 className="w-3 h-3" /></button>
                 </span>
               ))}
             </div>

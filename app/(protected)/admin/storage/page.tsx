@@ -25,7 +25,7 @@ import { CATEGORY_LABEL, type DataClass } from "@/lib/storageClassify";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import DropZone from "@/components/ui/DropZone";
 import FileThumb from "@/components/ui/FileThumb";
-import { tryUpload } from "@/lib/uploadRetry";
+import { dropUploadRetry, tryUpload } from "@/lib/uploadRetry";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, heroQuiet } from "@/components/ui/PageHero";
 import { fieldBox, field, label, btnQuiet, btnRow, btnDanger, btnLink, btnIcon, link, sheet, tbl, FormRow, Section, StatusTag, Problem, shortDate, shortDateTime, toneText, type Tone } from "@/components/admin/kit";
@@ -1125,7 +1125,7 @@ export default function StorageBackupPage() {
                     <p className="text-body text-[var(--color-text-muted)] mb-2">Bringing closed requests back? Restore them from the saved archive.</p>
                     <DropZone variant="compact" accept=".zip" what="the saved archive .zip" icon={FolderArchive} chooseLabel="Restore from archive"
                       busy={ticketRestoreBusy ? "Uploading and restoring" : false}
-                      onFiles={(fs) => void restoreTicketsFromArchive(fs[0])} />
+                      onFiles={(fs) => { setTicketRestoreMsg(null); setTicketRestoreFile(fs[0]); }} />
                   </div>
                   {ticketRestoreFile && (
                     <div className="mt-2 flex items-center gap-2.5">
@@ -1138,7 +1138,13 @@ export default function StorageBackupPage() {
                         </span>
                       </span>
                       {!ticketRestoreBusy && (
-                        <Button size="sm" variant="secondary" onClick={() => void restoreTicketsFromArchive(ticketRestoreFile)}>Try again</Button>
+                        <>
+                          <button type="button" onClick={() => { dropUploadRetry(ticketRestoreFile.name); setTicketRestoreFile(null); setTicketRestoreMsg(null); }} aria-label={`Take out ${ticketRestoreFile.name}`} title="Take it out"
+                            className="shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]">
+                            <X aria-hidden className="w-4 h-4" />
+                          </button>
+                          <Button size="sm" variant="secondary" onClick={() => void restoreTicketsFromArchive(ticketRestoreFile)}>{ticketRestoreMsg ? "Try again" : "Restore"}</Button>
+                        </>
                       )}
                     </div>
                   )}

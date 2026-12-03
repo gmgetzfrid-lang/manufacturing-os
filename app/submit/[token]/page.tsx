@@ -9,7 +9,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  UploadCloud, FileText, Loader2, CheckCircle2, CircleAlert,
+  UploadCloud, FileText, Loader2, CheckCircle2, CircleAlert, Send, X,
 } from "lucide-react";
 import { PageHero, PageBody, Card, heroQuiet } from "@/components/ui/PageHero";
 import { PublicBar } from "@/components/marketing/PublicChrome";
@@ -21,7 +21,7 @@ import { field as kitField, label as kitLabel } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { friendlyError } from "@/lib/friendlyError";
 import DropZone from "@/components/ui/DropZone";
-import { tryUpload } from "@/lib/uploadRetry";
+import { dropUploadRetry, tryUpload } from "@/lib/uploadRetry";
 import FileThumb from "@/components/ui/FileThumb";
 import { useDraft } from "@/hooks/useDraft";
 import PackageReturns from "@/components/projects/packages/PackageReturns";
@@ -145,8 +145,8 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
     } finally { setBusy(false); }
   };
 
-  const submitRedline = async (ticketRef: string, f: File | null) => {
-    if (!f) return;
+  const submitRedline = async (ticketRef: string, f: File | null): Promise<boolean> => {
+    if (!f) return false;
     setRedlineBusy(ticketRef); setMsg(null); setRedlineFailed(null);
     try {
       const form = new FormData();
@@ -156,9 +156,11 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
       const message = await tryUpload(f.name, () => sendForm(form));
       setMsg({ tone: "ok", text: message ?? "Redlines sent." });
       await refresh();
+      return true;
     } catch (e) {
       // Kept, so Try again on its row sends the same file.
       setRedlineFailed({ ticketRef, file: f, error: friendlyError(e) });
+      return false;
     } finally { setRedlineBusy(null); }
   };
 
@@ -240,7 +242,7 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
               </li>
             ))}
           </ul>
-          <p className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] text-body text-[var(--color-text-muted)]">Quotes go straight to {data.orgName ?? "the client"}&apos;s bid comparison. This portal is upload-only.</p>
+          <p className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] text-body text-[var(--color-text-muted)]">Quotes go straight to {data.orgName ?? "the client"}&apos;s bid comparison. This portal is upload-only: sent the wrong file? Tell your project contact and they turn it down.</p>
         </Card>
       </Shell>
     );
@@ -304,7 +306,7 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
             {(data.redlineRequests ?? []).map((r) => (
               <RedlineRow key={r.ticketRef} r={r} busy={redlineBusy === r.ticketRef}
                 failed={redlineFailed?.ticketRef === r.ticketRef ? redlineFailed : null}
-                onFile={(f) => void submitRedline(r.ticketRef, f)} />
+                onSend={(f) => submitRedline(r.ticketRef, f)} onDismiss={() => setRedlineFailed(null)} />
             ))}
           </ul>
         </Card>
@@ -329,39 +331,59 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
             </li>
           ))}
         </ul>
-        <p className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] text-body text-[var(--color-text-muted)]">Every submission is recorded with your company name on {data.orgName ?? "the client"}&apos;s revision history. This portal is upload-only.</p>
+        <p className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] text-body text-[var(--color-text-muted)]">Every submission is recorded with your company name on {data.orgName ?? "the client"}&apos;s revision history. This portal is upload-only: sent the wrong file? Tell your project contact and they turn it down.</p>
       </Card>
     </Shell>
   );
 }
 
-/** One redline request: drop the markups on it or choose them; one that
- *  didn't go through keeps its file for Try again. */
-function RedlineRow({ r, busy, failed, onFile }: { r: RedlineRequest; busy: boolean; failed: { file: File; error: string } | null; onFile: (f: File) => void }) {
+/** One redline request: drop the markups on it or choose them. The file
+ *  waits on the row (with an X to take it back) until Send; one that
+ *  didn't go through keeps its file for Try again, or can be let go. */
+function RedlineRow({ r, busy, failed, onSend, onDismiss }: { r: RedlineRequest; busy: boolean; failed: { file: File; error: string } | null; onSend: (f: File) => Promise<boolean>; onDismiss: () => void }) {
   const pick = React.useRef<HTMLInputElement | null>(null);
+  const [held, setHeld] = React.useState<File | null>(null);
+  const send = async (f: File) => { if (await onSend(f)) setHeld(null); };
+  const x = "shrink-0 w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:opacity-50";
   return (
     <li className="py-3 text-body">
       <DropZone variant="wrap" what="your markups" inputRef={pick} disabled={busy} className="rounded-lg"
-        onFiles={(fs) => onFile(fs[0])}>
+        letGo={() => (held ? "Let go to use this file instead" : "Let go to add your markups")}
+        onFiles={(fs) => { onDismiss(); setHeld(fs[0]); }}>
       <div className="flex items-center gap-x-3 gap-y-2 flex-wrap">
         <span className="min-w-0 flex-1 basis-[220px]">
           <span className="block font-medium text-reading text-[var(--color-text)]">{r.title}</span>
           <span className="block text-body text-[var(--color-text-muted)] tabular-nums">{r.ticketNumber ?? ""}{r.docLabel ? `, ${r.docLabel}` : ""}</span>
         </span>
         <button type="button" onClick={() => pick.current?.click()} disabled={busy} className={heroQuiet}>
-          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
-          {busy ? "Sending" : "Upload redlines"}
+          <UploadCloud className="w-4 h-4" />
+          {held || failed ? "Choose another" : "Upload redlines"}
         </button>
       </div>
       </DropZone>
+      {held && !failed && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <FileThumb file={held} size={28} />
+          <span className="min-w-0 flex-1 basis-40">
+            <span className="block truncate font-medium text-[var(--color-text)]" title={held.name}>{held.name} <span className="font-normal text-[var(--color-text-muted)]">{sizeOf(held.size)}</span></span>
+            <span className="block text-body text-[var(--color-text-muted)]">Not sent yet.</span>
+          </span>
+          <button type="button" onClick={() => setHeld(null)} disabled={busy} aria-label={`Take out ${held.name}`} title="Take it out" className={x}><X aria-hidden className="w-4 h-4" /></button>
+          <button type="button" onClick={() => void send(held)} disabled={busy} className={`${heroQuiet} shrink-0`}>
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            {busy ? "Sending" : "Send redlines"}
+          </button>
+        </div>
+      )}
       {failed && !busy && (
-        <div className="mt-1.5 flex items-center gap-2">
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
           <FileThumb file={failed.file} size={28} />
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0 flex-1 basis-40">
             <span className="block truncate font-medium text-[var(--color-text)]">{failed.file.name} <span className="font-normal text-[var(--color-text-muted)]">{sizeOf(failed.file.size)}</span></span>
             <span role="alert" className="block text-body text-[var(--state-overdue-text)]">Didn&apos;t go through. {failed.error}</span>
           </span>
-          <button type="button" onClick={() => onFile(failed.file)} className={`${heroQuiet} h-8 shrink-0`}>Try again</button>
+          <button type="button" onClick={() => { dropUploadRetry(failed.file.name); onDismiss(); setHeld(null); }} aria-label={`Take out ${failed.file.name}`} title="Take it out" className={x}><X aria-hidden className="w-4 h-4" /></button>
+          <button type="button" onClick={() => void send(failed.file)} className={`${heroQuiet} shrink-0`}>Try again</button>
         </div>
       )}
     </li>

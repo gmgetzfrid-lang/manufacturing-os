@@ -60,8 +60,15 @@ export default function SlideTemplateSetup({ bare = false }: { bare?: boolean } 
 
   const upload = async (f: File | undefined) => {
     if (!f || !activeOrgId) return;
-    setBusy("read"); setErr(null); setMsg(null);
     const old = ref;
+    // A new one replaces the saved one and its file is deleted: ask first, naming both.
+    if (old && !(await appConfirm({
+      title: `Replace ${old.name} with ${f.name}?`,
+      message: "Slides go onto the new template. The old one is deleted, so you can't undo this.",
+      tone: "danger",
+      confirmLabel: "Replace template",
+    }))) return;
+    setBusy("read"); setErr(null); setMsg(null);
     try {
       const made = await tryUpload(`Slide template: ${f.name}`, () => uploadSlideTemplate(activeOrgId, f));
       await store(made);

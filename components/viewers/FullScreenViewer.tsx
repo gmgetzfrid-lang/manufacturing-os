@@ -131,6 +131,8 @@ const STAMPS: { label: string; tone: ColorKey }[] = [
   { label: "DRAFT", tone: "black" },
   { label: "FOR INFO ONLY", tone: "black" },
 ];
+/** Custom stamps kept on this device, at most. */
+const STAMP_CAP = 12;
 
 interface FullScreenViewerProps {
   isOpen: boolean;
@@ -361,7 +363,8 @@ export default function FullScreenViewer({
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [stampMenuOpen, setStampMenuOpen] = useState(false);
   // Custom uploaded stamps (PNG/JPG) persisted to localStorage so they survive
-  // refresh. Stored as data URLs — small footprint per stamp, capped at 12.
+  // refresh. Stored as data URLs (small per stamp), capped at 12:
+  // a full list says so and takes no more (nothing is dropped on its own).
   const [customStamps, setCustomStamps] = useState<{ id: string; name: string; src: string }[]>(() => {
     if (typeof window === "undefined") return [];
     try {
@@ -370,6 +373,9 @@ export default function FullScreenViewer({
     } catch { return []; }
   });
   const stampFileInputRef = useRef<HTMLInputElement>(null);
+  const stampsFull = customStamps.length >= STAMP_CAP;
+  // The stamp just taken off, for Undo (and where it sat).
+  const [removedStamp, setRemovedStamp] = useState<{ stamp: { id: string; name: string; src: string }; at: number } | null>(null);
 
   const persistCustomStamps = (next: { id: string; name: string; src: string }[]) => {
     setCustomStamps(next);
@@ -381,15 +387,25 @@ export default function FullScreenViewer({
     const reader = new FileReader();
     reader.onload = () => {
       const src = String(reader.result || "");
-      if (!src) return;
-      const next = [{ id: `cs-${Date.now()}`, name: file.name, src }, ...customStamps].slice(0, 12);
-      persistCustomStamps(next);
+      if (!src || customStamps.length >= STAMP_CAP) return;
+      setRemovedStamp(null);
+      persistCustomStamps([{ id: `cs-${Date.now()}`, name: file.name, src }, ...customStamps]);
     };
     reader.readAsDataURL(file);
   };
 
   const removeCustomStamp = (id: string) => {
+    const at = customStamps.findIndex((s) => s.id === id);
+    if (at < 0) return;
+    setRemovedStamp({ stamp: customStamps[at], at });
     persistCustomStamps(customStamps.filter((s) => s.id !== id));
+  };
+  const undoRemoveStamp = () => {
+    if (!removedStamp || stampsFull) return;
+    const next = [...customStamps];
+    next.splice(Math.min(removedStamp.at, next.length), 0, removedStamp.stamp);
+    persistCustomStamps(next);
+    setRemovedStamp(null);
   };
 
   const addCustomStamp = async (src: string) => {
@@ -1559,7 +1575,7 @@ export default function FullScreenViewer({
             <button type="button" onClick={addText} className={railBtn} title="Text (T)" aria-label="Text"><Type className="w-5 h-5" /></button>
             <button type="button" onClick={addStickyNote} className={railBtn} title="Sticky note (N)" aria-label="Sticky note"><StickyNote className="w-5 h-5" /></button>
             <div className="relative">
-              <button type="button" onClick={() => setStampMenuOpen((v) => !v)} aria-expanded={stampMenuOpen} aria-label="Stamp" title="Stamp" className={vTool(stampMenuOpen)}><StampIcon className="w-5 h-5" /></button>
+              <button type="button" onClick={() => { setStampMenuOpen((v) => !v); setRemovedStamp(null); }} aria-expanded={stampMenuOpen} aria-label="Stamp" title="Stamp" className={vTool(stampMenuOpen)}><StampIcon className="w-5 h-5" /></button>
               {stampMenuOpen && (
                 <div className="absolute left-12 bottom-0 w-64 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-2xl p-2 z-50 max-h-[min(52vh,30rem)] overflow-y-auto">
                   <div className="text-body font-medium text-[var(--color-text-muted)] px-2 pb-2">Standard</div>
@@ -1575,13 +1591,15 @@ export default function FullScreenViewer({
                   {/* A stamp image dropped or pasted here is added, like + Upload. */}
                   <DropZone variant="wrap" accept="image/png,image/jpeg,image/webp,image/svg+xml" kinds="PNG, JPG or SVG" what="a stamp image"
                     inputRef={stampFileInputRef} letGo={() => "Let go to add the stamp"} onFiles={(fs) => onUploadStamp(fs[0])}
+                    refuse={stampsFull ? `${STAMP_CAP} stamps fill the list. Remove one first.` : null}
                     className="mt-3 rounded-md">
                   <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between px-2 pb-2">
                     <span className="text-body font-medium text-[var(--color-text-muted)] ">Custom</span>
                     <button
                       type="button"
                       onClick={() => stampFileInputRef.current?.click()}
-                      className="pointer-coarse:h-11 text-body font-medium h-7 px-2.5 rounded-lg bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)] text-[var(--color-text)]"
+                      disabled={stampsFull}
+                      className="pointer-coarse:h-11 text-body font-medium h-7 px-2.5 rounded-lg bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)] text-[var(--color-text)] disabled:opacity-50 disabled:cursor-not-allowed"
                     >+ Upload</button>
                   </div>
                   {customStamps.length === 0 ? (
@@ -1602,11 +1620,21 @@ export default function FullScreenViewer({
                           <button
                             type="button"
                             onClick={() => removeCustomStamp(s.id)}
-                            className="ui-hit absolute -top-1 -right-1 w-4 h-4 bg-[var(--state-overdue)] text-[var(--color-ink-fg)] rounded-full text-caption font-medium opacity-60 sm:opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 transition-opacity"
+                            className="ui-hit absolute -top-1 -right-1 w-4 h-4 pointer-coarse:w-6 pointer-coarse:h-6 grid place-items-center bg-[var(--state-overdue)] text-[var(--color-ink-fg)] rounded-full text-caption font-medium opacity-60 sm:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100 transition-opacity"
                             title="Remove" aria-label={`Remove ${s.name}`}
                           >×</button>
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {stampsFull && (
+                    <div className="text-caption text-[var(--color-text-muted)] px-2 pb-2">{STAMP_CAP} stamps fill the list. Remove one to add another.</div>
+                  )}
+                  {removedStamp && (
+                    <div role="status" className="flex items-center gap-2 px-2 pb-2">
+                      <span className="min-w-0 flex-1 truncate text-caption text-[var(--color-text-muted)]" title={removedStamp.stamp.name}>Removed {removedStamp.stamp.name}</span>
+                      <button type="button" onClick={undoRemoveStamp}
+                        className="shrink-0 pointer-coarse:h-11 text-body font-medium h-7 px-2.5 rounded-lg bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)] text-[var(--color-text)]">Undo</button>
                     </div>
                   )}
                   </DropZone>

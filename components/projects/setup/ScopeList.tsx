@@ -173,8 +173,8 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
       const sameLayout = scope && sheet.rows.some((r) => r.join("|") === scope.source.headers.join("|"));
       const read = readScope(sheet, sameLayout ? scope!.source.map : undefined);
       if (!read.items.length) throw new Error("No work order numbers found in it. Check it's the work order list.");
-      if (!scope) { await apply(f, read); return; }
-      setIncoming({ file: f, read, diff: diffScope(scope.items, read.items, (scope.removed ?? []).map((r) => r.wo)) });
+      // The first list too is shown before it goes in, with Cancel.
+      setIncoming({ file: f, read, diff: diffScope(scope?.items ?? [], read.items, (scope?.removed ?? []).map((r) => r.wo)) });
     } catch (e) {
       setError(sayError(e));
     } finally { setBusy(false); }
@@ -366,6 +366,27 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
   const removedSince = since ? (sc.removed ?? []).filter((r) => r.removedAt > since).length : 0;
   const removed = sc.removed ?? [];
   const changes = sc.changes ?? [];
+  // A list read, before it goes in: the first one (what it adds), or a new
+  // one against the list on the project. Cancel takes it back.
+  const preview = (cls: string) => incoming && (
+    <div className={`${cls} rounded-lg border border-[var(--color-border-strong)] p-4 grid gap-3`}>
+      {n === 0 ? (
+        <div className="text-body font-semibold text-[var(--color-text)] break-words">{incoming.file.name}: {incoming.diff.added.length} work order{incoming.diff.added.length === 1 ? "" : "s"} to add</div>
+      ) : (<>
+        <div className="text-body font-semibold text-[var(--color-text)]">{incoming.file.name} against the list on the project</div>
+        <div className="text-body text-[var(--color-text)]"><b>{incoming.diff.added.length}</b> new · <b>{incoming.diff.changed.length}</b> changed · <b>{incoming.diff.dropped.length}</b> dropped · {incoming.diff.same} the same</div>
+      </>)}
+      <DiffList title="New" rows={incoming.diff.added.map((x) => ({ wo: x.wo, text: x.what }))} />
+      <DiffList title="Changed" rows={incoming.diff.changed.map((c) => ({ wo: c.after.wo, text: `${c.after.what} (${c.fields.map((f) => (f === "what" ? "description" : f)).join(", ")} changed)` }))} />
+      <DiffList title="Dropped" rows={incoming.diff.dropped.map((x) => ({ wo: x.wo, text: `${x.what}${x.pkg ? " · has a package" : ""}` }))} tone="warn" />
+      {!!incoming.diff.stillRemoved?.length && <p className="text-body text-[var(--color-text-muted)]">Still in the list, removed here (they stay removed): {incoming.diff.stillRemoved.map((x) => x.wo).join(", ")}</p>}
+      {n > 0 && <p className="text-caption text-[var(--color-text-muted)]">Work added on this page isn&apos;t in the file, so it stays.</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="secondary" onClick={() => setIncoming(null)} disabled={busy}>Cancel</Button>
+        <Button onClick={() => void confirmApply()} loading={busy} disabled={n === 0 && !incoming.diff.added.length}>{n === 0 ? `Add ${incoming.diff.added.length} to the scope` : "Apply the changes"}</Button>
+      </div>
+    </div>
+  );
 
   // The planning path (lib/planningPath): where each step stands; the
   // first one not done is next. Here, what each step's button does.
@@ -472,12 +493,15 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
             <h2 id="add-title" className="font-display text-section font-semibold text-[var(--color-text)]">Add the work</h2>
             <p className="text-body text-[var(--color-text-muted)] max-w-prose">Each job on its own line: what it is, and its equipment and work order number if it has them. Rows copied from Excel can be pasted into the first box. Or import a work order list.</p>
           </div>
+          {/* A list read: shown in their place until it's added or cancelled. */}
+          {incoming ? preview("") : <>
           {canManage && <InlineAddRow fields={ADD_FIELDS} what="job" addLabel="Add" wrap
             onAdd={(v) => addTyped([{ what: v.what, equipment: v.equipment, wo: v.wo }])}
             onPasteRows={(rows) => addTyped(rows.map((r) => ({ what: r[0] ?? "", equipment: r[1], wo: r[2] })))} />}
           {canManage && <DropZone variant="compact" accept={LIST_ACCEPT} kinds="Excel or CSV" what="a work order list" chooseLabel="Import a work order list"
             icon={FileSpreadsheet} busy={busy ? "Reading the list" : false} inputRef={input} letGo={() => "Let go to read the list"}
             onFiles={(fs) => void take(fs[0])} />}
+          </>}
         </section>
       )}
 
@@ -516,21 +540,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
           {removedSince > 0 && <Metric label="Removed since the RFQ" value={String(removedSince)} />}
         </div>
 
-        {incoming && (
-          <div className="mx-5 mb-4 rounded-lg border border-[var(--color-border-strong)] p-4 grid gap-3">
-            <div className="text-body font-semibold text-[var(--color-text)]">{incoming.file.name} against the list on the project</div>
-            <div className="text-body text-[var(--color-text)]"><b>{incoming.diff.added.length}</b> new · <b>{incoming.diff.changed.length}</b> changed · <b>{incoming.diff.dropped.length}</b> dropped · {incoming.diff.same} the same</div>
-            <DiffList title="New" rows={incoming.diff.added.map((x) => ({ wo: x.wo, text: x.what }))} />
-            <DiffList title="Changed" rows={incoming.diff.changed.map((c) => ({ wo: c.after.wo, text: `${c.after.what} (${c.fields.map((f) => (f === "what" ? "description" : f)).join(", ")} changed)` }))} />
-            <DiffList title="Dropped" rows={incoming.diff.dropped.map((x) => ({ wo: x.wo, text: `${x.what}${x.pkg ? " · has a package" : ""}` }))} tone="warn" />
-            {!!incoming.diff.stillRemoved?.length && <p className="text-body text-[var(--color-text-muted)]">Still in the list, removed here (they stay removed): {incoming.diff.stillRemoved.map((x) => x.wo).join(", ")}</p>}
-            <p className="text-caption text-[var(--color-text-muted)]">Work added on this page isn&apos;t in the file, so it stays.</p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button variant="secondary" onClick={() => setIncoming(null)} disabled={busy}>Cancel</Button>
-              <Button onClick={() => void confirmApply()} loading={busy}>Apply the changes</Button>
-            </div>
-          </div>
-        )}
+        {preview("mx-5 mb-4")}
 
         {/* The schedule against the list, once there is a schedule. */}
         {vs && (vs.missing.length > 0 || vs.extra.length > 0) && (

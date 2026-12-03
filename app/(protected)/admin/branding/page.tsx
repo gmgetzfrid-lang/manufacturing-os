@@ -14,7 +14,7 @@ import { logoTriplets } from "@/lib/brandColors";
 import PalettePicker, { paletteFromTriplet } from "@/components/branding/PalettePicker";
 import { uploadToPath, getSignedUrlForPath } from "@/lib/storage";
 import { Upload, Loader2, CircleAlert } from "lucide-react";
-import { appAlert } from "@/components/providers/DialogProvider";
+import { appAlert, appConfirm } from "@/components/providers/DialogProvider";
 import DropZone from "@/components/ui/DropZone";
 import FileThumb from "@/components/ui/FileThumb";
 import { tryUpload } from "@/lib/uploadRetry";
@@ -35,8 +35,12 @@ export default function AdminBrandingPage() {
 
   // Start from what the app shows now: the workspace's saved colors, or
   // your own if the workspace has none yet.
-  const [palette, setPaletteState] = useState<Palette>(branding?.palette ?? showing ?? PALETTE_PRESETS[0]);
+  const [startPalette] = useState<Palette>(() => branding?.palette ?? showing ?? PALETTE_PRESETS[0]);
+  const [palette, setPaletteState] = useState<Palette>(startPalette);
   const [touched, setTouched] = useState(false);
+  // The colors from before a logo picked here (not saved yet) set them,
+  // so taking that logo off puts them back.
+  const [beforeLogo, setBeforeLogo] = useState<{ palette: Palette; touched: boolean } | null>(null);
   const [logoNote, setLogoNote] = useState<string | null>(null);
   const [logoColors, setLogoColors] = useState<string[] | undefined>(undefined);
   // Read the saved logo's colors so you can pick from them.
@@ -105,7 +109,11 @@ export default function AdminBrandingPage() {
         const colors = (await extractLogoColors(file)).map((c) => c.hex);
         setLogoColors(colors);
         const best = logoTriplets(colors)[0];
-        if (best) { setPalette(paletteFromTriplet(best, sideOf(palette))); setLogoNote("Colors set from your logo. Try another under Colors."); }
+        if (best) {
+          setBeforeLogo((b) => b ?? { palette, touched });
+          setPalette(paletteFromTriplet(best, sideOf(palette)));
+          setLogoNote("Colors set from your logo. Try another under Colors.");
+        }
         else setLogoNote("The logo has no strong color (only black, white or grey), so the colors stay as they are.");
       } catch { /* keep current palette */ }
       // Upload to durable storage.
@@ -130,10 +138,40 @@ export default function AdminBrandingPage() {
       savedPalette.current = palette;
       setTouched(false);
       setLogoTouched(false);
+      setBeforeLogo(null);
       setSavedAt(Date.now());
     } catch (e) {
       await appAlert({ message: said(e, "Couldn't save the branding."), tone: "danger" });
     }
+  };
+
+  // Takes the logo off the page; nothing changes for anyone until Save.
+  // A logo picked here that set the colors puts back the colors from before it.
+  const removeLogo = () => {
+    setLogoTouched(true); setLogoPath(undefined); setLogoPreview(null); setPicked(null); setLogoError(null); setLogoColors([]); setLogoNote(null);
+    if (beforeLogo) {
+      setPaletteState(beforeLogo.palette);
+      setTouched(beforeLogo.touched);
+      applyOrgPalette(beforeLogo.touched ? beforeLogo.palette : savedPalette.current);
+      setBeforeLogo(null);
+      setLogoNote("Colors put back to what they were before that logo.");
+    }
+  };
+
+  // Back to what everyone sees now: the saved logo, its shape and the saved colors.
+  const discard = async () => {
+    const ok = await appConfirm({
+      title: "Discard changes?",
+      message: "The logo and colors go back to what everyone sees now.",
+      confirmLabel: "Discard changes",
+    });
+    if (!ok) return;
+    setPaletteState(savedPalette.current ?? startPalette);
+    setTouched(false);
+    setLogoTouched(false);
+    setBeforeLogo(null);
+    setPicked(null); setLogoError(null); setLogoNote(null); setLogoColors(undefined);
+    applyOrgPalette(savedPalette.current);
   };
 
   const dirty = touched || logoTouched;
@@ -145,6 +183,11 @@ export default function AdminBrandingPage() {
         kicker="Admin · Branding"
         title={justSaved ? "Saved for everyone." : dirty ? "Not saved yet." : logoPreview ? "Your logo is set." : "No logo yet."}
         sub={justSaved ? "Everyone in the workspace sees it now." : dirty ? "Only you see these colors until you save." : "The logo and colors everyone in this workspace sees. Light or dark stays each person's choice."}
+        tools={dirty ? (
+          <button type="button" onClick={() => void discard()} disabled={uploading || saving.loading} className={btnQuiet}>
+            Discard changes
+          </button>
+        ) : undefined}
         primary={
           <Button {...saving.state} doneLabel="Saved" onClick={() => void handleSave()} disabled={uploading || (!dirty && !saving.done)}
             title={!dirty ? "Nothing changed yet" : undefined}>
@@ -193,8 +236,7 @@ export default function AdminBrandingPage() {
               </button>
             )}
             {logoPreview && (
-              // Takes the logo off the page; nothing changes for anyone until Save.
-              <button type="button" onClick={() => { setLogoTouched(true); setLogoPath(undefined); setLogoPreview(null); setPicked(null); setLogoError(null); setLogoColors([]); setLogoNote(null); }}
+              <button type="button" onClick={removeLogo} disabled={uploading}
                 className={`${btnLink} !text-[var(--color-text-muted)] hover:!text-[var(--state-overdue-text)]`}>
                 Remove
               </button>

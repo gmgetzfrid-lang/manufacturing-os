@@ -139,7 +139,8 @@ export default function ProjectFilePlace({ orgId, projectId, uid, canManage, hom
         ) : (
           <div className="border-l-2 border-[var(--state-held)] pl-3 py-1 flex items-center gap-2 flex-wrap text-body text-[var(--state-held-text)]">
             <span className="min-w-0 flex-1 basis-48 inline-flex items-center gap-1.5"><b>Pick where this project&rsquo;s {what === "files" ? "files" : `files (${what})`} go.</b> <HelpTooltip><span className="font-normal text-[var(--color-text)]">Asked once; nothing is filed until you choose.</span></HelpTooltip></span>
-            {canManage ? <button type="button" onClick={start} className={pri}>Pick a place</button> : <span className="font-medium">The project&rsquo;s owner picks it.</span>}
+            {/* Outlined: the orange line already draws the eye, and the tab keeps its one accent button for its next step. */}
+            {canManage ? <button type="button" onClick={start} className={btn}>Pick a place</button> : <span className="font-medium">The project&rsquo;s owner picks it.</span>}
           </div>
         )
       )}
