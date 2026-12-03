@@ -5,7 +5,8 @@
 // to two photos on it. One photo fills the space under the job; two sit side
 // by side. A photo on the cover doesn't print again as a page of its own, so
 // the package is shorter. Photos come from the package, the equipment's own
-// photos in the registry, or a new upload.
+// photos in the registry, or a new upload. A photo dragged onto this row
+// goes on the cover (anywhere else in the package it's added as a page).
 
 import React, { useEffect, useState } from "react";
 import DropZone from "@/components/ui/DropZone";
@@ -88,8 +89,18 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
     <SignedImg path={path} alt={alt} className="w-full h-full object-cover" placeholder={<span className="text-caption text-[var(--color-text-muted)]">Photo</span>} />
   );
 
+  // The row takes a dropped photo while the cover is the app's own and has room.
+  const takesDrop = own && canEdit;
   return (
-    <li className="px-2.5 py-2 bg-[var(--color-surface-2)] grid gap-2">
+    <li className="bg-[var(--color-surface-2)]">
+      <DropZone variant="wrap" accept="image/jpeg,image/png" kinds="JPEG or PNG" what="a photo for the cover"
+        disabled={!takesDrop}
+        refuse={full ? "Two photos fill the cover. Take one off first." : busy ? "One photo is still uploading. Drop the next when it's on." : null}
+        letGo={() => (on.length ? "Let go to put it on the cover, beside the first" : "Let go to put it on the cover")}
+        // Full: the line under the photos already says so.
+        onReject={(m) => { if (!full) setErr(m.join(" ")); }}
+        onFiles={(fs) => void upload(fs[0])}
+        className="px-2.5 py-2 grid gap-2">
       <div className="flex items-center gap-2.5 min-h-8">
         <span className="w-4 shrink-0 pointer-coarse:hidden" />
         <span className="w-6 shrink-0" />
@@ -126,6 +137,7 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
             </button>
           )}
           {canEdit && full && <p className="text-caption text-[var(--color-text-muted)]">Two photos fill the cover. Take one off to swap it.</p>}
+          {err && <p role="alert" className="text-body text-[var(--state-overdue-text)]">{err}</p>}
           {picking && !full && (
             <div className="rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 grid gap-3">
               <p className="text-body text-[var(--color-text-muted)]">{on.length ? "A second photo sits beside the first." : "One photo fills the space under the job; a second sits beside it."} A photo on the cover isn&apos;t printed again as its own page.</p>
@@ -168,7 +180,6 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
               <DropZone variant="compact" accept="image/jpeg,image/png" kinds="JPEG or PNG" what="a cover photo"
                 chooseLabel="Choose a photo" busy={busy ? "Uploading the photo" : false}
                 photos={{ title: "Cover photo", max: 1 }} onFiles={(fs) => void upload(fs[0])} />
-              {err && <p role="alert" className="text-body text-[var(--state-overdue-text)]">{err}</p>}
               <button type="button" onClick={() => setPicking(false)} className="justify-self-start min-h-9 pointer-coarse:min-h-11 text-body text-[var(--color-text-muted)] hover:text-[var(--color-text)]">Done</button>
             </div>
           )}
@@ -177,6 +188,7 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
         </div>
       )}
       {kit.cover && items.some((i) => i.cover) && <p className="pl-[calc(1rem+1.5rem+1rem+1.875rem)] max-sm:pl-0 text-caption text-[var(--color-text-muted)]">The kit has its own cover sheet, so photos print on their own pages.</p>}
+      </DropZone>
     </li>
   );
 }

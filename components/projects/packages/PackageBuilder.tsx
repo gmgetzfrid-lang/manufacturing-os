@@ -94,6 +94,8 @@ export default function PackageBuilder({
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // Photos just dropped in as pages while the cover had room: one tap puts them on it.
+  const [coverOffer, setCoverOffer] = useState<string[] | null>(null);
   // The package shown in the app (a preview, or the copy to print), and
   // the drawings it was put together with (kept when it's printed).
   const [shown, setShown] = useState<(ShownPdf & { mode: "preview" | "print" | "review"; reviewId?: string; status: WoPackage["status"]; drawings: Built["drawings"]; anchors: string[] }) | null>(null);
@@ -159,7 +161,7 @@ export default function PackageBuilder({
   }, [pkg, projectId, key]);
 
   const change = useCallback(async (words: string, fn: (p: WoPackage) => WoPackage) => {
-    setBusy(words); setError(null); setNote(null);
+    setBusy(words); setError(null); setNote(null); setCoverOffer(null);
     try { await updatePackage(orgId, projectId, key, fn); sayPackagesChanged(projectId); }
     catch (e) { setError(sayError(e)); }
     finally { setBusy(null); }
@@ -273,6 +275,10 @@ export default function PackageBuilder({
       if (added.length) await updatePackage(orgId, projectId, key, (p) => ({ ...p, items: [...p.items, ...added] }));
       sayPackagesChanged(projectId);
       offerFiling(added.map((a) => a.id));
+      // A photo dropped on the package (not on the cover row) is a page; the cover is a tap away.
+      const room = kit.cover ? 0 : COVER_PHOTOS - coverPhotos(items).length;
+      const photos = added.filter((a) => a.kind === "photo").map((a) => a.id).slice(0, Math.max(0, room));
+      setCoverOffer(photos.length ? photos : null);
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); }
   };
@@ -486,6 +492,17 @@ export default function PackageBuilder({
       )}>
       {error && <ErrorNote title={error} />}
       {note && <p role="status" className="text-body text-[var(--color-text)] flex items-start gap-1.5"><Check aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" />{note}</p>}
+      {coverOffer && canManage && !filed && (
+        <p role="status" className="text-body text-[var(--color-text)] flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Check aria-hidden className="w-4 h-4 shrink-0 text-[var(--state-released)]" />
+          <span>{coverOffer.length === 1 ? "The photo is in as a page of its own." : "The photos are in as pages of their own."}</span>
+          <button type="button" disabled={!!busy}
+            onClick={() => { const ids = new Set(coverOffer); void change("Putting it on the cover", (p) => ({ ...p, items: p.items.map((x) => (ids.has(x.id) ? { ...x, cover: true } : x)) })); }}
+            className="min-h-9 pointer-coarse:min-h-11 inline-flex items-center gap-1.5 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2 disabled:opacity-50">
+            <FileImage aria-hidden className="w-4 h-4" />{coverOffer.length === 1 ? "Put it on the cover" : "Put them on the cover"}
+          </button>
+        </p>
+      )}
       {canManage && !filed && <BuildSteps steps={flow} />}
       {/* Sent from the QR or a returns link: nothing changes until someone accepts it. */}
       {waiting.length > 0 && (
@@ -652,6 +669,13 @@ export default function PackageBuilder({
             { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: "Take it out", tone: "bad" as const, line: true, onClick: () => void remove(it) },
           ];
           const Icon = it.kind === "drawing" ? FileText : it.kind === "photo" ? FileImage : FileStack;
+          // Blank or signed: beside the name on a wide screen, under it on a phone (the name gets the room).
+          const status = it.kind === "form" && !it.ref && (
+            <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]">
+              <span aria-hidden className={`w-2 h-2 rounded-full ${it.signed ? "bg-[var(--state-released)]" : "bg-[var(--color-text-faint)]"}`} />
+              {it.signed ? `Signed, ${when(it.signed.at, tz)}${it.signed.from ? ` (${it.signed.from.name})` : ""}` : "Blank"}{it.history?.length ? ` · ${it.history.length} earlier cop${it.history.length === 1 ? "y" : "ies"} kept` : ""}
+            </span>
+          );
           return (
             <li key={it.id}
               draggable={canManage && !filed}
@@ -668,21 +692,17 @@ export default function PackageBuilder({
                     <input name="t" defaultValue={it.title} autoFocus onBlur={(e) => e.currentTarget.form?.requestSubmit()} className={fieldCls} aria-label="Name" />
                   </form>
                 ) : (
-                  <span className="block text-reading text-[var(--color-text)] truncate" title={it.title}>{it.title}</span>
+                  <span className="block text-reading text-[var(--color-text)] break-words sm:truncate" title={it.title}>{it.title}</span>
                 )}
                 <span className="block text-caption text-[var(--color-text-muted)]">
                   {it.formId && bomForm.has(it.formId) ? `Bill of materials, ${bomLines == null ? "reading the materials register" : `${bomLines.length} line${bomLines.length === 1 ? "" : "s"} from the materials register`}` : it.ref ? "Reference sheet, doesn't come back" : KIND_WORD[it.kind]}{it.kind === "drawing" && it.rev ? `, rev ${it.rev} when added (prints at the current one)` : ""}{it.pages ? ` · ${it.pages} page${it.pages === 1 ? "" : "s"}` : ""}{starts[i] != null ? ` · starts on page ${starts[i]}` : it.kind === "drawing" ? " · counting its pages" : ""}
                 </span>
+                {status && <span className="block sm:hidden">{status}</span>}
                 {it.formId && bomForm.has(it.formId) && bomLines && (bomStale.length > 0 && (pkg.status === "issued" || pkg.status === "approved") && pkg.issuedAt
                   ? <span className="block text-caption font-medium text-[var(--state-held-text)]">The materials register changed after it was printed ({bomStale.length} line{bomStale.length === 1 ? "" : "s"}). Print again so the crew has the list as it stands.</span>
                   : bomLines.length === 0 ? <span className="block text-caption text-[var(--color-text-muted)]">No lines in the materials register for {pkg.wos.length === 1 ? `WO ${pkg.wos[0]}` : "these work orders"} yet: it prints with the header filled and the rows blank.</span> : null)}
               </span>
-              {it.kind === "form" && !it.ref && (
-                <span className="shrink-0 inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]">
-                  <span aria-hidden className={`w-2 h-2 rounded-full ${it.signed ? "bg-[var(--state-released)]" : "bg-[var(--color-text-faint)]"}`} />
-                  {it.signed ? `Signed, ${when(it.signed.at, tz)}${it.signed.from ? ` (${it.signed.from.name})` : ""}` : "Blank"}{it.history?.length ? ` · ${it.history.length} earlier cop${it.history.length === 1 ? "y" : "ies"} kept` : ""}
-                </span>
-              )}
+              {status && <span className="shrink-0 max-sm:hidden">{status}</span>}
               {canManage && !filed && <MoreMenu items={menu} label={`${it.title}: more`} iconOnly triggerClass="shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]" />}
             </li>
           );
@@ -789,7 +809,7 @@ function Sheet({ title, sub, nav, footer, onClose, dismissable = true, onFiles, 
         what="files to add to the package" disabled={!onFiles} inputRef={fileIn}
         letGo={(n) => (n === 1 ? "Let go to add it to the package" : `Let go to add ${n} files to the package`)}
         onFiles={(fs) => onFiles?.(fs)}
-        className="px-5 sm:px-6 py-4 grid gap-4 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start">
+        className="px-5 sm:px-6 py-4 grid grid-cols-[minmax(0,1fr)] gap-4 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start">
         {children}
       </DropZone>
       {footer && <div className="px-5 sm:px-6 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface-2)] rounded-b-xl flex flex-wrap items-center gap-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] shrink-0">{footer}</div>}

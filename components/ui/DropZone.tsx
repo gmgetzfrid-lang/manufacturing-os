@@ -68,6 +68,9 @@ export interface DropZoneProps {
   /** Hold the picked files: shown under the zone, each with a remove X. */
   files?: File[];
   onRemove?: (index: number) => void;
+  /** Takes nothing right now, and says why: while a file is over it and
+   *  when one is let go ("Two photos fill the cover. Take one off first."). */
+  refuse?: string | null;
   /** Refused files go here instead of under the zone. */
   onReject?: (messages: string[]) => void;
   /** Take the whole drop instead (dragged folders); onFiles isn't called for drops. */
@@ -135,12 +138,15 @@ function setRef<T>(ref: React.Ref<T> | undefined, value: T | null) {
   else if (ref) (ref as React.RefObject<T | null>).current = value;
 }
 
+/** How many drop zones this one sits inside. */
+const ZoneDepth = React.createContext(0);
+
 const quietButton =
   "inline-flex items-center justify-center gap-1.5 whitespace-nowrap h-8 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] shadow-[var(--shadow-control)]";
 
 export default function DropZone({
   onFiles, accept, multiple = false, maxSizeMb, disabled = false, disabledWhy, busy, variant = "box",
-  what, label, kinds: kindsProp, hint, chooseLabel, photos, files, onRemove, onReject, onDropEvent, letGo,
+  what, label, kinds: kindsProp, hint, chooseLabel, photos, files, onRemove, refuse, onReject, onDropEvent, letGo,
   inputRef, directory = false, inputId, icon, paste = true, className = "", children,
 }: DropZoneProps) {
   const pickerRef = useRef<HTMLInputElement | null>(null);
@@ -153,13 +159,18 @@ export default function DropZone({
 
   const take = useCallback((list: File[]) => {
     if (off || !list.length) return;
+    if (refuse) { if (onReject) onReject([refuse]); else setErrors([refuse]); return; }
     const { accepted, refused } = checkFiles(list, { accept, multiple, maxSizeMb, kinds });
     if (onReject) { if (refused.length) onReject(refused); setErrors([]); }
     else setErrors(refused);
     if (accepted.length) onFiles(accepted);
-  }, [off, accept, multiple, maxSizeMb, kinds, onReject, onFiles]);
+  }, [off, refuse, accept, multiple, maxSizeMb, kinds, onReject, onFiles]);
 
-  const drag = useFileDrag(take, off, onDropEvent, { accept, kinds: kindsProp, multiple });
+  const drag = useFileDrag(take, off, refuse ? undefined : onDropEvent, { accept, kinds: kindsProp, multiple, refuse });
+  // A zone inside another (a cover row inside the package) draws its
+  // answer above the outer one's.
+  const depth = React.useContext(ZoneDepth);
+  const lift = depth > 0 ? { zIndex: 20 + depth } : undefined;
 
   // Paste from this zone's part of the page.
   const takeRef = useRef(take);
@@ -222,10 +233,10 @@ export default function DropZone({
     return (
       <>
       <div ref={zoneRef} {...drag.bind} className={`relative ${className}`}>
-        {children}
+        <ZoneDepth.Provider value={depth + 1}>{children}</ZoneDepth.Provider>
         {input}
         {showEdge && (
-          <div aria-hidden className={`pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[inherit] border-2 transition-colors duration-150 motion-reduce:transition-none ${
+          <div aria-hidden style={lift} className={`pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[inherit] border-2 transition-colors duration-150 motion-reduce:transition-none ${
             drag.refused
               ? "border-solid border-[var(--state-overdue)] bg-[var(--color-surface)]/80"
               : drag.over
@@ -345,6 +356,7 @@ export default function DropZone({
       <div
         ref={zoneRef}
         {...drag.bind}
+        style={state !== "idle" ? lift : undefined}
         onClick={(e) => {
           // A click on the zone's empty edge chooses too; its buttons keep theirs.
           if (e.target === e.currentTarget) choose();

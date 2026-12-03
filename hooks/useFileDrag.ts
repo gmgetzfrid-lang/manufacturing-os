@@ -129,6 +129,10 @@ export interface FileDragOptions {
   kinds?: string;
   /** False: one file at a time (the words say the first one is taken). */
   multiple?: boolean;
+  /** The place takes nothing right now, and says why while a file is
+   *  over it ("Two photos fill the cover"). The drop is still caught, so
+   *  the file doesn't fall through to a zone around it. */
+  refuse?: string | null;
 }
 
 export function useFileDrag(
@@ -149,6 +153,7 @@ export function useFileDrag(
 
   /** Of the dragged files, how many this place can take; the words when none. */
   const judge = (dt: DataTransfer) => {
+    if (opts.refuse) return { fits: 0, no: opts.refuse };
     const items = Array.from(dt.items ?? []).filter((i) => i.kind === "file");
     if (!opts.accept || !items.length) return { fits: fileCount(dt), no: null as string | null };
     const verdicts = items.map((i) => typeVerdict(i.type, opts.accept));
