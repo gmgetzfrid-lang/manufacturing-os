@@ -4,7 +4,7 @@
 // where its work stands). Point at a square (or tap it, or move to it with
 // the keys) for its work order, equipment, job and state. A state picked
 // lights its squares, the rest dim and shrink with a short ripple. The
-// kinds of equipment are listed beside them with their counts and a small
+// kinds of equipment are listed under them, in columns, with their counts and a small
 // bar; pointing at one lights its squares, clicking keeps it.
 // Squares are a chart: on a phone, a tap anywhere in the grid takes the
 // nearest square; the state chips and equipment rows are full-size taps.
@@ -191,7 +191,7 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
     return () => { window.removeEventListener("pointerdown", off); window.removeEventListener("scroll", gone, true); };
   }, [tipAt]);
 
-  // Below a wide screen: the five largest kinds, then the rest on asking.
+  // On a phone: the five largest kinds, then the rest on asking.
   const [allGroups, setAllGroups] = useState(false);
   if (scope === undefined) return null;
   const n = squares.length;
@@ -228,7 +228,10 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
       </div>
       <p className="mt-1 text-body text-[var(--color-text-muted)]">Each square is one {fromList && noun.startsWith("job") ? "job" : "work order"}. Point at one or tap it; pick a state to find them.</p>
 
-      <div className="mt-4 grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
+      {/* Stacked, full width: the squares, their states, then the kinds in
+          columns. Never the kinds in a tall column beside two rows of squares
+          (a big empty hole on a desk). */}
+      <div className="mt-4 grid gap-5">
         <div className="min-w-0">
           {/* The squares: one control, arrow keys move along them. */}
           <div ref={gridRef} role="group" aria-label={`${n} ${noun}, colored by ${lens === "pkg" ? "package" : "work"} state`}
@@ -268,12 +271,12 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
         {groups.length > 1 && (
           <div className="min-w-0">
             <h3 className="text-body font-semibold text-[var(--color-text)]">By equipment</h3>
-            <ul className="mt-1 grid gap-0.5">
+            <ul className="mt-1 grid gap-x-8 gap-y-0.5 sm:grid-cols-[repeat(auto-fill,minmax(14rem,1fr))]">
               {groups.map((g, gi) => {
                 const ready = readyN(g.list);
                 const pressed = pickGroup === g.name;
                 return (
-                  <li key={g.name} className={!allGroups && gi >= 5 ? "max-lg:hidden" : undefined}>
+                  <li key={g.name} className={!allGroups && gi >= 5 ? "max-sm:hidden" : undefined}>
                     <button type="button" aria-pressed={pressed} onClick={() => setPickGroup(pressed ? null : g.name)}
                       onPointerEnter={(e) => { if (e.pointerType === "mouse") setHoverGroup(g.name); }} onPointerLeave={() => setHoverGroup(null)}
                       onFocus={() => setHoverGroup(g.name)} onBlur={() => setHoverGroup(null)}
@@ -298,7 +301,7 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
               })}
             </ul>
             {groups.length > 5 && (
-              <button type="button" onClick={() => setAllGroups((v) => !v)} className="lg:hidden mt-1 inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+              <button type="button" onClick={() => setAllGroups((v) => !v)} className="sm:hidden mt-1 inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
                 {allGroups ? "Show fewer" : `Show ${groups.length - 5} more`}
               </button>
             )}
