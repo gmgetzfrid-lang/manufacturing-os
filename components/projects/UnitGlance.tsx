@@ -4,8 +4,11 @@
 // where its work stands). Point at a square (or tap it, or move to it with
 // the keys) for its work order, equipment, job and state. A state picked
 // lights its squares, the rest dim and shrink with a short ripple. The
-// kinds of equipment are listed under them, in columns, with their counts and a small
-// bar; pointing at one lights its squares, clicking keeps it.
+// equipment types are listed under them, in columns, each with its work
+// orders and pieces of equipment and a small bar; pointing at one lights
+// its squares, clicking picks it: the same pick as the work order list's
+// Type (lib/scopeTally), so picked in either place, both follow. Every
+// number says what it counts.
 // Squares are a chart: on a phone, a tap anywhere in the grid takes the
 // nearest square; the state chips and equipment rows are full-size taps.
 // Every figure is read from the scope, its packages and the schedule.
@@ -16,7 +19,8 @@ import { loadScope, SCOPE_CHANGED, type ScopeState } from "@/lib/scopeStore";
 import { loadPackages, PACKAGE_STATES, PACKAGE_STATE_WORDS, PACKAGES_CHANGED, packageState, type PackageState, type ProjectPackages } from "@/lib/woPackages";
 import { packageGroups, scheduleByWo, woKey, isTypedItem, type WoOnSchedule } from "@/lib/woIntake";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
-import { scopeClass } from "@/lib/woClass";
+import { scopeClass, NONE } from "@/lib/woClass";
+import { equipmentOf, readScopePick, SCOPE_PICK, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
 import { requestSetup } from "@/lib/scheduleSetup";
 import { schedRowsOf } from "@/components/projects/projectLife";
 import { Segmented } from "@/components/ui/Segmented";
@@ -41,7 +45,12 @@ const WORK_COLOR: Record<WorkState, string> = {
 /** Counted as ready: approved or further along. */
 const READY: PackageState[] = ["approved", "printed", "partial", "back", "filed"];
 
-interface Square { wo: string; label: string; tag: string; name: string; job: string; group: string; pkg: PackageState; work: WorkState }
+interface Square {
+  wo: string; label: string; tag: string; name: string; job: string;
+  /** Its equipment type and unit codes (NONE when not known), its piece of equipment, its package. */
+  type: string; unit: string; equipment: string; pkgKey: string; category: string;
+  pkg: PackageState; work: WorkState;
+}
 
 const fill = (c: string): React.CSSProperties => (c === "hollow"
   ? { background: "transparent", boxShadow: "inset 0 0 0 1.5px var(--color-border-strong)" }
@@ -89,21 +98,26 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
   const squares = useMemo<Square[]>(() => {
     const items = scope?.items ?? [];
     if (items.length) {
-      const state = new Map<string, PackageState>();
+      const state = new Map<string, PackageState>(), pkgKey = new Map<string, string>();
       for (const [key, group] of packageGroups(items)) {
         const pk = pkgs?.packages?.[key];
-        for (const x of group) state.set(x.wo, packageState(x, pk));
+        for (const x of group) { state.set(x.wo, packageState(x, pk)); pkgKey.set(x.wo, key); }
       }
       return items.map((x) => {
         const c = scopeClass(x, book);
-        // The codebook's name for its type; a type it doesn't name yet goes by the list's group.
-        const group = (c.type ? book.equipmentTypes.find((e) => e.code === c.type)?.label : "") || x.category || "Other";
         const typed = isTypedItem(x.wo);
-        return { wo: x.wo, label: typed ? (x.tag || x.what.slice(0, 32)) : `WO ${x.wo}`, tag: x.tag, name: x.equipmentName, job: x.what, group, pkg: state.get(x.wo) ?? "none", work: workOf(x.wo) };
+        return {
+          wo: x.wo, label: typed ? (x.tag || x.what.slice(0, 32)) : `WO ${x.wo}`, tag: x.tag, name: x.equipmentName, job: x.what,
+          type: c.type ?? NONE, unit: c.unit ?? NONE, equipment: equipmentOf(x), pkgKey: pkgKey.get(x.wo) ?? x.wo, category: x.category,
+          pkg: state.get(x.wo) ?? "none", work: workOf(x.wo),
+        };
       });
     }
     // No list: the schedule's own work orders.
-    return Object.entries(byWo).map(([wo, s]) => ({ wo, label: `WO ${wo}`, tag: "", name: "", job: s.name, group: "On the schedule", pkg: "none" as PackageState, work: workOf(wo) }));
+    return Object.entries(byWo).map(([wo, s]) => ({
+      wo, label: `WO ${wo}`, tag: "", name: "", job: s.name,
+      type: NONE, unit: NONE, equipment: `wo:${wo}`, pkgKey: wo, category: "", pkg: "none" as PackageState, work: workOf(wo),
+    }));
   }, [scope, pkgs, book, byWo, workOf]);
 
   const fromList = !!scope?.items.length;
@@ -118,23 +132,37 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
   const wordOf = (st: string) => (lens === "pkg" ? PACKAGE_STATE_WORDS[st as PackageState] : WORK_WORDS[st as WorkState]);
   const order: string[] = lens === "pkg" ? PACKAGE_STATES : WORK_STATES;
 
-  // The states there are (only those get a chip), and the kinds of equipment.
+  // The states there are (only those get a chip), and the equipment types
+  // (named as the work order list's Type picker names them).
   const states = useMemo(() => order.map((k) => ({ k, n: squares.filter((s) => stateOf(s) === k).length })).filter((x) => x.n > 0), [order, squares, stateOf]);
   const groups = useMemo(() => {
+    if (!fromList) return [];
     const m = new Map<string, Square[]>();
-    for (const s of squares) m.set(s.group, [...(m.get(s.group) ?? []), s]);
-    return [...m.entries()].map(([name, list]) => ({ name, list })).sort((a, b) => b.list.length - a.list.length || a.name.localeCompare(b.name));
-  }, [squares]);
+    for (const s of squares) m.set(s.type, [...(m.get(s.type) ?? []), s]);
+    return [...m.entries()].map(([code, list]) => ({ code, name: typeName(code, book, list), list }))
+      .sort((a, b) => (a.code === NONE ? 1 : b.code === NONE ? -1 : b.list.length - a.list.length || a.name.localeCompare(b.name)));
+  }, [squares, book, fromList]);
 
-  // What lights: a state and a kind picked (both must match), or one pointed at.
+  // The unit and type picked: one pick with the work order list below.
+  const [pick, setPick] = useState<ScopePick>(() => readScopePick(projectId));
+  useEffect(() => {
+    const on = (e: Event) => { const d = (e as CustomEvent<{ projectId: string; pick: ScopePick }>).detail; if (d?.projectId === projectId) setPick(d.pick); };
+    window.addEventListener(SCOPE_PICK, on);
+    return () => window.removeEventListener(SCOPE_PICK, on);
+  }, [projectId]);
+  const pickType = (code: string | null) => writeScopePick(projectId, { units: pick.units, types: code ? [code] : [] });
+
+  // What lights: a state and a type picked (both must match), or a type pointed at.
   const [pickState, setPickState] = useState<string | null>(null);
-  const [pickGroup, setPickGroup] = useState<string | null>(null);
   const [hoverGroup, setHoverGroup] = useState<string | null>(null);
   const stateOn = pickState && states.some((x) => x.k === pickState) ? pickState : null;
-  const groupOn = hoverGroup ?? (pickGroup && groups.some((g) => g.name === pickGroup) ? pickGroup : null);
-  const filtering = !!stateOn || !!groupOn;
-  const match = (s: Square) => (!stateOn || stateOf(s) === stateOn) && (!groupOn || s.group === groupOn);
-  const nMatch = filtering ? squares.filter(match).length : squares.length;
+  const typesOn = fromList ? (hoverGroup ? [hoverGroup] : pick.types) : [];
+  const unitsOn = fromList ? pick.units : [];
+  const filtering = !!stateOn || typesOn.length > 0 || unitsOn.length > 0;
+  const match = (s: Square) => (!stateOn || stateOf(s) === stateOn) && (!typesOn.length || typesOn.includes(s.type)) && (!unitsOn.length || unitsOn.includes(s.unit));
+  const matched = filtering ? squares.filter(match) : squares;
+  const nameOf = (code: string) => groups.find((g) => g.code === code)?.name ?? typeName(code, book, []);
+  const pkgsCounted = fromList && !pkgSkipped;
 
   // The square shown in the tip, and the one the keys are on.
   const [tipAt, setTipAt] = useState<number | null>(null);
@@ -195,7 +223,12 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
   const [allGroups, setAllGroups] = useState(false);
   if (scope === undefined) return null;
   const n = squares.length;
-  const noun = fromList && squares.every((s) => isTypedItem(s.wo)) ? (n === 1 ? "job" : "jobs") : (n === 1 ? "work order" : "work orders");
+  const typedOnly = fromList && squares.every((s) => isTypedItem(s.wo));
+  const noun = typedOnly ? (n === 1 ? "job" : "jobs") : (n === 1 ? "work order" : "work orders");
+  // "69 work orders on 52 pieces of equipment, 58 packages".
+  const said = (list: Square[], of?: number) => (fromList && !typedOnly
+    ? tallyWords(tally(list.map((s) => ({ wo: s.wo, equipment: s.equipment })), (wo) => list.find((s) => s.wo === wo)?.pkgKey), { of, packages: pkgsCounted })
+    : `${of != null ? `${list.length} of ${of}` : list.length} ${noun}`);
 
   if (!n) {
     const addWork = () => {
@@ -220,7 +253,7 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
     <section aria-labelledby="glance-title" className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-card)] p-4 sm:p-5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 id="glance-title" className="font-display text-section font-semibold text-[var(--color-text)]">Unit at a glance</h2>
-        <span className="text-body tabular-nums text-[var(--color-text-muted)]">{n} {noun}</span>
+        <span className="text-body tabular-nums text-[var(--color-text-muted)]">{said(squares)}</span>
         {lenses.length > 1 && (
           <Segmented label="Color the squares by" className="ml-auto max-sm:!w-full" value={lens} onChange={(v) => { setLens(v); setPickState(null); }}
             options={[{ value: "pkg", label: "Packages" }, { value: "work", label: "Work" }]} />
@@ -262,39 +295,42 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
             ))}
           </div>
           <p aria-live="polite" className={`mt-3 text-body text-[var(--color-text-muted)] ${filtering && !hoverGroup ? "" : "sr-only"}`}>
-            {filtering && <><span className="tabular-nums">{nMatch} of {n}</span> {[stateOn ? wordOf(stateOn).toLowerCase() : null, groupOn].filter(Boolean).join(", ")}.{" "}
-              {!hoverGroup && <button type="button" onClick={() => { setPickState(null); setPickGroup(null); }} className="font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear</button>}</>}
+            {filtering && <>{[typesOn.map(nameOf).join(", "), stateOn ? wordOf(stateOn) : null].filter(Boolean).join(", ")}: <span className="tabular-nums">{said(matched, n)}</span>.{" "}
+              {!hoverGroup && <button type="button" onClick={() => { setPickState(null); writeScopePick(projectId, { units: [], types: [] }); }} className="font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear</button>}</>}
           </p>
         </div>
 
-        {/* The kinds of equipment: point to light their squares, click to keep it. */}
+        {/* The equipment types: point to light their squares, click to pick
+            one (the work order list below follows). */}
         {groups.length > 1 && (
           <div className="min-w-0">
-            <h3 className="text-body font-semibold text-[var(--color-text)]">By equipment</h3>
-            <ul className="mt-1 grid gap-x-8 gap-y-0.5 sm:grid-cols-[repeat(auto-fill,minmax(14rem,1fr))]">
+            <h3 className="text-body font-semibold text-[var(--color-text)]">By equipment type</h3>
+            <ul className="mt-1 grid gap-x-8 gap-y-0.5 sm:grid-cols-[repeat(auto-fill,minmax(15rem,1fr))]">
               {groups.map((g, gi) => {
                 const ready = readyN(g.list);
-                const pressed = pickGroup === g.name;
+                const pressed = pick.types.length === 1 && pick.types[0] === g.code;
+                const eq = new Set(g.list.map((s) => s.equipment)).size;
                 return (
-                  <li key={g.name} className={!allGroups && gi >= 5 ? "max-sm:hidden" : undefined}>
-                    <button type="button" aria-pressed={pressed} onClick={() => setPickGroup(pressed ? null : g.name)}
-                      onPointerEnter={(e) => { if (e.pointerType === "mouse") setHoverGroup(g.name); }} onPointerLeave={() => setHoverGroup(null)}
-                      onFocus={() => setHoverGroup(g.name)} onBlur={() => setHoverGroup(null)}
-                      className={`ui-press w-full grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 min-h-11 px-2 -mx-2 py-1.5 rounded-xl text-left transition-colors ${pressed ? "bg-[color-mix(in_srgb,var(--color-current)_10%,transparent)]" : "hover:bg-[var(--color-surface-2)]"}`}>
-                      <span className="min-w-0">
-                        <span className="flex items-baseline gap-2 min-w-0">
-                          <b className="truncate text-body font-semibold text-[var(--color-text)]">{g.name}</b>
-                          <span className="shrink-0 text-body tabular-nums text-[var(--color-text-muted)]">{g.list.length}</span>
-                        </span>
-                        <span aria-hidden className="mt-1 flex h-1.5 rounded-full overflow-hidden bg-[var(--color-surface-2)]">
+                  <li key={g.code} className={!allGroups && gi >= 5 && !pressed ? "max-sm:hidden" : undefined}>
+                    <button type="button" aria-pressed={pressed} onClick={() => pickType(pressed ? null : g.code)}
+                      aria-label={`${g.name}: ${g.list.length} work order${g.list.length === 1 ? "" : "s"} on ${eq} piece${eq === 1 ? "" : "s"} of equipment, ${ready} ${lens === "pkg" ? "ready" : "done"}`}
+                      onPointerEnter={(e) => { if (e.pointerType === "mouse") setHoverGroup(g.code); }} onPointerLeave={() => setHoverGroup(null)}
+                      onFocus={() => setHoverGroup(g.code)} onBlur={() => setHoverGroup(null)}
+                      className={`ui-press w-full grid min-h-11 px-2 -mx-2 py-1.5 rounded-xl text-left transition-colors ${pressed ? "bg-[color-mix(in_srgb,var(--color-current)_10%,transparent)]" : "hover:bg-[var(--color-surface-2)]"}`}>
+                      <span className="min-w-0 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 items-baseline">
+                        <b className="truncate text-body font-semibold text-[var(--color-text)]">{g.name}</b>
+                        <span className="text-body tabular-nums text-[var(--color-text-muted)] whitespace-nowrap">{ready} of {g.list.length} {lens === "pkg" ? "ready" : "done"}</span>
+                        <span aria-hidden className="col-span-2 mt-1 flex h-1.5 rounded-full overflow-hidden bg-[var(--color-surface-2)]">
                           {order.map((k) => {
                             const c = g.list.filter((s) => stateOf(s) === k).length;
                             const col = colorOf(k);
                             return c ? <span key={k} className="ui-grow h-full" style={{ width: `${(c / g.list.length) * 100}%`, background: col === "hollow" ? "var(--color-border-strong)" : col }} /> : null;
                           })}
                         </span>
+                        <span aria-hidden className="col-span-2 mt-1 text-caption tabular-nums text-[var(--color-text-muted)]">
+                          {g.list.length} WO{g.list.length === 1 ? "" : "s"} on {eq} piece{eq === 1 ? "" : "s"} of equipment
+                        </span>
                       </span>
-                      <span className="text-body tabular-nums text-[var(--color-text-muted)] whitespace-nowrap">{ready} {lens === "pkg" ? "ready" : "done"}</span>
                     </button>
                   </li>
                 );

@@ -28,7 +28,8 @@ import { SubTabs } from "@/components/projects/SubTabs";
 import { WoClassSelects } from "@/components/projects/WoClassFilter";
 import { byCategory, isTypedItem, packageGroup, packageGroups, type ScopeWO, type WoOnSchedule } from "@/lib/woIntake";
 import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packageWords, type PackageState, type PackageWalk, type WoPackage } from "@/lib/woPackages";
-import { classChoices, classPasses, scopeClass, typeLabel, unitLabel, NONE } from "@/lib/woClass";
+import { classChoices, classPasses, scopeClass, unitLabel, NONE } from "@/lib/woClass";
+import { equipmentOf, readScopePick, SCOPE_PICK, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
 import { stepOutStarted } from "@/lib/stepOut";
 import type { Codebook } from "@/lib/codebook";
 
@@ -103,27 +104,33 @@ export default function WoRegister(p: RegisterProps) {
   });
   const setStateShown = (v: PackageState | "all") => { setStateShownState(v); try { window.sessionStorage.setItem(stateKey, v); } catch { /* a convenience */ } };
   // Unit and equipment type, from each equipment number ("2030.39": unit
-  // 20, type 30) with the codebook; kept while you're in the app too.
-  const pickKey = `mfgos:scope-class:${projectId}`;
-  const [pick, setPickState] = useState<{ units: string[]; types: string[] }>(() => {
-    try {
-      const v = JSON.parse(window.sessionStorage.getItem(pickKey) ?? "null") as { units?: unknown; types?: unknown } | null;
-      return v && Array.isArray(v.units) && Array.isArray(v.types) ? { units: v.units.map(String), types: v.types.map(String) } : { units: [], types: [] };
-    } catch { return { units: [], types: [] }; }
-  });
-  const setPick = (v: { units: string[]; types: string[] }) => { setPickState(v); try { window.sessionStorage.setItem(pickKey, JSON.stringify(v)); } catch { /* a convenience */ } };
+  // 20, type 30) with the codebook; kept while you're in the app too. One
+  // pick with Unit at a glance: an equipment type picked there filters here.
+  const [pick, setPickState] = useState<ScopePick>(() => readScopePick(projectId));
+  const setPick = (v: ScopePick) => { setPickState(v); writeScopePick(projectId, v); };
+  useEffect(() => {
+    const on = (e: Event) => { const d = (e as CustomEvent<{ projectId: string; pick: ScopePick }>).detail; if (d?.projectId === projectId) setPickState(d.pick); };
+    window.addEventListener(SCOPE_PICK, on);
+    return () => window.removeEventListener(SCOPE_PICK, on);
+  }, [projectId]);
   const book = p.book ?? null;
   const classes = useMemo(() => new Map(book ? items.map((x) => [x.wo, scopeClass(x, book)]) : []), [items, book]);
+  // Each choice counts its work orders and pieces of equipment, and a type
+  // the codebook doesn't name says what the list calls it.
   const choices = useMemo(() => {
     if (!book) return { units: [], types: [] };
     const c = classChoices(classes.values(), book);
+    const of = (k: "unit" | "type", code: string) => items.filter((x) => (classes.get(x.wo)?.[k] ?? NONE) === code);
+    const eq = (list: ScopeWO[]) => new Set(list.map(equipmentOf)).size;
+    const types = c.types.map((t) => { const list = of("type", t.code); return { ...t, label: typeName(t.code, book, list), eq: eq(list) }; });
+    const units = c.units.map((u) => ({ ...u, eq: eq(of("unit", u.code)) }));
     // A unit to pick only when the work is on two or more.
-    return { ...c, units: c.units.filter((u) => u.code !== NONE).length > 1 ? c.units : [] };
-  }, [classes, book]);
+    return { types, units: units.filter((u) => u.code !== NONE).length > 1 ? units : [] };
+  }, [classes, book, items]);
   const classOn = !!book && (pick.units.length > 0 || pick.types.length > 0);
   const inScope = useMemo(() => (classOn ? items.filter((x) => classPasses(classes.get(x.wo), pick.units, pick.types)) : items), [items, classOn, classes, pick]);
   const pickWords = !classOn ? "" : [
-    ...pick.types.map((t) => (t === NONE ? "No type set" : typeLabel(t, book!))),
+    ...pick.types.map((t) => choices.types.find((c) => c.code === t)?.label ?? typeName(t, book!, [])),
     ...pick.units.map((u) => (u === NONE ? "No unit" : unitLabel(u, book!))),
   ].join(", ");
 
@@ -161,16 +168,18 @@ export default function WoRegister(p: RegisterProps) {
   const clear = () => { setQ(""); setStateShown("all"); setPick({ units: [], types: [] }); };
 
   const groups = useMemo(() => {
-    if (groupBy === "none") return [{ key: "all", title: "", sub: "", items: shown }];
+    if (groupBy === "none") return [{ key: "all", lead: "", title: "", sub: "", items: shown }];
     if (groupBy === "category") {
-      return byCategory(shown).map((g) => ({ key: `c:${g.category}`, title: g.category, sub: `${g.items.length} WO${g.items.length === 1 ? "" : "s"} on ${g.equipment} piece${g.equipment === 1 ? "" : "s"} of equipment`, items: g.items }));
+      // Led by "Category": the list's own column, not the equipment type
+      // picked above (an exchanger's I/E work is in the I/E category).
+      return byCategory(shown).map((g) => ({ key: `c:${g.category}`, lead: "Category", title: g.category, sub: tallyWords(tally(g.items), { short: true, packages: false }), items: g.items }));
     }
     const m = new Map<string, ScopeWO[]>();
     for (const x of shown) m.set(eqKey(x), [...(m.get(eqKey(x)) ?? []), x]);
     return [...m.entries()].map(([k, list]) => {
       const f = list[0];
       const num = f.equipment && f.equipment !== eqTitle(f) ? f.equipment : "";
-      return { key: `e:${k}`, title: eqTitle(f), sub: [num, `${list.length} WO${list.length === 1 ? "" : "s"}`, [...new Set(list.map((x) => x.category))].join(", ")].filter(Boolean).join(" · "), items: list };
+      return { key: `e:${k}`, lead: "", title: eqTitle(f), sub: [num, `${list.length} WO${list.length === 1 ? "" : "s"}`, [...new Set(list.map((x) => x.category))].join(", ")].filter(Boolean).join(" · "), items: list };
     });
   }, [shown, groupBy]);
 
@@ -227,7 +236,8 @@ export default function WoRegister(p: RegisterProps) {
         </div>
         {narrowed && (
           <span role="status" className="text-body tabular-nums text-[var(--color-text-muted)]">
-            {shown.length} of {items.length} shown{" "}
+            {/* What's shown, said with what each number counts. */}
+            {tallyWords(tally(shown, (wo) => byWo.get(wo)?.key), { of: items.length, packages: !p.noPkg })}.{" "}
             <button type="button" onClick={clear} className="min-h-9 pointer-coarse:min-h-11 px-1 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear</button>
           </span>
         )}
@@ -243,7 +253,7 @@ export default function WoRegister(p: RegisterProps) {
         <div className="px-5">
           <SubTabs label="Packages" size="sm" value={stateShown} onChange={setStateShown}
             items={[
-              { id: "all" as const, label: "All", count: inScope.length },
+              { id: "all" as const, label: typedOnly ? "All jobs" : "All work orders", count: inScope.length },
               ...PACKAGE_STATES.filter((k) => counts[k] > 0 || k === stateShown).map((k) => ({ id: k, label: PACKAGE_STATE_WORDS[k], count: counts[k] })),
             ]} />
         </div>
@@ -277,7 +287,7 @@ export default function WoRegister(p: RegisterProps) {
                   className="w-full flex items-start gap-1.5 px-5 py-2.5 min-h-11 text-left bg-[var(--color-surface-2)] hover:bg-[color-mix(in_srgb,var(--color-text)_5%,var(--color-surface-2))]">
                   <ChevronDown aria-hidden className={`ui-chevron w-4 h-4 mt-[3px] shrink-0 text-[var(--color-text-muted)] ${closed ? "-rotate-90" : ""}`} />
                   <span className="min-w-0 flex-1 text-body [overflow-wrap:anywhere]">
-                    <span className="font-semibold text-[var(--color-text)]">{g.title}</span>
+                    {g.lead && <span className="text-[var(--color-text-muted)]">{g.lead} </span>}<span className="font-semibold text-[var(--color-text)]">{g.title}</span>
                     <span className="text-[var(--color-text-muted)] tabular-nums @max-xl:block"><span className="@max-xl:hidden"> · </span>{g.sub}</span>
                   </span>
                 </button>
