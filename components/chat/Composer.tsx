@@ -24,7 +24,8 @@ import { useFileDrag } from "@/hooks/useFileDrag";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { SourcesMenu, AnswerMenu, SkillHint } from "./AskControls";
 import type { AnswerSkill } from "@/lib/answerSkills";
-import type { ChatScope, ChatAttachment } from "@/lib/chatClient";
+import { ATTACHMENT_LIMITS, type ChatScope, type ChatAttachment } from "@/lib/chatClient";
+import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import type { KnowledgeLibrary } from "@/lib/knowledge";
 import { SCOPE_META, fmtBytes } from "./shared";
 import type { AnswerMode } from "@/lib/answerModes";
@@ -136,7 +137,7 @@ export default function Composer({
   return (
     <div
       {...drag.bind}
-      className={`ui-field-box relative rounded-xl border bg-[var(--color-surface)] border-[var(--color-border-control)] ${drag.ring}`}
+      className={`ui-field-box relative rounded-2xl border bg-[var(--color-surface)] border-[var(--color-border-control)] shadow-[var(--shadow-card)] ${drag.ring}`}
     >
       {drag.over && (
         <div className="absolute inset-0 z-10 rounded-xl bg-[var(--color-surface-2)] flex flex-col items-center justify-center text-reading font-medium text-[var(--color-text)] pointer-events-none">
@@ -209,6 +210,13 @@ export default function Composer({
           className="h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
           <Paperclip className="w-4 h-4" />
         </button>
+        {/* Phones: take the picture right here, as many as the question
+            takes (up to the limit), and they attach in one tap. */}
+        <TakePhotosButton title="Photos for your question" label="Photo" disabled={busy || attachments.length >= ATTACHMENT_LIMITS.maxFiles}
+          max={Math.max(1, ATTACHMENT_LIMITS.maxFiles - attachments.length)}
+          doneLabel={(n) => `Attach ${n} photo${n === 1 ? "" : "s"}`}
+          className="h-11 shrink-0 inline-flex items-center gap-1.5 px-2.5 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"
+          onFiles={onAddFiles} />
 
         <SourcesMenu scope={scope} libraryId={libraryId} libraries={libraries} onScopeChange={onScopeChange}
           scopeLocked={scopeLocked} webOn={webOn} onToggleWeb={onToggleWeb ?? (() => undefined)} />

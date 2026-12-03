@@ -104,18 +104,22 @@ function DocRow({ d, line, compact, onOpen }: { d: FindDoc; line?: React.ReactNo
   // Open shows the drawing without waiting on them.
   const warm = () => { prefetchDocById(d.id); warmViewer(); };
   return (
-    <li className="flex items-center gap-3 py-2.5 min-w-0" onPointerEnter={warm} onFocusCapture={warm}>
+    // On a phone, Open and Folder take a line of their own under the words,
+    // so the number and folder aren't squeezed into a narrow column.
+    <li className="flex items-center max-sm:flex-wrap gap-x-3 gap-y-1.5 py-2.5 min-w-0" onPointerEnter={warm} onFocusCapture={warm}>
       {!compact && <DocThumb documentId={d.id} width={30} />}
-      <button type="button" onClick={onOpen} data-find-doc={d.id} className="min-w-0 flex-1 text-left group">
+      <button type="button" onClick={onOpen} data-find-doc={d.id} className={`min-w-0 flex-1 text-left group ${compact ? "max-sm:basis-full" : "max-sm:basis-[calc(100%-42px)]"}`}>
         <span className="block font-display text-reading font-semibold tabular-nums text-[var(--color-text)] break-words group-hover:text-[var(--color-accent-text)]">{docLabel(d)}</span>
         <span className="block text-body text-[var(--color-text-muted)] truncate">{[docMeta(d), d.folderName ?? (d.title && d.title !== d.number ? d.title : "")].filter(Boolean).join(", ")}</span>
         {line && <span className="block text-body text-[var(--color-text)] mt-0.5">{line}</span>}
       </button>
-      <button type="button" onClick={onOpen} className={openBtn} aria-label={`Open ${docLabel(d)}`}>Open</button>
-      <Link href={docHref(d)} data-find-doc-folder={d.id} title={`Go to ${d.folderName ?? "where it is filed"}`}
-        className="shrink-0 inline-flex items-center gap-1 pointer-coarse:min-h-11 text-body text-[var(--color-accent-text)] hover:underline underline-offset-2">
-        <Folder className="w-3.5 h-3.5" /> Folder
-      </Link>
+      <span className={`shrink-0 flex items-center gap-3 max-sm:basis-full ${compact ? "" : "max-sm:pl-[42px]"}`}>
+        <button type="button" onClick={onOpen} className={openBtn} aria-label={`Open ${docLabel(d)}`}>Open</button>
+        <Link href={docHref(d)} data-find-doc-folder={d.id} title={`Go to ${d.folderName ?? "where it is filed"}`}
+          className="shrink-0 inline-flex items-center gap-1 pointer-coarse:min-h-11 text-body text-[var(--color-accent-text)] hover:underline underline-offset-2">
+          <Folder className="w-3.5 h-3.5" /> Folder
+        </Link>
+      </span>
     </li>
   );
 }

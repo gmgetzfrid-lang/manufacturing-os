@@ -36,7 +36,7 @@ export interface AttentionFeedProps {
   seenAt?: number | null;
 }
 
-const KIND_GROUPS: Array<{ key: string; label: string; match: (k: string) => boolean }> = [
+export const KIND_GROUPS: Array<{ key: string; label: string; match: (k: string) => boolean }> = [
   { key: "mentions", label: "Mentions and comments", match: (k) => k.includes("mention") || k.includes("comment") || k.includes("message") },
   { key: "documents", label: "Documents and revisions", match: (k) => k.includes("rev") || k.includes("version") || k.includes("doc") || k.includes("review") || k.includes("ack") || k.includes("effective") || k.includes("retention") || k.includes("transmittal") },
   { key: "requests", label: "Requests", match: (k) => k.includes("ticket") || k.includes("assign") || k.includes("approval") || k.includes("engineer") || k.includes("markup") },
@@ -44,7 +44,8 @@ const KIND_GROUPS: Array<{ key: string; label: string; match: (k: string) => boo
 ];
 
 
-function groupOf(kind: string): string {
+/** Which of KIND_GROUPS a notification kind belongs to ("other" when none). */
+export function groupOf(kind: string): string {
   const k = kind.toLowerCase();
   for (const g of KIND_GROUPS) if (g.match(k)) return g.key;
   return "other";

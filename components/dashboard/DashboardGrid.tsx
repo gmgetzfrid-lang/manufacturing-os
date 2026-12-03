@@ -1,15 +1,10 @@
 "use client";
 
-// Customizable Home: a control-room overview.
-//
-// The header answers "what needs me": the date as the kicker (no
-// greeting), the answer as the title (the one big thing on the screen), the
-// first item named, and the counts behind it as one quiet line. Under it: a new
-// workspace's setup checklist (admins, until the essentials are done), the
-// "Needs you" table, the libraries (wide, about 62%) beside your projects
-// (narrow, about 38%), then the widgets, each a full-width section (its
-// heading on the page, its content on a white sheet), top to bottom in the
-// order the person chose.
+// Your widgets (Home's ?view=widgets, one tap from Today): the widgets
+// each person picked, each a full-width section (its heading on the page,
+// its content on a white sheet), top to bottom in the order they chose.
+// What needs you, setup, projects and the team are on Today
+// (components/home/TodayHome); this page is the customizable rest.
 //
 // "Customize" arranges that order: drag a widget up or down (a dashed
 // placeholder shows where it lands and the rest re-flows live), drag its
@@ -19,19 +14,13 @@
 // On a phone the editor can't drag; it still removes and opens settings.
 
 import { sharedLoad, dashKey, lastLoaded } from "@/lib/warmLoads";
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import Link from "next/link";
-import SetupChecklist from "@/components/onboarding/SetupChecklist";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Check, Plus, Move } from "lucide-react";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { friendlyError } from "@/lib/friendlyError";
 import { useRole } from "@/components/providers/RoleContext";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, heroPrimary, heroQuiet } from "@/components/ui/PageHero";
-import { useTicketNotifications } from "@/hooks/useTicketNotifications";
-import { buildNeeds, needsFacts } from "@/components/cockpit/needsYou";
-import HomeStrips from "@/components/cockpit/HomeStrips";
-import { FactLine } from "@/components/cockpit/ui";
 import type { DashboardConfig, DashboardWidget, WidgetType } from "@/lib/dashboard/types";
 import {
   loadDashboardConfig, saveDashboardConfig, newWidgetId, GRID_COLS, localDashboardConfig,
@@ -40,7 +29,6 @@ import { moveElement, resizeElement, firstFreeSlot, bottomRow } from "@/lib/dash
 import { WIDGET_CATALOG } from "./widgets";
 import WidgetFrame from "./WidgetFrame";
 import AddWidgetModal from "./AddWidgetModal";
-import { plainDate } from "@/lib/asks";
 import WidgetSettingsModal from "./WidgetSettingsModal";
 
 // Grid geometry. ROW_UNIT is the height of one `h` unit; GAP is the grid gap.
@@ -73,21 +61,9 @@ interface DragState {
 }
 interface ResizeState { id: string; w: number; h: number; }
 
-// Local-time snapshots for the header (see the hydration note in the
-// component). Plain value-returning getters: strings compare by value, so
-// useSyncExternalStore sees a stable snapshot within the same minute/day.
-const subscribeNever = () => () => {};
-const dateLineNow = () =>
-  new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-
 export default function DashboardGrid() {
   const { uid, hasAnyRole } = useRole();
   const isAdmin = hasAnyRole(["Admin", "DocCtrl"]);
-  // What waits on you: the same feed as the bell and the sidebar badge, so
-  // the header's answer never disagrees with them.
-  const { count: attnCount, items: attnItems, loading: attnLoading, loadError: attnError } = useTicketNotifications();
-  const needs = useMemo(() => buildNeeds(attnItems), [attnItems]);
-  const facts = needsFacts(needs);
 
   // The layout read for this visit; until it answers, the one last read
   // (at sign-in, or Home opened before, or this device's copy), so Home
@@ -112,12 +88,6 @@ export default function DashboardGrid() {
   const [settingsWidget, setSettingsWidget] = useState<DashboardWidget | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [resizing, setResizing] = useState<ResizeState | null>(null);
-
-  // The date is a LOCAL-TIME value. The page is statically prerendered, so
-  // computing it during render bakes in the build machine's clock and
-  // mismatches the browser at hydration (React #418).
-  // useSyncExternalStore: deterministic server snapshot, browser value after.
-  const dateLine = useSyncExternalStore(subscribeNever, dateLineNow, () => "");
 
   const [gridWidth, setGridWidth] = useState(0);
   const roRef = useRef<ResizeObserver | null>(null);
@@ -298,53 +268,11 @@ export default function DashboardGrid() {
     });
   };
 
-  // ── The header: the answer, the counts behind it, the one thing named. ──
-  const lead = needs[0];
-  const failed = !!attnError && attnCount === 0;
-  const answer = failed
-    ? "Couldn't check what needs you."
-    : attnLoading && attnCount === 0
-      ? "Home"
-      : attnCount > 0
-        ? `${attnCount.toLocaleString()} ${attnCount === 1 ? "thing needs" : "things need"} you.`
-        : "Nothing needs you right now.";
-  const firstUp = (() => {
-    if (failed) return <>The list of what waits on you didn&apos;t load. {friendlyError(attnError)}</>;
-    if (!lead) return attnLoading ? null : "No requests, reviews or alerts are waiting on you.";
-    const todo = lead.todo && !/^[A-Z]{2}/.test(lead.todo) ? lead.todo.charAt(0).toLowerCase() + lead.todo.slice(1) : lead.todo;
-    // When it has a date, say it: "overdue since Nov 12", "due Nov 29".
-    const when = lead.due ? (lead.overdue ? `, overdue since ${plainDate(lead.due)}` : `, due ${plainDate(lead.due)}`) : "";
-    return <>First up: {lead.ref ? <span className="font-display font-semibold tabular-nums text-[var(--color-text)]">{lead.ref} </span> : null}<span className="text-[var(--color-text)]">{lead.name}</span>{todo ? `, ${todo}` : ""}{when}.</>;
-  })();
-  const showFacts = !failed && !(attnLoading && attnCount === 0);
-  // Something late: its count is the one big red number (contrast pulls the
-  // eye to it), the rest small, zeros left out. Nothing late: the answer is
-  // the one big thing and the counts are one quiet line under "First up".
-  const lateHero = showFacts && facts.overdue > 0;
-  const heroFacts = lateHero ? [
-    { label: "Overdue", value: facts.overdue, tone: "bad" as const, hero: true },
-    ...(facts.yourTurn > 0 ? [{ label: "Waiting on you", value: facts.yourTurn }] : []),
-    ...(facts.dueSoon > 0 ? [{ label: "Due this week", value: facts.dueSoon }] : []),
-  ] : undefined;
-  const sub = firstUp || showFacts ? (
-    <>
-      {firstUp}
-      {showFacts && !lateHero && (
-        <FactLine className="mt-2" facts={[
-          { label: "Overdue", value: facts.overdue, bad: true },
-          { label: "Waiting on you", value: facts.yourTurn },
-          { label: "Due this week", value: facts.dueSoon },
-        ]} />
-      )}
-    </>
-  ) : null;
-
   const band = (
     <PageHero
-      kicker={dateLine || "Home"}
-      title={answer}
-      sub={sub}
-      facts={heroFacts}
+      back={{ href: "/dashboard", label: "Today" }}
+      title="Your widgets"
+      sub={editing ? undefined : "The tools you keep on hand. Add, arrange and resize them with Customize."}
       tools={loaded && config ? (
         <>
           <button type="button" onClick={() => setAddOpen(true)} className={heroQuiet} aria-label="Add widget">
@@ -359,7 +287,7 @@ export default function DashboardGrid() {
       ) : undefined}
       primary={editing
         ? <button type="button" onClick={() => { setEditing(false); setResizing(null); setDrag(null); }} aria-pressed className={heroPrimary}><Check className="w-4 h-4" /> Done</button>
-        : lead ? <Link href={lead.link} className={heroPrimary}>{attnCount === 1 ? "Open it" : "Open the first one"}</Link> : undefined}
+        : undefined}
     >
       {(editing || saveErr) && (
         <div className="space-y-1.5 text-body">
@@ -422,30 +350,17 @@ export default function DashboardGrid() {
       : <div key={w.id}>{frame(w, { maxHeight: Math.max(h, isMobile ? 720 : 340) })}</div>;
   };
 
-  // "Needs you" at the top is followed by your libraries and projects; if
-  // something else leads, those come after the widgets.
-  const deckLeads = ordered[0]?.type === "commandDeck";
-
   return (
     <PageShell width="full">
       <div className="mx-auto max-w-[1720px]">
       {band}
       <PageBody>
-      {/* A new workspace (admins): the checklist first, step 1 already
-          done; it hides itself once the essentials are in. */}
-      {!editing && <SetupChecklist />}
       {/* Stable measuring wrapper: keeps the ResizeObserver attached across
           view and edit, so the phone breakpoint stays live. */}
       <div ref={gridRef} className="relative">
       {!editing ? (
         <div className="space-y-8">
-          {ordered.map((w, i) => (
-            <React.Fragment key={w.id}>
-              {section(w)}
-              {i === 0 && deckLeads && <HomeStrips />}
-            </React.Fragment>
-          ))}
-          {!deckLeads && <HomeStrips />}
+          {ordered.map((w) => section(w))}
         </div>
       ) : isMobile ? (
         // ── Phone editor: one column, remove and settings only ──

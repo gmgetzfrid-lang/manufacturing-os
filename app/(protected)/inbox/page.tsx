@@ -1,17 +1,19 @@
 "use client";
 
-// /inbox: everything that waits on you, in one place. The header says how
-// many things need you, the first one named and the counts behind it in
-// one quiet line; then the "Needs you" table (the same feed as
-// the bell; what came in since you last looked reads as new), suggested
-// next steps, your queue (one ruled table: markups, requests, holds,
-// transmittals, reviews, sign-offs, acknowledgments, access
-// recertifications, milestones) and what you have checked out. Opening
-// the Inbox counts as looking: the bell's "something changed" dot clears.
+// /inbox: everything that waits on you, in one place. At the top, one
+// focal card: what needs you as a small ring (late, your turn, news) and
+// the one to open first. Then the list itself (the same feed as the bell),
+// grouped Overdue, Your turn, Updates, with a sliding switch between them;
+// a row's quick actions (Mark read, Later) are a swipe away on a phone and
+// under the mouse on a desktop, each with Undo. Then suggested next steps,
+// your queue (markups, requests, holds, transmittals, reviews, sign-offs,
+// acknowledgments, access recertifications, milestones) and what you have
+// checked out. Opening the Inbox counts as looking: the bell's dot clears.
+// Today's ring opens it on one group (?filter=overdue|turn|updates).
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Send, XCircle, RefreshCw, Download } from "lucide-react";
+import { Send, XCircle, RefreshCw, Download, Lock, Hand, Flag, PenLine, MailPlus, Lightbulb } from "lucide-react";
 import { stageLabel, stageTone, StatusTag as StageTag } from "@/components/requests/RequestBits";
 import { useRole } from "@/components/providers/RoleContext";
 import { loadInbox, type InboxSnapshot } from "@/lib/inbox";
@@ -28,14 +30,16 @@ import { ErrorNote } from "@/components/ui/ErrorNote";
 import { CopyId } from "@/components/ui/CopyId";
 import MoreMenu from "@/components/ui/MoreMenu";
 import { PageShell } from "@/components/ui/PageShell";
-import { PageHero, PageBody, heroPrimary, heroQuiet } from "@/components/ui/PageHero";
+import { PageHero, PageBody } from "@/components/ui/PageHero";
 import MyDeskPanel, { deskKey, loadDesk } from "@/components/cockpit/MyDeskPanel";
 import { formatAgo, exportInboxCsv } from "@/components/cockpit/CommandDeck";
-import { AttentionFeed, type AttnFilter } from "@/components/cockpit/AttentionFeed";
 import GroupedTable, { type Group } from "@/components/cockpit/GroupedTable";
-import { buildNeeds, needsFacts } from "@/components/cockpit/needsYou";
-import { withAsk, plainDate } from "@/lib/asks";
-import { StatusTag, rowBtn, iconBtn, link, humanDate, sheet, SectionHead, FactLine } from "@/components/cockpit/ui";
+import { useInboxFeed, InboxFeedList, type FeedFilter } from "@/components/cockpit/InboxFeed";
+import InboxFocus from "@/components/cockpit/InboxFocus";
+import { Tile, RowBody, listCard } from "@/components/cockpit/ListBits";
+import { prefersReducedMotion } from "@/lib/viewTransition";
+import { withAsk } from "@/lib/asks";
+import { StatusTag, rowBtn, iconBtn, humanDate, SectionHead } from "@/components/cockpit/ui";
 import { useNotificationsSeen, readSeen } from "@/components/notifications/seen";
 
 export default function InboxPage() {
@@ -43,7 +47,7 @@ export default function InboxPage() {
   // Same unified feed the sidebar badge + header bell use, so all three agree.
   const {
     items: attentionItems, count: attentionCount,
-    markRead, markAllRead,
+    markRead, markAllRead, loading: feedLoading, loadError: feedError,
   } = useTicketNotifications();
   // What counts as new here: what came in since the last look, taken as
   // the page opens; opening it is a look, so the bell's dot clears.
@@ -62,34 +66,30 @@ export default function InboxPage() {
   const [, setLastLoadedAt] = useState<number | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
-  const [attnFilter, setAttnFilter] = useState<AttnFilter>("all");
-  const [markingAll, setMarkingAll] = useState(false);
-  // Accurate per-filter counts (from the unified feed itself — the hook's
-  // ticket-only counters don't include notification rows).
-  const attnCounts = useMemo(() => ({
-    all: attentionItems.length,
-    action: attentionItems.filter((i) => i.actionRequired).length,
-    unread: attentionItems.filter((i) => !i.actionRequired).length,
-  }), [attentionItems]);
 
-  // Filtered attention feed for the segmented control.
-  const filteredAttention = useMemo(() => {
-    if (attnFilter === "action") return attentionItems.filter((i) => i.actionRequired);
-    if (attnFilter === "unread") return attentionItems.filter((i) => !i.actionRequired);
-    return attentionItems;
-  }, [attentionItems, attnFilter]);
-
-  const handleMarkAll = useCallback(async () => {
-    setMarkingAll(true);
+  // What needs you, with this screen's quick actions (mark read, later).
+  const feed = useInboxFeed(attentionItems, { orgId: activeOrgId, uid, markRead, markAllRead });
+  const [filter, setFilter] = useState<FeedFilter>("all");
+  // Today's ring opens the Inbox on one group (?filter=).
+  useEffect(() => {
+    let alive = true;
+    queueMicrotask(() => {
+      const f = new URLSearchParams(window.location.search).get("filter");
+      if (alive && (f === "overdue" || f === "turn" || f === "updates")) setFilter(f);
+    });
+    return () => { alive = false; };
+  }, []);
+  const listRef = useRef<HTMLElement>(null);
+  const showGroup = useCallback((f: FeedFilter, scroll = false) => {
+    setFilter(f);
+    // The address keeps it, so Back from an item returns to the same view.
     try {
-      await markAllRead();
-      showToast({ type: "success", title: "All caught up", message: "Cleared your unread notifications." });
-    } catch (e) {
-      showToast({ type: "error", title: "Couldn't mark all read", message: friendlyError(e) });
-    } finally {
-      setMarkingAll(false);
-    }
-  }, [markAllRead, showToast]);
+      const u = new URL(window.location.href);
+      if (f === "all") u.searchParams.delete("filter"); else u.searchParams.set("filter", f);
+      window.history.replaceState(window.history.state, "", u);
+    } catch { /* fine */ }
+    if (scroll) listRef.current?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+  }, []);
 
   // Loads still on their way: a background refresh waits its turn rather
   // than stacking another on a server that's slow to answer.
@@ -182,23 +182,6 @@ export default function InboxPage() {
       setResolvingId(null);
     }
   };
-
-  const needs = buildNeeds(attentionItems);
-  const facts = needsFacts(needs);
-  const lead = needs[0];
-
-  if (loading && !data) {
-    return (
-      <PageShell width="work">
-        <PageHero kicker="Home · Inbox" title="Inbox">
-          <ViewTabs tabs={HOME_VIEWS} variant="dark" />
-        </PageHero>
-        <PageBody>
-          <section><SectionHead title="Needs you" /><SkeletonRows rows={4} cols={2} what="what needs you" /></section>
-        </PageBody>
-      </PageShell>
-    );
-  }
 
   const ago = (iso: unknown) => {
     const a = formatAgo(typeof iso === "string" ? iso : undefined);
@@ -350,77 +333,61 @@ export default function InboxPage() {
   ];
   const deskCount = groups.reduce((n, g) => n + g.count, 0);
   const nudges = data ? computeNudges(data) : [];
-  const answer = attentionCount > 0
-    ? `${attentionCount.toLocaleString()} ${attentionCount === 1 ? "thing needs" : "things need"} you.`
-    : "Nothing needs you right now.";
 
   return (
     <PageShell width="work">
-      <PageHero
-        kicker="Home · Inbox"
-        title={answer}
-        // The answer is the one big thing; the counts behind it are one
-        // quiet line under "First up" (zeros left out).
-        sub={lead ? <>First up: {lead.ref ? <span className="font-display font-semibold tabular-nums text-[var(--color-text)]">{lead.ref} </span> : null}<span className="text-[var(--color-text)]">{lead.name}</span>{lead.todo ? `, ${/^[A-Z]{2}/.test(lead.todo) ? lead.todo : lead.todo.charAt(0).toLowerCase() + lead.todo.slice(1)}` : ""}{lead.due ? (lead.overdue ? `, overdue since ${plainDate(lead.due)}` : `, due ${plainDate(lead.due)}`) : ""}.
-          <FactLine className="mt-2" facts={[
-            { label: "Overdue", value: facts.overdue, bad: true },
-            { label: "Waiting on you", value: facts.yourTurn },
-            { label: "Due this week", value: facts.dueSoon },
-          ]} /></> : null}
-        tools={
-          <>
-            <button type="button" onClick={() => void refresh({ fresh: true })} disabled={loading || refreshing} className={heroQuiet} aria-label="Refresh">
-              <RefreshCw className={`w-4 h-4 ${loading || refreshing ? "motion-safe:animate-spin" : ""}`} /><span className="max-sm:hidden">{loading || refreshing ? "Refreshing" : "Refresh"}</span>
+      <PageHero title="Inbox">
+        {/* Refresh and download sit quietly at the end of the views row. */}
+        <ViewTabs tabs={HOME_VIEWS} variant="dark" right={
+          <span className="flex items-center gap-1">
+            <button type="button" onClick={() => void refresh({ fresh: true })} disabled={loading || refreshing} className={iconBtn}
+              aria-label={loading || refreshing ? "Refreshing" : "Refresh"} title="Refresh">
+              <RefreshCw className={`w-4 h-4 ${loading || refreshing ? "motion-safe:animate-spin" : ""}`} />
             </button>
             {!!data && (attentionCount + deskCount) > 0 && (
-              <button type="button" onClick={() => exportInboxCsv(data, userEmail ?? undefined)} className={heroQuiet} aria-label="Download as a spreadsheet" title="Download your queue as a spreadsheet (CSV)">
-                <Download className="w-4 h-4" /><span className="max-sm:hidden">Download</span>
+              <button type="button" onClick={() => exportInboxCsv(data, userEmail ?? undefined)} className={iconBtn}
+                aria-label="Download as a spreadsheet" title="Download your queue as a spreadsheet (CSV)">
+                <Download className="w-4 h-4" />
               </button>
             )}
-          </>
-        }
-        primary={lead ? <Link href={lead.link} onClick={() => { if (lead.notificationId) void markRead(lead.notificationId); }} className={heroPrimary}>{attentionCount === 1 ? "Open it" : "Open the first one"}</Link> : undefined}
-      >
-        <ViewTabs tabs={HOME_VIEWS} variant="dark" />
+          </span>
+        } />
       </PageHero>
 
       <PageBody>
-        {!!error && <ErrorNote error={error} title="Your queue didn't load." onRetry={() => void refresh({ fresh: true })} />}
+        <InboxFocus counts={feed.counts} total={feed.total} first={feed.first} later={feed.later.length}
+          loading={feedLoading} onOpen={feed.opened} onPick={(f) => showGroup(f, true)} />
 
-        <section aria-label="Needs you">
-          <SectionHead title="Needs you" className="!mb-1" />
-          <AttentionFeed
-            items={filteredAttention}
-            counts={attnCounts}
-            filter={attnFilter}
-            onFilter={setAttnFilter}
-            onMarkRead={(id) => { void markRead(id); }}
-            onMarkAll={handleMarkAll}
-            markingAll={markingAll}
-            seenAt={listSeen ?? 0}
-          />
+        <section ref={listRef} aria-label="Needs you" className="scroll-mt-24">
+          <InboxFeedList feed={feed} filter={filter} onFilter={(f) => showGroup(f)}
+            seenAt={listSeen ?? 0} loading={feedLoading} loadError={feedError} />
         </section>
 
         {nudges.length > 0 && (
-          <section aria-label="Suggested next steps">
-            <SectionHead title="Suggested next steps" count={nudges.length} />
-            {/* A short list: space between the rows, no rule under each. */}
-            <ul className={`${sheet} py-2`}>
+          <section aria-labelledby="nudges-h">
+            <SectionHead id="nudges-h" title="Suggested next steps" />
+            <ul className={`${listCard} divide-y divide-[var(--color-border)]`}>
               {nudges.map((n) => (
-                <li key={n.id} className="px-4 py-2 flex items-baseline gap-3 text-reading text-[var(--color-text)]">
-                  <span aria-hidden className={`w-[7px] h-[7px] shrink-0 rounded-full -translate-y-px ${n.severity === "high" ? "bg-[var(--state-overdue)]" : "bg-[var(--state-held)]"}`} />
-                  {n.severity === "high" && <span className="shrink-0 text-body font-medium text-[var(--color-text)]">Urgent</span>}
-                  <span className="flex-1 min-w-0">{n.message}</span>
-                  {n.actionLabel && n.href && <Link href={n.href} className={`ui-hit shrink-0 text-body font-medium ${link}`}>{n.actionLabel}</Link>}
+                <li key={n.id} className="ui-spot relative">
+                  <RowBody className="!py-2.5"
+                    tile={<Tile size="sm" tone={n.severity === "high" ? "overdue" : "held"} icon={NUDGE_ICON[n.id] ?? Lightbulb} />}
+                    title={<span className="text-[var(--color-text)]">{n.message}</span>}
+                    detail={n.severity === "high" ? <span className="font-medium text-[var(--state-overdue-text)]">Urgent</span> : undefined}
+                    action={n.actionLabel && n.href ? <Link href={n.href} className={rowBtn}>{n.actionLabel}</Link> : undefined}
+                  />
                 </li>
               ))}
             </ul>
           </section>
         )}
 
-        {deskCount > 0 && (
-          <section aria-label="Your queue">
-            <SectionHead title="Your queue" count={deskCount} />
+        {!!error && <ErrorNote error={error} title="Your queue didn't load." onRetry={() => void refresh({ fresh: true })} />}
+
+        {loading && !data ? (
+          <section aria-label="Your queue"><SectionHead title="Your queue" /><SkeletonRows rows={4} cols={2} what="your queue" /></section>
+        ) : deskCount > 0 && (
+          <section aria-labelledby="queue-h">
+            <SectionHead id="queue-h" title="Your queue" />
             <GroupedTable groups={groups} label="Your queue" />
           </section>
         )}
@@ -432,6 +399,16 @@ export default function InboxPage() {
     </PageShell>
   );
 }
+
+/** A picture for each suggested next step (lib/nudges ids). */
+const NUDGE_ICON: Record<string, typeof Lock> = {
+  "stale-checkouts": Lock,
+  "stale-holds": Hand,
+  "overdue-milestones": Flag,
+  "transmittals-unacknowledged": Send,
+  "markup-requests": PenLine,
+  "stalled-assigned-tickets": MailPlus,
+};
 
 interface TicketListItem {
   id?: string;

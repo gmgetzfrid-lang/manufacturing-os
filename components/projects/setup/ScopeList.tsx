@@ -48,12 +48,22 @@ const KIND: Record<ScopeChange["kind"], { word: string; tone: TimelineTone }> = 
   "put back": { word: "Put back", tone: "info" },
 };
 
-export default function ScopeList({ orgId, projectId, projectName, uid, canManage, noSchedule, actorEmail, finish, tz }: {
+/** The planning path's current step's main action, handed to the page
+ *  (its next-step card carries it as the screen's one accent button). */
+export interface ScopeNext { key: PathKey; label: string; run?: () => void; href?: string; busy: boolean }
+
+export default function ScopeList({ orgId, projectId, projectName, uid, canManage, noSchedule, actorEmail, finish, tz, onNext, pathButton = "accent" }: {
   orgId: string; projectId: string; projectName: string; uid: string | null; canManage: boolean; noSchedule: boolean; actorEmail?: string;
   /** The plant's time zone, for a schedule made from the jobs. */
   tz: string;
   /** The target completion ("YYYY-MM-DD"), for the RFQ. */
   finish?: string;
+  /** Told the current step's main action (null: none), for the page to
+   *  show it at the top. */
+  onNext?: (a: ScopeNext | null) => void;
+  /** The current step's button in the path: the accent (the default), or
+   *  quiet when the page shows the same action as its accent. */
+  pathButton?: "accent" | "quiet";
 }) {
   const [scope, setScope] = useState<ScopeState | null | undefined>(undefined);
   const [facts, setFacts] = useState<ScheduleFacts | null>(null);
@@ -393,9 +403,14 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
     award: { label: "Open quotes", href: `/projects/${projectId}?tab=costs` },
   };
   const ICON: Record<PathKey, React.ComponentType<{ className?: string }>> = { scope: FileSpreadsheet, pkg: Package, sched: CalendarRange, rfq: FileText, award: Handshake };
+  // The current step's action, for the page's next-step card.
+  const nowKey = nextIdx >= 0 ? path.steps[nextIdx].key : null;
+  const nowAct = nowKey && canManage ? actions[nowKey] : undefined;
+  const nowNext: ScopeNext | null = nowKey && nowAct ? { key: nowKey, label: nowAct.label, href: nowAct.href, run: nowAct.run, busy: nowKey === "pkg" && (!!attaching || drafting) } : null;
 
   return (
     <div className="grid gap-4">
+      {onNext && <NextReporter onNext={onNext} next={nowNext} />}
       {fileInput}
       <input ref={pkgInput} type="file" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} />
 
@@ -424,8 +439,8 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
                 <div className="grid gap-1 content-start max-sm:pl-9">
                 <p className={`text-caption min-w-0 ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>{s.state}</p>
                 {act && canManage && now && (act.href
-                    ? <Link href={act.href} className="mt-1 inline-flex items-center justify-center gap-1.5 min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-body font-semibold hover:bg-[var(--color-accent-hover)]">{act.label}</Link>
-                    : <Button className="mt-1 justify-self-start max-w-full" onClick={act.run} loading={s.key === "pkg" && (!!attaching || drafting)}>{act.label}</Button>)}
+                    ? <Link href={act.href} className={`mt-1 inline-flex items-center justify-center gap-1.5 min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg text-body font-semibold ${pathButton === "quiet" ? "justify-self-start border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]" : "bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)]"}`}>{act.label}</Link>
+                    : <Button variant={pathButton === "quiet" ? "secondary" : "primary"} className="mt-1 justify-self-start max-w-full max-sm:!whitespace-normal max-sm:!h-auto max-sm:min-h-11 max-sm:py-2 max-sm:text-left" onClick={act.run} loading={s.key === "pkg" && (!!attaching || drafting)}>{act.label}</Button>)}
                 <div className="flex flex-wrap items-center gap-x-4 empty:hidden">
                 {act && canManage && !now && !s.done && (act.href
                     ? <Link href={act.href} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.label}</Link>
@@ -644,6 +659,20 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
 }
 
 /** One work order: what and where, its number, and its package. */
+/** Tells the page the current step's action, and nothing once it's gone
+ *  (the path hidden, the page left). The page gets one stable `run` that
+ *  calls the latest. */
+function NextReporter({ onNext, next }: { onNext: (a: ScopeNext | null) => void; next: ScopeNext | null }) {
+  const run = useRef(next?.run);
+  useEffect(() => { run.current = next?.run; });
+  const key = next?.key, label = next?.label, href = next?.href, busy = !!next?.busy, has = !!next?.run;
+  useEffect(() => {
+    onNext(key && label ? { key, label, href, busy, run: has ? () => run.current?.() : undefined } : null);
+  }, [onNext, key, label, href, busy, has]);
+  useEffect(() => () => onNext(null), [onNext]);
+  return null;
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return <div><div className="text-caption text-[var(--color-text-muted)]">{label}</div><div className="text-reading font-semibold tabular-nums text-[var(--color-text)]">{value}</div></div>;
 }

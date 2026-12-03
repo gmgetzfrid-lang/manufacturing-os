@@ -85,9 +85,10 @@ export function SourcesMenu({ scope, libraryId, libraries, onScopeChange, scopeL
   const Icon = scope === "tools" ? Bot : scope === "internet" ? Globe : BookOpen;
   const tone = "border-[var(--color-border-strong)] text-[var(--color-text)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)]";
   return (
-    <div ref={ref} className="relative">
+    // Shrinks first on a narrow phone (the name truncates) so Send stays in sight.
+    <div ref={ref} className="relative min-w-0">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}
-        title="Where answers come from" className={`${pill} max-w-[136px] sm:max-w-[280px] ${tone}`}>
+        title="Where answers come from" className={`${pill} max-w-full min-[360px]:max-w-[136px] sm:max-w-[280px] ${tone}`}>
         <Icon className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{label}</span>
         {webOn && scope === "library" && <Globe className="w-3 h-3 shrink-0" />}
         <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
@@ -156,7 +157,8 @@ export function AnswerMenu({ answerMode, onAnswerMode, skills, picked, onPick, q
       <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}
         title="How to answer: the answer's shape and the skills it uses"
         className={`${pill} border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)] ${answerMode || picked ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
-        <Sparkles className="w-3.5 h-3.5" /> {modeLabel}<span className="max-sm:hidden"> · {on.length} skill{on.length === 1 ? "" : "s"}</span> <ChevronDown className="w-3 h-3" />
+        {/* On a 320 px phone the word goes (the source's name needs the room). */}
+        <Sparkles className="w-3.5 h-3.5" /> <span className="max-[359px]:sr-only">{modeLabel}</span><span className="max-sm:hidden"> · {on.length} skill{on.length === 1 ? "" : "s"}</span> <ChevronDown className="w-3 h-3" />
       </button>
       {open && (
         <div className={`absolute ${down ? "right-0 top-10" : "left-0 bottom-10"} z-50 w-[22rem] max-w-[90vw] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-1.5 max-h-[70vh] overflow-y-auto`}>

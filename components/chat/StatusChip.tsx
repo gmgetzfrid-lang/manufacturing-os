@@ -22,9 +22,19 @@ interface Snap {
   known: boolean;
 }
 
-export default function StatusChip({ orgId, bump }: { orgId: string; /** Change to refetch (after an answer lands). */ bump: number; /** Kept for older callers; the header is plain now. */ onDark?: boolean }) {
+export default function StatusChip({ orgId, bump, onKey }: {
+  orgId: string;
+  /** Change to refetch (after an answer lands). */
+  bump: number;
+  /** Kept for older callers; the header is plain now. */
+  onDark?: boolean;
+  /** Told whether a key is saved, so the empty chat can say what to do. */
+  onKey?: (k: "ok" | "missing" | "unknown") => void;
+}) {
   const [snap, setSnap] = useState<Snap>({ model: null, keyOk: false, spentUsd: 0, capUsd: 0, known: false });
   const key = `chat-status-${orgId}`;
+  const keyState: "ok" | "missing" | "unknown" = !snap.known || snap.failed ? "unknown" : snap.keyOk ? "ok" : "missing";
+  useEffect(() => { onKey?.(keyState); }, [keyState, onKey]);
 
   useEffect(() => {
     let cancelled = false;

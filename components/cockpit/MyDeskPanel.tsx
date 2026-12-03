@@ -1,7 +1,7 @@
 "use client";
 
-// MyDeskPanel: "what am I sitting on right now?" on one sheet: short lists
-// under a band each, spaced rather than ruled.
+// MyDeskPanel: "what am I sitting on right now?": short lists drawn like
+// the Inbox's queue (a dot, a name and count, rows with an icon tile).
 //
 //   * Everything I have checked out (with its clock and a one-click release)
 //   * Downloaded copies of mine that have since gone stale (re-pull links)
@@ -13,13 +13,14 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Check, Loader2, Clock } from "lucide-react";
+import { Check, Loader2, Clock, Lock, FileWarning, GitBranch } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { sharedLoad, lastLoaded } from "@/lib/warmLoads";
 import { listMyStaleCopies, type StaleCopy } from "@/lib/staleCopies";
 import { friendlyError } from "@/lib/friendlyError";
 import { SkeletonRows } from "@/components/ui/Skeleton";
-import { StatusTag, rowBtn, sheet, SectionHead } from "./ui";
+import { rowBtn, SectionHead } from "./ui";
+import { Tile, RowBody, listCard, toneDot, type ListTone } from "./ListBits";
 
 interface MyCheckout {
   sessionId: string;
@@ -200,82 +201,93 @@ export default function MyDeskPanel({ orgId, uid, userEmail }: MyDeskPanelProps)
   const docHref = (libraryId: string | null, docId: string) =>
     libraryId ? `/documents/${libraryId}?doc=${docId}` : "/documents";
 
-  const band = "px-4 h-10 flex items-center gap-2 bg-[var(--color-surface-2)] text-body font-medium text-[var(--color-text)] border-t border-[var(--color-border)] first:border-t-0";
-  const count = (n: number) => <span className="font-normal tabular-nums text-[var(--color-text-muted)]">{n}</span>;
+  // Each part as the queue's groups draw it: a dot, its name and count,
+  // then its rows on a white card with an icon tile each.
+  const head = (id: string, title: string, n: number, tone: ListTone) => (
+    <h3 id={id} className="flex items-center gap-2 min-h-8 mb-2 text-reading font-semibold text-[var(--color-text)]">
+      <span aria-hidden className="w-2 h-2 rounded-full shrink-0" style={{ background: toneDot(tone) }} />
+      <span className="min-w-0">{title}</span>
+      <span className="shrink-0 text-body font-normal tabular-nums text-[var(--color-text-muted)]">{n.toLocaleString()}</span>
+    </h3>
+  );
+  const docLink = (href: string, label: string) => (
+    <Link href={href} className="ui-id font-medium text-[var(--color-text)] hover:text-[var(--color-accent-text)] after:absolute after:inset-0 after:content-['']">{label}</Link>
+  );
 
   return (
-    <section aria-label="Checked out to you">
-      <SectionHead title="Checked out to you" count={total} />
+    <section aria-labelledby="desk-h">
+      <SectionHead id="desk-h" title="Checked out to you" />
       {releaseError && <p role="alert" className="mb-2 text-body font-medium text-[var(--state-overdue-text)]">{releaseError}</p>}
-      <div className={sheet}>
+      <div className="lg:columns-2 gap-x-6 [&>section]:break-inside-avoid [&>section]:pb-6 [&>section:last-child]:pb-0">
         {checkouts.length > 0 && (
-          <>
-            <h3 className={band}>Your checkouts {count(checkouts.length)}</h3>
-            <ul className="py-1.5">
+          <section aria-labelledby="desk-co" className="min-w-0">
+            {head("desk-co", "Your checkouts", checkouts.length, "main")}
+            <ul className={`${listCard} divide-y divide-[var(--color-border)]`}>
               {checkouts.map((c) => {
                 const k = clock(c);
                 return (
-                  <li key={c.sessionId} className="relative flex items-center gap-3 px-4 py-2">
-                    {k.hot && <span aria-hidden className="absolute left-0 inset-y-0 w-[3px] bg-[var(--state-held)]" />}
-                    <Link href={docHref(c.libraryId, c.documentId)} className="min-w-0 flex-1">
-                      <span className="ui-id block text-reading truncate hover:text-[var(--color-accent-text)]">{c.docLabel}</span>
-                      {c.purpose && <span className="block text-body text-[var(--color-text-muted)] truncate">{c.purpose}</span>}
-                    </Link>
-                    <span className="shrink-0 text-body tabular-nums">
-                      {k.hot ? <StatusTag tone="held"><Clock className="w-3.5 h-3.5" aria-hidden />{k.text}</StatusTag> : <span className="text-[var(--color-text-muted)]">{k.text}</span>}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void release(c)}
-                      disabled={releasingId === c.sessionId}
-                      title="Release it with no changes"
-                      className={rowBtn}
-                    >
-                      {releasingId === c.sessionId ? <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                      {releasingId === c.sessionId ? "Releasing" : "Release"}
-                    </button>
+                  <li key={c.sessionId} className="ui-spot relative">
+                    <RowBody className="!py-2.5"
+                      tile={<Tile size="sm" tone={k.hot ? "held" : "main"} icon={Lock} />}
+                      title={docLink(docHref(c.libraryId, c.documentId), c.docLabel)}
+                      detail={c.purpose}
+                      when={k.hot ? <span className="inline-flex items-center gap-1"><Clock className="w-3.5 h-3.5" aria-hidden />{k.text}</span> : k.text}
+                      whenTone={k.hot ? "warn" : null}
+                      action={(
+                        <button
+                          type="button"
+                          onClick={() => void release(c)}
+                          disabled={releasingId === c.sessionId}
+                          title="Release it with no changes"
+                          className={rowBtn}
+                        >
+                          {releasingId === c.sessionId ? <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                          {releasingId === c.sessionId ? "Releasing" : "Release"}
+                        </button>
+                      )}
+                    />
                   </li>
                 );
               })}
             </ul>
-          </>
+          </section>
         )}
 
         {staleCopies.length > 0 && (
-          <>
-            <h3 className={band}>Your copies that are out of date {count(staleCopies.length)}</h3>
-            <ul className="py-1.5">
+          <section aria-labelledby="desk-stale" className="min-w-0">
+            {head("desk-stale", "Your copies that are out of date", staleCopies.length, "held")}
+            <ul className={`${listCard} divide-y divide-[var(--color-border)]`}>
               {staleCopies.slice(0, 5).map((s) => (
-                <li key={s.documentId}>
-                  <Link href={docHref(s.libraryId, s.documentId)} className="flex items-center gap-3 px-4 py-2 hover:bg-[var(--color-surface-2)]">
-                    <span className="ui-id min-w-0 flex-1 text-reading truncate">{s.docLabel}</span>
-                    <StatusTag tone="held">You have Rev {s.downloadedRev ?? "?"}, now Rev {s.currentRev ?? "?"}</StatusTag>
-                  </Link>
+                <li key={s.documentId} className="ui-spot relative">
+                  <RowBody className="!py-2.5"
+                    tile={<Tile size="sm" tone="held" icon={FileWarning} />}
+                    title={docLink(docHref(s.libraryId, s.documentId), s.docLabel)}
+                    detail={`You have Rev ${s.downloadedRev ?? "?"}, now Rev ${s.currentRev ?? "?"}`}
+                  />
                 </li>
               ))}
               {staleCopies.length > 5 && (
-                <li className="px-4 py-2 text-body text-[var(--color-text-muted)]">and {staleCopies.length - 5} more</li>
+                <li className="px-4 py-2.5 text-body text-[var(--color-text-muted)]">and {staleCopies.length - 5} more</li>
               )}
             </ul>
-          </>
+          </section>
         )}
 
         {branches.length > 0 && (
-          <>
-            <h3 className={band}>Your branches to reconcile {count(branches.length)}</h3>
-            <ul className="py-1.5">
+          <section aria-labelledby="desk-br" className="min-w-0">
+            {head("desk-br", "Your branches to reconcile", branches.length, "main")}
+            <ul className={`${listCard} divide-y divide-[var(--color-border)]`}>
               {branches.map((b) => (
-                <li key={b.id}>
-                  <Link href={docHref(b.libraryId, b.documentId)} className="flex items-center gap-3 px-4 py-2 hover:bg-[var(--color-surface-2)]">
-                    <span className="ui-id min-w-0 flex-1 text-reading truncate">{b.docLabel}</span>
-                    <span className="shrink-0 text-body text-[var(--color-text-muted)]">
-                      Since {new Date(b.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
-                    </span>
-                  </Link>
+                <li key={b.id} className="ui-spot relative">
+                  <RowBody className="!py-2.5"
+                    tile={<Tile size="sm" tone="main" icon={GitBranch} />}
+                    title={docLink(docHref(b.libraryId, b.documentId), b.docLabel)}
+                    when={`Since ${new Date(b.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`}
+                  />
                 </li>
               ))}
             </ul>
-          </>
+          </section>
         )}
       </div>
     </section>

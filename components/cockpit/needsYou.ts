@@ -57,7 +57,7 @@ const KIND_TODO: Record<string, string> = {
 const LABELLED_KINDS = new Set([
   "review_due", "review_overdue", "review_requested", "review_invalidated", "review_signed", "review_complete",
   "ack_overdue", "owner_behind", "access_recert_due", "owner_assigned",
-  "ack_requested", "deletion_requested",
+  "ack_requested", "deletion_requested", "markup_request",
 ]);
 
 /** "KE-DDRT-26-0003 do stuff" → ["KE-DDRT-26-0003", "do stuff"]. */
@@ -117,6 +117,11 @@ export function buildNeeds(items: AttentionItem[], now = Date.now()): NeedsRow[]
 }
 
 /** The counts that back up "N things need you". */
+/** What needs you: late, or waiting on your decision. The badge on the
+ *  bell and the Inbox tab and the middle of the Home and Inbox rings all
+ *  count this, so they always show the same number. */
+export const needsYouNow = (r: NeedsRow): boolean => r.overdue || r.yourTurn;
+
 export function needsFacts(rows: NeedsRow[]): { overdue: number; yourTurn: number; dueSoon: number; news: number } {
   let overdue = 0, yourTurn = 0, dueSoon = 0, news = 0;
   for (const r of rows) {

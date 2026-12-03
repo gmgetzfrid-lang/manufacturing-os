@@ -9,11 +9,30 @@
 //     scroll up.
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowRight } from "lucide-react";
+import Link from "next/link";
+import {
+  ArrowDown, ArrowRight, Gauge, Wrench, CalendarClock, FileSearch, BookOpen, Waypoints, FolderSearch, Globe, Thermometer, KeyRound,
+} from "lucide-react";
 import { StreamingAnswer } from "@/components/knowledge/answer/AnswerExperience";
 import type { ChatMessage, ChatScope } from "@/lib/chatClient";
 import { EXAMPLES } from "./shared";
+import AiMark from "./AiMark";
 import { SkeletonText } from "@/components/ui/Skeleton";
+
+/** A picture for each suggestion, in the order EXAMPLES lists them. */
+const EXAMPLE_ICONS: Record<ChatScope, Array<typeof Gauge>> = {
+  library: [Gauge, Wrench, CalendarClock],
+  tools: [FileSearch, BookOpen, Waypoints, FolderSearch],
+  internet: [Globe, Thermometer],
+};
+
+/** The one line under the greeting: what it reads, and that it shows where
+ *  each answer came from. */
+function readsLine(scope: ChatScope): string {
+  if (scope === "library") return "It reads the documents in this library that are cleared for AI, and shows the page each answer came from.";
+  if (scope === "tools") return "It looks up your documents, equipment and history, and shows where each answer came from. Changes are only proposed, never made on its own.";
+  return "It answers from the web, not your controlled documents. Each statement links to where it came from.";
+}
 
 export interface StreamingState {
   status: string;
@@ -24,7 +43,7 @@ export interface StreamingState {
 }
 
 export default function MessageStream({
-  messages, streaming, scope, renderUser, renderAssistant, onExample, emptyNote, loading = false,
+  messages, streaming, scope, renderUser, renderAssistant, onExample, emptyNote, loading = false, aiKey = "unknown",
 }: {
   messages: ChatMessage[];
   streaming: StreamingState | null;
@@ -35,6 +54,8 @@ export default function MessageStream({
   emptyNote?: string | null;
   /** A conversation is being opened: show that, not the empty state. */
   loading?: boolean;
+  /** Whether this person has an AI key saved (questions run on it). */
+  aiKey?: "ok" | "missing" | "unknown";
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -107,30 +128,45 @@ export default function MessageStream({
           {empty && loading ? (
             <div className="pt-6 max-w-3xl mx-auto"><SkeletonText lines={5} /></div>
           ) : empty ? (
-            <div className="pt-[6vh] sm:pt-[8vh] max-w-2xl mx-auto animate-rise">
-              {/* The one line on an empty chat: what you can do here. (How
-                  answers are sourced is said once, under the box.) */}
-              <h2 className="font-display text-title leading-tight font-semibold text-[var(--color-text)]">
-                {scope === "library" ? "Ask the library." : scope === "tools" ? "Ask the system." : "Ask the internet."}
-              </h2>
-              {scope !== "internet" && (
-                <p className="mt-1.5 text-reading text-[var(--color-text-muted)]">It reads only documents cleared for AI.</p>
-              )}
-              {emptyNote && (
-                <p className="mt-4 text-body text-[var(--color-text)]">
+            // The empty chat: the AI's face, one question, one line on what
+            // it reads, then the questions it can start from as cards.
+            <div className="pt-[4vh] sm:pt-[8vh] max-w-2xl mx-auto">
+              <div className="flex flex-col items-center text-center animate-rise">
+                <AiMark size={56} />
+                <h2 className="mt-4 font-display text-title leading-tight font-semibold text-[var(--color-text)]">What do you need to know?</h2>
+                <p className="mt-2 max-w-[46ch] text-reading leading-snug text-[var(--color-text-muted)]">{readsLine(scope)}</p>
+              </div>
+              {aiKey === "missing" ? (
+                // No key: say what to do, once, with the way there.
+                <div className="mt-6 flex items-start gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-card)] p-4 animate-rise">
+                  <span aria-hidden className="grid place-items-center w-10 h-10 shrink-0 rounded-xl bg-[color-mix(in_srgb,var(--state-held)_15%,var(--color-surface))] text-[var(--state-held-text)]"><KeyRound className="w-[18px] h-[18px]" /></span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-reading font-semibold text-[var(--color-text)]">Add your AI key to start asking</p>
+                    <p className="mt-0.5 text-body text-[var(--color-text-muted)]">Questions run on your own key. Saving it takes a minute.</p>
+                    <Link href="/intelligence/setup" className="ui-press mt-3 inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] shadow-[var(--shadow-control)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+                      Open AI setup <ArrowRight aria-hidden className="w-4 h-4" />
+                    </Link>
+                  </div>
+                </div>
+              ) : emptyNote ? (
+                <p className="mt-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 text-body text-[var(--color-text)] animate-rise">
                   <span className="ui-pill is-warn mr-2">Can&apos;t ask yet</span>{emptyNote}
                 </p>
-              )}
-              <h3 className="mt-8 mb-2 text-body font-medium text-[var(--color-text-muted)]">Try one of these</h3>
-              {/* Three suggestions: space between them, no ruled lines. */}
-              <div className="flex flex-col gap-1">
-                {EXAMPLES[scope].map((e) => (
-                  <button key={e} type="button" onClick={() => onExample(e)} disabled={!!emptyNote}
-                    className="group -mx-2 px-2 flex items-center gap-3 py-2.5 pointer-coarse:min-h-11 text-left text-reading text-[var(--color-text)] rounded-lg hover:bg-[var(--color-surface-2)] disabled:opacity-60 disabled:hover:bg-transparent transition-colors">
-                    <span className="flex-1">{e}</span>
-                    <ArrowRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)] group-hover:text-[var(--color-accent-text)] transition-colors" />
-                  </button>
-                ))}
+              ) : null}
+              <h3 className="sr-only">Start from one of these</h3>
+              <div className="mt-6 grid gap-2.5 sm:grid-cols-2 ui-stagger">
+                {EXAMPLES[scope].map((e, i) => {
+                  const Icon = EXAMPLE_ICONS[scope][i] ?? ArrowRight;
+                  return (
+                    <button key={e} type="button" onClick={() => onExample(e)} disabled={!!emptyNote}
+                      className="ui-spot ui-lift ui-press group flex items-start gap-3 min-h-11 p-3.5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-card)] text-left hover:border-[var(--color-border-strong)] disabled:opacity-60 disabled:pointer-events-none">
+                      <span aria-hidden className="grid place-items-center w-9 h-9 shrink-0 rounded-lg bg-[color-mix(in_srgb,var(--color-main)_11%,var(--color-surface))] text-[var(--color-accent-text)]">
+                        <Icon className="w-[18px] h-[18px]" />
+                      </span>
+                      <span className="min-w-0 flex-1 pt-1.5 text-body leading-snug text-[var(--color-text)]">{e}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : (
@@ -140,16 +176,19 @@ export default function MessageStream({
                 return m.role === "user" ? (
                   <React.Fragment key={m.id}>{renderUser(m)}</React.Fragment>
                 ) : (
-                  <div key={m.id} data-turn={m.id} className="pb-6 animate-rise">
-                    {renderAssistant(m, isLast)}
+                  <div key={m.id} data-turn={m.id} className="pb-6 animate-rise sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3">
+                    {/* The AI's face beside its answer (a phone keeps the width). */}
+                    <AiMark size={28} className="max-sm:hidden mt-0.5" />
+                    <div className="min-w-0">{renderAssistant(m, isLast)}</div>
                   </div>
                 );
               })}
               {streaming && (
-                <div className="pb-6 animate-rise">
-                  {/* No raw text typing out: the answer card's own shape,
-                      filled in stage by stage as complete lines arrive. */}
-                  <StreamingAnswer status={streaming.status} draft={streaming.draft} />
+                <div className="pb-6 animate-rise sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3">
+                  <AiMark size={28} thinking className="max-sm:hidden mt-0.5" />
+                  {/* Typing while it works; then the answer's words as they
+                      arrive, in the answer card's own shape. */}
+                  <div className="min-w-0"><StreamingAnswer status={streaming.status} draft={streaming.draft} /></div>
                 </div>
               )}
             </div>

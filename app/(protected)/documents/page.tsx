@@ -1,43 +1,40 @@
 "use client";
 
-import React, { useEffect, useMemo, useState, useTransition } from "react";
+// The Documents home. One thing up top: the search (numbers, equipment
+// tags, words inside a drawing), with your recent searches one tap away.
+// Under it, what is yours to act on (what you have checked out, with the
+// time left on each), the libraries as pictures you open, and the drawings
+// you opened last. The map of the libraries and the site opens from its
+// button; the library tools are in each library's ⋯ menu.
+
+import React, { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { lastLoaded, keepLoaded } from "@/lib/warmLoads";
 import { useRole } from "@/components/providers/RoleContext";
-import { LibraryConfig, Role } from "@/types/schema";
-import {
-  Library,
-  Search,
-  Settings,
-  RefreshCw,
-  Loader2,
-  MoreVertical,
-  Trash2,
-  KeyRound,
-  Palette,
-  ChevronRight,
-  X,
-} from "lucide-react";
+import type { AccessControl, LibraryConfig, Role } from "@/types/schema";
+import { Settings, RefreshCw, Trash2, KeyRound, Palette, Map as MapIcon } from "lucide-react";
 import { useFind } from "@/components/find/useFind";
 import FindPanel, { findMapState } from "@/components/find/FindPanel";
 import FindMap from "@/components/find/FindMap";
 import { folderForUnit } from "@/lib/findEverywhere";
 import { withParams } from "@/lib/docsPlace";
-import { SkeletonRows } from "@/components/ui/Skeleton";
 import ErrorNote from "@/components/ui/ErrorNote";
 import { friendlyError } from "@/lib/friendlyError";
-import { humanDate } from "@/components/documents/StatusTag";
-import { onTransitionClick, transitionNavigate } from "@/lib/viewTransition";
-import NodeCover from "@/components/documents/NodeCover";
+import { onTransitionClick } from "@/lib/viewTransition";
 import CustomizeNodeModal, { type CustomizeValue } from "@/components/documents/CustomizeNodeModal";
 import DocViewTabs from "@/components/documents/DocViewTabs";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, Card, heroQuiet } from "@/components/ui/PageHero";
-import { bandInput, bandInputIcon } from "@/components/admin/band";
-import HelpTooltip from "@/components/ui/HelpTooltip";
+import { Modal, ModalHeader, ModalBody } from "@/components/ui/Modal";
+import type { MoreItem } from "@/components/ui/MoreMenu";
 import { appAlert, appConfirm } from "@/components/providers/DialogProvider";
+import DocsSearch, { useRecentSearches } from "@/components/documents/home/DocsSearch";
+import CheckedOutToYou from "@/components/documents/home/CheckedOutToYou";
+import RecentDocs from "@/components/documents/home/RecentDocs";
+import LibraryTiles, { LibraryTilesSkeleton, type LibraryLast, type TileLibrary } from "@/components/documents/home/LibraryTiles";
+import { filesForVersions } from "@/components/documents/home/docsHomeData";
 
 type UiLibrary = LibraryConfig & {
   _id: string;
@@ -63,6 +60,9 @@ function computeIsPublicRead(lib: Partial<LibraryConfig>) {
   return (lib as { readAccess?: Role[] | "ALL" }).readAccess === "ALL";
 }
 
+/** A plain left click (not a new tab or window). */
+const plainClick = (e: React.MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
 export default function DocumentsHomePage() {
   const router = useRouter();
   const { activeRole, userEmail, activeOrgId, uid } = useRole();
@@ -79,6 +79,8 @@ export default function DocumentsHomePage() {
   // "No libraries" is only true once a load has answered.
   const [loadedOnce, setLoadedOnce] = useState(!!kept);
   const [refreshing, setRefreshing] = useState(false);
+  // Bumped by Refresh: the sections under the libraries read afresh too.
+  const [refreshKey, setRefreshKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const [libraries, setLibraries] = useState<UiLibrary[]>(kept ?? []);
@@ -101,52 +103,37 @@ export default function DocumentsHomePage() {
     }).catch(() => undefined);
     return () => { alive = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `keep` is the workspace, account and role
-  }, [activeOrgId, libIdsKey]);
-  // Two facts that say how the files stand today: how many are checked out
-  // right now, and how many changed in the last seven days.
-  const [orgFacts, setOrgFacts] = useState<{ out: number; week: number } | null>(() => keptFor<{ out: number; week: number }>("facts") ?? null);
-  useEffect(() => {
-    if (!activeOrgId || !libIdsKey) return;
-    let alive = true;
-    const since = new Date(Date.now() - 7 * 86400e3).toISOString();
-    const base = () => supabase.from("documents").select("id", { count: "exact", head: true })
-      .eq("org_id", activeOrgId).neq("status", "Archived");
-    void Promise.all([
-      base().not("checked_out_by", "is", null),
-      base().gte("updated_at", since),
-    ]).then(([a, b]) => {
-      if (a.error || b.error) return;
-      const f = { out: a.count ?? 0, week: b.count ?? 0 };
-      keepLoaded(`${keep("facts")}|${libIdsKey}`, f);
-      if (alive) setOrgFacts(f);
-    }).catch(() => undefined);
-    return () => { alive = false; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `keep` is the workspace, account and role
-  }, [activeOrgId, libIdsKey]);
+  }, [activeOrgId, libIdsKey, refreshKey]);
   // What changed last in each library: the most recently updated document,
-  // its number and rev, and when (so a row says more than a count).
-  const [lastChange, setLastChange] = useState<Map<string, { number: string; rev: string | null; at: string }>>(() => keptFor<Map<string, { number: string; rev: string | null; at: string }>>("last") ?? new Map());
+  // its number and rev, when, and its file (the library's picture when it
+  // has no cover of its own).
+  const [lastChange, setLastChange] = useState<Map<string, LibraryLast>>(() => keptFor<Map<string, LibraryLast>>("last") ?? new Map());
   useEffect(() => {
     if (!activeOrgId || !libIdsKey) return;
     let alive = true;
+    type Row = { document_number?: string | null; title?: string | null; name?: string | null; rev?: string | null; updated_at?: string | null; current_version_id?: string | null };
     void Promise.all(libIdsKey.split(",").map(async (id) => {
-      const { data } = await supabase.from("documents").select("document_number,title,name,rev,updated_at")
+      const { data } = await supabase.from("documents").select("document_number,title,name,rev,updated_at,current_version_id")
         .eq("org_id", activeOrgId).eq("library_id", id).neq("status", "Archived")
         .order("updated_at", { ascending: false }).limit(1);
-      const r = (data?.[0] ?? null) as { document_number?: string | null; title?: string | null; name?: string | null; rev?: string | null; updated_at?: string | null } | null;
-      return [id, r?.updated_at ? { number: r.document_number || r.title || r.name || "A document", rev: r.rev ?? null, at: r.updated_at } : null] as const;
-    })).then((pairs) => {
-      const m = new Map<string, { number: string; rev: string | null; at: string }>();
-      for (const [id, v] of pairs) if (v) m.set(id, v);
+      return [id, (data?.[0] ?? null) as Row | null] as const;
+    })).then(async (pairs) => {
+      const files = await filesForVersions(pairs.map(([, r]) => r?.current_version_id ?? "")).catch(() => new Map<string, { path: string | null; type: string | null }>());
+      const m = new Map<string, LibraryLast>();
+      for (const [id, r] of pairs) {
+        if (!r?.updated_at) continue;
+        const f = r.current_version_id ? files.get(r.current_version_id) : undefined;
+        m.set(id, { number: r.document_number || r.title || r.name || "A document", rev: r.rev ?? null, at: r.updated_at, filePath: f?.path ?? null, fileType: f?.type ?? null });
+      }
       keepLoaded(`${keep("last")}|${libIdsKey}`, m);
       if (!alive) return;
       setLastChange(m);
     }).catch(() => undefined);
     return () => { alive = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `keep` is the workspace, account and role
-  }, [activeOrgId, libIdsKey]);
-  // The map under the list: each library and its top folders, named as in
-  // the libraries' own lists. Hidden folders stay hidden from who can't see them.
+  }, [activeOrgId, libIdsKey, refreshKey]);
+  // The map: each library and its top folders, named as in the libraries'
+  // own lists. Hidden folders stay hidden from who can't see them.
   const [topFolders, setTopFolders] = useState<Map<string, Array<{ id: string; name: string }>>>(() => keptFor<Map<string, Array<{ id: string; name: string }>>>("folders") ?? new Map());
   const controllerHere = isControllerRole(activeRole);
   useEffect(() => {
@@ -168,7 +155,7 @@ export default function DocumentsHomePage() {
     });
     return () => { alive = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- `keep` is the workspace, account and role
-  }, [activeOrgId, libIdsKey, controllerHere]);
+  }, [activeOrgId, libIdsKey, controllerHere, refreshKey]);
   const mapLibraries = useMemo(
     () => libraries.map((l) => ({ id: l._id, name: l.name, folders: topFolders.get(l._id) ?? [] })),
     [libraries, topFolders],
@@ -187,24 +174,15 @@ export default function DocumentsHomePage() {
     }, 350);
     return () => window.clearTimeout(t);
   }, [search]);
-  const [orgName, setOrgName] = useState<string | null>(null);
-  const [menuOpenForLibId, setMenuOpenForLibId] = useState<string | null>(null);
   const [deletingLibId, setDeletingLibId] = useState<string | null>(null);
   // Track which library tile the user clicked so we can render a
   // pending state on it while the route transition + page mount work.
   // useTransition keeps the click handler from blocking the UI.
   const [pendingLibId, setPendingLibId] = useState<string | null>(null);
   const [customizeLib, setCustomizeLib] = useState<UiLibrary | null>(null);
+  const [mapOpen, setMapOpen] = useState(false);
   const [, startTransition] = useTransition();
-
-  // Resolve the active org's NAME for the subtitle (was showing the raw uuid).
-  useEffect(() => {
-    if (!activeOrgId) { setOrgName(null); return; }
-    let alive = true;
-    void supabase.from("orgs").select("name").eq("id", activeOrgId).maybeSingle()
-      .then(({ data }) => { if (alive) setOrgName((data as { name?: string } | null)?.name ?? null); });
-    return () => { alive = false; };
-  }, [activeOrgId]);
+  const recentSearches = useRecentSearches(uid);
 
   const saveLibraryAppearance = async (libId: string, v: CustomizeValue) => {
     const existing = libraries.find((l) => l._id === libId)?.pageConfig ?? {};
@@ -268,6 +246,8 @@ export default function DocumentsHomePage() {
           coverImageUrl: row.cover_image_url ?? undefined,
           coverTint: row.cover_tint ?? undefined,
           pageConfig: row.page_config ?? undefined,
+          // Who may publish a new revision (Check in, from this page).
+          acl: (row.acl as AccessControl | null) ?? undefined,
         };
 
         const _canRead = computeCanRead(normalized, activeRole);
@@ -314,7 +294,7 @@ export default function DocumentsHomePage() {
   }, [libraries, search]);
 
   // The search box is the one search (equipment with its unit and ID,
-  // drawings, words inside them), and the map beside the list follows it.
+  // drawings, words inside them); the map follows it when it is open.
   const finder = useFind(activeOrgId, search, null, { controller: isController });
   const searching = search.trim().length >= 2;
   const ms = findMapState(finder);
@@ -323,6 +303,18 @@ export default function DocumentsHomePage() {
     const f = await folderForUnit(activeOrgId, code, null);
     if (f) router.push(`/documents/${f.libraryId}?folderId=${f.chain[f.chain.length - 1].id}`);
   };
+
+  // A search that found something is kept in the recent list once it has
+  // sat for a moment (or at once on Enter, or when a result is opened).
+  const { remember } = recentSearches;
+  const found = finder.docOrder.length > 0 || (finder.quick?.equipment.length ?? 0) > 0 || finder.exact.length > 0;
+  useEffect(() => {
+    if (!searching || !found) return;
+    const t = window.setTimeout(() => remember(search), 2500);
+    return () => window.clearTimeout(t);
+  }, [search, searching, found, remember]);
+
+  const libAcl = useCallback((id: string) => libraries.find((l) => l._id === id)?.acl, [libraries]);
 
   if (!activeOrgId) {
     return (
@@ -335,7 +327,7 @@ export default function DocumentsHomePage() {
 
   const emptyState = (
     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-6 flex flex-wrap items-center gap-x-4 gap-y-3">
-      <p className="flex-1 min-w-[16rem] text-reading text-[var(--color-text)]">
+      <p className="flex-1 min-w-[min(16rem,100%)] text-reading text-[var(--color-text)]">
         {isController ? "No libraries yet. Libraries hold your drawings, procedures and standards." : "No libraries you can open yet. Doc Control or an Admin can give you access."}
       </p>
       {isController && <Link href="/admin/libraries" className={heroQuiet}>Set up a library</Link>}
@@ -349,149 +341,69 @@ export default function DocumentsHomePage() {
     startTransition(() => { router.push(`/documents/${id}`); });
   };
 
-  // One row per library: what it is, how many documents, what changed last
-  // and who can read it. The whole row opens it; the name is the real link.
-  // Under 640 px each row is a card with the same facts.
-  const libraryRows = (list: UiLibrary[]) => (
-    <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
-      <table className="w-full text-body">
-        <thead className="text-body text-[var(--color-text-muted)] text-left max-sm:hidden border-b border-[var(--color-border)]">
-          <tr>
-            <th className="font-medium px-4 h-10">Library</th>
-            <th className="font-medium px-4 text-right w-28">Documents</th>
-            <th className="font-medium px-4 w-64 max-lg:hidden">Last change</th>
-            <th className="font-medium px-4 w-44">Access</th>
-            <th className="w-14"><span className="sr-only">Actions</span></th>
-          </tr>
-        </thead>
-        {/* A few libraries are split by space; a long list keeps its row lines (B3). */}
-        <tbody className={list.length > 8 ? "divide-y divide-[var(--color-border)]" : ""}>
-          {list.map((lib) => {
-            const isPending = pendingLibId === lib._id;
-            const menuOpen = menuOpenForLibId === lib._id;
-            const n = libCounts.get(lib._id!);
-            const last = lastChange.get(lib._id!);
-            const custom = !!(lib.color || lib.icon || lib.coverImageUrl);
-            const access = !lib._canRead && !isController
-              ? <span className="ui-pill is-warn">No access</span>
-              : lib._isPublicRead ? <span className="ui-pill is-muted">Everyone can read</span>
-              : <span className="ui-pill is-muted !text-[var(--color-text)]">Controlled</span>;
-            const lastLine = last ? (
-              <span className="min-w-0 flex items-baseline gap-2">
-                <span className="truncate text-[var(--color-text)]">
-                  <span className="ui-id">{last.number}</span>
-                  {last.rev ? <span className="text-[var(--color-text-muted)]"> rev <span className="ui-id text-[var(--color-text)]">{last.rev}</span></span> : null}
-                </span>
-                <span className="shrink-0 text-body text-[var(--color-text-muted)] tabular-nums">{humanDate(last.at)}</span>
-              </span>
-            ) : null;
-            return (
-              <tr key={lib._id} data-doc-lib={lib._id}
-                onClick={() => { if (!menuOpen) transitionNavigate(() => openLib(lib._id!)); }}
-                className={`group cursor-pointer hover:bg-[var(--color-surface-2)] transition-colors ${isPending ? "opacity-60" : ""}`}>
-                <td className="px-4 py-3 w-full max-w-0">
-                  <span className="flex items-center gap-3 min-w-0">
-                    {custom
-                      ? <NodeCover appearance={{ color: lib.color, icon: lib.icon, coverImageUrl: lib.coverImageUrl, coverTint: lib.coverTint }}
-                          className="w-8 h-8 shrink-0" rounded="rounded-lg" iconSize="w-4 h-4" />
-                      : <Library aria-hidden className="w-[18px] h-[18px] shrink-0 text-[var(--color-text-faint)]" />}
-                    <span className="min-w-0">
-                      <span className="flex items-center gap-1.5">
-                        {/* The description mostly says the name again in
-                            more words: it shows on hover, not on every row. */}
-                        <Link href={`/documents/${lib._id}`}
-                          onClick={(e) => { e.stopPropagation(); onTransitionClick(e, () => openLib(lib._id!)); if (!e.defaultPrevented) setPendingLibId(lib._id!); }}
-                          title={lib.description || undefined}
-                          className="truncate text-reading font-medium text-[var(--color-text)] group-hover:text-[var(--color-accent-text)] hover:underline underline-offset-2">
-                          {lib.name}
-                        </Link>
-                        {isPending && <Loader2 aria-label="Opening" className="w-3.5 h-3.5 shrink-0 animate-spin text-[var(--color-text-faint)]" />}
-                      </span>
-                      {/* Phone: the facts under the name. */}
-                      <span className="sm:hidden flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-body text-[var(--color-text-muted)]">
-                        {n != null && <span className="tabular-nums">{n.toLocaleString()} document{n === 1 ? "" : "s"}</span>}
-                        {access}
-                      </span>
-                      {last && <span className="sm:hidden flex mt-0.5 text-body min-w-0">{lastLine}</span>}
-                    </span>
-                  </span>
-                </td>
-                <td className={`px-4 py-3 text-right tabular-nums max-sm:hidden ${n ? "text-[var(--color-text)]" : "text-[var(--color-text-faint)]"}`}>{n != null ? n.toLocaleString() : ""}</td>
-                <td className="px-4 py-3 max-lg:hidden">{lastLine ?? <span className="text-[var(--color-text-faint)]">Nothing filed yet</span>}</td>
-                <td className="px-4 py-3 whitespace-nowrap max-sm:hidden">{access}</td>
-                <td className="pr-3 py-3 text-right">
-                  {isController ? (
-                    <LibraryAdminMenu inline
-                      libId={lib._id!}
-                      libName={lib.name}
-                      open={menuOpen}
-                      onToggle={() => setMenuOpenForLibId(menuOpen ? null : lib._id!)}
-                      onClose={() => setMenuOpenForLibId(null)}
-                      onCustomize={() => setCustomizeLib(lib)}
-                      deleting={deletingLibId === lib._id}
-                      onDelete={async () => {
-                        setDeletingLibId(lib._id!);
-                        try {
-                          const { error } = await supabase.from("libraries").delete().eq("id", lib._id!);
-                          if (error) { await appAlert({ message: `Couldn't delete ${lib.name}. ${friendlyError(error)}`, tone: "danger" }); return; }
-                          setLibraries((arr) => arr.filter((l) => l._id !== lib._id));
-                        } finally {
-                          setDeletingLibId(null);
-                          setMenuOpenForLibId(null);
-                        }
-                      }}
-                    />
-                  ) : <ChevronRight aria-hidden className="w-4 h-4 inline text-[var(--color-text-faint)] group-hover:text-[var(--color-text-muted)]" />}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+  const tiles = (list: UiLibrary[]): TileLibrary[] => list.map((l) => ({
+    id: l._id, name: l.name, description: l.description, color: l.color, icon: l.icon,
+    coverImageUrl: l.coverImageUrl, coverTint: l.coverTint,
+    // A controller can open every library.
+    canRead: l._canRead || isController, publicRead: l._isPublicRead,
+  }));
+
+  const deleteLibrary = async (lib: UiLibrary) => {
+    if (!(await appConfirm({ title: `Delete the ${lib.name} library?`, message: "Its documents stay in the workspace but no longer belong to a library. The delete is recorded in the audit log and can't be undone.", confirmLabel: "Delete library", tone: "danger" }))) return;
+    setDeletingLibId(lib._id);
+    try {
+      const { error } = await supabase.from("libraries").delete().eq("id", lib._id);
+      if (error) { await appAlert({ message: `Couldn't delete ${lib.name}. ${friendlyError(error)}`, tone: "danger" }); return; }
+      setLibraries((arr) => arr.filter((l) => l._id !== lib._id));
+    } finally {
+      setDeletingLibId(null);
+    }
+  };
+
+  // Doc Control's tools for one library, in its ⋯ menu.
+  const adminItems = isController ? (t: TileLibrary): MoreItem[] => {
+    const lib = libraries.find((l) => l._id === t.id);
+    if (!lib) return [];
+    return [
+      { icon: <Palette className="w-4 h-4" />, label: "Customize appearance", onClick: () => setCustomizeLib(lib) },
+      { icon: <Settings className="w-4 h-4" />, label: "Name and columns", onClick: () => router.push(`/admin/libraries?lib=${lib._id}`) },
+      { icon: <KeyRound className="w-4 h-4" />, label: "Who can open it", onClick: () => router.push(`/admin/permissions?lib=${lib._id}`) },
+      { icon: <Trash2 className="w-4 h-4" />, label: "Delete library", tone: "bad", line: true, onClick: () => deleteLibrary(lib) },
+    ];
+  } : undefined;
+
+  const libraryTiles = (list: UiLibrary[]) => (
+    <LibraryTiles libs={tiles(list)} counts={libCounts} last={lastChange}
+      pendingId={pendingLibId} deletingId={deletingLibId} adminItems={adminItems}
+      onOpen={(lib, e) => {
+        const plain = plainClick(e);
+        onTransitionClick(e, () => openLib(lib.id));
+        if (plain && !e.defaultPrevented) setPendingLibId(lib.id);
+      }} />
   );
 
   const totalDocs = [...libCounts.values()].reduce((a, b) => a + b, 0);
-  // The answer: how much is filed, and where. Counts arrive after the list.
   const countsIn = libraries.length > 0 && libraries.every((l) => libCounts.has(l._id));
-  const nLibs = `${libraries.length} librar${libraries.length === 1 ? "y" : "ies"}`;
-  const answer = listLoading ? "Libraries" : libraries.length === 0 ? (error ? "Libraries didn't load." : "No libraries yet.")
-    : countsIn && totalDocs > 0 ? `${totalDocs.toLocaleString()} document${totalDocs === 1 ? "" : "s"}.`
-    : `${nLibs}.`;
-  // The numbers behind it, small (the title carries the count): the other
-  // count, what is checked out now and what changed this week. A zero is
-  // not news: it is said once in words under the title, not as a "0" cell
-  // (and with nothing filed, "Nothing filed yet" says it all).
-  const docsAnswer = countsIn && totalDocs > 0;
-  const quietZeros = docsAnswer && orgFacts
-    ? orgFacts.out === 0 && orgFacts.week === 0 ? "Nothing checked out now or changed this week."
-      : orgFacts.out === 0 ? "Nothing checked out now."
-      : orgFacts.week === 0 ? "Nothing changed this week."
-      : null
-    : null;
-  const answerSub = listLoading ? undefined : libraries.length === 0
-    ? (error ? undefined : isController ? "Set one up in Library admin." : "You don't have access to a controlled library yet.")
-    : countsIn && totalDocs === 0 ? `Nothing filed yet${orgName ? ` at ${orgName}` : ""}.`
-    : quietZeros ? `${orgName ? `${orgName}. ` : ""}${quietZeros}`
-    : orgName ?? undefined;
-  const answerFacts = !docsAnswer ? undefined : [
-    { label: "Libraries", value: libraries.length.toLocaleString() },
-    ...(orgFacts && orgFacts.out > 0 ? [{ label: "Checked out now", value: orgFacts.out.toLocaleString() }] : []),
-    ...(orgFacts && orgFacts.week > 0 ? [{ label: "Changed this week", value: orgFacts.week.toLocaleString() }] : []),
-  ];
+  const docsWord = (n: number) => `${n.toLocaleString()} document${n === 1 ? "" : "s"}`;
+
+  const mapButton = (
+    <button type="button" onClick={() => setMapOpen(true)} className={heroQuiet}
+      title="The libraries, their folders and the site's units on one map">
+      <MapIcon aria-hidden className="w-4 h-4" />Map
+    </button>
+  );
 
   return (
     <PageShell width="full" className="max-w-[1500px]">
       <PageHero
         kicker="Document control"
-        title={answer}
-        sub={answerSub}
-        facts={answerFacts}
-        factsHero="none"
+        title="Documents"
+        size="md"
         tools={<>
           <button
             onClick={async () => {
               setRefreshing(true);
+              setRefreshKey((k) => k + 1);
               await fetchLibraries({ silent: true });
               setRefreshing(false);
             }}
@@ -499,7 +411,7 @@ export default function DocumentsHomePage() {
             aria-label="Refresh"
             className={heroQuiet}
           >
-            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "motion-safe:animate-spin" : ""}`} />
           </button>
           {/* Setting libraries up is Doc Control's, now and then: a quiet
               tool, not the page's main action. */}
@@ -511,29 +423,17 @@ export default function DocumentsHomePage() {
         </>}
       >
         <DocViewTabs />
-        <form role="search" onSubmit={(e) => e.preventDefault()} className="relative mt-4">
-          <Search className={bandInputIcon} />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Escape") setSearch(""); }}
-            placeholder="Number, tag (E-22) or words inside"
-            title="Equipment tag (E-22), drawing number or words inside"
-            aria-label="Search documents and equipment"
-            data-find-input
-            className={`${bandInput} !pr-11 max-sm:text-reading`}
-          />
-          {search && (
-            <button aria-label="Clear search" type="button" onClick={() => setSearch("")} title="Clear the search"
-              className="ui-hit absolute right-1 top-1/2 -translate-y-1/2 w-8 h-8 grid place-items-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
-              <X className="w-4 h-4" />
-            </button>
-          )}
-        </form>
+        <DocsSearch
+          value={search}
+          onChange={setSearch}
+          onSubmit={(q) => remember(q)}
+          placeholder={countsIn && totalDocs > 0 ? `Search ${docsWord(totalDocs)}` : "Search documents"}
+          recent={recentSearches.items}
+          onClearRecent={recentSearches.clear}
+        />
       </PageHero>
 
       <PageBody>
-        {/* The libraries (or the search), full width; the map under them. */}
         {searching ? (
           <>
             {filtered.length > 0 && (
@@ -542,44 +442,64 @@ export default function DocumentsHomePage() {
                   Libraries <span className="font-sans text-body font-normal tabular-nums text-[var(--color-text-muted)]">{filtered.length} of {libraries.length}</span>
                   <button type="button" onClick={() => setSearch("")} className="ml-1 font-sans text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2 pointer-coarse:min-h-11">Clear</button>
                 </h2>
-                {libraryRows(filtered)}
+                {libraryTiles(filtered)}
               </section>
             )}
-            <Card label={<>Search: “{search.trim()}”</>}>
-              <FindPanel orgId={activeOrgId} f={finder} unit={null} hideMap
-                onOpenFolder={(fo) => router.push(`/documents/${fo.libraryId}?folderId=${fo.id}`)}
-                onOpenHref={(href) => router.push(href)} />
-            </Card>
+            {/* Opening a result keeps the search in the recent list. */}
+            <div onClickCapture={(e) => { if ((e.target as HTMLElement).closest("a,button")) remember(search); }}>
+              <Card label={<>Search: “{search.trim()}”</>} action={mapButton}>
+                <FindPanel orgId={activeOrgId} f={finder} unit={null} hideMap
+                  onOpenFolder={(fo) => router.push(`/documents/${fo.libraryId}?folderId=${fo.id}`)}
+                  onOpenHref={(href) => router.push(href)} />
+              </Card>
+            </div>
           </>
-        ) : listLoading ? (
-          <section>
-            <h2 className="font-display text-section leading-tight font-semibold text-[var(--color-heading)] mb-3">Libraries</h2>
-            <SkeletonRows rows={4} cols={3} what="libraries" />
-          </section>
-        ) : libraries.length === 0 ? (error ? (
-          <ErrorNote error={error} title="The libraries didn't load." onRetry={() => void fetchLibraries()} />
-        ) : emptyState) : (
-          <section>
-            <h2 className="flex items-baseline gap-2 font-display text-section leading-tight font-semibold text-[var(--color-heading)] mb-3">
-              Libraries <span className="font-sans text-body font-normal tabular-nums text-[var(--color-text-muted)]">{libraries.length}</span>
-            </h2>
-            {libraryRows(libraries)}
-          </section>
-        )}
+        ) : (
+          <>
+            {uid && (
+              <CheckedOutToYou orgId={activeOrgId} uid={uid} userEmail={userEmail} role={activeRole}
+                libraryAcl={libAcl} refreshKey={refreshKey} />
+            )}
 
-        <Card label={<span className="inline-flex items-center gap-2 text-[var(--color-heading)]">Map <HelpTooltip>Tap a library or a folder to open it. Whole site shows the units and their equipment.</HelpTooltip></span>} className="min-w-0">
-          <FindMap orgId={activeOrgId} unit={searching ? ms.unit : null}
-            libraries={mapLibraries}
-            onPlace={(lib, folder) => router.push(folder ? `/documents/${lib}?folderId=${folder}` : `/documents/${lib}`)}
-            assetId={searching ? ms.assetId : null} docs={searching ? ms.docs : null} candidates={searching ? ms.candidates : undefined}
-            onPickAsset={(id, tag) => {
-              if (searching && finder.quick?.equipment.some((e) => e.id === id)) finder.pick(id);
-              else { setSearch(tag); finder.pickWhenFound(id); }
-            }}
-            onUnit={(code) => void openUnitFolder(code)}
-            className="h-72 lg:h-[420px]" />
-        </Card>
+            <section aria-labelledby="docs-libs-h">
+              <div className="flex items-center justify-between gap-3 mb-3 min-h-10">
+                <h2 id="docs-libs-h" className="flex items-baseline gap-2 min-w-0 font-display text-section leading-tight font-semibold text-[var(--color-heading)]">
+                  Libraries
+                  {countsIn && totalDocs > 0 && <span className="font-sans text-body font-normal tabular-nums text-[var(--color-text-muted)] truncate">{docsWord(totalDocs)}</span>}
+                </h2>
+                {mapButton}
+              </div>
+              {listLoading ? <LibraryTilesSkeleton n={4} />
+                : libraries.length === 0 ? (error
+                  ? <ErrorNote error={error} title="The libraries didn't load." onRetry={() => void fetchLibraries()} />
+                  : emptyState)
+                : libraryTiles(libraries)}
+            </section>
+
+            {uid && <RecentDocs orgId={activeOrgId} uid={uid} userEmail={userEmail} role={activeRole} refreshKey={refreshKey} />}
+          </>
+        )}
       </PageBody>
+
+      {/* The map of the libraries and the site, off the front of the page:
+          it follows the search when there is one. */}
+      {mapOpen && (
+        <Modal onClose={() => setMapOpen(false)} size="2xl" label="Map">
+          <ModalHeader title="Map" subtitle="Tap a library or a folder to open it. Whole site shows the units and their equipment." onClose={() => setMapOpen(false)} />
+          <ModalBody className="!p-0">
+            <FindMap orgId={activeOrgId} unit={searching ? ms.unit : null}
+              libraries={mapLibraries}
+              onPlace={(lib, folder) => { setMapOpen(false); router.push(folder ? `/documents/${lib}?folderId=${folder}` : `/documents/${lib}`); }}
+              assetId={searching ? ms.assetId : null} docs={searching ? ms.docs : null} candidates={searching ? ms.candidates : undefined}
+              onPickAsset={(id, tag) => {
+                if (searching && finder.quick?.equipment.some((e) => e.id === id)) finder.pick(id);
+                else { setSearch(tag); finder.pickWhenFound(id); }
+              }}
+              onUnit={(code) => { setMapOpen(false); void openUnitFolder(code); }}
+              className="h-[min(70vh,640px)]" />
+          </ModalBody>
+        </Modal>
+      )}
 
       {customizeLib && (
         <CustomizeNodeModal
@@ -604,80 +524,5 @@ export default function DocumentsHomePage() {
         />
       )}
     </PageShell>
-  );
-}
-
-// LibraryAdminMenu — 3-dot menu overlay on library tiles. Admin-only.
-// Stops click propagation so opening the menu doesn't trigger the
-// tile's navigation. Delete prompts for confirm before firing.
-function LibraryAdminMenu({
-  libId, libName, open, deleting, inline,
-  onToggle, onClose, onDelete, onCustomize,
-}: {
-  inline?: boolean;
-  libId: string;
-  libName: string;
-  open: boolean;
-  deleting: boolean;
-  onToggle: () => void;
-  onClose: () => void;
-  onDelete: () => void;
-  onCustomize: () => void;
-}) {
-  return (
-    <div className={inline ? "relative z-10" : "absolute top-3 right-3 z-10"} onClick={(e) => e.stopPropagation()}>
-      <button
-        onClick={(e) => { e.stopPropagation(); onToggle(); }}
-        title="Library admin"
-        aria-label={`Library admin: ${libName}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className={`ui-hit w-8 h-8 grid place-items-center rounded-md transition-colors ${open ? "bg-[var(--color-surface-2)] text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}
-      >
-        <MoreVertical className="w-4 h-4" />
-      </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-[5]" onClick={(e) => { e.stopPropagation(); onClose(); }} />
-          <div role="menu" className="ui-float ui-float-in absolute right-0 top-full mt-1 w-60 text-left bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl overflow-hidden z-[10] origin-top-right py-1">
-            <div className="px-3 pt-1.5 pb-1 text-caption text-[var(--color-text-muted)] truncate">{libName}</div>
-            <button
-              type="button"
-              onClick={(e) => { e.stopPropagation(); onClose(); onCustomize(); }}
-              role="menuitem" className="w-full text-left flex items-center gap-2.5 px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
-            >
-              <Palette className="w-4 h-4 text-[var(--color-text-faint)]" /> Customize appearance
-            </button>
-            <Link
-              href={`/admin/libraries?lib=${libId}`}
-              onClick={(e) => { e.stopPropagation(); onClose(); }}
-              role="menuitem" className="flex items-center gap-2.5 px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
-            >
-              <Settings className="w-4 h-4 text-[var(--color-text-faint)]" /> Name and columns
-            </Link>
-            <Link
-              href={`/admin/permissions?lib=${libId}`}
-              onClick={(e) => { e.stopPropagation(); onClose(); }}
-              role="menuitem" className="flex items-center gap-2.5 px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
-            >
-              <KeyRound className="w-4 h-4 text-[var(--color-text-faint)]" /> Who can open it
-            </Link>
-            <button
-              type="button"
-              onClick={async (e) => {
-                e.stopPropagation();
-                if (!(await appConfirm({ title: `Delete the ${libName} library?`, message: "Its documents stay in the workspace but no longer belong to a library. The delete is recorded in the audit log and can't be undone.", confirmLabel: "Delete library", tone: "danger" }))) return;
-                onDelete();
-              }}
-              disabled={deleting}
-              role="menuitem" className="w-full text-left flex items-center gap-2.5 px-3 min-h-10 mt-1 text-body text-[var(--state-overdue-text)] hover:bg-[var(--color-surface-2)] border-t border-[var(--color-border)] disabled:opacity-50"
-            >
-              {deleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-              {deleting ? "Deleting…" : "Delete library"}
-            </button>
-          </div>
-        </>
-      )}
-    </div>
   );
 }

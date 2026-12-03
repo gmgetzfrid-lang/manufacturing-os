@@ -27,9 +27,17 @@ import {
   CheckCircle2, XCircle, Archive as ArchiveIcon, Layers, Send, Settings2,
   Users, FileText, Activity as ActivityIcon,
   Hash, Trash2, Plus, Flag, X, Download, Target, ShieldCheck, Pencil, CircleDollarSign, Package, Lock,
-  UploadCloud, ClipboardList, Sun, FileBarChart, RotateCcw, ListChecks, Bell, BellOff,
+  UploadCloud, ClipboardList, Sun, FileBarChart, RotateCcw, ListChecks, Bell, BellOff, CalendarRange,
 } from "lucide-react";
-import { PageHero, PageBody, Card, StepLine, heroPrimary, heroQuiet, type HeroFact } from "@/components/ui/PageHero";
+import { PageHero, PageBody, Card, heroPrimary, heroQuiet, type HeroFact } from "@/components/ui/PageHero";
+import { PhaseStrip } from "@/components/ui/PhaseStrip";
+import { ProgressRing } from "@/components/ui/Rings";
+import { AvatarStack, type StackPerson } from "@/components/ui/AvatarStack";
+import { CountUp } from "@/components/ui/CountUp";
+import UnitGlance from "@/components/projects/UnitGlance";
+import { countdown, lifeOf, weekDay, workFromStandings, type CardPlan, type CardWork } from "@/components/projects/projectLife";
+import { computeExecutionReport } from "@/lib/executionReport";
+import { listedTypeOf, isDefaultType } from "@/lib/projectType";
 import { useMoreRight, FADE_RIGHT } from "@/components/projects/SubTabs";
 import { phaseStandings, standingOf, lateWords, type PhaseStanding } from "@/lib/phaseStanding";
 import { phaseDates } from "@/lib/projectPhases";
@@ -52,7 +60,7 @@ import MaterialsRegister from "@/components/projects/MaterialsRegister";
 import EventOrganization from "@/components/projects/EventOrganization";
 import ProjectCoach from "@/components/projects/ProjectCoach";
 import ProjectNeeds from "@/components/projects/ProjectNeeds";
-import ScopeList from "@/components/projects/setup/ScopeList";
+import ScopeList, { type ScopeNext } from "@/components/projects/setup/ScopeList";
 import { loadScope, scheduleFacts, SCOPE_CHANGED } from "@/lib/scopeStore";
 import { planningPath, NEXT_WORDS, STEP_NOUN, type PathStep } from "@/lib/planningPath";
 import { isTypedItem, packageCounts } from "@/lib/woIntake";
@@ -353,6 +361,15 @@ function ProjectDetail() {
     const o = { now: nowMs, tz, shiftTimes, criticalMode };
     return phases.length ? phaseStandings(allSteps, phases, o) : [{ id: "all", name: "Work", ...standingOf(allSteps, o) }];
   }, [allSteps, phases, nowMs, tz, shiftTimes, criticalMode]);
+  // The whole schedule in one figure, for the header's countdown and the
+  // line of phases (components/projects/projectLife, as on the project's card).
+  const work = React.useMemo<CardWork | null>(() => {
+    if (!allSteps || !standings) return null;
+    return workFromStandings(standings, computeExecutionReport(allSteps, { tz, now: new Date(nowMs), shiftTimes }));
+  }, [allSteps, standings, tz, nowMs, shiftTimes]);
+  // The planning path's current action (ScopeList), carried by the
+  // next-step card as the page's one accent button.
+  const [scopeNext, setScopeNext] = useState<ScopeNext | null>(null);
   // What's left to close: read here once the work is done; the Close-out
   // tab says it again each time it reads (so the band keeps up with it).
   const closing = !!project && workDone && project.status !== "completed" && project.status !== "cancelled" && project.status !== "archived";
@@ -529,7 +546,7 @@ function ProjectDetail() {
   // Read until the work starts: an imported schedule doesn't end planning
   // (the RFQ and the award can still be ahead).
   const unscheduled0 = !!stepRows && !!standings && standings.every((s) => s.state === "no schedule" || s.state === "not started");
-  const [planning, setPlanning] = useState<{ wos: number; typed: boolean; pk: { total: number; built: number; approved: number }; pkgSkipped: boolean; next: PathStep | null; step: number; after: string[] } | null>(null);
+  const [planning, setPlanning] = useState<{ wos: number; typed: boolean; pk: { total: number; built: number; approved: number }; pkgSkipped: boolean; next: PathStep | null; step: number; done: number; after: string[] } | null>(null);
   // Read again when the scope is saved on the Plan tab (lib/scopeStore).
   const [scopeRev, setScopeRev] = useState(0);
   useEffect(() => {
@@ -546,7 +563,7 @@ function ProjectDetail() {
       const p = planningPath(s, f);
       // What follows the next step, leaving out the steps this job doesn't need.
       setPlanning({ wos: s?.items.length ?? 0, typed: !!s?.items.length && s.items.every((x) => isTypedItem(x.wo)), pk: packageCounts(s?.items ?? []), pkgSkipped: !!p.steps[1]?.skipped,
-        next: p.next >= 0 ? p.steps[p.next] : null, step: p.next + 1, after: p.next >= 0 ? p.steps.slice(p.next + 1).filter((x) => !x.skipped).map((x) => STEP_NOUN[x.key]) : [] });
+        next: p.next >= 0 ? p.steps[p.next] : null, step: p.next + 1, done: p.steps.filter((x) => x.done).length, after: p.next >= 0 ? p.steps.slice(p.next + 1).filter((x) => !x.skipped).map((x) => STEP_NOUN[x.key]) : [] });
     }, () => undefined);
     return () => { on = false; };
   }, [unscheduled0, project?.id, tab, scopeRev]);
@@ -712,11 +729,9 @@ function ProjectDetail() {
       </>,
     };
   });
-  const closeNote = project.status === "completed" ? "Complete" : close ? (close.open.length ? <><span className="max-sm:hidden">{close.open[0].name}</span><span className="sm:hidden">{close.open.length} left</span></> : "Ready to close") : workDone ? "Next" : "After the work";
-  const lineSteps = standings ? [
-    // A project in planning: planning is where it is, before the work.
-    ...(planning && (noSchedule || (planning.next && planning.wos > 0 && !running && upcoming)) ? [{ label: "Planning", state: (planning.next ? "now" : "done") as "done" | "now" | "next", note: planning.next ? `Step ${planning.step} of 5: ${planning.next.name}` : "Done", short: planning.next ? planning.next.name : "Done" }] : []),
-    ...bandSteps, { label: "Close-out", state: (project.status === "completed" ? "done" : workDone ? "now" : "next") as "done" | "now" | "next", note: closeNote, short: closeNote }] : null;
+  const closeNote = project.status === "completed" ? "Complete" : close ? (close.open.length ? `${close.open.length} left to close` : "Ready to close") : workDone ? "Next" : "After the work";
+  // A project in planning: planning is where it is, before the work.
+  const planningNow = !!planning && (noSchedule || (!!planning.next && planning.wos > 0 && !running && !!upcoming));
 
   // Hick's law (docs/design-rules.md H5): in planning, with no schedule yet,
   // the tabs for running the work aren't relevant: they wait under More (the
@@ -749,6 +764,54 @@ function ProjectDetail() {
   })();
   const primary = next && tab !== next.tab && (tab === "plan" || tab === "work" || !tab) && !askStep
     ? <button type="button" onClick={next.run} className={heroPrimary}>{next.label}</button> : undefined;
+
+  // ── The header: the countdown, the line of phases and the crew; on Plan,
+  // the one next step with the screen's one accent button ──
+  const onPlan = tab === "plan";
+  const todayKey = dayKey(nowMs, tz);
+  const cardPlan: CardPlan | null = planning ? { wos: planning.wos, typed: planning.typed, packages: planning.pk, pkgSkipped: planning.pkgSkipped, stepsDone: planning.done, next: planning.next?.key ?? null, nextWords: planning.next ? planning.next.ask ?? NEXT_WORDS[planning.next.key] : null } : null;
+  const cd = countdown(project, work, todayKey);
+  const life0 = lifeOf(project, work, cardPlan, todayKey);
+  // In planning by the path: the line says so, whatever the calendar says.
+  const life = planningNow && project.status !== "completed" ? { ...life0, current: 0, progress: (planning?.done ?? 0) / 5 } : life0;
+  // Under each phase, where it stands (on a phone, only the current one's).
+  const phaseNotes: Array<{ text: string; bad?: boolean } | null> = [
+    planning && (planningNow || !life.started) ? { text: planning.next ? `Step ${planning.step} of 5, ${planning.next.name}` : "Done" } : life.started || project.status === "completed" ? { text: "Done" } : null,
+    ...life.names.slice(1, -1).map((_, i) => (bandSteps[i] ? { text: bandSteps[i].short, bad: bandSteps[i].tone === "bad" } : null)),
+    { text: closeNote },
+  ];
+  const nowNote = life.current < life.names.length ? phaseNotes[life.current] : null;
+  const countTone = cd.tone === "bad" ? "text-[var(--state-overdue-text)]" : cd.tone === "good" ? "text-[var(--state-released-text)]" : "text-[var(--color-text)]";
+  const typeOfIt = listedTypeOf(project);
+  // The people on it, owner first.
+  const crew: StackPerson[] = [];
+  {
+    const seen = new Set<string>();
+    if (project.ownerUserId) { crew.push({ uid: project.ownerUserId, name: project.ownerUserName ?? null }); seen.add(project.ownerUserId); }
+    for (const m of members) if (m.userId && !seen.has(m.userId)) { seen.add(m.userId); crew.push({ uid: m.userId, name: m.userName ?? null, email: m.userEmail ?? null }); }
+  }
+  // The next step's button: Resume when paused; the planning path's own
+  // action while planning; else what's next for the project (close-out).
+  // The path below then shows its button quiet. None when the Plan tab's
+  // own lists carry it.
+  const sn = planningNow && scopeNext && scopeNext.key === planning?.next?.key && canManage ? scopeNext : null;
+  const nextBtn = !onPlan || askStep ? null
+    // Paused: putting it back to work comes first.
+    : project.status === "paused" && next ? <button type="button" onClick={next.run} className={heroPrimary}>{next.label}</button>
+    : sn ? (sn.href
+      ? <Link href={sn.href} className={heroPrimary}>{sn.label}</Link>
+      : <button type="button" onClick={sn.run} disabled={sn.busy} className={heroPrimary}>{sn.label}</button>)
+      : next && next.tab !== "plan" ? <button type="button" onClick={next.run} className={heroPrimary}>{next.label}</button> : null;
+  // The main button on the header: on Work (Plan's is in the next-step card).
+  const heroAction = tab === "work" || !tab ? primary : undefined;
+  const nextRing = planningNow && planning
+    ? (planning.next?.key === "pkg" && !planning.pkgSkipped && planning.pk.total
+      ? { value: planning.pk.built, max: planning.pk.total, center: `${planning.pk.built}/${planning.pk.total}`, label: `${planning.pk.built} of ${planning.pk.total} packages built`, color: "var(--state-released)" }
+      : { value: planning.done, max: 5, center: `${planning.done}/5`, label: `${planning.done} of 5 planning steps done`, color: "var(--state-released)" })
+    : running && !workDone ? { value: running.pct, max: 100, center: `${running.pct}%`, label: `${who(running)} is ${running.pct}% done`, color: running.standing === "behind" || running.overdue > 0 ? "var(--state-overdue)" : "var(--state-released)" }
+      : null;
+  const NextIcon = project.status === "paused" ? Pause : workDone || project.status === "completed" ? CheckCircle2 : CalendarRange;
+  const showNext = onPlan && !askStep && (answer !== project.name || !!nextBtn);
 
   // Setup opens in place, on whichever tab is open (SetupHost below).
   const openSetup = () => requestSetup();
@@ -831,30 +894,32 @@ function ProjectDetail() {
           by one line; the phase picker and the Project menu; the tabs. */}
       <PageHero
         back={{ onClick: goBack, label: "Back to projects" }}
-        kicker={<span className="flex items-center gap-3 min-w-0" title={project.name}>
-          {/* A phone: the name may take two lines rather than "Crude Unit T…". */}
-          <span className="min-w-0 truncate max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:[overflow-wrap:anywhere]">{project.name}</span>
-          {/* Name, description and dates are changed right here, beside the name. */}
+        kicker={<span className="flex items-center gap-3 min-w-0">
+          <span className="min-w-0 truncate">{isDefaultType(typeOfIt) ? "Project" : typeOfIt.word}</span>
+          {/* The status, when it is not the usual Active. */}
+          {project.status !== "active" && (
+            <span className="shrink-0 inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)]">
+              <span aria-hidden className="w-2 h-2 rounded-full" style={{ background: project.status === "paused" ? "var(--state-held)" : project.status === "completed" ? "var(--state-released)" : "var(--color-border-strong)" }} />
+              {statusWord}
+            </span>
+          )}
+          {project.visibility === "private" && <span className="shrink-0 inline-flex items-center gap-1 text-body"><Lock aria-hidden className="w-3 h-3" /> Private</span>}
+          {/* Name, description and dates are changed right here. */}
           {canManage && (
             <button type="button" onClick={() => setShowEdit(true)} aria-label="Edit the project's name, description and dates"
               className="shrink-0 inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 px-2 -mx-1 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]">
               <Pencil aria-hidden className="w-3.5 h-3.5" /><span className="max-sm:sr-only"> Edit</span>
             </button>
           )}
-          {/* A phone shows the status only when it is not the usual Active. */}
-          <span className={`shrink-0 inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)] ${project.status === "active" ? "max-sm:hidden" : ""}`}>
-            <span aria-hidden className="w-2 h-2 rounded-full" style={{ background: project.status === "paused" ? "var(--state-held)" : project.status === "completed" ? "var(--state-released)" : project.status === "active" ? "var(--color-text-faint)" : "var(--color-border-strong)" }} />
-            {statusWord}
-          </span>
-          {project.visibility === "private" && <span className="shrink-0 max-sm:hidden inline-flex items-center gap-1 text-body"><Lock className="w-3 h-3" /> Private</span>}
         </span>}
-        title={answer}
-        sub={sub}
-        facts={heroFacts}
-        slim={tab !== "plan"}
+        title={project.name}
+        // Off Plan, the answer rides under the name, small, with its facts.
+        sub={onPlan ? undefined : answer}
+        facts={onPlan ? undefined : heroFacts}
+        slim={!onPlan}
         slimOnPhone
         stick
-        primary={primary}
+        primary={heroAction}
         tools={<>
           {project.id && project.orgId && uid && (
             <span className="max-md:hidden inline-flex items-center gap-2">
@@ -862,7 +927,7 @@ function ProjectDetail() {
             </span>
           )}
           {/* Paused: Resume in sight on every tab (the band's orange carries it on Plan and Work). */}
-          {canManage && project.status === "paused" && !primary && (
+          {canManage && project.status === "paused" && !heroAction && !nextBtn && (
             <button type="button" onClick={() => setPendingStatus("active")} aria-label="Resume project" title="Resume project" className={narrow ? BAND_ICON : heroQuiet}>
               <Play className="w-4 h-4" />{!narrow && " Resume"}
             </button>
@@ -884,10 +949,72 @@ function ProjectDetail() {
             </button>
           </div>
         )}
-        {lineSteps && lineSteps.length > 1 && (
-          <div className={`max-w-[860px] ${tab !== "plan" ? "max-sm:hidden" : ""}`} aria-label="Phases">
-            <StepLine onDark compact={tab !== "plan" || narrow} steps={lineSteps} />
+        {/* Where the job is in its life: Plan, its phases, Close, the one it's
+            in filling; the big countdown beside it, and the crew. */}
+        {onPlan ? (
+          <div className="grid gap-x-8 gap-y-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+            <div className="min-w-0 max-w-[720px]" aria-label="Phases">
+              <PhaseStrip phases={life.names} current={life.current} progress={life.progress} />
+              <div className="mt-1 grid gap-1 text-caption leading-snug max-sm:hidden" style={{ gridTemplateColumns: `repeat(${life.names.length}, minmax(0, 1fr))` }}>
+                {phaseNotes.map((n, i) => (
+                  <span key={i} className={`truncate ${n?.bad ? "font-medium text-[var(--state-overdue-text)]" : "text-[var(--color-text-muted)]"}`} title={n?.text}>{n?.text}</span>
+                ))}
+              </div>
+              {nowNote && life.current < life.names.length && (
+                <p className={`sm:hidden mt-1.5 text-body ${nowNote.bad ? "font-medium text-[var(--state-overdue-text)]" : "text-[var(--color-text-muted)]"}`}>{life.names[life.current]}: {nowNote.text}</p>
+              )}
+            </div>
+            <div className="flex items-end justify-between gap-4 md:justify-end min-w-0">
+              <div role="img" aria-label={cd.said} className="flex items-end gap-3 min-w-0">
+                {cd.big && <b aria-hidden className={`font-display text-hero font-bold leading-[0.9] tabular-nums ${countTone}`}><CountUp value={cd.big} /></b>}
+                <span aria-hidden className={`text-body leading-snug min-w-0 ${cd.tone === "bad" ? "font-medium text-[var(--state-overdue-text)]" : "text-[var(--color-text-muted)]"}`}>
+                  {cd.unit}{cd.dayIso && <><br /><span className="text-[var(--color-text-muted)] font-normal">{weekDay(cd.dayIso)}</span></>}
+                </span>
+              </div>
+              {crew.length > 0 && (
+                <button type="button" onClick={() => switchTab("members")} aria-label={`${crew.length} ${crew.length === 1 ? "person" : "people"} on this project. Open Members.`}
+                  className="ui-press shrink-0 inline-flex items-center gap-2 min-h-11 px-2 -mr-2 rounded-xl hover:bg-[var(--color-surface-2)]">
+                  <AvatarStack people={crew} max={narrow ? 3 : 4} size={32} />
+                </button>
+              )}
+            </div>
           </div>
+        ) : (
+          <div className="max-sm:hidden flex items-center gap-6 max-w-[860px]" aria-label="Phases">
+            <PhaseStrip compact phases={life.names} current={life.current} progress={life.progress} className="flex-1 min-w-0" />
+            <span role="img" aria-label={cd.said} className="shrink-0 text-body text-[var(--color-text-muted)]">
+              {cd.big && <b aria-hidden className={`font-display text-section font-bold tabular-nums ${countTone}`}>{cd.big}</b>} <span aria-hidden>{cd.unit}</span>
+            </span>
+          </div>
+        )}
+        {/* The one next step, with its button: the screen's one accent. */}
+        {showNext && (
+          <section aria-label="Next step" className="ui-reveal mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center rounded-2xl p-4 border border-[color-mix(in_srgb,var(--color-accent)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_7%,var(--color-surface))]">
+            <div className="flex items-start gap-3 min-w-0">
+              {nextRing ? (
+                <ProgressRing value={nextRing.value} max={nextRing.max} size={52} stroke={6} color={nextRing.color} track="var(--color-surface)" label={nextRing.label}>{nextRing.center}</ProgressRing>
+              ) : (
+                <span aria-hidden className={`shrink-0 grid place-items-center w-[52px] h-[52px] rounded-full bg-[var(--color-surface)] ${project.status === "paused" ? "text-[var(--state-held-text)]" : workDone || project.status === "completed" ? "text-[var(--state-released-text)]" : "text-[var(--color-text-muted)]"}`}>
+                  <NextIcon className="w-6 h-6" />
+                </span>
+              )}
+              <div className="min-w-0 self-center">
+                <h2 className="font-display text-section font-semibold leading-tight text-[var(--color-text)] [overflow-wrap:anywhere]">{answer}</h2>
+                {sub && <p className="mt-1 text-body leading-snug text-[var(--color-text-muted)] max-w-[72ch]">{sub}</p>}
+                {heroFacts.length > 0 && (
+                  <dl className="mt-1.5 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-body">
+                    {heroFacts.slice(0, 3).map((f, i) => (
+                      <div key={i} className="inline-flex items-baseline gap-1.5 min-w-0">
+                        <dt className="text-[var(--color-text-muted)]">{f.label}</dt>
+                        <dd className={`font-semibold tabular-nums whitespace-nowrap ${f.tone === "bad" ? "text-[var(--state-overdue-text)]" : f.tone === "warn" ? "text-[var(--state-held-text)]" : f.tone === "good" ? "text-[var(--state-released-text)]" : "text-[var(--color-text)]"}`}>{f.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </div>
+            </div>
+            {nextBtn && <div className="max-sm:[&>*]:w-full max-sm:[&>*]:!whitespace-normal max-sm:[&>*]:!h-auto max-sm:[&>*]:min-h-11 max-sm:[&>*]:py-2.5">{nextBtn}</div>}
+          </section>
         )}
         {/* Sent here for one step (from the Inbox): what is asked comes
             first, above the tabs, with its buttons. */}
@@ -967,10 +1094,15 @@ function ProjectDetail() {
         {tab === "plan" && closing && (
           <ClosePath close={close} standings={standings} when={when} />
         )}
+        {/* Every work order as a square, by where its package (or work) stands. */}
+        {tab === "plan" && project.id && project.orgId && (
+          <UnitGlance orgId={project.orgId} projectId={project.id} steps={allSteps} canManage={!!canManage} />
+        )}
         {/* The scope, as the work order list says it (components/projects/setup). */}
         {tab === "plan" && project.id && (
           <ScopeList orgId={project.orgId} projectId={project.id} projectName={project.name} uid={uid ?? null} canManage={!!canManage} noSchedule={!!noSchedule} actorEmail={userEmail ?? undefined} tz={tz}
-            finish={project.targetCompletionDate ? String(project.targetCompletionDate).slice(0, 10) : undefined} />
+            finish={project.targetCompletionDate ? String(project.targetCompletionDate).slice(0, 10) : undefined}
+            onNext={setScopeNext} pathButton={nextBtn ? "quiet" : "accent"} />
         )}
         {/* Everything this project asks for, from day one, each changed in
             place. With no schedule yet, importing it comes first (below). */}

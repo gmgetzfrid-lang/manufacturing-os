@@ -11,7 +11,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, BookOpen, Check, Database, KeyRound, ScanSearch, Waypoints, type LucideIcon } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import { badgeText } from "@/lib/badge";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
@@ -23,6 +23,8 @@ import { countPendingProposals } from "@/lib/linkProposals";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, Card, heroPrimary } from "@/components/ui/PageHero";
 import ViewTabs, { INTELLIGENCE_VIEWS } from "@/components/navigation/ViewTabs";
+import { Tile, type ListTone } from "@/components/cockpit/ListBits";
+import { rowBtn } from "@/components/cockpit/ui";
 
 interface Status {
   chatKey: string | null;          // last4 or null
@@ -212,20 +214,20 @@ export default function IntelligencePage() {
 
   // The four checks, one row each.
   const checks: CheckRow[] = [
-    { pending: !s.keysKnown, ok: !!s.chatKey, title: "Chat key",
+    { pending: !s.keysKnown, ok: !!s.chatKey, title: "Chat key", icon: KeyRound,
       okText: `Claude or OpenAI key active, ending ${s.chatKey}`, fixText: "No key saved, so questions can't run",
       href: "/intelligence/setup", cta: "Add a key" },
-    { pending: !s.keysKnown, ok: !!s.embeddingKey, title: "Embeddings key",
+    { pending: !s.keysKnown, ok: !!s.embeddingKey, title: "Embeddings key", icon: ScanSearch,
       okText: `Meaning-based search on, key ending ${s.embeddingKey}`, fixText: "Keyword search only until a Voyage or OpenAI key is added",
       href: "/intelligence/setup", cta: "Add a key" },
-    { pending: !s.countsKnown, ok: s.docs > 0, title: "Knowledge",
+    { pending: !s.countsKnown, ok: s.docs > 0, title: "Knowledge", icon: BookOpen,
       okText: `${s.docs} document${s.docs === 1 ? "" : "s"} across ${s.libraries} librar${s.libraries === 1 ? "y" : "ies"}`, fixText: "Nothing indexed, so the AI has nothing to read yet",
       href: "/knowledge", cta: "Upload documents" },
     s.schemaGaps !== null
-      ? { ok: s.schemaGaps === 0, title: "Database", okText: "All expected tables present",
+      ? { ok: s.schemaGaps === 0, title: "Database", icon: Database, okText: "All expected tables present",
         fixText: `${s.schemaGaps} schema gap${s.schemaGaps === 1 ? "" : "s"}: some features stay empty until migrated`,
         href: "/admin/settings", cta: "Open database health" }
-      : { pending: !s.coverageKnown, unknown: !!s.coverageFailed, ok: s.chunksTotal > 0 ? s.chunksEmbedded > 0 : true, title: "Meaning index",
+      : { pending: !s.coverageKnown, unknown: !!s.coverageFailed, ok: s.chunksTotal > 0 ? s.chunksEmbedded > 0 : true, title: "Meaning index", icon: Waypoints,
         okText: s.chunksTotal > 0 ? `${coveragePct}% of passages embedded` : "Builds after your first uploads",
         fixText: "Index not built yet, so meaning-based linking is off", href: "/knowledge", cta: "Build the index" },
   ];
@@ -257,21 +259,13 @@ export default function IntelligencePage() {
 
       <PageBody>
           {!!error && <ErrorNote error={error} title="Couldn't load the AI status." onRetry={() => window.location.reload()} />}
-          {/* ── Is the machine on? Four checks, one ruled row each. ── */}
+          {/* ── Is the machine on? Four checks, one row each. ── */}
           <Card label={<span className="inline-flex items-baseline gap-2.5">Is it on {known.length === checks.length && <span className={`ui-count ${ready < checks.length ? "is-warn" : ""}`}>{ready} of {checks.length} ready</span>}</span>} pad={false} className="overflow-hidden">
-            <table className="w-full text-body">
-              <thead className="bg-[var(--color-surface-2)] text-body text-[var(--color-text-muted)] text-left">
-                <tr>
-                  <th className="font-medium px-4 h-10 w-[30%] sm:w-[22%]">Check</th>
-                  <th className="font-medium px-4">State</th>
-                  <th className="font-medium px-4 hidden sm:table-cell text-right">Fix</th>
-                </tr>
-              </thead>
-              {/* Four checks: space between them, no line under each. */}
-              <tbody>
-                {checks.map((c) => <CheckLine key={c.title} c={c} />)}
-              </tbody>
-            </table>
+            {/* Four checks, each with its picture: green when ready, amber
+                when it needs you, grey while checking. */}
+            <ul className="divide-y divide-[var(--color-border)]">
+              {checks.map((c) => <CheckLine key={c.title} c={c} />)}
+            </ul>
           </Card>
 
           {/* ── What is it waiting on from me? ── */}
@@ -348,37 +342,39 @@ interface CheckRow {
   /** Couldn't be checked right now. */
   unknown?: boolean;
   ok: boolean; title: string; okText: string; fixText: string; href: string; cta: string;
+  /** What the check is about, as a picture. */
+  icon: LucideIcon;
   /** Data for this row hasn't arrived yet — "Checking" instead of a default
    *  that would read as a false "No key saved". */
   pending?: boolean;
 }
 
 function CheckLine({ c }: { c: CheckRow }) {
+  const tone: ListTone = c.pending || c.unknown ? "muted" : c.ok ? "good" : "held";
   const fix = !c.pending && !c.unknown && !c.ok
-    ? <Link href={c.href} className="inline-flex items-center gap-1 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2 whitespace-nowrap">{c.cta}</Link>
+    ? <Link href={c.href} className={`${rowBtn} whitespace-nowrap`}>{c.cta}</Link>
     : null;
   return (
-    // Top-aligned: with no line under each row, the check's name sits
-    // level with its state, even when the state wraps on a phone.
-    <tr className="align-top">
-      <td className="px-4 py-3 pt-3.5 font-medium text-[var(--color-text)]">{c.title}</td>
-      <td className="px-4 py-3">
-        {c.pending ? (
-          <span role="status" className="flex items-center gap-2.5"><span className="sr-only">Checking</span><Skeleton className="!w-16" /><Skeleton className="!w-56 max-w-full" /></span>
-        ) : c.unknown ? (
-          <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body pt-0.5">
-            <span className="ui-pill is-muted">Unknown</span>
-            <span className="text-[var(--color-text-muted)]">Couldn&apos;t check it right now. Reload to try again.</span>
-          </span>
-        ) : (
-          <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body pt-0.5">
-            <span className={`ui-pill ${c.ok ? "is-good" : "is-warn"}`}>{c.ok ? "Ready" : "Needs you"}</span>
-            <span className={c.ok ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}>{c.ok ? c.okText : c.fixText}</span>
-          </span>
-        )}
-        {fix && <div className="sm:hidden mt-1">{fix}</div>}
-      </td>
-      <td className="px-4 py-3 hidden sm:table-cell text-right">{fix}</td>
-    </tr>
+    <li className="flex items-start gap-3 px-4 py-3.5">
+      <Tile tone={tone} icon={c.ok && !c.pending && !c.unknown ? Check : c.icon} />
+      <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-4">
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-reading font-semibold text-[var(--color-text)]">
+            {c.title}
+            {!c.pending && (
+              <span className={`ui-pill ${c.unknown ? "is-muted" : c.ok ? "is-good" : "is-warn"}`}>{c.unknown ? "Unknown" : c.ok ? "Ready" : "Needs you"}</span>
+            )}
+          </p>
+          {c.pending ? (
+            <span role="status" className="mt-1.5 block"><span className="sr-only">Checking</span><Skeleton className="!w-56 max-w-full" /></span>
+          ) : (
+            <p className={`mt-0.5 text-body ${c.ok && !c.unknown ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`}>
+              {c.unknown ? "Couldn't check it right now. Reload to try again." : c.ok ? c.okText : c.fixText}
+            </p>
+          )}
+        </div>
+        {fix && <div className="max-sm:mt-2.5 shrink-0">{fix}</div>}
+      </div>
+    </li>
   );
 }

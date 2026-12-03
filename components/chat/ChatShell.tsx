@@ -113,6 +113,9 @@ export default function ChatShell() {
   const abortRef = useRef<AbortController | null>(null);
   const overloadRetried = useRef(false);
   const [statusBump, setStatusBump] = useState(0);
+  // Whether this person has an AI key saved (StatusChip reads it): the
+  // empty chat says what to do when not.
+  const [aiKey, setAiKey] = useState<"ok" | "missing" | "unknown">("unknown");
   const [actions, setActions] = useState<Record<string, ActionState>>({});
 
   // ── Panel + memory ──
@@ -260,8 +263,11 @@ export default function ChatShell() {
     return () => { cancelled = true; };
   }, [libraryId, scope, showToast]);
 
-  // Remember the source for next time.
+  // Remember the source for next time. Not before one is picked: the
+  // first render (a library scope with no library yet) wrote "library:"
+  // over what was remembered, so the last source never came back.
   useEffect(() => {
+    if (scope !== "tools" && !libraryId) return;
     try { window.localStorage.setItem(LAST_SCOPE_KEY, `${scope}:${libraryId ?? ""}`); } catch { /* ignore */ }
   }, [scope, libraryId]);
 
@@ -707,7 +713,8 @@ export default function ChatShell() {
     // parts are white sheets on the grey panel: conversations (left), the
     // stream under a slim brand band that says what you're asking (middle),
     // the reading panel (right).
-    <div className="relative flex h-full min-h-0 overflow-hidden gap-3 px-2 sm:px-4 lg:px-6 pt-1 pb-2 sm:pb-4">
+    // On a phone the conversation runs edge to edge (no sheet in a sheet).
+    <div className="relative flex h-full min-h-0 overflow-hidden gap-3 sm:px-4 lg:px-6 sm:pt-1 sm:pb-4">
       {/* Rail */}
       {railOpen && (
         <div className={isMobile
@@ -728,24 +735,36 @@ export default function ChatShell() {
       {isMobile && railOpen && <div className="absolute inset-0 z-30 bg-[color-mix(in_srgb,var(--color-ink)_58%,transparent)]" onClick={() => setRailOpen(false)} />}
 
       {/* Stream */}
-      <div className="flex-1 min-w-0 flex flex-col rounded-lg overflow-hidden bg-[var(--color-surface)] border border-[var(--color-border)]">
+      <div className="flex-1 min-w-0 flex flex-col sm:rounded-lg overflow-hidden bg-[var(--color-surface)] sm:border border-[var(--color-border)]">
         {/* The conversation's header: plain, on the sheet, like every page's
             header now (no colored band). */}
-        <div className="page-head border-b border-[var(--color-border)] px-3 sm:px-5 py-2.5 min-h-[60px] flex items-center gap-2 shrink-0">
+        <div className={`page-head border-b border-[var(--color-border)] px-3 sm:px-5 py-2 sm:py-2.5 flex items-center gap-2 shrink-0 ${active ? "min-h-[56px] sm:min-h-[60px]" : "min-h-[52px]"}`}>
           {!railOpen && (
             <button onClick={() => setRailOpen(true)} title="Conversations" aria-label="Show conversations"
               className="ui-hit h-9 w-9 -ml-1 shrink-0 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
               <PanelLeftOpen className="w-4 h-4" />
             </button>
           )}
-          <div className="min-w-0 flex-1">
-            <h1 className="font-display text-section leading-tight font-semibold text-[var(--color-text)] truncate">{active?.title || "New conversation"}</h1>
-            <div className="mt-0.5 flex items-center gap-1.5 text-body text-[var(--color-text-muted)] min-w-0">
-              <ScopeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden />
-              <span className="truncate">{contextLine}</span>
+          {active ? (
+            <div className="min-w-0 flex-1">
+              <h1 className="font-display text-section leading-tight font-semibold text-[var(--color-text)] truncate">{active.title || "Conversation"}</h1>
+              <div className="mt-0.5 flex items-center gap-1.5 text-body text-[var(--color-text-muted)] min-w-0">
+                <ScopeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden />
+                <span className="truncate">{contextLine}</span>
+              </div>
             </div>
-          </div>
-          <StatusChip orgId={orgId} bump={statusBump} />
+          ) : (
+            // A new conversation has no title yet: the header only says what
+            // you're asking; the greeting below is the page's one big line.
+            <div className="min-w-0 flex-1">
+              <h1 className="sr-only">Ask: new conversation</h1>
+              <div className="flex items-center gap-1.5 text-body text-[var(--color-text-muted)] min-w-0">
+                <ScopeIcon className="w-4 h-4 shrink-0" aria-hidden />
+                <span className="truncate">{contextLine}</span>
+              </div>
+            </div>
+          )}
+          <StatusChip orgId={orgId} bump={statusBump} onKey={setAiKey} />
           {/* The rest of Intelligence, one tap away (the chat is its front door). */}
           <MoreMenu iconOnly label="Knowledge, graph, review, skills, status, setup" triggerClass="shrink-0 h-9 w-9 inline-flex items-center justify-center rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
             items={[
@@ -766,6 +785,7 @@ export default function ChatShell() {
           messages={messages} streaming={streaming} scope={scope}
           loading={threadLoading}
           emptyNote={disabledReason}
+          aiKey={aiKey}
           onExample={(q) => void send(q)}
           renderUser={(m) => (
             <UserTurn key={m.id} m={m} mine={m.userId === uid}
@@ -790,7 +810,7 @@ export default function ChatShell() {
           )}
         />
 
-        <div className="shrink-0 px-3 sm:px-6 pb-4 pt-1">
+        <div className="shrink-0 px-3 sm:px-6 pb-3 sm:pb-4 pt-1">
           <div className="mx-auto max-w-3xl">
             {past && !streaming && (
               <MemoryStrip past={past} changed={pastChanged}
@@ -819,7 +839,8 @@ export default function ChatShell() {
               answerMode={pickedMode} onAnswerMode={pickMode}
               skills={skills} pickedSkills={pickedSkills} onPickSkills={pickSkills}
             />
-            <p className="mt-1.5 px-1 text-body text-[var(--color-text-muted)] truncate">
+            {/* On a phone the empty chat says this; the box keeps the room. */}
+            <p className="max-sm:hidden mt-1.5 px-1 text-body text-[var(--color-text-muted)] truncate">
               {scope === "library" && useWeb
                 ? "Documents first, they govern. Web is on: every web statement links to the page it came from."
                 : SCOPE_META[scope].hint}

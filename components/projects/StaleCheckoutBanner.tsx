@@ -109,13 +109,15 @@ export default function StaleCheckoutBanner({ userId }: StaleCheckoutBannerProps
   return (
     <section aria-label="Checkouts held too long" className="relative rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
       <span aria-hidden className="absolute left-0 inset-y-0 w-[3px] bg-[var(--state-held)]" />
-      <div className="flex items-center gap-3 pl-4 sm:pl-5 pr-2 py-2.5">
+      {/* On a phone the sentence gets its own full line under the pill,
+          instead of a narrow column between the pill and the X. */}
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 pl-4 sm:pl-5 pr-2 py-2.5">
         <span className="shrink-0 ui-pill is-warn">Held too long</span>
-        <p className="min-w-0 flex-1 text-reading text-[var(--color-text)]">
+        <p className="min-w-0 flex-1 max-sm:order-last max-sm:basis-full max-sm:pr-2 text-reading text-[var(--color-text)]">
           {n === 1 ? "1 of your checkouts is" : `${n} of your checkouts are`} past the release date
         </p>
         <button onClick={dismissForToday} aria-label="Hide for today" title="Hide for today"
-          className="ui-hit shrink-0 w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
+          className="ui-hit ml-auto shrink-0 w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
           <X className="w-4 h-4" />
         </button>
       </div>

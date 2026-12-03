@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import StepPath from "@/components/ui/StepPath";
+import AiMark from "@/components/chat/AiMark";
 import { Textarea, FieldError } from "@/components/ui/Field";
 import {
   referencedQuote, hasSource, parseAnswerBlocks, extractCitationNumbers, proofTerms, highlightQuote, splitVerdict, quoteWindow,
@@ -801,51 +802,82 @@ export function SourceCard({ citation, onOpen, delay }: {
   );
 }
 
-/** One piece of proof, as a quiet row: what it proves, where it lives, and
- *  (one tap) the exact words marked, with the page one tap further. A cite
- *  tap in the answer opens and lights up the matching row. */
-function ProofItem({ c, onOpen, open, onToggle, flash, domId }: {
+/** A page of the document, small: a sheet with a folded corner and a few
+ *  lines, the source's number on its corner and the page under it. (The
+ *  library keeps no page pictures, so this stands for the page.) */
+function PageTile({ n, page }: { n: number; page: number | null | undefined }) {
+  return (
+    <span aria-hidden className="relative shrink-0 w-11 h-14 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] shadow-[var(--shadow-control)] overflow-hidden">
+      <span className="absolute top-0 right-0 w-3 h-3 bg-[linear-gradient(225deg,var(--color-canvas)_50%,var(--color-border-strong)_50%)]" />
+      <span className="absolute left-2 right-3 top-2.5 grid gap-[3px]">
+        {["w-full", "w-4/5", "w-full", "w-3/5"].map((w, i) => <span key={i} className={`block h-[2px] rounded-full bg-[var(--color-border-strong)] ${w}`} />)}
+      </span>
+      <span className="absolute inset-x-0 bottom-0 h-5 grid place-items-center bg-[var(--color-surface-2)] border-t border-[var(--color-border)] text-caption font-semibold tabular-nums leading-none text-[var(--color-text)]">
+        {typeof page === "number" ? `p. ${page}` : "PDF"}
+      </span>
+      <span className="absolute -top-px -left-px grid place-items-center min-w-5 h-5 px-1 rounded-br-md rounded-tl-md bg-[var(--color-ink)] text-caption font-semibold tabular-nums leading-none text-[var(--color-ink-fg)]">{n}</span>
+    </span>
+  );
+}
+
+/** One piece of proof, as a card: the page (its number on the corner, the
+ *  page under it), the document and its revision, the section, what it
+ *  proves. The card opens the page in the viewer; "Show the words" opens
+ *  the exact words marked, here. A cite tap in the answer opens the card
+ *  and lights it up. */
+function ProofItem({ c, onOpen, open, onToggle, flash, domId, rev }: {
   c: KnowledgeCitation;
   onOpen: (c: KnowledgeCitation) => void;
   open: boolean;
   onToggle: () => void;
   flash: boolean;
   domId: string;
+  /** The revision the answer read, when it was recorded. */
+  rev?: string | null;
 }) {
   const doc = (c.documentName ?? "Document").replace(/\.pdf$/i, "");
+  const where = [rev ? `Rev ${rev}` : null, typeof c.page === "number" ? `Page ${c.page}` : null, c.section || null].filter(Boolean) as string[];
   return (
-    // One source, one row: the document (condensed type) and its
-    // page, what it proves, and (open) the exact words.
-    <li id={domId}
-      className={`-mx-2 px-2 scroll-mt-24 transition-colors duration-500 ${flash ? "bg-[var(--color-accent-soft)]" : ""}`}>
-      <button onClick={onToggle} aria-expanded={open}
-        className="group w-full py-2.5 grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 text-left">
-        <span className={NUM}>{c.n}</span>
-        <span className="min-w-0">
-          <span className="flex items-baseline gap-3 min-w-0">
-            <span className="min-w-0 flex-1 text-reading font-medium leading-snug text-[var(--color-accent-text)] group-hover:underline underline-offset-2">{doc}</span>
-            <span className="shrink-0 text-body tabular-nums text-[var(--color-text-muted)]">p. {c.page}</span>
-          </span>
-          {c.claim && <span className="block mt-0.5 text-body text-[var(--color-text-muted)] leading-snug">{c.claim}</span>}
-        </span>
-        <ChevronDown aria-hidden className={`ui-chevron mt-1 w-4 h-4 text-[var(--color-text-muted)] ${open ? "rotate-180" : ""}`} />
-      </button>
-      {open && (
-        <div className="pb-3 pl-9 space-y-2">
-          {c.section && <div className="text-body text-[var(--color-text-muted)]">{c.section}</div>}
-          <ProofQuote c={c}
-            className="border-l-2 border-[var(--color-border-strong)] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-56 overflow-y-auto" />
-          <div className="flex items-center gap-x-4 gap-y-1 flex-wrap">
-            <button onClick={() => onOpen(c)} className={LINK}>
-              <Eye className="w-3.5 h-3.5" /> Open page {c.page}{c.highlight ? " at these words" : ""}
+    <li id={domId} className="scroll-mt-24">
+      <div className={`ui-spot rounded-xl border bg-[var(--color-surface)] transition-[border-color,box-shadow] duration-500 ${flash
+        ? "border-[var(--color-main)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-main)_22%,transparent)]"
+        : "border-[var(--color-border)] hover:border-[var(--color-border-strong)]"}`}>
+        <div className="relative flex items-start gap-3 p-3">
+          <PageTile n={c.n} page={c.page} />
+          <div className="min-w-0 flex-1">
+            {/* The whole card opens the page (the button's box covers it). */}
+            <button type="button" onClick={() => onOpen(c)}
+              title={`Open page ${c.page}${c.highlight ? " at these words" : ""}`}
+              className="block text-left text-reading font-semibold leading-snug text-[var(--color-text)] hover:text-[var(--color-accent-text)] line-clamp-2 [overflow-wrap:anywhere] after:absolute after:inset-0 after:content-[''] after:rounded-xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-[var(--color-main)]">
+              {doc}
             </button>
-            {(c.highlight || c.quote) && <CopyButton text={referencedQuote(c)} label="Copy quote" link />}
-            {!c.highlight && c.quote && (
-              <span className="text-body text-[var(--color-text-muted)]">Whole passage, no exact words given</span>
+            {where.length > 0 && (
+              <p className="mt-0.5 text-body text-[var(--color-text-muted)] truncate">{where.join(" · ")}</p>
             )}
+            {c.claim && <p className="mt-1 text-body leading-snug text-[var(--color-text)]">{c.claim}</p>}
+            <button type="button" onClick={onToggle} aria-expanded={open}
+              className="relative z-[1] mt-1 -ml-1 px-1 inline-flex items-center gap-1 min-h-8 pointer-coarse:min-h-11 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+              {open ? "Hide the words" : "Show the words"}
+              <ChevronDown aria-hidden className={`ui-chevron w-3.5 h-3.5 ${open ? "rotate-180" : ""}`} />
+            </button>
           </div>
         </div>
-      )}
+        {open && (
+          <div className="px-3 pb-3 space-y-2 animate-rise">
+            <ProofQuote c={c}
+              className="border-l-2 border-[var(--color-border-strong)] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-56 overflow-y-auto" />
+            <div className="flex items-center gap-x-4 gap-y-1 flex-wrap">
+              <button onClick={() => onOpen(c)} className={LINK}>
+                <Eye className="w-3.5 h-3.5" /> Open page {c.page}{c.highlight ? " at these words" : ""}
+              </button>
+              {(c.highlight || c.quote) && <CopyButton text={referencedQuote(c)} label="Copy quote" link />}
+              {!c.highlight && c.quote && (
+                <span className="text-body text-[var(--color-text-muted)]">Whole passage, no exact words given</span>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </li>
   );
 }
@@ -854,8 +886,10 @@ function ProofItem({ c, onOpen, open, onToggle, flash, domId }: {
  *  what decides it, what rules a restriction out or limits it, and the rest
  *  collapsed. Answers saved before evidence roles existed show one plain
  *  "Sources" group in the order the answer used them. */
-function ProofTrail({ citations, onOpen, openSet, onToggle, onShowRelated, showRelated, flashN, idPrefix }: {
+function ProofTrail({ citations, onOpen, openSet, onToggle, onShowRelated, showRelated, flashN, idPrefix, revs }: {
   citations: KnowledgeCitation[];
+  /** The revision of each cited document the answer read (by its id). */
+  revs?: Record<string, string> | null;
   onOpen: (c: KnowledgeCitation) => void;
   openSet: Set<number>;
   onToggle: (n: number) => void;
@@ -870,11 +904,12 @@ function ProofTrail({ citations, onOpen, openSet, onToggle, onShowRelated, showR
   const related = hasRoles ? citations.filter((c) => c.role !== "decides" && c.role !== "limits") : [];
   const item = (c: KnowledgeCitation) => (
     <ProofItem key={c.n} c={c} onOpen={onOpen} open={openSet.has(c.n)} onToggle={() => onToggle(c.n)}
-      flash={flashN === c.n} domId={`${idPrefix}-${c.n}`} />
+      flash={flashN === c.n} domId={`${idPrefix}-${c.n}`} rev={c.documentId ? revs?.[c.documentId] || null : null} />
   );
   const rows = (list: KnowledgeCitation[]) => (
-    // A short list of sources: space between them, no rule under each (B3).
-    <ol className="grid gap-1">{list.map(item)}</ol>
+    // A short list of sources: cards with space between them (B3). One
+    // column the list's width, so a long line truncates, never widens it.
+    <ol className="grid grid-cols-1 gap-2">{list.map(item)}</ol>
   );
   const groupHead = (label: string, dot: string, count: number) => (
     <div className="flex items-center gap-2 pb-1.5">
@@ -1621,7 +1656,8 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
             <span className="text-body text-[var(--color-text-muted)] text-right">Tap a number in the answer to jump here</span>
           </div>
           <ProofTrail citations={libraryCitations} onOpen={onCite} openSet={openSet} onToggle={toggle}
-            showRelated={showRelated} onShowRelated={setShowRelated} flashN={flashN} idPrefix={idPrefix} />
+            showRelated={showRelated} onShowRelated={setShowRelated} flashN={flashN} idPrefix={idPrefix}
+            revs={(answer as { citedRevs?: Record<string, string> }).citedRevs} />
           {webCitations.length > 0 && (
             <div className="mt-6">
               <div className="flex items-center gap-2 pb-1">
@@ -1913,11 +1949,13 @@ export function CitationChips({ citations, onOpen }: {
 
 // ── While the answer is being written ────────────────────────────────────────
 //
-// Nobody should watch raw text typing itself out. Until the Answer line is
-// complete the reader sees the answer's own shape, shimmering, under a path
-// of stages that follows the real pipeline, in words. The moment the Answer
-// line lands it takes its place; Why and the checklist fill in step by
-// step; the sources column waits for the evidence and says so.
+// The way a messaging app shows someone writing: the AI's face breathing,
+// three dots and what it is doing in words ("Reading the pages"), with a
+// thin bar of the real pipeline's stages filling in. Then the answer's
+// words as they arrive, in the answer card's own shape: the line being
+// written shows its words (markup left out) with a caret at the end; each
+// line, once complete, settles into its place (the direct answer, Why, the
+// checklist). The sources column waits for the evidence and says so.
 
 const STAGES = [
   { label: "Reading the question", match: /starting|attachment|search queries/i },
@@ -1938,131 +1976,171 @@ function Shimmer({ className }: { className: string }) {
   );
 }
 
-function StageTracker({ stage, status, compact }: { stage: number; status: string; compact: boolean }) {
+/** Three dots, one after another: someone is writing. Still with reduced motion. */
+function TypingDots() {
+  return (
+    <span aria-hidden className="inline-flex items-center gap-[3px] h-4">
+      {[0, 1, 2].map((i) => (
+        <span key={i} className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] motion-safe:animate-bounce"
+          style={{ animationDelay: `${i * 0.16}s`, animationDuration: "0.9s" }} />
+      ))}
+    </span>
+  );
+}
+
+/** The end of the words written so far. */
+function Caret() {
+  return <span aria-hidden className="inline-block w-[2px] h-[1.05em] ml-0.5 -mb-[0.15em] rounded-full bg-[var(--color-main)] motion-safe:animate-pulse" />;
+}
+
+/** The words of the line being written, without its markup; null for a
+ *  line the card doesn't show as words (a label, "Answering for:", the
+ *  mode, a note for the app) or one too short to tell yet. */
+function liveWords(line: string): string | null {
+  const t = line.trim();
+  if (!t) return null;
+  const bare = t.replace(/^[-*•]\s*/, "").replace(/^\*+/, "");
+  if (/^(answering for|mode|heading toward|use this|one question|evidence|options?)\b/i.test(bare)) return null;
+  // "**Why:**", "**Before you act:**" become headings, not words.
+  if (/^\*\*[^*]{0,40}(\*\*)?:?$/.test(t) && !/\*\*answer/i.test(t)) return null;
+  const words = t
+    .replace(/^#{1,4}\s*/, "").replace(/^[-*•!]\s+/, "")
+    .replace(/^\**\s*answer:?\**:?\s*/i, "")
+    .replace(/\*\*/g, "").replace(/`/g, "")
+    .replace(/\[\d+(?:\]\[\d+)*\]?/g, "").replace(/\s{2,}/g, " ")
+    .trim();
+  return words || null;
+}
+
+function StageStatus({ stage, status }: { stage: number; status: string }) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     const started = Date.now();
     const t = setInterval(() => setElapsed(Math.round((Date.now() - started) / 1000)), 1000);
     return () => clearInterval(t);
   }, []);
-  if (compact) {
-    return (
-      <div className="flex items-center gap-2 text-body text-[var(--color-text-muted)]" role="status" aria-live="polite">
-        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-        <span className="font-medium text-[var(--color-text)]">{STAGES[stage].label}…</span>
-        <span className="text-[var(--color-text-faint)] tabular-nums">{elapsed}s</span>
-      </div>
-    );
-  }
   const extra = status && !STAGES[stage].label.toLowerCase().startsWith(status.toLowerCase().slice(0, 12)) ? status : null;
   return (
-    <div className="space-y-3" role="status" aria-live="polite">
-      <StepPath steps={STAGES.map((s) => s.label)} current={stage} />
-      <div className="flex items-center gap-2 text-body min-w-0">
-        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-[var(--color-text-muted)]" />
-        <span className="max-sm:hidden font-medium text-[var(--color-text)] shrink-0">{STAGES[stage].label}…</span>
-        {extra && <span className="min-w-0 truncate text-[var(--color-text-muted)]">{extra}</span>}
-        <span className="ml-auto shrink-0 text-body text-[var(--color-text-muted)] tabular-nums">{elapsed}s</span>
+    <div className="space-y-2">
+      <div className="flex items-center gap-2.5 min-w-0 text-body" role="status" aria-live="polite">
+        {/* On a phone the face is here; wider, it sits beside the answer. */}
+        <AiMark size={24} thinking className="sm:hidden" />
+        <TypingDots />
+        <span className="font-medium text-[var(--color-text)] shrink-0">{STAGES[stage].label}</span>
+        {extra && <span className="min-w-0 truncate text-[var(--color-text-muted)] max-sm:hidden">{extra}</span>}
+        <span className="ml-auto shrink-0 tabular-nums text-[var(--color-text-muted)]">{elapsed}s</span>
+      </div>
+      {/* The stages as one thin bar: each part fills as the work gets there. */}
+      <div aria-hidden className="grid grid-cols-6 gap-1 max-w-sm">
+        {STAGES.map((s, i) => (
+          <span key={s.label} className="h-1 rounded-full overflow-hidden bg-[var(--color-surface-2)]">
+            <span className={`block h-full rounded-full bg-[var(--color-main)] origin-left transition-transform duration-300 ease-[var(--ease-fluid)] motion-reduce:transition-none ${i < stage ? "scale-x-100" : i === stage ? "scale-x-50" : "scale-x-0"}`} />
+          </span>
+        ))}
       </div>
     </div>
   );
 }
 
-/** The answer, filling in as it streams. `draft` is the raw streamed text;
- *  only COMPLETE lines are shown, so nothing ever types. */
+/** The answer, filling in as it streams. `draft` is the raw streamed text:
+ *  complete lines settle into the card; the line being written shows its
+ *  words as they arrive. */
 export function StreamingAnswer({ status, draft }: { status: string; draft: string }) {
   const [body, ...afterEvidence] = draft.split(EVIDENCE_SPLIT);
   const inEvidence = afterEvidence.length > 0;
-  const complete = inEvidence ? body : body.slice(0, body.lastIndexOf("\n") + 1);
+  const cut = body.lastIndexOf("\n") + 1;
+  const complete = inEvidence ? body : body.slice(0, cut);
+  const live = inEvidence ? null : liveWords(body.slice(cut));
   const meta = extractAnswerMeta(complete);
   const parts = structureAnswer(parseAnswerBlocks(meta.answer));
   const heroV = parts.hero !== null ? splitVerdict(parts.hero) : null;
 
   const statusStage = STAGES.findIndex((s) => s.match.test(status));
-  const stage = inEvidence ? 5 : heroV ? 4 : Math.max(0, statusStage);
+  const stage = inEvidence ? 5 : heroV || live ? 4 : Math.max(0, statusStage);
   const inline = (text: string) => <InlineAnswer text={text} citations={[]} onCite={() => undefined} />;
-  const reveal = { animation: "rise 0.4s var(--ease-fluid) backwards" } as React.CSSProperties;
+  const reveal = { animation: "rise 0.25s var(--ease-fluid) backwards" } as React.CSSProperties;
   const why = parts.why.filter((b) => b.type !== "label");
+  const before = parts.before.filter((b) => b.type !== "label");
+  const liveLine = (cls: string) => <p className={cls}>{live}<Caret /></p>;
 
   return (
-    <article className="@container space-y-6" aria-busy="true" aria-label="The answer is being written">
-      {/* The stages run the full width, so every step reads in words. */}
-      <StageTracker stage={stage} status={status} compact={!!heroV} />
-      <div className="grid @min-[760px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
-        <div className="min-w-0 space-y-6 @min-[760px]:pr-8">
-          {heroV ? (
-            <div style={reveal}><DirectAnswer verdict={heroV.verdict} length={plainLength(heroV.text)}>{inline(heroV.verdict ? capFirst(heroV.text) : heroV.text)}</DirectAnswer></div>
-          ) : (
-            <div className="space-y-3" aria-hidden>
-              <Shimmer className="h-6 w-11/12" />
-              <Shimmer className="h-6 w-3/4" />
-            </div>
-          )}
+    <article className="@container space-y-5" aria-busy="true" aria-label="The answer is being written">
+      <StageStatus stage={stage} status={status} />
 
-          {meta.answeringFor.length > 0 ? (
-            <div style={reveal}><AnsweringFor chips={meta.answeringFor} /></div>
-          ) : !heroV && (
-            <div className="flex gap-1.5"><Shimmer className="h-7 w-24 rounded-full" /><Shimmer className="h-7 w-32 rounded-full" /><Shimmer className="h-7 w-20 rounded-full" /></div>
-          )}
+      {!heroV && !live ? (
+        // Nothing written yet: a faint outline of where the answer goes.
+        <div className="space-y-2.5 max-w-xl" aria-hidden>
+          <Shimmer className="h-5 w-11/12" />
+          <Shimmer className="h-5 w-2/3" />
+        </div>
+      ) : (
+        <div className="grid @min-[760px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-6 @min-[760px]:pr-8">
+            {heroV
+              ? <div style={reveal}><DirectAnswer verdict={heroV.verdict} length={plainLength(heroV.text)}>{inline(heroV.verdict ? capFirst(heroV.text) : heroV.text)}</DirectAnswer></div>
+              : liveLine(HERO_LONG)}
 
-          {heroV ? (
-            <section>
-              <PartHead>Why</PartHead>
-              <PathList items={[
-                ...why.map((b, i) => ({ key: i, style: reveal, marker: <StepDot n={i + 1} />, body: <div className={BODY}>{inline(b.text)}</div> })),
-                ...(parts.before.length === 0 && !inEvidence
-                  ? [{ key: "more", marker: <Shimmer className="w-4 h-4" />, body: <Shimmer className="mt-1 h-4 w-4/5" /> }]
-                  : []),
-              ]} />
-            </section>
-          ) : (
-            <section aria-hidden>
-              <PathList items={["w-11/12", "w-3/4", "w-5/6"].map((w) => ({
-                key: w, marker: <Shimmer className="w-4 h-4" />, body: <Shimmer className={`mt-1 h-4 ${w}`} />,
-              }))} />
-            </section>
-          )}
+            {meta.answeringFor.length > 0 && <div style={reveal}><AnsweringFor chips={meta.answeringFor} /></div>}
 
-          {heroV && parts.before.length > 0 && (
-            <section style={reveal}>
-              <PartHead>Before you act</PartHead>
-              <div className="space-y-2">
-                {parts.before.filter((b) => b.type !== "label").map((b, i) => b.type === "important" ? (
-                  <EdgeRow key={i} tone="held" style={reveal} className="flex items-start gap-2">
-                    <AlertTriangle className="mt-1 w-4 h-4 shrink-0 text-[var(--state-held)]" />
-                    <div className={`${BODY} font-medium`}>{inline(b.text)}</div>
-                  </EdgeRow>
-                ) : (
-                  <div key={i} style={reveal} className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-start">
-                    <StepDot n={i + 1} />
-                    <div className={BODY}>{inline(b.text)}</div>
-                  </div>
-                ))}
+            {heroV && (why.length > 0 || (live && before.length === 0)) && (
+              <section>
+                <PartHead>Why</PartHead>
+                <PathList items={[
+                  ...why.map((b, i) => ({ key: i, style: reveal, marker: <StepDot n={i + 1} />, body: <div className={BODY}>{inline(b.text)}</div> })),
+                  ...(live && before.length === 0
+                    ? [{ key: "live", marker: <StepDot n={why.length + 1} />, body: liveLine(BODY) }]
+                    : []),
+                ]} />
+              </section>
+            )}
+
+            {heroV && before.length > 0 && (
+              <section style={reveal}>
+                <PartHead>Before you act</PartHead>
+                <div className="space-y-2">
+                  {before.map((b, i) => b.type === "important" ? (
+                    <EdgeRow key={i} tone="held" style={reveal} className="flex items-start gap-2">
+                      <AlertTriangle className="mt-1 w-4 h-4 shrink-0 text-[var(--state-held)]" />
+                      <div className={`${BODY} font-medium`}>{inline(b.text)}</div>
+                    </EdgeRow>
+                  ) : (
+                    <div key={i} style={reveal} className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-start">
+                      <StepDot n={i + 1} />
+                      <div className={BODY}>{inline(b.text)}</div>
+                    </div>
+                  ))}
+                  {live && (
+                    <div className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-start">
+                      <StepDot n={before.length + 1} />
+                      {liveLine(BODY)}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+
+          {heroV && (
+            <aside aria-label="Sources"
+              className="min-w-0 mt-8 pt-6 border-t border-[var(--color-border)] @min-[760px]:mt-0 @min-[760px]:pt-0 @min-[760px]:border-t-0 @min-[760px]:pl-8 @min-[760px]:border-l">
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <h3 className="font-display text-section font-semibold text-[var(--color-text)]">Sources</h3>
+                <span className="text-body text-[var(--color-text-muted)] text-right">
+                  {inEvidence ? "Marking the exact words on each page" : "They arrive with the answer"}
+                </span>
               </div>
-            </section>
+              <ol className="grid gap-2" aria-hidden>
+                {[0, 1].map((i) => (
+                  <li key={i} className="p-3 flex items-start gap-3 rounded-xl border border-[var(--color-border)]">
+                    <Shimmer className="w-10 h-12 rounded-lg" />
+                    <div className="flex-1 space-y-2 pt-1"><Shimmer className="h-4 w-4/5" /><Shimmer className="h-3 w-2/5" /></div>
+                  </li>
+                ))}
+              </ol>
+            </aside>
           )}
         </div>
-
-        <aside aria-label="Sources"
-          className="min-w-0 mt-8 pt-6 border-t border-[var(--color-border)] @min-[760px]:mt-0 @min-[760px]:pt-0 @min-[760px]:border-t-0 @min-[760px]:pl-8 @min-[760px]:border-l">
-          <div className="flex items-center justify-between gap-3 mb-3">
-            <h3 className="flex items-center gap-2 font-display text-section font-semibold text-[var(--color-text)]">
-              Sources
-            </h3>
-            <span className="text-body text-[var(--color-text-muted)]">
-              {inEvidence ? "Marking the exact words on each page" : "They arrive with the answer"}
-            </span>
-          </div>
-          <ol className="grid gap-1" aria-hidden>
-            {[0, 1, 2].map((i) => (
-              <li key={i} className="py-3 flex items-start gap-3">
-                <Shimmer className="w-6 h-6" />
-                <div className="flex-1 space-y-2"><Shimmer className="h-4 w-4/5" /><Shimmer className="h-3 w-2/5" /></div>
-              </li>
-            ))}
-          </ol>
-        </aside>
-      </div>
+      )}
     </article>
   );
 }

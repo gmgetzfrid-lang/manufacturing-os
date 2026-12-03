@@ -55,7 +55,7 @@ export function UserTurn({ m, mine, onOpenAttachment }: {
       <div className="flex justify-end">
         {/* Your own question is graphite; a teammate's sits on the light
             fill, so a shared conversation shows who asked what. */}
-        <div className={`max-w-[85%] rounded-lg rounded-tr-sm px-4 py-2.5 ${mine
+        <div className={`max-w-[85%] sm:max-w-[75%] rounded-[20px] rounded-br-md px-4 py-2.5 animate-pop origin-bottom-right ${mine
           ? "bg-[var(--color-ink)]"
           : "bg-[var(--color-surface-2)] border border-[var(--color-border)]"}`}>
           <div className={`text-reading whitespace-pre-wrap leading-relaxed ${mine ? "text-[var(--color-ink-fg)]" : "text-[var(--color-text)]"}`}>{m.content}</div>

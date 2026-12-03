@@ -552,7 +552,7 @@ function MadeStep({ made, docs, until, withCode, copied, copy, showQr, setShowQr
         <div className="mt-3 rounded-lg border border-[var(--color-border)] p-4 flex flex-col items-center">
           {qr
             // eslint-disable-next-line @next/next/no-img-element
-            ? <img src={qr} alt="QR code for the link" className="w-[260px] h-[260px] max-w-full bg-white rounded-md" />
+            ? <img src={qr} alt="QR code for the link" className="w-[260px] h-[260px] max-w-full rounded-lg border border-[var(--color-border)] bg-white" />
             : <div className="w-[260px] h-[260px] flex items-center justify-center text-[var(--color-text-muted)]"><Loader2 className="w-5 h-5 animate-spin" /></div>}
           <p className="mt-2 text-body text-[var(--color-text-muted)] text-center">They scan it with a phone camera to open the link.</p>
           <div className="mt-3 grid grid-cols-2 gap-2 w-full max-w-[320px]">
