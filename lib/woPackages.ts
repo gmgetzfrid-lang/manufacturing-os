@@ -86,7 +86,7 @@ export async function draftMissing(orgId: string, projectId: string, groups: Map
   await updatePackages(orgId, projectId, (p) => {
     const next = { ...p.packages };
     made.length = 0;
-    for (const [k, g] of groups) if (!next[k]) { next[k] = draftPackage(g, kit); made.push(...g.map((x) => x.wo)); }
+    for (const [k, g] of groups) if (!next[k]) { next[k] = draftPackage(g, kit, undefined, k); made.push(...g.map((x) => x.wo)); }
     return { ...p, packages: next };
   });
   return made;

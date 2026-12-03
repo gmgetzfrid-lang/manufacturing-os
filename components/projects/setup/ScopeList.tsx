@@ -26,7 +26,7 @@ import ProjectFilePlace, { useProjectFileHome } from "@/components/projects/Proj
 import JobsScheduleDialog from "@/components/projects/setup/JobsScheduleDialog";
 import RfqDialog from "@/components/projects/setup/RfqDialog";
 import { uploadProjectFile } from "@/lib/projectUpload";
-import { applyScope, diffScope, isTypedItem, packageGroup, packageGroups, pickSheet, readScope, shared, typedItem, woKey, type ScopeDiff, type ScopeRead, type ScopeWO } from "@/lib/woIntake";
+import { applyScope, diffScope, isTypedItem, packageGroup, pickSheet, readScope, shared, typedItem, woKey, type ScopeDiff, type ScopeRead, type ScopeWO } from "@/lib/woIntake";
 import { InlineAddRow, type AddField } from "@/components/ui/InlineAddRow";
 import Timeline, { type TimelineItem, type TimelineTone } from "@/components/ui/Timeline";
 import UserAvatar from "@/components/ui/UserAvatar";
@@ -34,6 +34,8 @@ import { loadScope, readSheets, saveScope, scheduleFacts, LIST_ACCEPT, OPEN_SCHE
 import { draftMissing, kitItem, loadKit, loadPackages, navIn, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type PackageWalk, type ProjectPackages } from "@/lib/woPackages";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import PackagesBar from "@/components/projects/packages/PackagesBar";
+import ListChanges, { ListChangesPreview } from "@/components/projects/packages/ListChanges";
+import { groupsWithPackages, packageChanges, syncPackages } from "@/lib/packageSync";
 import WoRegister from "@/components/projects/setup/WoRegister";
 import PackageBuilder from "@/components/projects/packages/PackageBuilder";
 import PackageKitDialog from "@/components/projects/packages/PackageKitDialog";
@@ -128,6 +130,19 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
     window.addEventListener(PACKAGES_CHANGED, on);
     return () => window.removeEventListener(PACKAGES_CHANGED, on);
   }, [projectId, loadPkgs]);
+  // The list changed (imported again, a work order edited, removed or put
+  // back, here or by someone else): drafts take their new work orders, and
+  // what changed stays marked on them (lib/packageSync).
+  const syncing = useRef(false);
+  useEffect(() => {
+    if (!scope || !pkgs || !canManage || syncing.current) return;
+    if (!syncPackages(pkgs, scope.items).changed.length) return;
+    syncing.current = true;
+    const items = scope.items;
+    void updatePackages(orgId, projectId, (all) => syncPackages(all, items).next)
+      .then((next) => { setPkgs(next); sayPackagesChanged(projectId); }, () => undefined)
+      .finally(() => { syncing.current = false; });
+  }, [scope, pkgs, canManage, orgId, projectId]);
   // Opened from a notification ("Signed form back"): straight to that package.
   useEffect(() => {
     const k = new URLSearchParams(window.location.search).get("package");
@@ -379,6 +394,9 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
       <DiffList title="New" rows={incoming.diff.added.map((x) => ({ wo: x.wo, text: x.what }))} />
       <DiffList title="Changed" rows={incoming.diff.changed.map((c) => ({ wo: c.after.wo, text: `${c.after.what} (${c.fields.map((f) => (f === "what" ? "description" : f)).join(", ")} changed)` }))} />
       <DiffList title="Dropped" rows={incoming.diff.dropped.map((x) => ({ wo: x.wo, text: `${x.what}${x.pkg ? " · has a package" : ""}` }))} tone="warn" />
+      {n > 0 && pkgs && !sc.skipped?.includes("pkg") && Object.keys(pkgs.packages).length > 0 && (
+        <ListChangesPreview all={pkgs} before={sc.items} after={applyScope(sc.items, incoming.read.items, removed.map((r) => r.wo))} kit={kit} />
+      )}
       {!!incoming.diff.stillRemoved?.length && <p className="text-body text-[var(--color-text-muted)]">Still in the list, removed here (they stay removed): {incoming.diff.stillRemoved.map((x) => x.wo).join(", ")}</p>}
       {n > 0 && <p className="text-caption text-[var(--color-text-muted)]">Work added on this page isn&apos;t in the file, so it stays.</p>}
       <div className="flex flex-wrap justify-end gap-2">
@@ -397,10 +415,12 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
   const canMake = !facts?.steps && n > 0 && !!uid;
   const typedOnly = n > 0 && sc.items.every((x) => isTypedItem(x.wo));
   // Packages: one per piece of equipment, built from the workspace's kit.
-  const groupsByKey = packageGroups(sc.items);
+  const groupsByKey = groupsWithPackages(sc.items, pkgs?.packages);
+  // What the list changed on packages since someone last looked.
+  const listChanges = pkgs && !sc.skipped?.includes("pkg") ? packageChanges(pkgs, sc.items, kit) : [];
   const pkgMissing = pkgs ? [...groupsByKey.keys()].filter((k) => !pkgs.packages[k] && !groupsByKey.get(k)!.some((x) => x.pkg)) : [];
   const kitEmpty = !!kit && !kit.forms.length && !kit.cover;
-  const firstDraft = pkgs ? Object.values(pkgs.packages).find((p) => p.status === "draft") : undefined;
+  const firstDraft = pkgs ? [...groupsByKey.keys()].map((k) => pkgs.packages[k]).find((p) => p?.status === "draft") : undefined;
   const buildAll = async () => {
     if (!kit) return;
     setDrafting(true); setError(null); setPkgNote(null);
@@ -557,6 +577,12 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
           <div className="mx-5 mb-4 rounded-md bg-[color-mix(in_srgb,var(--state-released)_10%,transparent)] px-3 py-2 text-body font-medium text-[var(--state-released-text)]">✓ Every work order in the list is on the schedule, and nothing else is.</div>
         )}
 
+        {!incoming && listChanges.length > 0 && (
+          <ListChanges className="mx-5 mb-4" orgId={orgId} projectId={projectId} changes={listChanges} canManage={canManage} tz={tz}
+            onOpen={(key) => { setWalk({ items: listChanges.filter((c) => c.group).map((c) => ({ key: c.key, label: c.pkg.wos.length ? `WO ${c.pkg.wos.join(", ")}` : c.pkg.equipment })), said: "changed by the list" }); setSoFirst(false); setBuilding(key); }}
+            onChanged={(next) => setPkgs(next)} />
+        )}
+
         {scope.coming.length > 0 && (
           <div className="mx-5 mb-4 rounded-md bg-[var(--color-surface-2)] px-3 py-2.5">
             <div className="text-body font-semibold text-[var(--color-text)]">Scope still coming</div>
@@ -568,7 +594,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
 
         {/* Every work order on its own row, with all the list says about it. */}
         <WoRegister projectId={projectId} items={scope.items} canManage={canManage} attaching={attaching} noPkg={!!sc.skipped?.includes("pkg")}
-          onSched={vs ? onSched : null} byWo={facts?.byWo} since={since} packages={pkgs?.packages} book={book}
+          onSched={vs ? onSched : null} byWo={facts?.byWo} since={since} packages={pkgs?.packages} listChanges={listChanges} book={book}
           onBuild={openPackage} onWalk={setLiveWalk} onAttach={(wo) => pickPackage(wo)} onApprove={(wo) => void approve(wo)}
           onRemove={(x) => void remove(x)} onSave={(x, v) => saveEdit(x, v)} />
         {/* Taken off the scope, with why: each can be put back. Quiet: the
@@ -634,7 +660,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
         const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building) : null);
         return g ? (
           <PackageBuilder key={building} orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
-            uid={uid} group={g} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit}
+            uid={uid} group={g} pkgKey={building} listChange={listChanges.find((c) => c.key === building) ?? null} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit}
             nav={navIn(walk ?? liveWalk, building, openPackage)} openStepOut={soFirst}
             onMarkScope={(what) => markScope(g.map((x) => x.wo), what)} />
         ) : null;

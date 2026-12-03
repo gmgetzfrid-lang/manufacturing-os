@@ -43,7 +43,8 @@ import { kitItem, loadKit, loadPackages, sayPackagesChanged, updatePackages, typ
 import PackageKitDialog from "@/components/projects/packages/PackageKitDialog";
 import { byWorkOrder, delinquent, missingInfo, woKey, type WoMaterials } from "@/lib/materialsByWo";
 import { loadScope } from "@/lib/scopeStore";
-import { isTypedItem, packageGroup, type ScopeWO } from "@/lib/woIntake";
+import { isTypedItem, type ScopeWO } from "@/lib/woIntake";
+import { packageKeyOf } from "@/lib/packageSync";
 import { field as fieldCls } from "@/components/admin/kit";
 
 const btn = "ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] whitespace-nowrap disabled:opacity-50";
@@ -141,13 +142,15 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   // The scope's work orders (what each is, its equipment) and which have a
   // package, for each work order's heading.
   const [scopeItems, setScopeItems] = useState<ScopeWO[]>([]);
-  const [pkgKeys, setPkgKeys] = useState<Set<string>>(() => new Set());
+  const [built, setBuilt] = useState<ProjectPackages["packages"]>({});
   useEffect(() => {
     let live = true;
     void loadScope(projectId).then((sc) => { if (live) setScopeItems(sc?.items ?? []); }).catch(() => { /* headings show the number alone */ });
-    void loadPackages(orgId, projectId).then((pk) => { if (live) setPkgKeys(new Set(Object.keys(pk.packages))); }).catch(() => { /* no package links */ });
+    void loadPackages(orgId, projectId).then((pk) => { if (live) setBuilt(pk.packages); }).catch(() => { /* no package links */ });
     return () => { live = false; };
   }, [orgId, projectId]);
+  // Each work order's package (it stays with its package when the list changes).
+  const pkgOf = useMemo(() => packageKeyOf(scopeItems, built), [scopeItems, built]);
   const scopeByWo = useMemo(() => new Map(scopeItems.filter((x) => !isTypedItem(x.wo)).map((x) => [woKey(x.wo), x] as const)), [scopeItems]);
   const query = q.trim().toLowerCase();
   // What shows of each work order: its lines under the tab picked, and
@@ -373,7 +376,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const woHead = (g: WoMaterials) => {
     const x = scopeByWo.get(g.key);
     const isShut = shut.has(g.key) && !narrowed;
-    const pkgKey = x ? packageGroup(scopeItems, x.wo)[0]?.wo : undefined;
+    const pkgKey = x ? pkgOf.get(x.wo) : undefined;
     const what = x ? [x.tag && x.equipmentName ? `${x.tag} ${x.equipmentName}` : x.tag || x.equipmentName, x.what].filter(Boolean).join(" · ") : "";
     return (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 sm:pl-2 sm:pr-5 py-2 bg-[var(--color-surface-2)]">
@@ -390,7 +393,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
           {g.late.length > 0 && <span className={`font-semibold ${red}`}>{g.late.length} delinquent</span>}
           <span className={g.allInHand ? "text-[var(--state-released-text)] font-medium" : "text-[var(--color-text)]"}>{g.inHand} of {g.live} in hand</span>
           {g.needBy && !g.allInHand && <span className={muted}>need-by {dateWord(g.needBy)}</span>}
-          {pkgKey && pkgKeys.has(pkgKey) && <a href={`/projects/${projectId}?tab=plan&package=${encodeURIComponent(pkgKey)}`} className={link}><Package aria-hidden className="w-4 h-4" />Package</a>}
+          {pkgKey && built[pkgKey] && <a href={`/projects/${projectId}?tab=plan&package=${encodeURIComponent(pkgKey)}`} className={link}><Package aria-hidden className="w-4 h-4" />Package</a>}
           {canManage && g.key && <button type="button" onClick={() => setAddingTo((o) => (o === g.key ? null : g.key))} aria-expanded={addingTo === g.key} className={link}><Plus aria-hidden className="w-4 h-4" />Add an item</button>}
         </span>
       </div>

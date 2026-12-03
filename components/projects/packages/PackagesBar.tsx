@@ -18,7 +18,8 @@ import { ErrorNote } from "@/components/ui/ErrorNote";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { sayError } from "@/components/projects/sayError";
 import { supabase } from "@/lib/supabase";
-import { packageGroups, type ScopeWO } from "@/lib/woIntake";
+import type { ScopeWO } from "@/lib/woIntake";
+import { groupsWithPackages } from "@/lib/packageSync";
 import { useProjectType } from "@/lib/shiftTimesStore";
 import {
   joinPath, packageStage, sayPackagesChanged, updatePackages,
@@ -49,7 +50,7 @@ export default function PackagesBar({
   type Done = Array<{ key: string; drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"] }>;
   const [shown, setShown] = useState<(ShownPdf & { done: Done }) | null>(null);
 
-  const groups = packageGroups(items);
+  const groups = groupsWithPackages(items, all.packages);
   const keys = [...groups.keys()];
   const pkgs = keys.map((k) => all.packages[k]).filter(Boolean);
   const stages = pkgs.map((p) => packageStage(p));

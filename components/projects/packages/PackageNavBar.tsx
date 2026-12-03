@@ -20,7 +20,8 @@ export default function PackageNavBar({ nav, onGo, disabled = false, className =
 }) {
   const { prev, next } = nav;
   return (
-    <nav aria-label="Packages one by one" className={`flex items-center gap-2 ${className}`}>
+    // min-w-0: in a grid cell a long "where you are" can't push Next off a phone.
+    <nav aria-label="Packages one by one" className={`min-w-0 flex items-center gap-2 ${className}`}>
       <button type="button" className={`${BTN} -ml-2`} disabled={disabled || !prev} onClick={() => prev && onGo(prev)}
         aria-label={prev ? `Previous package: ${prev.label}` : "No package before this one"} title={prev?.label}>
         <ChevronLeft aria-hidden className="w-4 h-4" />Previous

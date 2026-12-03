@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { packagesKey, packageStage, PACKAGES_CHANGED, type ProjectPackages } from "@/lib/woPackagesCore";
+import { groupsWithPackages } from "@/lib/packageSync";
 import { scheduleByWo, type ColumnMap, type ScopeComing, type ScopeWO, type SchedRow, type ScopePackage, type Sheet, type WoOnSchedule } from "@/lib/woIntake";
 
 export interface ScopeRfq { at: string; by?: string; service: string; to: string[] }
@@ -87,11 +88,15 @@ export function scopePackages(projectId: string): Promise<Map<string, ScopePacka
       Promise.resolve(supabase.from("org_configurations").select("data").eq("key", packagesKey(projectId)).maybeSingle()).then(({ data }) => ((data as { data?: ProjectPackages } | null)?.data ?? null), () => null),
     ]).then(([s, built]) => {
       const m = new Map((s?.items ?? []).filter((x) => x.pkg).map((x) => [x.wo, x.pkg!]));
+      // Each package's work orders as the list has them now (one added
+      // since it was approved is in it too), else as it lists them.
+      const live = new Map<string, string[]>();
+      for (const [k, g] of groupsWithPackages(s?.items ?? [], built?.packages ?? {})) live.set(k, g.map((x) => x.wo));
       for (const pk of Object.values(built?.packages ?? {})) {
         const st = packageStage(pk);
         const word = pk.status === "filed" ? "filed" : pk.status === "issued" ? `printed${st.forms ? `, ${st.signed} of ${st.forms} forms back` : ""}` : pk.status === "approved" ? "approved" : "draft";
         const link: ScopePackage = { documentId: "", label: `Work package (${word})`, href: `/projects/${projectId}?tab=plan&package=${encodeURIComponent(pk.key)}`, at: pk.updatedAt };
-        for (const wo of pk.wos.length ? pk.wos : [pk.key]) m.set(wo, link);
+        for (const wo of new Set([...(live.get(pk.key) ?? []), ...(pk.wos.length ? pk.wos : [pk.key])])) m.set(wo, link);
       }
       return m;
     });

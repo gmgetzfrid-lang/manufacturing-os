@@ -26,7 +26,8 @@ import { field as fieldCls } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { SubTabs } from "@/components/projects/SubTabs";
 import { WoClassSelects } from "@/components/projects/WoClassFilter";
-import { byCategory, isTypedItem, packageGroup, packageGroups, type ScopeWO, type WoOnSchedule } from "@/lib/woIntake";
+import { byCategory, isTypedItem, packageGroup, type ScopeWO, type WoOnSchedule } from "@/lib/woIntake";
+import { changeWords, groupsWithPackages, type PackageChange } from "@/lib/packageSync";
 import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packageWords, type PackageState, type PackageWalk, type WoPackage } from "@/lib/woPackages";
 import { classChoices, classPasses, scopeClass, unitLabel, NONE } from "@/lib/woClass";
 import { equipmentOf, readScopePick, SCOPE_PICK, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
@@ -58,6 +59,8 @@ export interface RegisterProps {
   /** When the first RFQ went out: WOs added after it are scope growth. */
   since?: string;
   packages?: Record<string, WoPackage>;
+  /** Packages the work order list changed since someone last looked (lib/packageSync). */
+  listChanges?: PackageChange[];
   /** The site codebook: each work order's unit and equipment type, for picking them. */
   book?: Codebook | null;
   /** Open a package (`stepOut`: straight on its step-out). */
@@ -137,7 +140,7 @@ export default function WoRegister(p: RegisterProps) {
   // Each work order's package (shared by the WOs on its equipment) and where it stands.
   const byWo = useMemo(() => {
     const m = new Map<string, { key: string; size: number; pkg?: WoPackage; state: PackageState }>();
-    for (const [key, group] of packageGroups(items)) {
+    for (const [key, group] of groupsWithPackages(items, p.packages)) {
       const pkg = p.packages?.[key];
       for (const x of group) m.set(x.wo, { key, size: group.length, pkg, state: packageState(x, pkg) });
     }
@@ -297,7 +300,7 @@ export default function WoRegister(p: RegisterProps) {
                   {/* Work orders that share a package sit together under it. */}
                   {clusters(g.items, byWo).map((c) => c.items.length > 1 && !p.noPkg
                     ? <PackageBlock key={`p:${c.key}`} pkgKey={c.key} items={c.items} p={p} groupBy={groupBy} />
-                    : c.items.map((x) => <Row key={x.wo} x={x} p={p} groupBy={groupBy} />))}
+                    : c.items.map((x) => <Row key={x.wo} x={x} p={p} groupBy={groupBy} pkgKey={c.key} />))}
                 </ul>
               )}
             </section>
@@ -326,6 +329,7 @@ function clusters(list: ScopeWO[], byWo: Map<string, { key: string }>): Array<{ 
  *  it stands, open or build it), then its work orders joined by a line. */
 function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: ScopeWO[]; p: RegisterProps; groupBy: GroupBy }) {
   const pkg = p.packages?.[pkgKey];
+  const changed = p.listChanges?.find((c) => c.key === pkgKey);
   const first = items[0];
   const all = packageGroup(p.items, first.wo);
   const typedOnly = all.every((g) => isTypedItem(g.wo));
@@ -350,6 +354,7 @@ function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: Sc
             <>
               <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s && s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
               {(pkg.pending?.length ?? 0) > 0 && <span className="text-caption font-medium text-[var(--state-held-text)]">{pkg.pending!.length} scan{pkg.pending!.length === 1 ? "" : "s"} to review</span>}
+              {changed && <span className="text-caption font-medium text-[var(--state-held-text)]">List changed: {changeWords(changed)}</span>}
               <button type="button" onClick={() => p.onBuild(pkgKey)} className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Package aria-hidden className="w-3.5 h-3.5" />Open the package</button>
             </>
           ) : canPkg ? (
@@ -362,19 +367,21 @@ function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: Sc
       </div>
       {/* Its work orders, joined to the heading by a line down the left. */}
       <ul className="ml-[2.1rem] mr-0 mb-2 border-l-2 border-[var(--color-border-strong)]">
-        {items.map((x) => <Row key={x.wo} x={x} p={p} groupBy={groupBy} inPackage />)}
+        {items.map((x) => <Row key={x.wo} x={x} p={p} groupBy={groupBy} pkgKey={pkgKey} inPackage />)}
       </ul>
     </li>
   );
 }
 
-function Row({ x, p, groupBy, inPackage = false }: { x: ScopeWO; p: RegisterProps; groupBy: GroupBy; inPackage?: boolean }) {
+function Row({ x, p, groupBy, pkgKey, inPackage = false }: { x: ScopeWO; p: RegisterProps; groupBy: GroupBy; pkgKey?: string; inPackage?: boolean }) {
   const [edit, setEdit] = useState<Edit | null>(null);
   const [editErr, setEditErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const group = packageGroup(p.items, x.wo);
-  const key = group[0]?.wo ?? x.wo;
+  const key = pkgKey ?? group[0]?.wo ?? x.wo;
   const pkg = p.packages?.[key];
+  // In a package block the block's heading says what the list changed.
+  const changed = inPackage ? undefined : p.listChanges?.find((c) => c.key === key);
   const others = group.filter((g) => g.wo !== x.wo && !isTypedItem(g.wo)).map((g) => g.wo);
   const sched = p.byWo?.[x.wo];
   const typed = isTypedItem(x.wo);
@@ -456,6 +463,7 @@ function Row({ x, p, groupBy, inPackage = false }: { x: ScopeWO; p: RegisterProp
               <button type="button" onClick={() => p.onBuild(key)} className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Package aria-hidden className="w-3.5 h-3.5" />Package</button>
               <span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
               {(pkg.pending?.length ?? 0) > 0 && <span className="font-medium text-[var(--state-held-text)]">{pkg.pending!.length} scan{pkg.pending!.length === 1 ? "" : "s"} to review</span>}
+              {changed && <span className="font-medium text-[var(--state-held-text)]">List changed: {changeWords(changed)}</span>}
               {others.length > 0 && <span>Shared with WO {others.join(", ")}</span>}
             </>
           );

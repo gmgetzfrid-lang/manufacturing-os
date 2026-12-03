@@ -135,6 +135,9 @@ export interface WoPackage {
   markups?: Record<string, object>;
   /** The step-out (page 2): the job's steps, crew and hours (lib/stepOut). */
   stepOut?: StepOut;
+  /** The work order list changed it (lib/packageSync): the work orders it
+   *  had before, kept until someone has looked (Got it, or Approve). */
+  listChange?: { at: string; was: string[] };
   updatedAt: string;
 }
 export interface ProjectPackages {
@@ -174,15 +177,27 @@ export function formsFor(kit: PackageKit, group: ScopeWO[]): KitForm[] {
   }));
 }
 
-/** A new package for an equipment group, drafted from the kit. */
-export function draftPackage(group: ScopeWO[], kit: PackageKit, at = new Date().toISOString()): WoPackage {
+/** What a package says about its group: its work orders in number order
+ *  (typed jobs have none; the list's own order can change), its equipment
+ *  and the jobs. The cover, title, file name and bill of materials go by
+ *  these. */
+export function groupProfile(list: ScopeWO[]): Pick<WoPackage, "wos" | "equipment" | "description"> {
+  const group = [...list].sort((a, b) => a.wo.localeCompare(b.wo, undefined, { numeric: true }));
   const first = group[0];
-  const wos = group.filter((x) => !isTypedItem(x.wo)).map((x) => x.wo);
+  const tag = group.find((x) => x.tag)?.tag ?? "";
+  const name = group.find((x) => x.equipmentName)?.equipmentName || first.equipment;
   return {
-    key: first.wo,
-    wos,
-    equipment: [first.tag, first.equipmentName || first.equipment].filter(Boolean).join(" ") || first.what,
+    wos: group.filter((x) => !isTypedItem(x.wo)).map((x) => x.wo),
+    equipment: [tag, name].filter(Boolean).join(" ") || first.what,
     description: [...new Set(group.map((x) => x.what))].join("; "),
+  };
+}
+
+/** A new package for an equipment group, drafted from the kit. */
+export function draftPackage(group: ScopeWO[], kit: PackageKit, at = new Date().toISOString(), key = group[0].wo): WoPackage {
+  return {
+    key,
+    ...groupProfile(group),
     items: formsFor(kit, group).map((f) => kitItem(f)),
     status: "draft",
     updatedAt: at,

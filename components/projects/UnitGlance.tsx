@@ -17,7 +17,8 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { createPortal } from "react-dom";
 import { loadScope, SCOPE_CHANGED, type ScopeState } from "@/lib/scopeStore";
 import { loadPackages, PACKAGE_STATES, PACKAGE_STATE_WORDS, PACKAGES_CHANGED, packageState, type PackageState, type ProjectPackages } from "@/lib/woPackages";
-import { packageGroups, scheduleByWo, woKey, isTypedItem, type WoOnSchedule } from "@/lib/woIntake";
+import { scheduleByWo, woKey, isTypedItem, type WoOnSchedule } from "@/lib/woIntake";
+import { groupsWithPackages } from "@/lib/packageSync";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import { scopeClass, NONE } from "@/lib/woClass";
 import { equipmentOf, readScopePick, SCOPE_PICK, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
@@ -99,7 +100,7 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
     const items = scope?.items ?? [];
     if (items.length) {
       const state = new Map<string, PackageState>(), pkgKey = new Map<string, string>();
-      for (const [key, group] of packageGroups(items)) {
+      for (const [key, group] of groupsWithPackages(items, pkgs?.packages)) {
         const pk = pkgs?.packages?.[key];
         for (const x of group) { state.set(x.wo, packageState(x, pk)); pkgKey.set(x.wo, key); }
       }

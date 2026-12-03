@@ -48,7 +48,7 @@ import { contentsAfterCover, contentsPages, stepOutPages } from "@/lib/packagePd
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
 import {
-  COVER_PHOTOS, acceptPending, coverPhotos, draftPackage, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, rejectPending, sayPackagesChanged,
+  COVER_PHOTOS, acceptPending, coverPhotos, draftPackage, groupProfile, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, rejectPending, sayPackagesChanged,
   updatePackage, updatePackages, type PackageKit, type PkgItem, type ProjectPackages, type WoPackage,
 } from "@/lib/woPackages";
 import {
@@ -56,6 +56,11 @@ import {
   pagesOf, projectFolder, rememberedFolderName, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 import type { ScopeWO } from "@/lib/woIntake";
+import type { PackageChange } from "@/lib/packageSync";
+import { ListChangeNote } from "@/components/projects/packages/ListChanges";
+
+/** A package with what the list changed taken off (seen). */
+const withoutListChange = (p: WoPackage): WoPackage => { const { listChange: _l, ...rest } = p; void _l; return rest; };
 
 /** Quick names for scanned pages that aren't a kit form. */
 const SCAN_NAMES = ["Inspection photos", "Torque record", "Hydro test chart", "Punch list", "Material certs", "Field sketch"];
@@ -69,7 +74,7 @@ const STATUS: Record<WoPackage["status"], { word: string; dot: string }> = {
 const when = (iso: string, tz?: string) => new Date(iso).toLocaleString("en-US", { timeZone: tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default function PackageBuilder({
-  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, group, kit, all, onClose, onMarkScope, onOpenKit, nav, openStepOut = false,
+  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, group, pkgKey, listChange = null, kit, all, onClose, onMarkScope, onOpenKit, nav, openStepOut = false,
 }: {
   orgId: string; projectId: string; projectName: string; workspace: string; logoUrl?: string | null; tz?: string;
   /** The signed-in person (filing a file to the equipment makes a controlled document). */
@@ -77,6 +82,11 @@ export default function PackageBuilder({
   actorEmail?: string; canManage: boolean;
   /** The equipment's work orders (they share one package). */
   group: ScopeWO[];
+  /** The package's key (lib/packageSync: it stays when the list's order or
+   *  work orders change). Its group's first work order when not given. */
+  pkgKey?: string;
+  /** What the work order list changed on it since someone last looked. */
+  listChange?: PackageChange | null;
   kit: PackageKit;
   all: ProjectPackages;
   onClose: () => void;
@@ -89,7 +99,7 @@ export default function PackageBuilder({
   /** Open on its step-out (going through the step-outs one by one). */
   openStepOut?: boolean;
 }) {
-  const key = group[0].wo;
+  const key = pkgKey ?? group[0].wo;
   const pkg = all.packages[key];
   const [busy, setBusy] = useState<string | null>(null);
   const [step, setStep] = useState<string | null>(null);
@@ -163,7 +173,7 @@ export default function PackageBuilder({
     drafting.current = true;
     void (async () => {
       try {
-        await updatePackages(orgId, projectId, (p) => (p.packages[key] ? p : { ...p, packages: { ...p.packages, [key]: draftPackage(group, kit) } }));
+        await updatePackages(orgId, projectId, (p) => (p.packages[key] ? p : { ...p, packages: { ...p.packages, [key]: draftPackage(group, kit, undefined, key) } }));
         await onMarkScope("drafted");
         sayPackagesChanged(projectId);
       } catch (e) { setError(sayError(e)); }
@@ -360,7 +370,8 @@ export default function PackageBuilder({
     if (!Object.keys(next).length) setNote("The marks are cleared from the package.");
   };
   const approve = async () => {
-    await change("Approving", (p) => ({ ...p, status: "approved", approvedAt: new Date().toISOString(), approvedBy: actorEmail }));
+    // Approving is looking: what the list changed is no longer news.
+    await change("Approving", (p) => ({ ...withoutListChange(p), status: "approved", approvedAt: new Date().toISOString(), approvedBy: actorEmail }));
     await onMarkScope("approved").catch(() => undefined);
   };
   const print = async () => {
@@ -541,6 +552,26 @@ export default function PackageBuilder({
             <FileImage aria-hidden className="w-4 h-4" />{coverOffer.length === 1 ? "Put it on the cover" : "Put them on the cover"}
           </button>
         </p>
+      )}
+      {listChange && listChange.group && (
+        <ListChangeNote change={listChange} group={group} stepOutStarted={stepOutStarted(pkg.stepOut)} busy={!!busy} canManage={canManage} when={(iso) => when(iso, tz)}
+          onAddForms={(ids) => void change("Adding", (p) => ({ ...p, items: [...p.items, ...kit.forms.filter((f) => ids.includes(f.id) && !p.items.some((i) => i.formId === f.id)).map((f) => kitItem(f))] }))}
+          onTakeOut={(ids) => void change("Taking out", (p) => ({ ...p, items: p.items.filter((i) => !ids.includes(i.id)) }))}
+          onAck={() => void change("Saving", (p) => withoutListChange(p))}
+          onUpdate={() => void (async () => {
+            const back = pkg.status === "approved";
+            if (!(await appConfirm({
+              title: `Update ${title} to the new list?`,
+              message: back ? "Its cover, title and contents take the new work orders. It goes back to draft, to check and approve again." : "Its cover, title and contents take the new work orders. Print it again after, so the crew has it. Forms already back stay.",
+              confirmLabel: "Update the package",
+            }))) return;
+            const at = new Date().toISOString();
+            await change("Updating", (p) => {
+              const { approvedAt: _a, approvedBy: _b, ...rest } = p;
+              void _a; void _b;
+              return { ...(back ? { ...rest, status: "draft" as const } : p), ...groupProfile(group), listChange: { at, was: p.listChange?.was ?? p.wos } };
+            });
+          })()} />
       )}
       {canManage && !filed && <BuildSteps steps={flow} />}
       {/* Sent from the QR or a returns link: nothing changes until someone accepts it. */}
