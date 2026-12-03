@@ -43,7 +43,7 @@ import { typeLabel, unitLabel } from "@/lib/woClass";
 import { sayError } from "@/components/projects/sayError";
 
 // A quiet button on the white card; the one orange one is New work order.
-const QUIET = "inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors";
+const QUIET = "inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors";
 // The list: this many work orders, then "Show N more".
 const WO_STEP = 40;
 // Every "Show" choice, in sight: the everyday ones first.
@@ -311,21 +311,24 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
             <button type="button" onClick={clearAll} className="ml-2 inline-flex items-center h-8 pointer-coarse:h-11 px-2 rounded-lg text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]">Clear</button>
           )}
         </p>
+        {/* A phone: the actions fill the width in even rows (they wrapped
+            ragged). */}
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
         {canEdit && onNewWorkOrder && (
           <button type="button" onClick={() => onNewWorkOrder()}
-            className={`${quietMain ? QUIET : "inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-[var(--color-accent)] text-body font-medium text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] shadow-[0_10px_20px_-10px_var(--color-accent)]"}`}>
+            className={`max-sm:grow max-sm:justify-center whitespace-nowrap ${quietMain ? QUIET : "inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-[var(--color-accent)] text-body font-medium text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] shadow-[0_10px_20px_-10px_var(--color-accent)]"}`}>
             <Plus className="w-3.5 h-3.5" /> New work order
           </button>
         )}
         {canEdit && onDiscovery && (
           <button type="button" onClick={() => setPicking(true)}
-            className={QUIET}>
+            className={`${QUIET} max-sm:grow whitespace-nowrap`}>
             <Plus className="w-3.5 h-3.5" /> Add to a work order
           </button>
         )}
-        <span className="relative inline-flex">
+        <span className="relative inline-flex max-sm:grow">
           <button type="button" onClick={() => setPrintMenu((v) => !v)} aria-expanded={printMenu} disabled={shown.length === 0 || showCancelled}
-            className={QUIET}>
+            className={`${QUIET} max-sm:w-full max-sm:justify-center`}>
             <Printer className="w-3.5 h-3.5" /> Print
           </button>
           {printMenu && (
@@ -351,11 +354,12 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
             </>
           )}
         </span>
+        </div>
       </div>
       {/* Every control that decides which work orders show, together and
           labeled, right above the list; the ones in use are filled. */}
       <div role="group" aria-label="Which work orders show" className="px-3 sm:px-4 pb-3 flex flex-wrap items-end gap-x-4 gap-y-2.5">
-        <div className="flex-1 min-w-[220px] max-w-[420px]">
+        <div className="flex-1 min-w-[220px] max-w-[420px] max-sm:min-w-full">
           <div className={FILTER_LABEL}>Search</div>
           <label className={`flex items-center gap-1.5 h-10 rounded-lg border px-2.5 focus-within:bg-[var(--color-surface)] ${query ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`}>
             <Search className="w-4 h-4 text-[var(--color-text-muted)] shrink-0" />
@@ -364,13 +368,21 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
             {query && <button type="button" onClick={() => setQuery("")} className="inline-flex items-center justify-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">Clear</button>}
           </label>
         </div>
-        <div className="min-w-0">
+        <div className="min-w-0 max-sm:w-full">
           <div className={FILTER_LABEL} aria-hidden>Show</div>
           {(() => {
             const chip = (on: boolean) => `inline-flex items-center gap-1.5 h-9 pointer-coarse:h-11 pl-3 pr-1.5 rounded-full text-body font-medium ${on ? "bg-[var(--color-main)] text-white" : "border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`;
             const n = (on: boolean, v: number, bad = false) => <span className={`ui-count ${on ? "!bg-white !text-[var(--color-main)]" : bad && v > 0 ? "is-bad" : ""}`}>{v}</span>;
             return (
-              <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Show">
+              <>
+              {/* A phone: one picker (nine chips took four rows). */}
+              <select aria-label="Show" value={showCancelled ? "__cancelled" : show}
+                onChange={(e) => { const v = e.target.value; if (v === "__cancelled") setShowCancelled(true); else { setShow(v as Show); setShowCancelled(false); } }}
+                className={`sm:hidden block w-full h-11 rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${showCancelled || show !== "all" ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`}>
+                {SHOW_CHIPS.map(([k, l]) => <option key={k} value={k}>{l} · {found.filter(is(k)).length}</option>)}
+                <option value="__cancelled">Cancelled · {showCancelled ? cancelledShown.length : cancelled.length}</option>
+              </select>
+              <div className="max-sm:hidden flex flex-wrap items-center gap-1" role="group" aria-label="Show">
                 {SHOW_CHIPS.map(([k, l]) => (
                   <button key={k} type="button" aria-pressed={!showCancelled && show === k} onClick={() => { setShow(k); setShowCancelled(false); }} className={chip(!showCancelled && show === k)}>
                     {l} {n(!showCancelled && show === k, found.filter(is(k)).length, k === "behind" || k === "held")}
@@ -380,21 +392,22 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
                   <Ban className="w-3.5 h-3.5" aria-hidden /> Cancelled {n(showCancelled, showCancelled ? cancelledShown.length : cancelled.length)}
                 </button>
               </div>
+              </>
             );
           })()}
         </div>
-        <label className="block">
+        <label className="block max-sm:w-full">
           <span className={`block ${FILTER_LABEL}`}>Crew</span>
           <select value={who ?? "__all"} onChange={(e) => setWho(e.target.value === "__all" ? null : e.target.value)}
-            className={`block h-9 pointer-coarse:h-11 rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${who != null ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`}>
+            className={`block max-sm:w-full h-9 pointer-coarse:h-11 rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${who != null ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`}>
             <option value="__all">Everyone</option>
             {whoList.map(([k, x]) => <option key={k || "__none"} value={k}>{k ? x.name : "No crew named"} ({x.steps} step{x.steps === 1 ? "" : "s"})</option>)}
           </select>
         </label>
         {classShown && (
-          <div className="min-w-0 self-end">
+          <div className="min-w-0 self-end max-sm:w-full">
             {/* Each select carries its own label ("Unit", "Type"). */}
-            <WoClassSelects c={wc} units={units} types={types} onUnits={setUnits} onTypes={setTypes} />
+            <WoClassSelects c={wc} units={units} types={types} onUnits={setUnits} onTypes={setTypes} className="max-sm:w-full" />
           </div>
         )}
       </div>

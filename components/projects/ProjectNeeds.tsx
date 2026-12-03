@@ -128,19 +128,21 @@ function NeedRow({ r, tz, quiet }: { r: Row; tz: string; quiet?: boolean }) {
   const asked = r.source?.kind === "asked" ? r.source : null;
   return (
     <li className={`px-4 sm:px-5 ${todo ? "py-3" : "py-2"}`} data-need-row={r.id} data-need-state={r.state}>
-      <div className={`${COLS} max-md:flex max-md:flex-wrap max-md:items-baseline max-md:gap-x-3 max-md:gap-y-1`}>
-        <div className={`min-w-0 max-md:flex-1 leading-snug ${todo ? "text-reading font-semibold text-[var(--color-text)]" : quiet ? "text-body text-[var(--color-text-muted)]" : "text-body font-medium text-[var(--color-text)]"}`}>{r.name}</div>
-        <div className="min-w-0 max-md:order-3 max-md:basis-full">
+      {/* A phone: the name and its button on one line, then where it
+          stands and what it's set to (the name was squeezed beside both). */}
+      <div className={`${COLS} max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:items-baseline max-md:gap-x-3 max-md:gap-y-1`}>
+        <div className={`min-w-0 leading-snug ${todo ? "text-reading font-semibold text-[var(--color-text)]" : quiet ? "text-body text-[var(--color-text-muted)]" : "text-body font-medium text-[var(--color-text)]"}`}>{r.name}</div>
+        <div className="min-w-0 max-md:order-3 max-md:col-span-2">
           <div className={`leading-snug text-[var(--color-text)] ${todo ? "text-reading" : "text-body"}`}>
-            {r.value}{asked && <SourceHelp source={asked} tz={tz} placement="top" className="ml-1 align-middle" />}
+            {MARK[r.state] && <span className="md:hidden mr-2.5"><Mark state={r.state} /></span>}{r.value}{asked && <SourceHelp source={asked} tz={tz} placement="top" className="ml-1 align-middle" />}
           </div>
           {/* Where the setting came from ("App default: …", "Set for this
               project …"): said on the folded list, where it's looked for. */}
           {r.source && !asked && <SourceLine source={r.source} tz={tz} className="mt-0.5" />}
         </div>
-        <div className="max-md:order-2 md:pt-px"><Mark state={r.state} /></div>
+        <div className="max-md:hidden md:pt-px"><Mark state={r.state} /></div>
         <div className="max-md:order-2 max-md:-my-1.5 md:justify-self-end flex items-center justify-end gap-2 min-w-0 md:-mt-1.5">{r.action}</div>
-        {r.body && <div className="md:col-start-2 md:col-span-3 max-md:order-5 max-md:basis-full min-w-0">{r.body}</div>}
+        {r.body && <div className="md:col-start-2 md:col-span-3 max-md:order-5 max-md:col-span-2 min-w-0">{r.body}</div>}
       </div>
     </li>
   );

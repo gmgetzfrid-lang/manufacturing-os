@@ -206,19 +206,24 @@ export default function WoRegister(p: RegisterProps) {
     <div className="@container">
       {/* Find and group. */}
       <div className="px-5 pb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="relative flex-1 min-w-52 max-w-md">
+        <div className="relative flex-1 min-w-52 max-w-md max-sm:min-w-full">
           <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" />
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or package" placeholder={typedOnly ? "Find a job, equipment or words" : "Find a WO, equipment, package or words"} className={`${fieldCls} pl-9`} />
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or package" placeholder={typedOnly ? "Find a job or equipment" : "Find a WO or equipment"} className={`${fieldCls} pl-9`} />
         </div>
-        <WoClassSelects c={{ ready: !!book, choices }} units={pick.units} types={pick.types}
+        <WoClassSelects c={{ ready: !!book, choices }} units={pick.units} types={pick.types} className="max-sm:w-full"
           onUnits={(units) => setPick({ ...pick, units })} onTypes={(types) => setPick({ ...pick, types })} />
-        <div className="flex items-center gap-2">
-          <span id="wr-group" className="text-body text-[var(--color-text-muted)]">Group by</span>
-          <div role="radiogroup" aria-labelledby="wr-group" className={bandSeg}>
+        <div className="flex items-center gap-2 max-sm:w-full">
+          <span id="wr-group" className="shrink-0 text-body text-[var(--color-text-muted)]">Group by</span>
+          <div role="radiogroup" aria-labelledby="wr-group" className={`${bandSeg} max-sm:hidden`}>
             {(Object.keys(GROUP_WORDS) as GroupBy[]).map((g) => (
               <button key={g} type="button" role="radio" aria-checked={groupBy === g} onClick={() => setGroupBy(g)} className={bandSegItem(groupBy === g)}>{GROUP_WORDS[g]}</button>
             ))}
           </div>
+          {/* A phone: one picker (the three toggles ran off the edge). */}
+          <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} aria-labelledby="wr-group"
+            className="sm:hidden min-w-0 flex-1 h-11 rounded-lg border border-transparent bg-[var(--color-surface-2)] px-2 text-body font-medium text-[var(--color-text)]">
+            {(Object.keys(GROUP_WORDS) as GroupBy[]).map((g) => <option key={g} value={g}>{GROUP_WORDS[g]}</option>)}
+          </select>
         </div>
         {narrowed && (
           <span role="status" className="text-body tabular-nums text-[var(--color-text-muted)]">
@@ -227,7 +232,7 @@ export default function WoRegister(p: RegisterProps) {
           </span>
         )}
         {soFirst && (
-          <Button variant="secondary" className="ml-auto" onClick={() => p.onBuild(soFirst.key, { stepOut: true })}>
+          <Button variant="secondary" className="ml-auto max-sm:ml-0 max-sm:w-full" onClick={() => p.onBuild(soFirst.key, { stepOut: true })}>
             <ListChecks className="w-4 h-4" /> {p.canManage && soLeft.length ? `Write the step-outs (${soLeft.length} left)` : "Go through the step-outs"}
           </Button>
         )}
@@ -265,11 +270,16 @@ export default function WoRegister(p: RegisterProps) {
           return (
             <section key={g.key} aria-label={g.title || "Work orders"} className="border-b border-[var(--color-border)] last:border-b-0">
               {g.title && (
+                // The name and its line read as one text: a long name wraps
+                // across the full width (never a narrow column beside a
+                // cut-off line); on a phone the line goes under the name.
                 <button type="button" onClick={() => setShut((s) => ({ ...s, [g.key]: !closed }))} aria-expanded={!closed}
-                  className="w-full flex items-center gap-1.5 px-5 min-h-11 text-left bg-[var(--color-surface-2)] hover:bg-[color-mix(in_srgb,var(--color-text)_5%,var(--color-surface-2))]">
-                  <ChevronDown aria-hidden className={`ui-chevron w-4 h-4 shrink-0 text-[var(--color-text-muted)] ${closed ? "-rotate-90" : ""}`} />
-                  <span className="text-body font-semibold text-[var(--color-text)]">{g.title}</span>
-                  <span className="min-w-0 truncate text-body text-[var(--color-text-muted)] tabular-nums">· {g.sub}</span>
+                  className="w-full flex items-start gap-1.5 px-5 py-2.5 min-h-11 text-left bg-[var(--color-surface-2)] hover:bg-[color-mix(in_srgb,var(--color-text)_5%,var(--color-surface-2))]">
+                  <ChevronDown aria-hidden className={`ui-chevron w-4 h-4 mt-[3px] shrink-0 text-[var(--color-text-muted)] ${closed ? "-rotate-90" : ""}`} />
+                  <span className="min-w-0 flex-1 text-body [overflow-wrap:anywhere]">
+                    <span className="font-semibold text-[var(--color-text)]">{g.title}</span>
+                    <span className="text-[var(--color-text-muted)] tabular-nums @max-xl:block"><span className="@max-xl:hidden"> · </span>{g.sub}</span>
+                  </span>
                 </button>
               )}
               {!closed && (
@@ -322,7 +332,8 @@ function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: Sc
         <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="min-w-0 flex-1 basis-[16rem] pt-1 text-body text-[var(--color-text)]">
           <b className="font-semibold">One package</b> for {all.length === items.length ? `these ${all.length}` : `${all.length} (${items.length} shown)`} {what}
-          {eq && <span className="text-[var(--color-text-muted)]"> · {eq}</span>}
+          {/* Under an equipment heading its name would only repeat. */}
+          {eq && groupBy !== "equipment" && <span className="text-[var(--color-text-muted)]"> · {eq}</span>}
         </span>
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {pkg ? (

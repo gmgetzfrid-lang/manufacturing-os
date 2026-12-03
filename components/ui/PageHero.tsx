@@ -297,9 +297,11 @@ export function StepLine({ steps, onDark = false, compact = false }: {
               {!last && <span className="flex-1 h-px" style={{ background: filled && steps[i + 1]?.state !== "next" ? fg : line }} />}
             </div>
             {compact ? (
-              <div className="mt-1.5 pr-3 text-body truncate">
-                <span className="font-medium text-[var(--color-text)]">{s.label}</span>
-                {(s.short ?? null) != null && <span className={s.tone === "bad" ? "text-[var(--state-overdue-text)] font-medium" : "text-[var(--color-text-muted)]"}> · {s.short}</span>}
+              // A phone: each name on its own; where it stands only under the
+              // current step (or one running late), never cut to "Packa…".
+              <div className="mt-1.5 pr-3 text-body grid sm:block sm:truncate">
+                <span className="truncate font-medium text-[var(--color-text)]">{s.label}</span>
+                {(s.short ?? null) != null && <span className={`${s.state === "now" || s.tone === "bad" ? "max-sm:line-clamp-2" : "max-sm:hidden"} ${s.tone === "bad" ? "text-[var(--state-overdue-text)] font-medium" : "text-[var(--color-text-muted)]"}`}><span className="max-sm:hidden"> · </span>{s.short}</span>}
               </div>
             ) : <div className="mt-2.5 pr-3 text-body font-medium truncate text-[var(--color-text)]">{s.label}</div>}
             {!compact && s.note && (

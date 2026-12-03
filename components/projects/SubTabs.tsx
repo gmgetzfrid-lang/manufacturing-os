@@ -25,6 +25,26 @@ export interface SubTab<T extends string> {
   title?: string;
 }
 
+/** A sideways strip: true while more of it is past its right edge (the
+ *  edge then fades, so it's plain there is more). Checked again when the
+ *  strip or an item resizes, and as it scrolls. */
+export function useMoreRight(ref: React.RefObject<HTMLElement | null>, dep: unknown): boolean {
+  const [more, setMore] = React.useState(false);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const check = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+    check();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+    if (ro) { ro.observe(el); for (const c of Array.from(el.children)) ro.observe(c); }
+    el.addEventListener("scroll", check, { passive: true });
+    return () => { ro?.disconnect(); el.removeEventListener("scroll", check); };
+  }, [ref, dep]);
+  return more;
+}
+/** The fade on a sideways strip's right edge. */
+export const FADE_RIGHT = "[mask-image:linear-gradient(to_right,black_82%,transparent)]";
+
 export function SubTabs<T extends string>({ items, value, onChange, label, className = "", size = "md", right }: {
   items: Array<SubTab<T>>;
   value: T;
@@ -52,10 +72,12 @@ export function SubTabs<T extends string>({ items, value, onChange, label, class
     pick(id);
   };
   const h = size === "sm" ? "h-9 pointer-coarse:h-11" : "h-10 pointer-coarse:h-11";
+  const strip = React.useRef<HTMLDivElement | null>(null);
+  const more = useMoreRight(strip, items.map((t) => `${t.id}:${t.count ?? ""}`).join());
   return (
     <div className={`flex items-end gap-x-4 min-w-0 max-w-full ${className}`}>
-      <div role="tablist" aria-label={label}
-        className="relative tab-glide -mb-px flex items-end gap-5 min-w-0 max-w-full overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div ref={strip} role="tablist" aria-label={label}
+        className={`relative tab-glide -mb-px flex items-end gap-5 min-w-0 max-w-full overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${more ? FADE_RIGHT : ""}`}>
         {items.map((t, i) => {
           const on = t.id === value;
           return (

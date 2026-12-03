@@ -4,7 +4,7 @@
 // the hour by hour), the close-out's Lessons & findings review, and "From
 // past jobs" on the next project's plan. lib/findings has the rules.
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, History, Lightbulb, Loader2, Pencil, Plus, RotateCcw, X, CircleAlert } from "lucide-react";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
 import { useRole } from "@/components/providers/RoleContext";
@@ -757,6 +757,34 @@ export function usePastJobs(orgId: string | null | undefined, projectId: string,
   return { list, reload: () => setTick((t) => t + 1), setAcks };
 }
 
+/** Long text cut to a few lines, with Show all only when something is cut
+ *  (a lesson ran a full phone screen). */
+function Clamp({ lines = 4, children }: { lines?: number; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [cut, setCut] = useState(false);
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || all) return;
+    const check = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    check();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [all]);
+  return (
+    <>
+      <div ref={ref} style={all ? undefined : { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: lines, overflow: "hidden" }}>{children}</div>
+      {(cut || all) && (
+        <button type="button" onClick={() => setAll((a) => !a)} aria-expanded={all}
+          className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+          {all ? "Show less" : "Show all"}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** "From past jobs" on the plan (and the kick-off): each with Planned for
  *  / Not relevant for this project. Nothing to show: nothing on screen. */
 export function PastJobsPanel({ orgId, projectId, projectType: given, milestones, canEdit, title = "From past jobs" }: {
@@ -785,11 +813,15 @@ export function PastJobsPanel({ orgId, projectId, projectType: given, milestones
   };
   const row = (x: PastJob) => (
     <li key={x.finding.id} className="px-3 py-2 text-caption">
-      <div className="flex items-start gap-2">
+      {/* A phone: the kind over the text, the text the full width and cut
+          to four lines (Show all) rather than a narrow column a screen long. */}
+      <div className="sm:flex sm:items-start gap-2">
         <KindChip kind={x.finding.kind} />
-        <div className="flex-1 min-w-0">
-          <div className="text-[var(--color-text)] break-words">{x.finding.assetTag ? <b>{x.finding.assetTag} · </b> : null}{x.finding.body}{x.finding.hours ? <span className="text-[var(--color-text-muted)]"> ({x.finding.hours} h{x.finding.source === "discovery" ? " of work added" : x.finding.source === "hold" ? " on hold" : ""})</span> : null}</div>
-          {x.finding.nextTime && <div className="text-[var(--color-text)]"><span className="text-caption font-medium text-[var(--color-text-muted)]">Next time </span>{x.finding.nextTime}</div>}
+        <div className="flex-1 min-w-0 max-sm:mt-1">
+          <Clamp>
+            <div className="text-[var(--color-text)] break-words">{x.finding.assetTag ? <b>{x.finding.assetTag} · </b> : null}{x.finding.body}{x.finding.hours ? <span className="text-[var(--color-text-muted)]"> ({x.finding.hours} h{x.finding.source === "discovery" ? " of work added" : x.finding.source === "hold" ? " on hold" : ""})</span> : null}</div>
+            {x.finding.nextTime && <div className="text-[var(--color-text)]"><span className="text-caption font-medium text-[var(--color-text-muted)]">Next time </span>{x.finding.nextTime}</div>}
+          </Clamp>
           <div className="text-caption text-[var(--color-text-faint)]">{x.project} · {day(x.at, tz)} · {x.finding.topic}</div>
         </div>
       </div>

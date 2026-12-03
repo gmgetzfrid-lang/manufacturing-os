@@ -30,6 +30,7 @@ import {
   UploadCloud, ClipboardList, Sun, FileBarChart, RotateCcw, ListChecks, Bell, BellOff,
 } from "lucide-react";
 import { PageHero, PageBody, Card, StepLine, heroPrimary, heroQuiet, type HeroFact } from "@/components/ui/PageHero";
+import { useMoreRight, FADE_RIGHT } from "@/components/projects/SubTabs";
 import { phaseStandings, standingOf, lateWords, type PhaseStanding } from "@/lib/phaseStanding";
 import { phaseDates } from "@/lib/projectPhases";
 import { useShiftTimes } from "@/lib/shiftTimesStore";
@@ -831,15 +832,17 @@ function ProjectDetail() {
       <PageHero
         back={{ onClick: goBack, label: "Back to projects" }}
         kicker={<span className="flex items-center gap-3 min-w-0" title={project.name}>
-          <span className="truncate">{project.name}</span>
+          {/* A phone: the name may take two lines rather than "Crude Unit T…". */}
+          <span className="min-w-0 truncate max-sm:whitespace-normal max-sm:line-clamp-2 max-sm:[overflow-wrap:anywhere]">{project.name}</span>
           {/* Name, description and dates are changed right here, beside the name. */}
           {canManage && (
             <button type="button" onClick={() => setShowEdit(true)} aria-label="Edit the project's name, description and dates"
               className="shrink-0 inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 px-2 -mx-1 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]">
-              <Pencil aria-hidden className="w-3.5 h-3.5" /> Edit
+              <Pencil aria-hidden className="w-3.5 h-3.5" /><span className="max-sm:sr-only"> Edit</span>
             </button>
           )}
-          <span className="shrink-0 inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)]">
+          {/* A phone shows the status only when it is not the usual Active. */}
+          <span className={`shrink-0 inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)] ${project.status === "active" ? "max-sm:hidden" : ""}`}>
             <span aria-hidden className="w-2 h-2 rounded-full" style={{ background: project.status === "paused" ? "var(--state-held)" : project.status === "completed" ? "var(--state-released)" : project.status === "active" ? "var(--color-text-faint)" : "var(--color-border-strong)" }} />
             {statusWord}
           </span>
@@ -898,7 +901,7 @@ function ProjectDetail() {
             rare ones sit under More, with the one open in sight. Switching
             cross-fades where the browser can. */}
         <div data-stick className="mt-4 sm:mt-6 flex items-end border-b border-[var(--color-border)]">
-          <TabStrip>
+          <TabStrip sig={`${mainShown.map((t) => t.id).join()}|${tab}|${checkouts.length}`}>
             {mainShown.map((t) => (
               <TabButton key={t.id} active={tab === t.id} onClick={() => switchTab(t.id)}>{t.label}</TabButton>
             ))}
@@ -939,7 +942,8 @@ function ProjectDetail() {
       <PageBody>
         {/* Which phase this tab shows, in sight right above what it filters,
             with each phase's step count; the chosen one is marked. */}
-        {phases.length > 0 && (isScheduleTab(tab) || tab === "costs") && (() => {
+        {/* Not while the schedule has no steps (it read "All phases · 0 steps"). */}
+        {phases.length > 0 && (isScheduleTab(tab) || tab === "costs") && !(standings && standings.reduce((n, s) => n + s.steps, 0) === 0) && (() => {
           const opts = [{ id: null as string | null, name: "All phases", steps: (standings ?? []).reduce((n, s) => n + s.steps, 0) },
             ...phases.map((ph) => ({ id: ph.id as string | null, name: ph.name, steps: standings?.find((s) => s.id === ph.id)?.steps ?? 0 }))];
           return (
@@ -1305,21 +1309,14 @@ function ClosePath({ close, standings, when }: {
 
 /** The tab strip: every tab in it, scrolling sideways on a phone; its far
  *  edge fades while more tabs are past it, so it's plain there are more. */
-function TabStrip({ children }: { children: React.ReactNode }) {
+function TabStrip({ children, sig }: { children: React.ReactNode; sig: string }) {
   const ref = React.useRef<HTMLElement | null>(null);
-  const [more, setMore] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const check = () => setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
-    check();
-    el.addEventListener("scroll", check, { passive: true });
-    window.addEventListener("resize", check);
-    return () => { el.removeEventListener("scroll", check); window.removeEventListener("resize", check); };
-  }, []);
+  // The tabs change after the project loads (counts, tabs not needed yet):
+  // `sig` names them, so the fade is checked again.
+  const more = useMoreRight(ref, sig);
   return (
     <nav ref={ref} aria-label="Project"
-      className={`min-w-0 flex items-end gap-5 sm:gap-7 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${more ? "[mask-image:linear-gradient(to_right,black_82%,transparent)]" : ""}`}>
+      className={`min-w-0 flex items-end gap-5 sm:gap-7 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${more ? FADE_RIGHT : ""}`}>
       {children}
     </nav>
   );

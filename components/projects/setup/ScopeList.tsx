@@ -410,7 +410,9 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
             const now = i === nextIdx;
             const act = actions[s.key];
             return (
-              <li key={s.key} className={`rounded-lg p-3 grid gap-1 content-start ${now ? "bg-[var(--color-surface-2)] ring-1 ring-inset ring-[var(--color-border-strong)] sm:col-span-2" : nextIdx < 0 && i === path.steps.length - 1 ? "sm:col-span-2" : ""}`}>
+              // A phone: one step per row, what's said and its buttons under
+              // the name (one left edge); the links share one line.
+              <li key={s.key} className={`rounded-lg p-3 grid gap-1 content-start ${now ? "bg-[var(--color-surface-2)] ring-1 ring-inset ring-[var(--color-border-strong)] sm:col-span-2" : `max-sm:py-2 ${nextIdx < 0 && i === path.steps.length - 1 ? "sm:col-span-2" : ""}`}`}>
                 <div className="flex items-center gap-2">
                   <span aria-hidden className={`shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full ${s.done ? "bg-[var(--state-released)] text-white" : now ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "border border-[var(--color-border-strong)] text-[var(--color-text-faint)]"}`}>
                     {s.done ? <Check className="w-4 h-4" /> : <Icon className="w-3.5 h-3.5" />}
@@ -419,19 +421,22 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
                     <span className="text-[var(--color-text-faint)] tabular-nums">{i + 1}.</span> {s.name}{s.done ? <span className="sr-only"> (done)</span> : now ? <span className="sr-only"> (next)</span> : null}
                   </span>
                 </div>
+                <div className="grid gap-1 content-start max-sm:pl-9">
                 <p className={`text-caption min-w-0 ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>{s.state}</p>
-                {act && canManage && (now
-                  ? (act.href
+                {act && canManage && now && (act.href
                     ? <Link href={act.href} className="mt-1 inline-flex items-center justify-center gap-1.5 min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-body font-semibold hover:bg-[var(--color-accent-hover)]">{act.label}</Link>
-                    : <Button className="mt-1 justify-self-start max-w-full" onClick={act.run} loading={s.key === "pkg" && (!!attaching || drafting)}>{act.label}</Button>)
-                  : !s.done && (act.href
+                    : <Button className="mt-1 justify-self-start max-w-full" onClick={act.run} loading={s.key === "pkg" && (!!attaching || drafting)}>{act.label}</Button>)}
+                <div className="flex flex-wrap items-center gap-x-4 empty:hidden">
+                {act && canManage && !now && !s.done && (act.href
                     ? <Link href={act.href} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.label}</Link>
-                    : <button type="button" onClick={act.run} className="justify-self-start inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.label}</button>))}
-                {act?.alt && canManage && now && <button type="button" onClick={act.alt.run} className="justify-self-start inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.alt.label}</button>}
+                    : <button type="button" onClick={act.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.label}</button>)}
+                {act?.alt && canManage && now && <button type="button" onClick={act.alt.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.alt.label}</button>}
                 {/* A small job can do without packages, an RFQ or an award. */}
                 {canManage && s.key !== "scope" && s.key !== "sched" && (s.skipped
-                  ? <button type="button" onClick={() => void setSkip(s.key, false)} className="justify-self-start inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Needed after all</button>
-                  : !s.done && <button type="button" onClick={() => void setSkip(s.key, true)} className="justify-self-start inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline underline-offset-2">Not needed for this job</button>)}
+                  ? <button type="button" onClick={() => void setSkip(s.key, false)} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Needed after all</button>
+                  : !s.done && <button type="button" onClick={() => void setSkip(s.key, true)} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline underline-offset-2">Not needed for this job</button>)}
+                </div>
+                </div>
               </li>
             );
           })}
@@ -474,7 +479,9 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
             <h2 id="scope-title" className="font-display text-section font-semibold text-[var(--color-text)]">Scope <span className="font-normal text-[var(--color-text-muted)] tabular-nums">· {n} {jobWord}</span></h2>
             <p className="text-caption text-[var(--color-text-muted)] break-words">{scope.source.sheet ? `From ${scope.source.file}, tab ${scope.source.sheet}${last ? `, imported ${when(last.at, tz)}${last.by ? ` by ${last.by}` : ""}` : ""}` : scope.start === "schedule" ? `From the schedule, ${scope.source.file}` : "Typed in on this page"}</p>
           </div>
-          {canManage && <div className="flex flex-wrap gap-2">
+          {/* A phone: the two buttons stacked full width, one edge (they
+              wrapped to two ragged widths). */}
+          {canManage && <div className="flex flex-wrap gap-2 max-sm:grid max-sm:w-full">
             {/* The sheets every package is printed with: always in reach here. */}
             {kit && <Button variant="secondary" onClick={() => openKit()}><ClipboardList className="w-4 h-4" /> Package kit</Button>}
             <Button variant="secondary" onClick={() => input.current?.click()} loading={busy && !incoming}><Upload className="w-4 h-4" /> {scope.source.sheet ? "Import the list again" : "Import a work order list"}</Button>

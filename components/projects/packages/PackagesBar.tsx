@@ -156,8 +156,10 @@ export default function PackagesBar({
 
   return (
     <section aria-label="Work order packages" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 sm:px-4 grid gap-2">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <FileStack aria-hidden className="w-5 h-5 text-[var(--color-text-muted)]" />
+      {/* A phone: the name keeps its row with the menu; the button goes
+          under it, full width (the name was squeezed to a word a line). */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:gap-x-3">
+        <FileStack aria-hidden className="shrink-0 w-5 h-5 text-[var(--color-text-muted)]" />
         <div className="min-w-0 flex-1">
           <div className="text-reading font-semibold text-[var(--color-text)]">Work order packages</div>
           <div className="text-body text-[var(--color-text-muted)] tabular-nums">
@@ -165,8 +167,8 @@ export default function PackagesBar({
             {toReview > 0 && <> · <b className="font-semibold text-[var(--state-held-text)]">{toReview} scan{toReview === 1 ? "" : "s"} to review</b></>}
           </div>
         </div>
-        {busy && <span role="status" className="text-body text-[var(--color-text-muted)]">{busy}…</span>}
-        {next && <Button variant="secondary" onClick={() => void next.run()} loading={!!busy} disabled={!!busy}><next.icon className="w-4 h-4" /> {next.label}</Button>}
+        {busy && <span role="status" className="text-body text-[var(--color-text-muted)] max-sm:order-last max-sm:basis-full">{busy}…</span>}
+        {next && <Button variant="secondary" className="max-sm:order-last max-sm:w-full" onClick={() => void next.run()} loading={!!busy} disabled={!!busy}><next.icon className="w-4 h-4" /> {next.label}</Button>}
         {canManage && (
           <MoreMenu label="Packages: more" items={[
             { icon: <Settings2 aria-hidden className="w-4 h-4" />, label: "Package kit", onClick: onOpenKit },

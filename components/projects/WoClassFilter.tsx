@@ -60,14 +60,15 @@ export function WoClassSelects({ c, units, types, onUnits, onTypes, className = 
   const showUnit = c.choices.units.length > 1 || units.length > 0;
   const showType = c.choices.types.some((t) => t.code !== "-") || types.length > 0;
   if (!c.ready || (!showUnit && !showType)) return null;
-  // On a phone the two share the row, each shrinking to fit (never wider than the screen).
+  // On a phone the two share the row in equal halves, their words hidden
+  // (each picker reads "All units", "All types" or what is picked).
   // Quiet on the card (warm fill); picked, it's framed in ink.
-  const sel = (on: boolean) => `h-9 pointer-coarse:h-11 min-w-0 flex-1 basis-[8rem] sm:flex-none sm:basis-auto max-w-[14rem] truncate rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${on ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`;
+  const sel = (on: boolean) => `h-9 pointer-coarse:h-11 min-w-0 flex-1 sm:flex-none sm:max-w-[14rem] truncate rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${on ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`;
   return (
-    <span className={`inline-flex flex-wrap items-center gap-1.5 min-w-0 max-w-full ${className}`}>
+    <span className={`inline-flex sm:flex-wrap items-center gap-1.5 min-w-0 max-w-full ${className}`}>
       {showUnit && (
-        <label className="inline-flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none">
-          <span className="shrink-0 text-body text-[var(--color-text-muted)]">Unit</span>
+        <label className="inline-flex items-center gap-1.5 min-w-0 flex-1 basis-0 sm:flex-none sm:basis-auto">
+          <span className="shrink-0 text-body text-[var(--color-text-muted)] max-sm:sr-only">Unit</span>
           <select value={units[0] ?? ""} onChange={(e) => onUnits(e.target.value ? [e.target.value] : [])} className={sel(units.length > 0)}>
             <option value="">All units</option>
             {c.choices.units.map((u) => <option key={u.code} value={u.code}>{u.label} · {u.n}</option>)}
@@ -75,10 +76,10 @@ export function WoClassSelects({ c, units, types, onUnits, onTypes, className = 
         </label>
       )}
       {showType && (
-        <label className="inline-flex items-center gap-1.5 min-w-0 flex-1 sm:flex-none">
-          <span className="shrink-0 text-body text-[var(--color-text-muted)]">Type</span>
+        <label className="inline-flex items-center gap-1.5 min-w-0 flex-1 basis-0 sm:flex-none sm:basis-auto">
+          <span className="shrink-0 text-body text-[var(--color-text-muted)] max-sm:sr-only">Type</span>
           <select value={types[0] ?? ""} onChange={(e) => onTypes(e.target.value ? [e.target.value] : [])} className={sel(types.length > 0)}>
-            <option value="">All equipment types</option>
+            <option value="">All types</option>
             {c.choices.types.map((t) => <option key={t.code} value={t.code}>{t.label} · {t.n}</option>)}
           </select>
         </label>

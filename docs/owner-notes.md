@@ -44,7 +44,7 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 23. **Huge forms.** Adding a line should feel like adding a row in a spreadsheet. Ask only what the app runs on. (Nov 24)
 24. **Losing function when restyling.** A restyle never drops a button or a feature (the equipment column's pills with photo and carousel buttons). (Nov 20)
 25. **Sideways scrolling and random scroll bars.** Columns wrap down; nothing scrolls sideways; no stray scroll bars. (Nov 20)
-26. **Having to scroll for little information.** A short screen fits one phone screen; everything lines up on one left edge. A screen used in the field is laid out for the phone, not the desk stacked: the tabs stay in reach, a long list opens as its groups, rows are cards, and a wide view (a timeline) is not where a phone starts. Measure it in phone screens of scroll. (Nov 25, the phone sign-in; Dec 2, the project page)
+26. **Having to scroll for little information.** A short screen fits one phone screen; everything lines up on one left edge. A screen used in the field is laid out for the phone, not the desk stacked: the tabs stay in reach, a long list opens as its groups, rows are cards, and a wide view (a timeline) is not where a phone starts. Measure it in phone screens of scroll, and check it at 320 px wide (his iPhone shows pages 320 wide), on his kind of project: no schedule yet, grouped by equipment, long equipment names. Nothing squeezed: a name never wraps one word a line beside a button, a label never sits cut off ("Planni…", "All eq…"), a row of toggles that doesn't fit becomes one picker, and long text is cut to a few lines with Show all. (Nov 25, the phone sign-in; Dec 2, the project page; Dec 3, his screen recording)
 27. **Noise.** Anything that doesn't help him act goes (the DATE/REV row on the sign-in). (Nov 25)
 
 ## 5. Showing data
@@ -102,7 +102,7 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 1. **His asks:** re-read his message; every item is done, or you say why not.
 2. **Everywhere it applies:** grep the code for the component, the words and the pattern; list every screen, tab, dialog, email, print and slide it touches. Fix them all.
-3. **Every state:** desktop, phone (375 px), the collapsed side menu, dark mode, a light-menu workspace; Admin, a regular member, a viewer or contractor; empty, loading, error, long names, lots of data.
+3. **Every state:** desktop, phone (320 px, his phone, and 375 px), the collapsed side menu, dark mode, a light-menu workspace; Admin, a regular member, a viewer or contractor; empty, loading, error, long names, lots of data.
 4. **Before and after:** walk the job end to end as a user (what comes before this screen, what comes after). Nothing contradicts anything else in the app.
 5. **The rules** in `docs/design-rules.md` that it touches.
 6. **Look at it:** screenshot it and look like he would. Fix what's off before showing him.
@@ -112,6 +112,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 ---
 
 ## Mistakes log (newest first; add one line each time he corrects something)
+
+- Dec 3: His screen recording of the phone fix: "you tell me if that looks like good design". It wasn't. I had checked only 375 and 390 px on a project with a schedule grouped by category; his phone shows pages 320 px wide, on a project with no schedule grouped by equipment. The top bar's bell was cut off, the project name read "Crude Unit T…", the steps "Planni…", "Work order packages" stood one word a line beside its button, group names wrapped into a narrow column beside a cut-off line, "Group by" ran off the edge ("None" cut), "All eq…", past-job lessons ran a full screen each, the needs' names squeezed beside their status. Fixed at 320 px: the top bar fits, the name takes two lines, the step line shows names, buttons go under their titles full width, group names wrap the full width with their line under them, Group by and the Work tab's Show are pickers on a phone, the pickers read All units and All types, lessons are cut to four lines with Show all, a need's status sits with its value. Lesson 26.
 
 - Dec 2: "im trying to use this on mobile... lots of scrolling... scroll side ways... this needs a mobile focused UI." The project page on a phone was the desk layout stacked: the header filled most of the first screen, the tabs scrolled away, Plan was 43 phone screens (work order cards about 330 px tall, every group open, 60 task rows), the phase chips wrapped to two rows, and Work opened on a timeline that scrolls sideways. Fixed: a slim header on phones, the tabs pinned at the top while you scroll (a new tab starts at its top), the phase as one picker, work order cards about half as tall, groups folded into an overview, 20 task rows at a time, and Work opens on the work order list on a phone. Plan is now 11 screens. Lesson 26.
 

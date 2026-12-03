@@ -98,7 +98,7 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 **T1. Tap targets are at least 44 px on touch screens** (`pointer: coarse`); a mouse keeps the compact size. Nothing anywhere is under 24 px. Why: thumbs miss 28 px buttons. Check: crawl on a phone for controls under 44 px. (DdxddtWBsl_, Deq_kvJBI3g, Df4WVGIBO2k)
 
-**T2. Every screen works at 375 px wide;** the page is never wider than the screen. Check: `scrollWidth` equals the window width on every page. (Deq_kvJBI3g)
+**T2. Every screen works at 320 px wide** (the owner's iPhone shows pages 320 wide; 375 and 390 are common too); the page is never wider than the screen. Check: `scrollWidth` equals the window width on every page. (Deq_kvJBI3g)
 
 **T3. Under 640 px, wide tables become cards:** ID and status on top, bold title, 2 or 3 label and value rows; overdue in red with the word. (Deq_kvJBI3g)
 
@@ -294,7 +294,7 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 **PR2. Fix interface problems worst first.** (DdxNRopKTZo)
 
-**PR3. Check every change at 375 px wide, on a touch screen, and sideways.** (Deq_kvJBI3g, C5Ih77VOcm2)
+**PR3. Check every change at 320 px wide (and 375), on a touch screen, and sideways.** (Deq_kvJBI3g, C5Ih77VOcm2)
 
 **PR4. Decide what shows by what people actually use,** not by what was built. (DfreUkyBNQg)
 

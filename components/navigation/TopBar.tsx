@@ -50,7 +50,7 @@ export default function TopBar({ onOpenMobileNav }: { onOpenMobileNav?: () => vo
 
   return (
     <header ref={bar} data-scrolled={scrolled || undefined}
-      className={`vt-top shrink-0 h-14 sm:h-16 bg-[var(--color-surface)] border-b border-[var(--color-border)] px-4 sm:px-6 lg:px-8 flex items-center gap-3 relative z-30 transition-shadow duration-200 ${scrolled ? "shadow-[var(--shadow-bar)]" : ""}`}>
+      className={`vt-top shrink-0 h-14 sm:h-16 bg-[var(--color-surface)] border-b border-[var(--color-border)] px-3 sm:px-6 lg:px-8 flex items-center gap-2 sm:gap-3 relative z-30 transition-shadow duration-200 ${scrolled ? "shadow-[var(--shadow-bar)]" : ""}`}>
       {/* Hamburger — opens the off-canvas nav drawer (mobile only). */}
       <button
         onClick={onOpenMobileNav}
@@ -63,7 +63,9 @@ export default function TopBar({ onOpenMobileNav }: { onOpenMobileNav?: () => vo
       <div className="flex-1" />
 
       {/* Right: ⌘K hint pill + bell */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* A narrow phone (320 px with Display Zoom): the five 44 px buttons sit
+          edge to edge, so the last one is not cut off. */}
+      <div className="flex items-center sm:gap-2 shrink-0">
         {/* Mobile: the pill doesn't fit, but search must still exist — a
             phone user needs "find E-22" as much as a desktop user does. */}
         <button
@@ -91,7 +93,7 @@ export default function TopBar({ onOpenMobileNav }: { onOpenMobileNav?: () => vo
           </kbd>
         </button>
 
-        <div className="h-6 w-px bg-[var(--color-border)]" />
+        <div className="max-sm:hidden h-6 w-px bg-[var(--color-border)]" />
 
         <Link
           href="/inbox"
