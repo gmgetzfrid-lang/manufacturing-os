@@ -1232,3 +1232,14 @@ html.vt-on .side-marker { view-transition-name: side-marker; }
   .bottom-tabs-pill.is-ready { transition: none; }
   .ui-lift:hover { transform: none; }
 }
+
+/* The app's camera (components/camera/CameraSheet): a white blink when a
+   photo is taken, and the photo popping into the strip. */
+@keyframes cam-blink { from { opacity: .8; } to { opacity: 0; } }
+.cam-blink { animation: cam-blink 180ms ease-out forwards; }
+@keyframes cam-pop { from { transform: scale(.6); opacity: 0; } to { transform: none; opacity: 1; } }
+.cam-pop { animation: cam-pop 220ms var(--ease-spring) both; }
+@media (prefers-reduced-motion: reduce) {
+  .cam-blink { animation: none; opacity: 0; }
+  .cam-pop { animation: none; }
+}

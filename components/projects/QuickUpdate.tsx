@@ -10,6 +10,7 @@
 // email with its own shift headers is read shift by shift, its sections
 // picked (lib/emailShifts), into one check screen.
 
+import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Mic, MicOff, NotebookPen, Loader2, X, Check, AlertTriangle, Search, Paperclip, Undo2, Plus, CircleAlert } from "lucide-react";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
@@ -431,6 +432,10 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
               className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">
               <Paperclip className="w-4 h-4" /> Add a file
             </button>
+            <TakePhotosButton title="Photos of the notes" disabled={!!fileBusy || busy} label="Take a photo"
+              className="ui-press inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"
+              doneLabel={(n) => `Read ${n} photo${n === 1 ? "" : "s"}`}
+              onFiles={(fs) => void addFiles(fs)} />
             <input ref={fileRef} type="file" multiple className="hidden" aria-label="Add a file of notes"
               accept=".txt,.text,.md,.log,.csv,.tsv,.rtf,.docx,.xlsx,.xlsm,.xls,.pdf,image/*"
               onChange={(e) => void addFiles(e.target.files)} />

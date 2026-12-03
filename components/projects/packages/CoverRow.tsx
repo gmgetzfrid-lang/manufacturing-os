@@ -8,6 +8,7 @@
 // photos in the registry, or a new upload.
 
 import React, { useEffect, useRef, useState } from "react";
+import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import { Check, FileStack, ImagePlus, Upload, X } from "lucide-react";
 import SignedImg from "@/components/assets/SignedImg";
 import { listAssetPhotos, type AssetPhoto } from "@/lib/assets";
@@ -166,6 +167,7 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-3">
+                <TakePhotosButton max={1} title="Cover photo" disabled={busy} className={link} onFiles={(fs) => void upload(fs[0])} />
                 <button type="button" onClick={() => fileIn.current?.click()} disabled={busy} className={link}><Upload aria-hidden className="w-4 h-4" />{busy ? "Uploading…" : "Upload a photo"}</button>
                 <button type="button" onClick={() => setPicking(false)} className="min-h-9 pointer-coarse:min-h-11 text-body text-[var(--color-text-muted)] hover:text-[var(--color-text)]">Done</button>
               </div>

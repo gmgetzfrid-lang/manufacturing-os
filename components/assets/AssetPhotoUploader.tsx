@@ -1,8 +1,12 @@
 "use client";
 
-// AssetPhotoUploader — drag-drop zone for adding photos to an asset.
-// Auto-detects capture date from filename (e.g., IMG_20240815_*.jpg).
-// Each photo can have an optional caption + manual date override.
+// AssetPhotoUploader: adding photos to a piece of equipment.
+// On a phone it opens straight into the app's camera (CameraSheet): shoot
+// as many as needed, tap "Add n photos", and they go up at once, no
+// Upload step; the window closes when they're in. Photos picked from the
+// library or dragged in (a computer) wait in a list for an optional
+// caption and date, then Upload. The date comes from the file name when
+// it has one (IMG_20240815_*.jpg).
 
 import React, { useState, useCallback, useEffect } from "react";
 import { createPortal } from "react-dom";
@@ -18,6 +22,8 @@ import { uploadToPath } from "@/lib/storage";
 import { tryUpload } from "@/lib/uploadRetry";
 import { useFileDrag } from "@/hooks/useFileDrag";
 import FileThumb from "@/components/ui/FileThumb";
+import CameraSheet from "@/components/camera/CameraSheet";
+import { useToast } from "@/components/providers/ToastProvider";
 import { equipmentLabel } from "@/lib/equipmentPick";
 
 interface PendingPhoto {
@@ -44,13 +50,20 @@ export default function AssetPhotoUploader({
   const [pending, setPending] = useState<PendingPhoto[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { showToast } = useToast();
+  // On a phone the camera comes first: it opens with the window.
+  const [camera, setCamera] = useState(false);
+  useEffect(() => {
+    if (isOpen && window.matchMedia("(pointer: coarse)").matches) setCamera(true);
+    if (!isOpen) setCamera(false);
+  }, [isOpen]);
 
-  const stagePendingFiles = useCallback((files: FileList | File[] | null) => {
-    if (!files) return;
+  const stagePendingFiles = useCallback((files: FileList | File[] | null): PendingPhoto[] => {
+    if (!files) return [];
     const fileArr = Array.from(files).filter((f) => f.type.startsWith("image/"));
     if (fileArr.length === 0) {
       setError("Only photos can go here. Pick image files.");
-      return;
+      return [];
     }
     setError(null);
     const staged: PendingPhoto[] = fileArr.map((f, i) => {
@@ -64,6 +77,7 @@ export default function AssetPhotoUploader({
       };
     });
     setPending((prev) => [...prev, ...staged]);
+    return staged;
   }, []);
   const drag = useFileDrag((files) => stagePendingFiles(files), submitting);
 
@@ -127,6 +141,33 @@ export default function AssetPhotoUploader({
     if (await uploadOne(p)) { invalidateAssetCache(); onUploaded(false); }
   };
 
+  // Photos just taken with the camera go up right away. When they're all
+  // in and nothing else waits, the window closes and a note says so.
+  const sendTaken = async (files: File[]) => {
+    const staged = stagePendingFiles(files);
+    if (!staged.length) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      let failed = 0;
+      for (let i = 0; i < staged.length; i += 4) {
+        const ok = await Promise.all(staged.slice(i, i + 4).map(uploadOne));
+        failed += ok.filter((x) => !x).length;
+      }
+      invalidateAssetCache();
+      const others = pending.filter((p) => p.status !== "done").length;
+      if (failed === 0 && others === 0) {
+        setPending([]);
+        onUploaded(true);
+        onClose();
+        const tag = equipmentLabel({ tag: asset.tag, code: asset.code });
+        showToast({ type: "success", title: `${staged.length} photo${staged.length === 1 ? "" : "s"} added to ${tag}` });
+      } else onUploaded(false);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const uploadAll = async () => {
     if (pending.length === 0) return;
     setSubmitting(true);
@@ -181,7 +222,7 @@ export default function AssetPhotoUploader({
           <div className="flex items-start gap-2.5 min-w-0">
             <div className="p-2 bg-[var(--color-surface-2)] rounded-lg shrink-0"><Camera className="w-4 h-4 text-[var(--color-text)]" /></div>
             <div className="min-w-0">
-              <div className="text-body font-medium text-[var(--color-text)] truncate">
+              <div className="text-body font-medium text-[var(--color-text)] [overflow-wrap:anywhere]">
                 Photos for <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[var(--color-surface-2)] text-[var(--color-text)] border border-[var(--color-border)] text-body font-medium align-middle ml-0.5">{equipmentLabel({ tag: asset.tag, code: asset.code })}</span>
               </div>
               <div className="text-body text-[var(--color-text-muted)] mt-0.5 leading-snug">
@@ -194,45 +235,34 @@ export default function AssetPhotoUploader({
           </button>
         </div>
 
-        {/* Drop zone */}
+        {/* The camera first on a phone; the library or a drag-in below. */}
         <div className="px-5 pt-4 shrink-0">
+          <button type="button" onClick={() => setCamera(true)} disabled={submitting}
+            className="pointer-fine:hidden mb-2 w-full h-12 inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-reading font-semibold text-[var(--color-text)] ui-press disabled:opacity-50">
+            <Camera aria-hidden className="w-5 h-5" /> Take photos
+          </button>
           <div
             {...drag.bind}
-            className={`relative rounded-xl border-2 border-dashed p-6 text-center transition-all border-[var(--color-border-strong)] bg-[var(--color-surface-2)] hover:border-[var(--color-text-faint)] ${drag.ring}`}
+            className={`relative rounded-xl border-2 border-dashed p-6 pointer-coarse:p-4 text-center transition-all border-[var(--color-border-strong)] bg-[var(--color-surface-2)] hover:border-[var(--color-text-faint)] ${drag.ring}`}
           >
             <input
               type="file"
               multiple
               accept="image/*"
+              aria-label="Choose photos"
               onChange={(e) => { stagePendingFiles(e.target.files); e.target.value = ""; }}
               className="absolute inset-0 opacity-0 cursor-pointer"
             />
-            <div className="p-3 bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] w-fit mx-auto mb-3 shadow-sm">
+            <div className="pointer-coarse:hidden p-3 bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] w-fit mx-auto mb-3 shadow-sm">
               <Upload className="w-5 h-5 text-[var(--color-text-muted)]" />
             </div>
             <p className="text-body font-medium text-[var(--color-text)]">
-              {drag.over ? drag.say : "Drag photos in or click to select"}
+              {drag.over ? drag.say : <><span className="pointer-coarse:hidden">Drag photos in or click to choose</span><span className="pointer-fine:hidden">Choose from your photos</span></>}
             </p>
-            <p className="text-body text-[var(--color-text-muted)] mt-1">
+            <p className="pointer-coarse:hidden text-body text-[var(--color-text-muted)] mt-1">
               The date comes from the file name when it has one. Any image type.
             </p>
           </div>
-
-          {/* Camera capture — one-tap, rear camera on mobile. Surfaced as a
-              distinct affordance so field users go straight to the camera
-              instead of the file picker. Renders everywhere; on desktop with
-              no camera the browser falls back to a file dialog. */}
-          <label className="mt-2 inline-flex items-center justify-center gap-2 w-full sm:w-auto px-4 py-3 sm:py-2 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)] text-[var(--color-text)] text-body font-medium cursor-pointer transition-colors">
-            <Camera className="w-4 h-4" />
-            Take photo
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => { stagePendingFiles(e.target.files); e.target.value = ""; }}
-              className="sr-only"
-            />
-          </label>
         </div>
 
         {error && (
@@ -263,7 +293,7 @@ export default function AssetPhotoUploader({
                           onChange={(e) => updatePending(p.id, { caption: e.target.value })}
                           disabled={p.status === "uploading" || p.status === "done"}
                           placeholder="Caption (optional), e.g. inlet side, north face"
-                          className="w-full text-body border border-[var(--color-border)] rounded px-2 py-1 bg-[var(--color-surface)] text-[var(--color-text)]"
+                          className="w-full text-body pointer-coarse:text-reading pointer-coarse:h-11 border border-[var(--color-border)] rounded px-2 py-1 bg-[var(--color-surface)] text-[var(--color-text)]"
                         />
                       </div>
                       <div className="shrink-0 inline-flex items-center gap-1 text-body text-[var(--color-text-muted)]">
@@ -273,7 +303,7 @@ export default function AssetPhotoUploader({
                           value={p.capturedAt}
                           onChange={(e) => updatePending(p.id, { capturedAt: e.target.value })}
                           disabled={p.status === "uploading" || p.status === "done"}
-                          className="text-body border border-[var(--color-border)] rounded px-1.5 py-1 bg-[var(--color-surface)] text-[var(--color-text)]"
+                          className="text-body pointer-coarse:text-reading pointer-coarse:h-11 border border-[var(--color-border)] rounded px-1.5 py-1 bg-[var(--color-surface)] text-[var(--color-text)]"
                         />
                       </div>
                     </div>
@@ -304,10 +334,10 @@ export default function AssetPhotoUploader({
         )}
 
         {/* Footer */}
-        <div className="px-5 py-3 bg-[var(--color-surface-2)] border-t border-[var(--color-border)] flex items-center justify-between shrink-0">
-          <div className="text-body text-[var(--color-text-muted)]">
+        <div className="px-5 py-3 bg-[var(--color-surface-2)] border-t border-[var(--color-border)] flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shrink-0">
+          <div className={`min-w-0 text-body text-[var(--color-text-muted)] ${pending.length === 0 ? "max-sm:hidden" : ""}`}>
             {pending.length === 0 ? (
-              "Drop or click above to start."
+              <><span className="pointer-coarse:hidden">Drop or click above to start.</span><span className="pointer-fine:hidden">Take photos or choose some.</span></>
             ) : (
               <>
                 {pending.length} photo{pending.length === 1 ? "" : "s"} staged
@@ -316,21 +346,25 @@ export default function AssetPhotoUploader({
               </>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <button onClick={onClose} disabled={submitting} className="px-3 py-2 rounded-lg text-body font-medium text-[var(--color-text)] bg-[var(--color-surface)] border border-[var(--color-border)]">
+          <div className="flex items-center gap-2 ml-auto">
+            <button onClick={onClose} disabled={submitting} className="px-3 py-2 pointer-coarse:min-h-11 rounded-lg text-body font-medium text-[var(--color-text)] bg-[var(--color-surface)] border border-[var(--color-border)]">
               {doneCount > 0 ? "Done" : "Cancel"}
             </button>
-            <button
+            {(toSend > 0 || submitting) && <button
               onClick={uploadAll}
               disabled={toSend === 0 || submitting}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-body font-medium text-[var(--color-accent-fg)] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 pointer-coarse:min-h-11 whitespace-nowrap rounded-lg text-body font-medium text-[var(--color-accent-fg)] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] disabled:opacity-50"
             >
               {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
               {submitting ? "Uploading…" : toSend > 0 && toSend === errorCount ? `Try again (${toSend})` : `Upload ${toSend} photo${toSend === 1 ? "" : "s"}`}
-            </button>
+            </button>}
           </div>
         </div>
       </div>
+      <CameraSheet open={camera} title={`Photos of ${equipmentLabel({ tag: asset.tag, code: asset.code })}`}
+        doneLabel={(n) => `Add ${n} photo${n === 1 ? "" : "s"}`}
+        onClose={() => setCamera(false)}
+        onDone={(files) => { setCamera(false); void sendTaken(files); }} />
     </div>,
     document.body
   );

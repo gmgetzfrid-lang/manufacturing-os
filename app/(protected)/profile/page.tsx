@@ -5,6 +5,7 @@
 // each, and the two things people come here for (notification settings,
 // sign out) as quiet tools in the header.
 
+import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Bell, LogOut, Camera, Loader2, CircleAlert } from "lucide-react";
@@ -177,6 +178,8 @@ export default function ProfilePage() {
                         {avatarBusy ? <Loader2 className="w-4 h-4 motion-safe:animate-spin" /> : <Camera className="w-4 h-4" />}
                         {hasAvatar ? "Change photo" : "Add photo"}
                       </button>
+                      <TakePhotosButton everywhere max={1} facing="user" title="Your photo" label="Take one now" disabled={avatarBusy}
+                        className={`${btnLink} inline-flex items-center gap-1.5 min-h-11`} onFiles={(fs) => void uploadAvatar(fs[0])} />
                       {hasAvatar && (
                         <button type="button" disabled={avatarBusy} onClick={() => void removeAvatar()}
                           className={`${btnLink} !text-[var(--color-text-muted)] hover:!text-[var(--color-text)]`}>

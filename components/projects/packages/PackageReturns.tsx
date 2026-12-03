@@ -18,6 +18,7 @@ import { Camera, CheckCircle2, CircleAlert, Clock, FilePlus2, Search, Upload } f
 import { Button } from "@/components/ui/Button";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
+import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import DocScanner from "@/components/scan/DocScanner";
 import { friendlyError } from "@/lib/friendlyError";
 import { tryUpload } from "@/lib/uploadRetry";
@@ -318,6 +319,12 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           <ul className="mt-2 grid gap-0.5">{pkg.added.map((a) => <li key={a.id} className="text-body text-[var(--color-text)]">{a.title}{a.at ? <span className="text-[var(--color-text-muted)]"> · {when(a.at)}</span> : null}</li>)}</ul>
         )}
         <div className="mt-3 flex flex-wrap gap-2">
+          <TakePhotosButton title="Photos for this package" disabled={busy}
+            doneLabel={(n) => `Send ${n} photo${n === 1 ? "" : "s"}`}
+            onFiles={(fs) => {
+              if (!ready) { setAskWho(true); setMsg({ tone: "err", text: view?.crewCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return; }
+              void (async () => { for (const f of fs) await send({ itemId: "add", title: `Photo, ${when(new Date(f.lastModified).toISOString())}` }, f); })();
+            }} />
           <Button variant="secondary" disabled={busy} onClick={() => { setMsg(null); setPending(null); setScanning({ itemId: "add", title: "" }); }}><FilePlus2 className="w-4 h-4" /> Scan pages to add</Button>
           <label className="inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] cursor-pointer">
             <Upload aria-hidden className="w-4 h-4" /> Upload a file

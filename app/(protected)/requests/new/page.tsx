@@ -1,5 +1,6 @@
 "use client";
 
+import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import React, { useState, useEffect } from 'react';
 import { useDraft } from "@/hooks/useDraft";
 import FileThumb from "@/components/ui/FileThumb";
@@ -733,6 +734,9 @@ export default function NewTicketPage() {
             {cur.key === 'files' && (
               <div className="mt-5 space-y-3">
                 <p className="text-reading text-[var(--color-text-muted)]">Markups, photos, the drawings to change. Optional: you can add files to the request later too.</p>
+                <TakePhotosButton title="Photos for this request" disabled={isSubmitting} className={`${'w-full h-12 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] inline-flex items-center justify-center gap-2 text-reading font-semibold text-[var(--color-text)] ui-press disabled:opacity-50'}`}
+                  doneLabel={(n) => `Add ${n} photo${n === 1 ? "" : "s"}`}
+                  onFiles={(fs) => setFiles((prev) => [...prev, ...fs])} />
                 <div
                   role="button"
                   tabIndex={0}

@@ -1,5 +1,6 @@
 "use client";
 
+import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useDraft, clearDraft } from '@/hooks/useDraft';
 import { useFileDrag } from '@/hooks/useFileDrag';
@@ -1554,6 +1555,9 @@ export default function TicketDetailView() {
   if (issuedFirst) fileGroups.splice(1, 2, fileGroups[2], fileGroups[1]);
   const fileCount = fileGroups.reduce((n, g) => n + g.rows.length, 0);
   const pickFile = canAddFile && !ticket.archivedAt ? (
+    <>
+    <TakePhotosButton max={1} title="Photo for this request" disabled={isUploading} className={heroQuiet}
+      onFiles={(fs) => { setUploadError(null); setFailedUpload(null); setFileToUpload(fs[0]); }} />
     <label className={`${heroQuiet} cursor-pointer ${isUploading ? 'opacity-50 pointer-events-none' : ''}`}>
       <UploadCloud aria-hidden className="w-4 h-4" /> Add a file
       <input
@@ -1568,6 +1572,7 @@ export default function TicketDetailView() {
         }}
       />
     </label>
+    </>
   ) : null;
 
   // The history as a timeline: newest first, by day, who as an avatar, the
