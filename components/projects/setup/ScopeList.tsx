@@ -236,12 +236,20 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
 
   // A package built or approved: its work orders say so on the scope (the
   // planning path counts them).
-  const markScope = async (wos: string[], what: "drafted" | "approved") => {
+  const markScope = async (wos: string[], what: "drafted" | "approved" | "unapproved") => {
     const base = await loadScope(projectId);
     if (!base || !wos.length) return;
     const ids = new Set(wos);
     const at = new Date().toISOString();
-    await save({ ...base, items: base.items.map((x) => (ids.has(x.wo) ? (what === "drafted" ? { ...x, drafted: true } : { ...x, drafted: true, approved: true, approvedBy: actorEmail, approvedAt: at }) : x)) });
+    await save({ ...base, items: base.items.map((x) => {
+      if (!ids.has(x.wo)) return x;
+      if (what === "drafted") return { ...x, drafted: true };
+      if (what === "approved") return { ...x, drafted: true, approved: true, approvedBy: actorEmail, approvedAt: at };
+      // Back to draft: the list stops calling it approved too.
+      const { approvedBy: _b, approvedAt: _a, ...rest } = x;
+      void _b; void _a;
+      return { ...rest, approved: false };
+    }) });
   };
 
   // ── Work typed in (no list, or a job that came in later) ──

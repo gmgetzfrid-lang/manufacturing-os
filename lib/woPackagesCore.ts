@@ -347,7 +347,7 @@ export function rejectPending(p: WoPackage, id: string): { pkg: WoPackage; path:
 /** Whether a package takes scans from outside right now, and why not. */
 export function sendState(p: WoPackage, settings: ReturnsSettings | undefined, codeVersion: number | null, now = Date.now()): { open: boolean; why?: string } {
   if (p.status === "filed") return { open: false, why: "This package is filed. Nothing more can be sent to it." };
-  if (p.status !== "issued") return { open: false, why: "Sending opens once this package is printed for the field." };
+  if (p.status !== "issued") return { open: false, why: p.issuedAt ? "This package is being changed. Sending opens again once the new copy is printed." : "Sending opens once this package is printed for the field." };
   if (codeVersion !== null && codeVersion < (p.qrVersion ?? 1)) return { open: false, why: "This copy of the sheet was replaced. Scan the QR on the newest printed copy to send." };
   if (settings?.sendUntil && now > Date.parse(`${settings.sendUntil}T23:59:59Z`)) return { open: false, why: `Sending closed after ${settings.sendUntil}. Ask your project contact.` };
   return { open: true };

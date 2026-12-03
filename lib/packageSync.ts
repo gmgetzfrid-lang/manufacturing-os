@@ -133,3 +133,13 @@ export function changeWords(c: Pick<PackageChange, "added" | "dropped" | "group"
   if (!c.group) return "No work order left in the list";
   return [c.added.length ? `+ WO ${c.added.join(", ")}` : "", c.dropped.length ? `− WO ${c.dropped.join(", ")}` : ""].filter(Boolean).join(", ");
 }
+
+/** What a printed copy is missing: the work orders the list added or
+ *  dropped since it was printed (null when the print is up to date, or the
+ *  package isn't out in the field). Updated to the new list and printed
+ *  again since: that print has it. */
+export function printedCopyChange(pkg: WoPackage, c: PackageChange | undefined): { added: string[]; dropped: string[]; gone: boolean } | null {
+  if (pkg.status !== "issued" || !c || (!c.added.length && !c.dropped.length)) return null;
+  if (c.applied && pkg.listChange && pkg.issuedAt && pkg.issuedAt > pkg.listChange.at) return null;
+  return { added: c.added, dropped: c.dropped, gone: !c.group };
+}

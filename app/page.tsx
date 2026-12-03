@@ -13,6 +13,7 @@
 import { AuthCard, authField, authBtn } from "@/components/marketing/AuthCard";
 import { rememberWorkspaceName } from "@/lib/deviceWorkspace";
 import { checkSignin, type SigninVerdict } from "@/lib/signinCheck";
+import { takeAfterSignin } from "@/lib/afterSignin";
 import { fetchMemberships, pickMembership, SignedOut, ServerBusy, signOutHere, type MembershipAnswer } from "@/lib/membershipClient";
 import { friendlyError } from "@/lib/friendlyError";
 import { writeMember } from "@/lib/memberCache";
@@ -268,6 +269,9 @@ export default function LoginPage() {
         // "Opening your workspace" has a job: the top of Home (what needs
         // you, the layout) loads now, so it opens filled in. Never more than
         // 2.5 s: past that it opens and the rest arrives in place.
+        // Sent here to sign in by a page (a package's QR page): back to it.
+        const back = takeAfterSignin();
+        if (back) { router.replace(back); return; }
         await Promise.race([warm(user, answer), new Promise((r) => setTimeout(r, 2500))]);
         router.replace("/dashboard");
         return;

@@ -58,6 +58,7 @@ import {
 import type { ScopeWO } from "@/lib/woIntake";
 import type { PackageChange } from "@/lib/packageSync";
 import { ListChangeNote } from "@/components/projects/packages/ListChanges";
+import ReturnsSecurity from "@/components/projects/packages/ReturnsSecurity";
 
 /** A package with what the list changed taken off (seen). */
 const withoutListChange = (p: WoPackage): WoPackage => { const { listChange: _l, ...rest } = p; void _l; return rest; };
@@ -91,7 +92,7 @@ export default function PackageBuilder({
   all: ProjectPackages;
   onClose: () => void;
   /** Mark the group's work orders built (drafted) or approved on the scope. */
-  onMarkScope: (what: "drafted" | "approved") => Promise<void>;
+  onMarkScope: (what: "drafted" | "approved" | "unapproved") => Promise<void>;
   /** Open the package kit (for its bill of materials, when asked). */
   onOpenKit: (focus?: "bom") => void;
   /** The packages before and after it in the list as filtered: Previous and Next. */
@@ -146,6 +147,8 @@ export default function PackageBuilder({
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<number | null>(null);
   const [code, setCode] = useState<string | null>(null);
+  // The project's QR security (crew code), opened by the package's QR line.
+  const [security, setSecurity] = useState(false);
   const fileIn = useRef<HTMLInputElement>(null);
   const signedIn = useRef<HTMLInputElement>(null);
   // The project's letterhead: the cover is printed on it.
@@ -496,6 +499,26 @@ export default function PackageBuilder({
     : pkg.status === "approved" ? { label: "Print for the field", icon: Printer, run: print }
     : { label: "File it", icon: FolderOpen, run: async () => setFiling(true) };
   const title = pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment;
+  // Out of approved (or printed) and back to draft: nothing in it changes.
+  // A printed copy's QR then says it's out of date, and takes no scans.
+  const backToDraft = async () => {
+    const printed = pkg.status === "issued";
+    if (!(await appConfirm({
+      title: `Put ${title} back to draft?`,
+      message: printed
+        ? "Nothing in it changes. Printed copies show as out of date when their QR is scanned, and can't send forms until it's approved and printed again. Forms already back stay."
+        : "Nothing in it changes. It needs approving again before it's printed.",
+      confirmLabel: "Back to draft",
+    }))) return;
+    const ok = await change("Putting it back to draft", (p) => {
+      const { approvedAt: _a, approvedBy: _b, ...rest } = p;
+      void _a; void _b;
+      return { ...rest, status: "draft" };
+    });
+    if (!ok) return;
+    await onMarkScope("unapproved").catch(() => undefined);
+    setNote(`${title} is back in draft. Approve it again when it's ready.`);
+  };
 
   // The viewer's main button: the package's next step, its marks kept first.
   const viewPrimary = !shown || !canManage ? undefined
@@ -529,7 +552,14 @@ export default function PackageBuilder({
   return (
     <>
     {/* While the package is open in the viewer, the viewer is the screen. */}
-    {!shown && <Sheet onClose={onClose} nav={navBar} dismissable={!busy} fileIn={fileIn} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
+    {!shown && <Sheet onClose={onClose} nav={navBar} dismissable={!busy} fileIn={fileIn} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<SubLine parts={[
+        pkg.wos.length ? pkg.equipment : null,
+        <span key="st" className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>,
+        canManage && (pkg.status === "approved" || pkg.status === "issued")
+          ? <button key="back" type="button" onClick={() => void backToDraft()} disabled={!!busy} className="pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2 disabled:opacity-50">Back to draft</button>
+          : null,
+        st.forms ? <span key="forms" className="tabular-nums">{st.signed} of {st.forms} forms signed back</span> : null,
+      ]} />}
       footer={!canManage ? null : (
         <>
           {!filed && <Button variant="secondary" onClick={() => void preview()} disabled={!!busy}><Eye className="w-4 h-4" /> Preview</Button>}
@@ -571,6 +601,7 @@ export default function PackageBuilder({
               void _a; void _b;
               return { ...(back ? { ...rest, status: "draft" as const } : p), ...groupProfile(group), listChange: { at, was: p.listChange?.was ?? p.wos } };
             });
+            if (back) await onMarkScope("unapproved").catch(() => undefined);
           })()} />
       )}
       {canManage && !filed && <BuildSteps steps={flow} />}
@@ -680,11 +711,18 @@ export default function PackageBuilder({
           <Link2 aria-hidden className="w-4 h-4 text-[var(--color-text-muted)]" />
           <span className="text-[var(--color-text-muted)]">{pkg.status === "issued" ? "Crews send signed forms back from the QR on the cover, or this page:" : "Once printed, crews send signed forms back from the QR on the cover, or this page:"}</span>
           <a href={packageUrl(code)} target="_blank" rel="noreferrer" className="font-medium text-[var(--color-accent-text)] hover:underline" title={packageUrl(code)}>Open the package page</a>
-          <span className="basis-full text-caption text-[var(--color-text-muted)]">The QR opens {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r/… : no account needed; it shows this package only and says if each drawing is still current. Scans sent from it wait here for your review; the sender gives a name and company{(all.returns?.crew ? " and the crew code" : "")}. Once the package is filed it takes nothing more.{(pkg.qrVersion ?? 1) > 1 ? " Copies printed before the QR was last stopped are view-only." : ""}</span>
+          <span className="basis-full text-caption text-[var(--color-text-muted)]">The QR opens {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r/… : no account needed. It shows this package only: where it stands, whether the copy is out of date, and whether each drawing is still current. Anyone signed in who can see this project also gets Open the latest in the app. Scans sent from it wait here for your review; the sender gives a name and company{(all.returns?.crew ? " and the crew code" : "")}. Once the package is filed it takes nothing more.{(pkg.qrVersion ?? 1) > 1 ? " Copies printed before the QR was last stopped are view-only." : ""}</span>
           <button type="button" onClick={() => void navigator.clipboard?.writeText(packageUrl(code))} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">Copy the link</button>
+          {canManage && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[var(--color-text-muted)]">Crew code: {all.returns?.crew ? "on" : "off"}</span>
+              <button type="button" aria-expanded={security} onClick={() => setSecurity((v) => !v)} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">{all.returns?.crew ? "Change" : "Turn it on"}</button>
+            </span>
+          )}
           {canManage && pkg.status === "issued" && <button type="button" onClick={() => void stopQr()} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--state-overdue-text)] hover:underline">Stop the QR on printed copies</button>}
         </div>
       )}
+      {security && canManage && <ReturnsSecurity projectId={projectId} all={all} onClose={() => setSecurity(false)} />}
 
       {/* The contents, in print order. */}
       <ol id="pb-contents" aria-label="What's in the package" className="rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
@@ -859,6 +897,13 @@ export default function PackageBuilder({
 
 /** The package's dialog: the app's one dialog shell (drawn over the whole
  *  page, Escape closes the top dialog only). */
+/** Facts under a title, " · " between them, each kept whole: a narrow
+ *  screen breaks the line between facts, never inside one. */
+function SubLine({ parts }: { parts: React.ReactNode[] }) {
+  const shown = parts.filter((x) => x !== null && x !== false && x !== undefined && x !== "");
+  return <>{shown.map((x, i) => <React.Fragment key={i}><span className="inline-flex items-center whitespace-nowrap">{x}{i < shown.length - 1 ? <span aria-hidden className="ml-1.5">·</span> : null}</span>{i < shown.length - 1 ? " " : null}</React.Fragment>)}</>;
+}
+
 function Sheet({ title, sub, nav, footer, onClose, dismissable = true, onFiles, fileIn, children }: {
   title: React.ReactNode; sub?: React.ReactNode; footer?: React.ReactNode; onClose: () => void; dismissable?: boolean;
   /** Previous and Next, under the title. */

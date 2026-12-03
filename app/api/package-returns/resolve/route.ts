@@ -6,11 +6,14 @@
 // revision. Nothing else about the project.
 
 import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
 import { logoLinkFor } from "@/lib/brandServer";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { openReturns, readPackagesAdmin, visiblePackages } from "@/lib/packageReturnsServer";
 import { clientIp, ipHash, networkBlocked, recordEvent, viewAllowed } from "@/lib/returnsGuard";
-import { sendState } from "@/lib/woPackagesCore";
+import { sendState, type PackageStatus } from "@/lib/woPackagesCore";
+import { packageChanges, printedCopyChange } from "@/lib/packageSync";
+import type { ScopeWO } from "@/lib/woIntake";
 
 export const runtime = "nodejs";
 
@@ -22,8 +25,38 @@ export interface ReturnsPackage {
   send: { open: boolean; why?: string };
   /** Scans sent and waiting for the team (count only). */
   waiting: number;
+  /** Where it stands: back in draft means a printed copy is out of date. */
+  status: PackageStatus;
+  /** When it was last printed (the date at the foot of every printed page). */
+  issuedAt: string | null;
+  /** Work orders added or dropped since it was printed (lib/packageSync):
+   *  the printed copy is behind. `gone`: none of its work orders is in the
+   *  list now. */
+  changed: { added: string[]; dropped: string[]; gone: boolean } | null;
+  /** The QR on this copy was stopped (Stop the QR): a newer print is the one to use. */
+  replaced: boolean;
 }
-export interface ReturnsView { projectName: string; orgName: string | null; orgLogo: string | null; company: string; scope: "package" | "project"; packages: ReturnsPackage[]; crewCode: boolean }
+export interface ReturnsView {
+  projectName: string; orgName: string | null; orgLogo: string | null; company: string; scope: "package" | "project"; packages: ReturnsPackage[]; crewCode: boolean;
+  /** Someone signed in who can see the project: where it opens in the app
+   *  (add &package=<key>), with the latest of everything. Null otherwise. */
+  inApp: string | null;
+}
+
+/** The project in the app, when the one scanning is signed in and may see it
+ *  (the database's own rule, as them). */
+async function inAppFor(req: NextRequest, projectId: string): Promise<string | null> {
+  const token = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  if (!token) return null;
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL || "";
+  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+  if (!url || !anon) return null;
+  try {
+    const asThem = createClient(url, anon, { global: { headers: { Authorization: `Bearer ${token}` } }, auth: { persistSession: false } });
+    const { data } = await asThem.from("projects").select("id").eq("id", projectId).maybeSingle();
+    return data ? `/projects/${projectId}?tab=plan` : null;
+  } catch { return null; }
+}
 
 export async function GET(req: NextRequest) {
   const ip = ipHash(clientIp(req.headers));
@@ -37,12 +70,16 @@ export async function GET(req: NextRequest) {
   }
   const { link, only, version } = opened;
 
-  const [{ data: project }, { data: org }, orgLogo, { data: all }] = await Promise.all([
-    supabaseAdmin.from("projects").select("name").eq("id", link.project_id).maybeSingle(),
+  const [{ data: project }, { data: org }, orgLogo, { data: all }, inApp] = await Promise.all([
+    supabaseAdmin.from("projects").select("name, setup_state").eq("id", link.project_id).maybeSingle(),
     supabaseAdmin.from("orgs").select("name").eq("id", link.org_id).maybeSingle(),
     logoLinkFor(link.org_id),
     readPackagesAdmin(link.org_id, link.project_id),
+    inAppFor(req, link.project_id),
   ]);
+  // What the work order list changed on each package since it was printed.
+  const scopeItems = ((project?.setup_state as { scope?: { items?: ScopeWO[] } } | null)?.scope?.items ?? []).filter((x) => x && typeof x.wo === "string");
+  const moved = new Map(packageChanges(all, scopeItems).map((c) => [c.key, c]));
   const pkgs = visiblePackages(all, only);
   if (only && !pkgs.length) return NextResponse.json({ error: "This package has been filed or taken off the project. Ask your project contact." }, { status: 404 });
 
@@ -64,10 +101,15 @@ export async function GET(req: NextRequest) {
     company: link.company_name,
     scope: only ? "package" : "project",
     crewCode: !!all.returns?.crew,
+    inApp,
     packages: pkgs.map((p) => ({
       key: p.key, wos: p.wos, equipment: p.equipment, description: p.description,
       send: sendState(p, all.returns, only ? version : null),
       waiting: p.pending?.length ?? 0,
+      status: p.status,
+      issuedAt: p.issuedAt ?? null,
+      changed: printedCopyChange(p, moved.get(p.key)),
+      replaced: only !== null && version !== null && version < (p.qrVersion ?? 1),
       forms: p.items.filter((i) => i.kind === "form" && !i.ref).map((i) => ({ id: i.id, title: i.title, signed: i.signed ? { at: i.signed.at, via: i.signed.via } : null, waiting: (p.pending ?? []).some((x) => x.itemId === i.id) })),
       added: p.items.filter((i) => i.kind === "file" && i.signed).map((i) => ({ id: i.id, title: i.title, at: i.signed?.at ?? null })),
       drawings: p.items.filter((i) => i.kind === "drawing").map((i) => {

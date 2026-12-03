@@ -7,14 +7,17 @@
 // One main action: "Scan a signed form". The phone's camera takes the page;
 // each printed form carries a small code, so the scan knows which blank it's
 // for. Nothing sent here changes the package: it waits for the project
-// team to check it. Senders give their name and company once (kept on the
+// team to check it. The page says where the package stands (printed, or
+// changed since this copy was printed), and someone signed in who can see
+// the project gets "Open the latest in the app". Senders give their name and company once (kept on the
 // phone), and the crew code when the project asks for one. When the code can't be read, it asks which form
 // it is. Pages that aren't one of the forms (extra test charts, photos)
 // are added to the package with a name. The drawings line says whether
 // every drawing in the package is still the current revision.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Camera, CheckCircle2, CircleAlert, Clock, FilePlus2, Search, Send, Upload, X } from "lucide-react";
+import Link from "next/link";
+import { Camera, CheckCircle2, CircleAlert, Clock, ExternalLink, FilePlus2, LogIn, Search, Send, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
@@ -24,6 +27,8 @@ import FileThumb from "@/components/ui/FileThumb";
 import DocScanner from "@/components/scan/DocScanner";
 import { friendlyError } from "@/lib/friendlyError";
 import { tryUpload } from "@/lib/uploadRetry";
+import { supabase } from "@/lib/supabase";
+import { returnAfterSignin } from "@/lib/afterSignin";
 import type { ReturnsPackage, ReturnsView } from "@/app/api/package-returns/resolve/route";
 
 const RETURN_ACCEPT = "application/pdf,image/jpeg,image/png";
@@ -34,6 +39,15 @@ const RETURN_ACCEPT = "application/pdf,image/jpeg,image/png";
 const Card = VerdictCard;
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+const wosWords = (l: string[]) => `WO ${l.join(", ")}`;
+
+/** Where the package stands, in a few words, for the facts card. */
+function statusFact(p: ReturnsPackage): { word: string; sub: string | null } {
+  if (p.status === "issued") return { word: "Printed for the field", sub: p.issuedAt ? `Last printed ${day(p.issuedAt)}. The print date is at the foot of every page.` : null };
+  if (p.issuedAt) return { word: p.status === "approved" ? "Changed since it was printed" : "Being changed since it was printed", sub: `Printed ${day(p.issuedAt)}. A new copy comes once it's approved and printed again.` };
+  return { word: p.status === "approved" ? "Approved, not printed yet" : "Draft, not printed yet", sub: null };
+}
 
 /** What the scan or file is for: one of the package's blank forms, or new pages. */
 type Target = { itemId: string; title: string } | { itemId: "add"; title: string };
@@ -62,10 +76,14 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   // The field people never see (a robot fills it).
   const [trap, setTrap] = useState("");
   const [askWho, setAskWho] = useState(false);
+  // Signed in on this phone: the page asks as them, and members get the latest.
+  const [signedIn, setSignedIn] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch(`/api/package-returns/resolve?${q}`, { cache: "no-store" });
+      const session = await supabase.auth.getSession().then((r) => r.data.session, () => null);
+      setSignedIn(!!session);
+      const res = await fetch(`/api/package-returns/resolve?${q}`, { cache: "no-store", headers: session?.access_token ? { authorization: `Bearer ${session.access_token}` } : undefined });
       const body = (await res.json().catch(() => null)) as (ReturnsView & { error?: string }) | null;
       if (!res.ok || !body || body.error) { setProblem(body?.error ?? "This page couldn't be opened just now."); setState("error"); return; }
       setView(body); setState("ok"); setCheckedAt(new Date().toISOString());
@@ -149,6 +167,24 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     setPending(out);
   };
 
+  // The latest of everything is in the app: for someone signed in who can
+  // see the project, one tap; for someone not signed in, the way to sign in
+  // and come back here.
+  const latest = (key?: string) => view?.inApp ? (
+    <a href={`${view.inApp}${key ? `&package=${encodeURIComponent(key)}` : ""}`}
+      className="mb-6 inline-flex items-center justify-center gap-2 min-h-12 px-5 rounded-lg bg-[var(--color-surface)] text-[var(--color-text)] text-reading font-semibold ui-float hover:bg-[var(--color-surface-2)]">
+      <ExternalLink aria-hidden className="w-4 h-4" /> {key ? "Open the latest in the app" : "Open the project in the app"}
+    </a>
+  ) : !signedIn ? (
+    <p className="-mt-2 mb-6 text-body text-[var(--color-ink-fg)]/90">
+      Have an account?{" "}
+      <Link href="/" onClick={() => returnAfterSignin(window.location.pathname + window.location.search)}
+        className="inline-flex items-center gap-1 min-h-11 font-semibold text-[var(--color-ink-fg)] underline underline-offset-2">
+        <LogIn aria-hidden className="w-4 h-4" />Sign in to open the latest
+      </Link>
+    </p>
+  ) : null;
+
   if (state === "loading") return <VerdictPage tone="neutral"><VerdictLoading words="Checking the package…" /></VerdictPage>;
   if (state === "error" || !view) {
     return (
@@ -165,6 +201,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     return (
       <VerdictPage tone="neutral">
         <VerdictHead title="Return signed forms">{`${view.projectName}. For ${view.company}: pick the work order.`}</VerdictHead>
+        {latest()}
         <Card>
           <label htmlFor="pr-find" className={kitLabel}>Find a work order</label>
           <div className="relative">
@@ -179,7 +216,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
                   <button type="button" onClick={() => { setOpen(p.key); setMsg(null); }} className="w-full text-left flex items-center gap-3 min-h-14 px-3 py-2 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-surface-2)]">
                     <span className="min-w-0 flex-1">
                       <span className="block text-reading font-semibold text-[var(--color-text)] truncate">{p.wos.length ? `WO ${p.wos.join(", ")}` : p.equipment}</span>
-                      <span className="block text-body text-[var(--color-text-muted)] truncate">{p.equipment}</span>
+                      <span className="block text-body text-[var(--color-text-muted)] truncate">{p.equipment}{p.changed ? <span className="font-medium text-[var(--state-overdue-text)]"> · Changed since printed</span> : p.status !== "issued" ? " · Not printed yet" : ""}</span>
                     </span>
                     <span className="shrink-0 text-body tabular-nums text-[var(--color-text-muted)]">{done} of {p.forms.length} back</span>
                   </button>
@@ -232,20 +269,43 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       )}
     </Card>
   );
-  const tone: VerdictTone = !pkg.drawings.length ? "neutral" : stale.length ? "stop" : "current";
   const job = pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment;
+  // The verdict on this copy: printed and unchanged, with every drawing
+  // current, is the only "work from it". Changed since it was printed (back
+  // in draft, or work orders moved) or stopped is "get the new print".
+  const outOfDate = pkg.status !== "issued" && !!pkg.issuedAt;
+  const notYet = pkg.status !== "issued" && !pkg.issuedAt;
+  const ch = pkg.changed;
+  const tone: VerdictTone = pkg.replaced || outOfDate || ch || stale.length ? "stop" : notYet ? "held" : "current";
+  const head = pkg.replaced
+    ? <VerdictHead mark="x" title="Copy replaced">This printed copy was replaced. Use the newest print of this package.</VerdictHead>
+    : outOfDate
+      ? <VerdictHead mark="x" title="Out of date">{`The package was changed after this copy was printed${pkg.issuedAt ? ` on ${day(pkg.issuedAt)}` : ""}. Get the new print before working from it.`}</VerdictHead>
+    : ch
+      ? <VerdictHead mark="x" title={ch.gone ? "Taken off the list" : "Work orders changed"}>
+          {ch.gone ? "This work was taken off the work order list after this copy was printed. Ask your project contact before working from it."
+            : `${[ch.added.length ? `${wosWords(ch.added)} added` : "", ch.dropped.length ? `${wosWords(ch.dropped)} dropped` : ""].filter(Boolean).join(", ")} since this copy was printed. Get the new print before working from it.`}
+        </VerdictHead>
+    : notYet
+      ? <VerdictHead mark="question" title="Not printed yet">{`This package isn't out for the field yet${pkg.status === "approved" ? " (approved, waiting to print)" : ""}. Ask your project contact before working from this copy.`}</VerdictHead>
+    : stale.length
+      ? <VerdictHead mark="x" title="Drawings changed">{`${stale.length} of ${pkg.drawings.length} drawing${pkg.drawings.length === 1 ? " has" : "s have"} a newer revision. Get the new print before working from ${stale.length === 1 ? "it" : "them"}.`}</VerdictHead>
+    : <VerdictHead mark="check" title="Current">
+        {`Printed for the field${pkg.issuedAt ? ` ${day(pkg.issuedAt)}` : ""}${!pkg.drawings.length ? ". It has no drawings to check." : pkg.drawings.length === 1 ? ", and the drawing in it is the current revision." : `, and all ${pkg.drawings.length} drawings in it are the current revision.`}`}
+      </VerdictHead>;
+  const status = statusFact(pkg);
   return (
     <VerdictPage tone={tone}>
       {view.scope === "project" && <button type="button" onClick={() => { setOpen(null); setMsg(null); }} className="mb-4 min-h-11 text-reading font-medium text-[var(--color-ink-fg)] underline underline-offset-2">All work orders</button>}
-      {!pkg.drawings.length
-        ? <VerdictHead title={job}>{pkg.wos.length ? pkg.equipment : pkg.description}</VerdictHead>
-        : stale.length
-          ? <VerdictHead mark="x" title="Drawings changed">{`${stale.length} of ${pkg.drawings.length} drawing${pkg.drawings.length === 1 ? " has" : "s have"} a newer revision. Get the new print before working from ${stale.length === 1 ? "it" : "them"}.`}</VerdictHead>
-          : <VerdictHead mark="check" title="Current">{pkg.drawings.length === 1 ? "The drawing in this package is the current revision." : `All ${pkg.drawings.length} drawings in this package are the current revision.`}</VerdictHead>}
+      {head}
+      {latest(pkg.key)}
 
       {/* The facts card: the package, and each drawing as printed. */}
       <Card>
         <VerdictFact label="Work package" sub={pkg.wos.length ? [pkg.equipment, pkg.description].filter(Boolean).join(" · ") : pkg.description}>{job}</VerdictFact>
+        <div className="pt-2 border-t border-[var(--color-border)]">
+          <VerdictFact label="Status" sub={status.sub}>{status.word}</VerdictFact>
+        </div>
         <div className="pt-2 border-t border-[var(--color-border)]">
           <VerdictFact label="Project">{view.projectName}</VerdictFact>
         </div>

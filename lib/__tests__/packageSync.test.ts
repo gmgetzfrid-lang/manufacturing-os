@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeWords, groupsWithPackages, packageChanges, packageKeyOf, syncPackages } from "@/lib/packageSync";
+import { changeWords, groupsWithPackages, packageChanges, packageKeyOf, printedCopyChange, syncPackages } from "@/lib/packageSync";
 import { draftPackage, type PackageKit, type ProjectPackages, type WoPackage } from "@/lib/woPackagesCore";
 import type { ScopeWO } from "@/lib/woIntake";
 
@@ -92,5 +92,37 @@ describe("approved, printed and gone packages", () => {
   it("filed packages are the record: never listed", () => {
     const filed = pkgs(built.packages["400101"], { ...built.packages["400201"], status: "filed" });
     expect(packageChanges(filed, [a, b], kit)).toEqual([]);
+  });
+});
+
+describe("a printed copy against the list", () => {
+  const d = wo({ wo: "400103", what: "Coating repair" });
+  const printed = (p: WoPackage, at = "2027-01-02T00:00:00Z"): WoPackage => ({ ...p, status: "issued", issuedAt: at });
+
+  it("work orders added after it was printed: the copy is behind", () => {
+    const all = pkgs(printed(built.packages["400101"]), built.packages["400201"]);
+    const ch = packageChanges(all, [a, b, d, c]).find((x) => x.key === "400101");
+    expect(printedCopyChange(all.packages["400101"], ch)).toEqual({ added: ["400103"], dropped: [], gone: false });
+  });
+
+  it("updated to the new list and printed again: up to date", () => {
+    const p = { ...printed(built.packages["400101"], "2027-01-05T00:00:00Z"), wos: ["400101", "400102", "400103"], listChange: { at: "2027-01-03T00:00:00Z", was: ["400101", "400102"] } };
+    const ch = packageChanges(pkgs(p, built.packages["400201"]), [a, b, d, c]).find((x) => x.key === "400101");
+    expect(ch?.applied).toBe(true);
+    expect(printedCopyChange(p, ch)).toBeNull();
+    // Updated but not printed again: still behind.
+    const notYet = { ...p, issuedAt: "2027-01-02T00:00:00Z" };
+    expect(printedCopyChange(notYet, ch)).toEqual({ added: ["400103"], dropped: [], gone: false });
+  });
+
+  it("every work order taken off the list: said as gone", () => {
+    const all = pkgs(built.packages["400101"], printed(built.packages["400201"]));
+    const ch = packageChanges(all, [a, b]).find((x) => x.key === "400201");
+    expect(printedCopyChange(all.packages["400201"], ch)).toEqual({ added: [], dropped: ["400201"], gone: true });
+  });
+
+  it("not printed: no copy to be behind", () => {
+    const ch = packageChanges(built, [a, b, d, c]).find((x) => x.key === "400101");
+    expect(printedCopyChange(built.packages["400101"], ch)).toBeNull();
   });
 });
