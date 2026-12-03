@@ -93,6 +93,8 @@ export default function AdminUsersPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<unknown>(null);
   const [orgName, setOrgName] = useState<string>('');
+  // The name's read is over (found or not): no placeholder left spinning.
+  const [orgNameDone, setOrgNameDone] = useState(false);
   const [savingRoleId, setSavingRoleId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -123,6 +125,8 @@ export default function AdminUsersPage() {
         if (data) setOrgName(data.name || 'Unnamed workspace');
       } catch (e) {
         console.error("Failed to fetch org name", e);
+      } finally {
+        setOrgNameDone(true);
       }
     };
     fetchOrgName();
@@ -342,7 +346,7 @@ export default function AdminUsersPage() {
       <PageHero
         kicker="Admin · Users"
         title={answer}
-        sub={orgName ? <>In {orgName}.</> : <Skeleton className="inline-block w-40 h-4 align-middle" />}
+        sub={orgName ? <>In {orgName}.</> : orgNameDone ? undefined : <Skeleton className="inline-block w-40 h-4 align-middle" />}
         factsHero="none"
         facts={members.length > 0 ? [
           { label: 'Active', value: active },

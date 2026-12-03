@@ -84,8 +84,8 @@ export function PageHero({
   back?: { href?: string; onClick?: () => void; label: string };
   /** Secondary controls (menus, filters): use heroQuiet. */
   tools?: React.ReactNode;
-  /** The one main action (use heroPrimary). On a phone it rides in a bar
-   *  at the bottom of the screen, where a thumb reaches it. */
+  /** The one main action (use heroPrimary). On a phone it sits full
+   *  width under the header (the screen's bottom has the tabs). */
   primary?: React.ReactNode;
   /** Up to four facts under the answer: one large, the rest small. */
   facts?: HeroFact[];
@@ -207,8 +207,9 @@ export function PageHero({
         </div>
       </header>
       {/* On a phone the one action sits under the header, full width: the
-          bottom of the screen belongs to the tabs (BottomTabs). */}
-      {primary && <div className="sm:hidden mt-4 [&>*]:w-full">{primary}</div>}
+          bottom of the screen belongs to the tabs (BottomTabs). `relative`
+          keeps it above the header's white layer (.page-top-sheet). */}
+      {primary && <div className="sm:hidden relative mt-4 [&>*]:w-full">{primary}</div>}
       {children && <div className={`page-top-kids relative mt-4 ${compactOnPhone ? "max-sm:mt-2" : ""}`}>{children}</div>}
       </div>
     </>
