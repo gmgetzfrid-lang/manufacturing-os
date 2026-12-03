@@ -5,7 +5,7 @@
 // is drawn on top of the page (not inside its button's box), so a header
 // band that clips its own edges never cuts it off.
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
@@ -25,8 +25,10 @@ export default function MoreMenu({ items, label = "More", triggerClass, iconOnly
 }) {
   const [open, setOpen] = useState(false);
   // Where the menu goes: under the button, toward the side with room (the
-  // button sits on the left on a phone).
-  const [at, setAt] = useState<{ top: number; left?: number; right?: number }>({ top: 0 });
+  // button sits on the left on a phone). Near the bottom of the window it
+  // opens upward instead, so no item ends up below the screen.
+  const [at, setAt] = useState<{ top?: number; bottom?: number; left?: number; right?: number; maxH?: number }>({ top: 0 });
+  const anchor = React.useRef<DOMRect | null>(null);
   const box = React.useRef<HTMLDivElement | null>(null);
   const menu = React.useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -44,7 +46,18 @@ export default function MoreMenu({ items, label = "More", triggerClass, iconOnly
       window.removeEventListener("scroll", moved, true); window.removeEventListener("resize", moved);
     };
   }, [open]);
-  const place = (r: DOMRect) => setAt(r.right >= 232 ? { top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) } : { top: r.bottom + 4, left: Math.max(8, r.left) });
+  const place = (r: DOMRect) => { anchor.current = r; setAt(r.right >= 232 ? { top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) } : { top: r.bottom + 4, left: Math.max(8, r.left) }); };
+  // Measured before it shows: it fits below, or opens upward when there's
+  // more room above; either way it's never taller than the room it has
+  // (it scrolls inside then), so the last item, often Take it out, is reachable.
+  useLayoutEffect(() => {
+    const r = anchor.current;
+    if (!open || !r || !menu.current) return;
+    const h = menu.current.scrollHeight, vh = window.innerHeight;
+    const below = vh - r.bottom - 12, above = r.top - 12;
+    if (h <= below || below >= above) setAt((a) => ({ ...a, top: r.bottom + 4, bottom: undefined, maxH: Math.max(120, below) }));
+    else setAt((a) => ({ ...a, top: undefined, bottom: vh - r.top + 4, maxH: Math.max(120, above) }));
+  }, [open]);
   // Escape closes the open menu first, not the screen or dialog under it.
   useEscapeClose(() => setOpen(false), open);
   return (
@@ -57,7 +70,7 @@ export default function MoreMenu({ items, label = "More", triggerClass, iconOnly
       {open && typeof document !== "undefined" && createPortal(
         // It floats (the one shadow for things above the page) and grows
         // out of the corner next to its button.
-        <div ref={menu} role="menu" style={{ top: at.top, left: at.left, right: at.right, transformOrigin: at.right !== undefined ? "top right" : "top left" }}
+        <div ref={menu} role="menu" style={{ top: at.top, bottom: at.bottom, left: at.left, right: at.right, maxHeight: at.maxH, transformOrigin: `${at.bottom !== undefined ? "bottom" : "top"} ${at.right !== undefined ? "right" : "left"}` }}
           className="on-sheet ui-float ui-float-in fixed z-[650] w-56 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-5rem)] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] py-1">
           {items.map((it, i) => (
             <React.Fragment key={it.label}>

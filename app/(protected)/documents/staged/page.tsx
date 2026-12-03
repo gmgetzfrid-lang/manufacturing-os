@@ -26,7 +26,7 @@ import { btnIcon, btnQuiet, btnRow } from "@/components/admin/kit";
 import { vPrimary, vQuiet } from "@/components/viewers/viewerChrome";
 import { supabase } from "@/lib/supabase";
 import { docRecordFromRow, DOC_LIST_COLUMNS } from "@/lib/docRecord";
-import { useStagedDocs, hasMarkups, sheetOfRecord, type StagedDoc } from "@/lib/stagedDocs";
+import { useStagedDocs, hasMarkups, sheetOfRecord, type PageMarkups, type StagedDoc } from "@/lib/stagedDocs";
 import { draftingSheet, issuedFileUrl, markedUpPdf, prepareDraftingRequest } from "@/lib/sendToDrafting";
 import type { DocumentRecord } from "@/types/schema";
 
@@ -130,6 +130,13 @@ export default function StagedPage() {
 
   // ── Which document is in view, and going to one from the list ──
   const [activeId, setActiveId] = useState<string | null>(null);
+  // Just taken off, for Undo: the document, its place and its markups.
+  const [off, setOff] = useState<{ doc: StagedDoc; at: number; marks: PageMarkups | null; name: string } | null>(null);
+  useEffect(() => {
+    if (!off) return;
+    const t = window.setTimeout(() => setOff(null), 30_000);
+    return () => window.clearTimeout(t);
+  }, [off]);
   const [jump, setJump] = useState<{ id: string; seq: number } | null>(null);
   const show = (r: Row) => {
     setActiveId(r.staged.id);
@@ -220,8 +227,20 @@ export default function StagedPage() {
       const next = rows.slice(i + 1).find((x) => x.rec) ?? rows.slice(0, i).reverse().find((x) => x.rec);
       setActiveId(next?.staged.id ?? null);
     }
-    staged.remove(r.staged.id);
+    const at = staged.docs.findIndex((d) => d.id === r.staged.id);
+    const marks = staged.markups[r.staged.id] ?? null;
+    if (staged.remove(r.staged.id)) setOff({ doc: r.staged, at, marks, name: nameOf(r) });
   };
+  const undoOff = () => {
+    if (!off) return;
+    if (staged.restore(off.doc, off.at, off.marks)) { setActiveId(off.doc.id); setOff(null); }
+  };
+  const undoLine = off && (
+    <span role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 rounded-md bg-[var(--color-surface-2)] text-body text-[var(--color-text)]">
+      <span className="min-w-0"><b className="font-medium">{off.name}</b> is off Staged{off.marks ? " (its markups too)" : ""}.</span>
+      <button type="button" onClick={undoOff} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Undo</button>
+    </span>
+  );
   const move = (r: Row, dir: -1 | 1) => { setActiveId(shownId); staged.move(r.staged.id, dir); };
   const libHref = (r: Row) => `/documents/${r.rec?.libraryId || r.staged.libraryId}?doc=${r.staged.id}`;
   const menuFor = (r: Row, i: number): MoreItem[] => [
@@ -313,7 +332,9 @@ export default function StagedPage() {
             {rows.map((r, i) => {
               const on = r.staged.id === shownId;
               return (
-                <li key={r.staged.id} data-staged-item data-on={on ? "" : undefined}
+                <React.Fragment key={r.staged.id}>
+                {off && off.at === i && <li>{undoLine}</li>}
+                <li data-staged-item data-on={on ? "" : undefined}
                   className={`relative flex items-start gap-1 rounded-md transition-colors ${on ? "bg-[var(--color-surface-2)] ring-1 ring-[var(--color-border-strong)]" : "hover:bg-[var(--color-surface-2)]"}`}>
                   {on && <span aria-hidden className="absolute left-0 inset-y-2 w-[3px] rounded-full bg-[var(--color-main)]" />}
                   <button type="button" onClick={() => show(r)} aria-current={on ? "true" : undefined}
@@ -339,19 +360,25 @@ export default function StagedPage() {
                       {r.marked && <span className="mt-1.5 flex items-center gap-1 text-body font-medium text-[var(--color-text)]"><PenLine className="w-3.5 h-3.5" /> Marked up</span>}
                     </span>
                   </button>
-                  <div className="shrink-0 pt-1.5 pr-1">
+                  <div className="shrink-0 pt-1.5 pr-1 flex">
+                    {/* Off the list in one tap, right on its row; Undo shows where it was. */}
+                    <button type="button" onClick={() => remove(r)} aria-label={`Take ${nameOf(r)} off Staged`} title="Take it off Staged"
+                      className={`${btnIcon} !w-9 !h-9 hover:!text-[var(--state-overdue-text)]`}><X aria-hidden className="w-4 h-4" /></button>
                     <MoreMenu iconOnly label={`More for ${nameOf(r)}`} items={menuFor(r, i)}
                       triggerClass={`${btnIcon} !w-9 !h-9`} />
                   </div>
                 </li>
+                </React.Fragment>
               );
             })}
+            {off && off.at >= rows.length && <li>{undoLine}</li>}
           </ol>
           <p className="shrink-0 px-3 py-2.5 border-t border-[var(--color-border)] text-body text-[var(--color-text-muted)]">{kept}</p>
         </aside>
 
         {/* Phone and narrow screens: a row of chips over the sheets. */}
         <div className="md:hidden shrink-0 border-b border-[var(--color-border)]">
+          {off && <div className="px-3 pt-2">{undoLine}</div>}
           <ol ref={chipsRef} className="relative flex items-center gap-2 px-3 py-2 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" data-staged-chips>
             {rows.map((r, i) => {
               const on = r.staged.id === shownId;

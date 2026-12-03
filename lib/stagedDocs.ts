@@ -269,6 +269,17 @@ export function unstageDoc(orgId: string, uid: string, id: string): StagedState 
   return commit(key, { docs: cur.docs.filter((d) => d.id !== id), markups }, { docs: true, markups: hadMarks });
 }
 
+/** Undo of a take-off: the document back in its place, with the markups it had. */
+export function restageDoc(orgId: string, uid: string, doc: StagedDoc, at: number, marks?: PageMarkups | null): StagedState {
+  const key = stagedKey(orgId, uid);
+  const cur = load(key);
+  if (cur.docs.some((d) => d.id === doc.id)) return cur;
+  const docs = [...cur.docs];
+  docs.splice(Math.min(Math.max(at, 0), docs.length), 0, clean(doc));
+  const markups = marks && hasMarkups(marks) ? { ...cur.markups, [doc.id]: marks } : cur.markups;
+  return commit(key, { docs, markups }, { docs: true, markups: markups !== cur.markups });
+}
+
 /** Stage it, or take it off when it is staged. Returns whether it is staged now. */
 export function toggleStaged(orgId: string, uid: string, doc: StagedDoc): boolean {
   const cur = readStaged(orgId, uid);
@@ -405,6 +416,7 @@ export function useStagedDocs(orgId: string | null | undefined, uid: string | nu
       hasMarkups: (id: string) => hasMarkups(state.markups[id]),
       add: (docs: StagedDoc[]) => run((o, u) => { stageDocs(o, u, docs); }),
       remove: (id: string) => run((o, u) => { unstageDoc(o, u, id); }),
+      restore: (doc: StagedDoc, at: number, marks?: PageMarkups | null) => run((o, u) => { restageDoc(o, u, doc, at, marks); }),
       toggle: (doc: StagedDoc) => run((o, u) => { toggleStaged(o, u, doc); }),
       move: (id: string, dir: -1 | 1) => run((o, u) => { moveStaged(o, u, id, dir); }),
       clear: () => run((o, u) => { clearStaged(o, u); }),

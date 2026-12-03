@@ -18,7 +18,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera, Check, ClipboardList, ClipboardCopy, Clock, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
-  ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Trash2, Upload, X, Eye,
+  ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Upload, X, Eye,
 } from "lucide-react";
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
 import PackageNavBar from "@/components/projects/packages/PackageNavBar";
@@ -32,6 +32,7 @@ import { ErrorNote } from "@/components/ui/ErrorNote";
 import DropZone from "@/components/ui/DropZone";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { appConfirm } from "@/components/providers/DialogProvider";
+import { purgeItemFiles as purge } from "@/lib/packageItemFiles";
 import { sayError } from "@/components/projects/sayError";
 import DocScanner from "@/components/scan/DocScanner";
 import AddFromApp from "@/components/projects/packages/AddFromApp";
@@ -110,6 +111,23 @@ export default function PackageBuilder({
   // Files offered for filing to the equipment for good ("auto": it has nothing on file).
   const [offer, setOffer] = useState<{ ids: string[]; auto: boolean } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  // The item just taken out, kept for Undo where it was. Its stored file is
+  // deleted only once Undo is gone (time up, another take-out, another
+  // package or the window closed), so Undo always gets the real thing back.
+  const [out, setOut] = useState<{ it: PkgItem; at: number; key: string } | null>(null);
+  const outNow = useRef(out);
+  useEffect(() => { outNow.current = out; }, [out]);
+  // Undo lasts a while, then the file goes for good.
+  useEffect(() => {
+    if (!out) return;
+    const t = window.setTimeout(() => { purge(out.it); setOut(null); }, 30_000);
+    return () => window.clearTimeout(t);
+  }, [out]);
+  // Moving to another package or closing: no Undo left, so the file goes.
+  useEffect(() => {
+    if (outNow.current && outNow.current.key !== key) { purge(outNow.current.it); setOut(null); }
+  }, [key]);
+  useEffect(() => () => { if (outNow.current) purge(outNow.current.it); }, []);
   const [scan, setScan] = useState<null | { for: "add" } | { for: "signed"; id: string; title: string }>(null);
   // A scan back from "Scan pages" whose code didn't say which form it is: asked.
   const [scanned, setScanned] = useState<null | { pdf: Uint8Array; pages: number; other?: string }>(null);
@@ -160,10 +178,10 @@ export default function PackageBuilder({
     return () => { on = false; };
   }, [pkg, projectId, key]);
 
-  const change = useCallback(async (words: string, fn: (p: WoPackage) => WoPackage) => {
+  const change = useCallback(async (words: string, fn: (p: WoPackage) => WoPackage): Promise<boolean> => {
     setBusy(words); setError(null); setNote(null); setCoverOffer(null);
-    try { await updatePackage(orgId, projectId, key, fn); sayPackagesChanged(projectId); }
-    catch (e) { setError(sayError(e)); }
+    try { await updatePackage(orgId, projectId, key, fn); sayPackagesChanged(projectId); return true; }
+    catch (e) { setError(sayError(e)); return false; }
     finally { setBusy(null); }
   }, [orgId, projectId, key]);
 
@@ -244,6 +262,14 @@ export default function PackageBuilder({
   // Photos on the cover don't take pages of their own (a kit's own cover has no room: they do then).
   const onCover = new Set(kit.cover ? [] : coverPhotos(items).map((i) => i.id));
   const listed = items.map((it, i) => ({ it, i })).filter((x) => !onCover.has(x.it.id));
+  // Undo sits where the item was: before the row now in its place, or last.
+  const undoAt = out && out.key === key ? (listed.find((x) => x.i >= out.at)?.i ?? null) : null;
+  const outRow = out && out.key === key ? (
+    <li key="taken-out" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-2 min-h-12 bg-[var(--color-surface-2)] text-body">
+      <span className="min-w-0 flex-1 basis-48 text-[var(--color-text)]"><b className="font-medium break-words">{out.it.title}</b> is out of the package.</span>
+      <Button variant="secondary" onClick={() => void undoOut()} disabled={!!busy}>Undo</Button>
+    </li>
+  ) : null;
   const tocN = tocAfter ?? contentsPages(listed.length, kit.toc ? (kit.toc.region?.h ?? 550) : null, !!kit.toc?.region?.cols);
   const starts: Array<number | null> = [];
   {
@@ -393,13 +419,26 @@ export default function PackageBuilder({
     } catch (e) { setError(sayError(e)); }
   };
 
-  const remove = async (it: PkgItem) => {
-    if (!(await appConfirm({ title: `Take ${it.title} out of the package?`, message: it.signed ? "Its signed copy goes with it." : undefined, confirmLabel: `Take it out`, tone: "danger" }))) return;
-    await change("Taking it out", (p) => ({ ...p, items: p.items.filter((i) => i.id !== it.id) }));
-    // A photo borrowed from the equipment registry stays there.
-    const gone = [(it.kind === "photo" || it.kind === "file") && !it.shared ? it.path : undefined, it.signed?.path].filter(Boolean) as string[];
-    for (const g of gone) void import("@/lib/storage").then((m) => m.deleteFile(g)).catch(() => undefined);
+  // One tap, no question: it comes out at once and Undo puts it back where it was.
+  const remove = async (it: PkgItem, at: number) => {
+    const before = outNow.current;
+    if (!(await change("Taking it out", (p) => ({ ...p, items: p.items.filter((i) => i.id !== it.id) })))) return;
+    if (before) purge(before.it);
+    setOut({ it, at, key });
   };
+  const undoOut = async () => {
+    const o = outNow.current;
+    if (!o) return;
+    setOut(null);
+    const back = await change("Putting it back", (p) => {
+      if (p.items.some((i) => i.id === o.it.id)) return p;
+      const next = [...p.items];
+      next.splice(Math.min(o.at, next.length), 0, o.it);
+      return { ...p, items: next };
+    });
+    if (!back) setOut(o);
+  };
+
   const move = (from: number, to: number) => change("Moving", (p) => ({ ...p, items: moveItem(p.items, from, to) }));
   // Scanned pages that aren't a signed form: added under the name given.
   const addScan = async (sc: { pdf: Uint8Array; pages: number }, title: string) => {
@@ -666,7 +705,6 @@ export default function PackageBuilder({
               ...(it.signed ? [{ icon: <X aria-hidden className="w-4 h-4" />, label: "Back to the blank", onClick: () => void change("Putting the blank back", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, signed: undefined } : x)) })) }] : []),
             ] : []),
             ...(asset && it.path && (it.kind === "file" || it.kind === "photo") ? [{ icon: <Library aria-hidden className="w-4 h-4" />, label: `File to ${asset.tag} for good`, line: true, onClick: () => setOffer({ ids: [it.id], auto: false }) }] : []),
-            { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: "Take it out", tone: "bad" as const, line: true, onClick: () => void remove(it) },
           ];
           const Icon = it.kind === "drawing" ? FileText : it.kind === "photo" ? FileImage : FileStack;
           // Blank or signed: beside the name on a wide screen, under it on a phone (the name gets the room).
@@ -676,16 +714,17 @@ export default function PackageBuilder({
               {it.signed ? `Signed, ${when(it.signed.at, tz)}${it.signed.from ? ` (${it.signed.from.name})` : ""}` : "Blank"}{it.history?.length ? ` · ${it.history.length} earlier cop${it.history.length === 1 ? "y" : "ies"} kept` : ""}
             </span>
           );
-          return (
+          const row = (
             <li key={it.id}
               draggable={canManage && !filed}
               onDragStart={() => setDrag(i)} onDragEnd={() => { setDrag(null); setOver(null); }}
               onDragOver={(e) => { if (drag === null) return; e.preventDefault(); setOver(i); }}
               onDrop={(e) => { e.preventDefault(); if (drag !== null && drag !== i) void move(drag, i); setDrag(null); setOver(null); }}
-              className={`flex items-center gap-2.5 px-2.5 py-2 min-h-14 bg-[var(--color-surface)] ${drag === i ? "opacity-50" : ""} ${over === i && drag !== null && drag !== i ? "shadow-[inset_0_2px_0_var(--color-current)]" : ""}`}>
+              className={`flex items-center gap-2.5 max-sm:gap-1.5 px-2.5 max-sm:px-1.5 py-2 min-h-14 bg-[var(--color-surface)] ${drag === i ? "opacity-50" : ""} ${over === i && drag !== null && drag !== i ? "shadow-[inset_0_2px_0_var(--color-current)]" : ""}`}>
               {canManage && !filed && <GripVertical aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)] cursor-grab pointer-coarse:hidden" />}
               <span className="w-6 shrink-0 text-center text-caption tabular-nums text-[var(--color-text-muted)]">{k + 1}</span>
-              <Icon aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+              {/* On a phone the line under the name says the kind; the name gets the room. */}
+              <Icon aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)] max-sm:hidden" />
               <span className="min-w-0 flex-1">
                 {renaming === it.id ? (
                   <form onSubmit={(e) => { e.preventDefault(); const v = String(new FormData(e.currentTarget).get("t") ?? "").trim(); setRenaming(null); if (v && v !== it.title) void change("Renaming", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, title: v } : x)) })); }}>
@@ -703,10 +742,19 @@ export default function PackageBuilder({
                   : bomLines.length === 0 ? <span className="block text-caption text-[var(--color-text-muted)]">No lines in the materials register for {pkg.wos.length === 1 ? `WO ${pkg.wos[0]}` : "these work orders"} yet: it prints with the header filled and the rows blank.</span> : null)}
               </span>
               {status && <span className="shrink-0 max-sm:hidden">{status}</span>}
+              {canManage && !filed && (
+                // Out in one tap, right on its row; Undo shows where it was.
+                <button type="button" onClick={() => void remove(it, i)} disabled={!!busy} aria-label={`Take ${it.title} out of the package`} title="Take it out"
+                  className="ui-press shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--state-overdue-text)] disabled:opacity-50">
+                  <X aria-hidden className="w-4 h-4" />
+                </button>
+              )}
               {canManage && !filed && <MoreMenu items={menu} label={`${it.title}: more`} iconOnly triggerClass="shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]" />}
             </li>
           );
+          return undoAt === i ? <React.Fragment key={it.id}>{outRow}{row}</React.Fragment> : row;
         })}
+        {out && out.key === key && undoAt == null && outRow}
         {!listed.length && <li className="px-3 py-3 text-body text-[var(--color-text-muted)]">Nothing in it yet. {kit.forms.length ? "Add forms, drawings or files." : "The kit has no forms yet: add them once and every package gets the right ones."}</li>}
       </ol>
 
