@@ -423,8 +423,7 @@ export default function CostsTab({ orgId, projectId, canManage, uid, userEmail, 
             onClose={() => setImporting(null)} />
         ) : canManage && (accounts.length === 0 || showDrop) ? (
           <div className="px-4 sm:px-5 pb-4">
-            <BudgetDocDrop orgId={orgId} projectId={projectId} onRead={setImporting}
-              label={accounts.length === 0 ? "Drop the AFE, estimate or budget sheet to build the budget" : undefined} />
+            <BudgetDocDrop orgId={orgId} projectId={projectId} onRead={setImporting} />
           </div>
         ) : null}
         <div className="border-t border-[var(--color-border)]">

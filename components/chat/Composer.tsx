@@ -20,7 +20,7 @@ import {
   Paperclip, Send, Square, SlidersHorizontal, X, Image as ImageIcon, FileText, Check,
 } from "lucide-react";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { SourcesMenu, AnswerMenu, SkillHint } from "./AskControls";
 import type { AnswerSkill } from "@/lib/answerSkills";
@@ -29,6 +29,9 @@ import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import type { KnowledgeLibrary } from "@/lib/knowledge";
 import { SCOPE_META, fmtBytes } from "./shared";
 import type { AnswerMode } from "@/lib/answerModes";
+
+/** What the chat takes: the same kinds the paperclip always picked. */
+const COMPOSER_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,application/pdf";
 
 export interface PendingAttachment {
   localId: string;
@@ -87,7 +90,6 @@ export default function Composer({
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const drag = useFileDrag(onAddFiles, busy);
   const isMobile = useIsMobile();
   const placeholder = disabledReason ?? (isMobile ? SCOPE_META[scope].short : SCOPE_META[scope].placeholder);
 
@@ -135,16 +137,14 @@ export default function Composer({
   };
 
   return (
-    <div
-      {...drag.bind}
-      className={`ui-field-box relative rounded-2xl border bg-[var(--color-surface)] border-[var(--color-border-control)] shadow-[var(--shadow-card)] ${drag.ring}`}
+    // The whole box takes files: dropped, pasted, or from the paperclip
+    // (this zone's picker) and Photo.
+    <DropZone variant="wrap" multiple accept={COMPOSER_ACCEPT} kinds="images or PDFs" what="images or PDFs"
+      disabled={busy} inputRef={fileRef}
+      letGo={(n) => `Let go to attach ${n === 1 ? "it" : `${n} files`} to this question`}
+      onFiles={onAddFiles}
+      className="ui-field-box rounded-2xl border bg-[var(--color-surface)] border-[var(--color-border-control)] shadow-[var(--shadow-card)]"
     >
-      {drag.over && (
-        <div className="absolute inset-0 z-10 rounded-xl bg-[var(--color-surface-2)] flex flex-col items-center justify-center text-reading font-medium text-[var(--color-text)] pointer-events-none">
-          {drag.say}
-          <span className="text-body font-normal text-[var(--color-text-muted)]">Images and PDFs, for this question only</span>
-        </div>
-      )}
 
       {attachments.length > 0 && (
         <div className="px-3 pt-3 flex flex-wrap gap-1.5">
@@ -204,10 +204,8 @@ export default function Composer({
       )}
 
       <div className="flex items-center gap-1 px-2 pb-2">
-        <input ref={fileRef} type="file" multiple hidden accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
-          onChange={(e) => { onAddFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
-        <button type="button" onClick={() => fileRef.current?.click()} title="Attach an image or PDF (for this question only)" aria-label="Attach a file"
-          className="h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
+        <button type="button" onClick={() => fileRef.current?.click()} disabled={busy} title="Attach an image or PDF (for this question only)" aria-label="Attach a file"
+          className="h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">
           <Paperclip className="w-4 h-4" />
         </button>
         {/* Phones: take the picture right here, as many as the question
@@ -257,7 +255,7 @@ export default function Composer({
           </button>
         )}
       </div>
-    </div>
+    </DropZone>
   );
 }
 

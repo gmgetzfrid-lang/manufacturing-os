@@ -18,6 +18,7 @@ import { Check, ChevronDown, ClipboardList, FileSpreadsheet, FileText, Upload, P
 import { planningPath, scheduleMatch, type PathKey } from "@/lib/planningPath";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import DropZone from "@/components/ui/DropZone";
 import { appConfirm, appPrompt } from "@/components/providers/DialogProvider";
 import { cancelMilestone, restoreCancelledMilestone } from "@/lib/milestones";
 import { sayError } from "@/components/projects/sayError";
@@ -343,7 +344,6 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
   };
 
   if (scope === undefined) return null;
-  const fileInput = <input ref={input} type="file" accept={LIST_ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void take(e.target.files?.[0]); e.target.value = ""; }} />;
   // No work yet: the path still shows (adding the work first), for whoever
   // can plan it, until the project has a schedule of its own.
   if (!scope && (!canManage || !noSchedule)) return null;
@@ -411,7 +411,6 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
   return (
     <div className="grid gap-4">
       {onNext && <NextReporter onNext={onNext} next={nowNext} />}
-      {fileInput}
       <input ref={pkgInput} type="file" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} />
 
       {/* The planning path: the five steps in order. The current one stands
@@ -476,7 +475,9 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
           {canManage && <InlineAddRow fields={ADD_FIELDS} what="job" addLabel="Add" wrap
             onAdd={(v) => addTyped([{ what: v.what, equipment: v.equipment, wo: v.wo }])}
             onPasteRows={(rows) => addTyped(rows.map((r) => ({ what: r[0] ?? "", equipment: r[1], wo: r[2] })))} />}
-          {canManage && <Button variant="secondary" className="justify-self-start" onClick={() => input.current?.click()} loading={busy}><Upload className="w-4 h-4" /> Import a work order list</Button>}
+          {canManage && <DropZone variant="compact" accept={LIST_ACCEPT} kinds="Excel or CSV" what="a work order list" chooseLabel="Import a work order list"
+            icon={FileSpreadsheet} busy={busy ? "Reading the list" : false} inputRef={input} letGo={() => "Let go to read the list"}
+            onFiles={(fs) => void take(fs[0])} />}
         </section>
       )}
 
@@ -488,7 +489,10 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
       )}
 
       {n > 0 && scope && <section id="scope-list" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden" aria-labelledby="scope-title">
-        <div className="px-5 pt-4 pb-3 flex flex-wrap items-start gap-x-4 gap-y-2">
+        {/* A new list dropped on the heading is read against this one. */}
+        <DropZone variant="wrap" accept={LIST_ACCEPT} kinds="Excel or CSV" what="a work order list" disabled={!canManage || busy}
+          inputRef={input} letGo={() => "Let go to check it against this list"} onFiles={(fs) => void take(fs[0])}
+          className="px-5 pt-4 pb-3 flex flex-wrap items-start gap-x-4 gap-y-2">
           {/* On a phone the button goes under the title, so neither squeezes. */}
           <div className="min-w-0 flex-1 basis-full sm:basis-auto">
             <h2 id="scope-title" className="font-display text-section font-semibold text-[var(--color-text)]">Scope <span className="font-normal text-[var(--color-text-muted)] tabular-nums">· {n} {jobWord}</span></h2>
@@ -501,7 +505,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
             {kit && <Button variant="secondary" onClick={() => openKit()}><ClipboardList className="w-4 h-4" /> Package kit</Button>}
             <Button variant="secondary" onClick={() => input.current?.click()} loading={busy && !incoming}><Upload className="w-4 h-4" /> {scope.source.sheet ? "Import the list again" : "Import a work order list"}</Button>
           </div>}
-        </div>
+        </DropZone>
 
         <div className="px-5 pb-4 flex flex-wrap gap-x-7 gap-y-2">
           <Metric label="Equipment" value={String(equipment)} />

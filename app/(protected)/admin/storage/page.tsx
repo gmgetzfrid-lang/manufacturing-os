@@ -23,6 +23,7 @@ import { useRole } from "@/components/providers/RoleContext";
 import { supabase } from "@/lib/supabase";
 import { CATEGORY_LABEL, type DataClass } from "@/lib/storageClassify";
 import { appConfirm } from "@/components/providers/DialogProvider";
+import DropZone from "@/components/ui/DropZone";
 import FileThumb from "@/components/ui/FileThumb";
 import { tryUpload } from "@/lib/uploadRetry";
 import { PageShell } from "@/components/ui/PageShell";
@@ -1120,13 +1121,11 @@ export default function StorageBackupPage() {
                       bytes={pendingTicketArchive.bytes} busy={ticketCommitting}
                       onReclaim={() => void commitTicketArchive()} onDiscard={() => void cancelPending(pendingTicketArchive.archiveId, "ticket")} />
                   )}
-                  <div className="mt-4 pt-3 border-t border-[var(--color-border)] flex items-center justify-between gap-3 flex-wrap">
-                    <p className="text-body text-[var(--color-text-muted)]">Bringing closed requests back? Restore them from the saved archive.</p>
-                    <label className={`${btnQuiet} cursor-pointer ${ticketRestoreBusy ? "opacity-50 pointer-events-none" : ""}`}>
-                      {ticketRestoreBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FolderArchive className="w-4 h-4" />} Restore from archive
-                      <input type="file" accept=".zip" className="sr-only" disabled={ticketRestoreBusy}
-                        onChange={(e) => { const f = e.target.files?.[0]; if (f) void restoreTicketsFromArchive(f); e.currentTarget.value = ""; }} />
-                    </label>
+                  <div className="mt-4 pt-3 border-t border-[var(--color-border)]">
+                    <p className="text-body text-[var(--color-text-muted)] mb-2">Bringing closed requests back? Restore them from the saved archive.</p>
+                    <DropZone variant="compact" accept=".zip" what="the saved archive .zip" icon={FolderArchive} chooseLabel="Restore from archive"
+                      busy={ticketRestoreBusy ? "Uploading and restoring" : false}
+                      onFiles={(fs) => void restoreTicketsFromArchive(fs[0])} />
                   </div>
                   {ticketRestoreFile && (
                     <div className="mt-2 flex items-center gap-2.5">

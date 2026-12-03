@@ -6,9 +6,10 @@ import { useToast } from "@/components/providers/ToastProvider";
 // description. Mirrors SharePoint's library/folder customization, tied
 // to the workspace palette via the "brand" duotone tint.
 
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import { createPortal } from "react-dom";
-import { X, Check, Loader2, ImageIcon, Upload } from "lucide-react";
+import { X, Check, Loader2, ImageIcon } from "lucide-react";
+import DropZone from "@/components/ui/DropZone";
 import { NODE_ICON_KEYS, NodeIcon } from "@/lib/nodeIcons";
 import NodeCover, { type NodeAppearanceLike } from "@/components/documents/NodeCover";
 import { uploadToPath } from "@/lib/storage";
@@ -17,7 +18,7 @@ import { useEscapeClose } from "@/components/documents/useEscapeClose";
 
 import { friendlyError } from "@/lib/friendlyError";
 import { FieldError } from "@/components/ui/Field";
-const COLOR_SWATCHES = ["#4f46e5", "#2563eb", "#0ea5e9", "#0d9488", "#059669", "#65a30d", "#ea580c", "#dc2626", "#e11d48", "#db2777", "#7c3aed", "#475569"];
+const COLOR_SWATCHES = ["#4f46e5", "#2563eb", "#0ea5e9", "#0d9488", "#059669", "#65a30d", "#ca8a04", "#ea580c", "#dc2626", "#7c3aed", "#475569", "#78716c"];
 
 export interface CustomizeValue {
   description?: string;
@@ -56,8 +57,6 @@ export default function CustomizeNodeModal({
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [bgUploading, setBgUploading] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const bgFileRef = useRef<HTMLInputElement>(null);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -159,19 +158,13 @@ export default function CustomizeNodeModal({
           {/* cover image */}
           <div>
             <label className="text-body font-medium text-[var(--color-text-faint)] flex items-center gap-1.5"><ImageIcon className="w-3 h-3" /> Cover image</label>
-            <div className="mt-1 flex gap-2">
+            <div className="mt-1 space-y-2">
               <input aria-label="Cover image URL" value={v.coverImageUrl ?? ""} onChange={(e) => set({ coverImageUrl: e.target.value || undefined })}
-                placeholder={storagePrefix ? "Paste a URL or upload →" : "https://…/photo.jpg"}
-                className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-body text-[var(--color-text)]" />
+                placeholder={storagePrefix ? "Paste a link, or add an image below" : "https://…/photo.jpg"}
+                className="w-full min-w-0 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-body text-[var(--color-text)]" />
               {storagePrefix && (
-                <>
-                  <input ref={fileRef} type="file" accept="image/*" className="hidden"
-                    onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleUpload(f); e.target.value = ""; }} />
-                  <button onClick={() => fileRef.current?.click()} disabled={uploading}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-body font-medium border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 shrink-0">
-                    {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}{" "}{uploading ? "Uploading" : "Upload"}
-                  </button>
-                </>
+                <DropZone variant="compact" accept="image/*" what="a cover image" busy={uploading ? "Uploading" : false}
+                  onFiles={(fs) => void handleUpload(fs[0])} />
               )}
             </div>
             {v.coverImageUrl && !/^(https?:|data:|blob:)/i.test(v.coverImageUrl) && (
@@ -222,15 +215,10 @@ export default function CustomizeNodeModal({
             )}
             {v.bgType === "image" && (
               <div className="mt-2 space-y-2">
-                <input ref={bgFileRef} type="file" accept="image/*" className="hidden"
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleBgUpload(f); e.target.value = ""; }} />
-                <div className="flex items-center gap-2">
-                  <button onClick={() => bgFileRef.current?.click()} disabled={bgUploading || !storagePrefix}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-body font-medium border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50">
-                    {bgUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />} {v.bgImagePath ? "Replace image" : "Upload image"}
-                  </button>
-                  {v.bgImagePath && <span className="text-body text-[var(--color-text-muted)]">Image set</span>}
-                </div>
+                <DropZone variant="compact" accept="image/*" what={v.bgImagePath ? "a new background image" : "a background image"}
+                  chooseLabel={v.bgImagePath ? "Replace image" : "Choose an image"} disabled={!storagePrefix}
+                  busy={bgUploading ? "Uploading" : false} onFiles={(fs) => void handleBgUpload(fs[0])} />
+                {v.bgImagePath && <p className="text-body text-[var(--color-text-muted)]">Image set</p>}
                 <label className="block text-body text-[var(--color-text-muted)]">
                   Strength {Math.round((v.bgOpacity ?? 0.18) * 100)}%
                   <input type="range" min={5} max={35} value={Math.round((v.bgOpacity ?? 0.18) * 100)}

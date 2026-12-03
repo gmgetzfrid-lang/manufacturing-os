@@ -3,7 +3,7 @@
 import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useDraft, clearDraft } from '@/hooks/useDraft';
-import { useFileDrag } from '@/hooks/useFileDrag';
+import DropZone from '@/components/ui/DropZone';
 import { tryUpload } from '@/lib/uploadRetry';
 import { Modal, ModalHeader, ModalBody, ModalFooter } from '@/components/ui/Modal';
 import { PageShell } from '@/components/ui/PageShell';
@@ -314,31 +314,13 @@ interface UploadIFCModalProps {
 
 const UploadIFCModal = ({ onClose, onSubmit, isLoading, error }: UploadIFCModalProps) => {
   const [file, setFile] = useState<File | null>(null);
-  const drag = useFileDrag((fs) => { if (fs[0]) setFile(fs[0]); }, isLoading);
 
   return (
     <Modal onClose={onClose} dismissable={!isLoading}>
       <ModalHeader icon={Stamp} title="Issue for construction" subtitle="Add the final stamped PDF." onClose={isLoading ? undefined : onClose} />
       <ModalBody className="space-y-3">
-          <label {...drag.bind} className={`flex flex-col items-center justify-center w-full min-h-32 p-4 border border-dashed border-[var(--color-border-control)] rounded-xl cursor-pointer bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)] transition-colors ${drag.ring}`}>
-            {drag.over ? (
-              <p className="text-reading font-medium text-[var(--color-text)]">{drag.say}</p>
-            ) : file ? (
-              <div className="flex items-center gap-3 min-w-0">
-                <FileThumb file={file} />
-                <div className="min-w-0 text-left">
-                  <p className="text-reading font-medium text-[var(--color-text)] truncate">{file.name}</p>
-                  <p className="text-body text-[var(--color-text-muted)]">PDF, {formatBytes(file.size)}. Tap to pick another.</p>
-                </div>
-              </div>
-            ) : (
-              <div className="text-center">
-                <UploadCloud aria-hidden className="w-6 h-6 text-[var(--color-text-faint)] mx-auto mb-2" />
-                <p className="text-reading text-[var(--color-text)]">Drop the stamped PDF here, or <span className="text-[var(--color-accent-text)]">pick it</span></p>
-              </div>
-            )}
-            <input type="file" className="hidden" accept=".pdf" onChange={(e) => { const f = e.target.files?.[0]; if (f) setFile(f); e.target.value = ''; }} />
-          </label>
+          <DropZone accept=".pdf,application/pdf" what="the stamped PDF" icon={UploadCloud} disabled={isLoading}
+            files={file ? [file] : []} onRemove={() => setFile(null)} onFiles={(fs) => setFile(fs[0])} />
           {error && <ErrorNote compact title="The PDF didn't upload." next={`${error} The file is still picked: tap Try again.`} />}
       </ModalBody>
       <ModalFooter>
@@ -1073,7 +1055,7 @@ export default function TicketDetailView() {
   };
 
   // Drop a file anywhere on the Files card: it asks what kind it is, then adds it.
-  const filesDrag = useFileDrag((fs) => { if (fs[0]) { setUploadError(null); setFileToUpload(fs[0]); } }, isUploading || !!ticket?.archivedAt);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
 
   const initiateWorkflowAction = async (action: WorkflowAction) => {
     if (!ticket) return;
@@ -1558,20 +1540,9 @@ export default function TicketDetailView() {
     <>
     <TakePhotosButton max={1} title="Photo for this request" disabled={isUploading} className={heroQuiet}
       onFiles={(fs) => { setUploadError(null); setFailedUpload(null); setFileToUpload(fs[0]); }} />
-    <label className={`${heroQuiet} cursor-pointer ${isUploading ? 'opacity-50 pointer-events-none' : ''}`}>
+    <button type="button" onClick={() => filesInputRef.current?.click()} disabled={isUploading} className={heroQuiet}>
       <UploadCloud aria-hidden className="w-4 h-4" /> Add a file
-      <input
-        type="file"
-        className="sr-only"
-        disabled={isUploading}
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          // Everyone says what kind of file it is.
-          if (file) { setUploadError(null); setFailedUpload(null); setFileToUpload(file); }
-          e.target.value = '';
-        }}
-      />
-    </label>
+    </button>
     </>
   ) : null;
 
@@ -1898,15 +1869,17 @@ export default function TicketDetailView() {
           </Card>
 
           {/* Files: drop one anywhere here to add it. */}
-          <section {...filesDrag.bind} aria-labelledby="req-files" className={`min-w-0 rounded-xl ${filesDrag.ring}`}>
+          {/* Drop a file anywhere on the files. Everyone says what kind it is next. */}
+          <DropZone variant="wrap" what="a file" inputRef={filesInputRef}
+            disabled={isUploading || !!ticket.archivedAt || !canAddFile} className="min-w-0 rounded-xl"
+            onFiles={(fs) => { setUploadError(null); setFailedUpload(null); setFileToUpload(fs[0]); }}>
+          <section aria-labelledby="req-files" className="min-w-0">
             <div className="flex flex-wrap items-end gap-x-3 gap-y-2 mb-3 min-h-8">
               <h2 id="req-files" className="font-display text-section leading-tight font-semibold text-[var(--color-text)]">
                 Files {fileCount > 0 && <span className="ui-count">{fileCount}</span>}
               </h2>
               <div className="flex-1" />
-              {filesDrag.over
-                ? <span className="text-body font-medium text-[var(--color-text)]">{filesDrag.say}</span>
-                : !ticket.archivedAt && canAddFile && <span className="max-md:hidden text-body text-[var(--color-text-muted)]">Drop a file here, or</span>}
+              {!ticket.archivedAt && canAddFile && <span className="max-md:hidden pointer-coarse:hidden text-body text-[var(--color-text-muted)]">Drop a file here, or</span>}
               {pickFile}
             </div>
             <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
@@ -1991,6 +1964,7 @@ export default function TicketDetailView() {
               </table>
             </div>
           </section>
+          </DropZone>
 
           {/* Formal approvals / e-signatures */}
           {ticket.id && (

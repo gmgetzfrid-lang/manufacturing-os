@@ -24,10 +24,10 @@
 // can be edited, reopened, or voided (with a confirm and an Undo).
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import Link from "next/link";
 import {
-  FileText, Loader2, Sparkles, Search, X, Plus, Check, ChevronRight, ShieldCheck, ListChecks, Ban, Wand2, Pencil, RotateCcw, Paperclip, Trash2, UploadCloud,
+  FileText, Loader2, Sparkles, Search, X, Plus, Check, ChevronRight, ShieldCheck, ListChecks, Ban, Wand2, Pencil, RotateCcw, Paperclip, Trash2,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { listParties, type Actor, type CostParty } from "@/lib/costs";
@@ -236,7 +236,6 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
   const [uploading, setUploading] = useState<File | null>(null);
   // A file that didn't go through is kept, so Try again needs no re-picking.
   const [failed, setFailed] = useState<File | null>(null);
-  const fileRef = React.useRef<HTMLInputElement | null>(null);
   const upload = async (file: File | null | undefined) => {
     if (!file) return;
     setFailed(null);
@@ -257,12 +256,10 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
       setUploading(null);
       await read(picked);
     } catch (e) { setErr(sayError(e)); if (!filed) setFailed(file); }
-    finally { setUploading(null); if (fileRef.current) fileRef.current.value = ""; }
+    finally { setUploading(null); }
   };
   const [reading, setReading] = useState(false);
   const [proposed, setProposed] = useState<SegmentedItem[] | null>(null);
-  // The drop box lights up and says what letting go will do.
-  const drag = useFileDrag((fs) => { void upload(fs[0]); }, !!proposed || !!doc || !!uploading || reading);
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -318,31 +315,28 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
   };
 
   return (
-    <div className="px-4 py-3 border-b border-[var(--color-border)] space-y-2" {...drag.bind}>
+    <div className="px-4 py-3 border-b border-[var(--color-border)] space-y-2">
       {!proposed ? (
         <>
           {!doc && (
-            <div className={`rounded-xl border-2 border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 flex items-center gap-3 flex-wrap ${drag.ring}`}>
-              <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="hidden" onChange={(e) => void upload(e.target.files?.[0])} />
-              <button type="button" onClick={() => fileRef.current?.click()} disabled={!!uploading || reading || !home?.place}
-                className={`h-10 pointer-coarse:h-11 inline-flex items-center gap-1.5 px-3.5 rounded-lg text-body font-medium disabled:opacity-50 ${home?.place ? "bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)]" : "border border-[var(--color-border-strong)] text-[var(--color-text)]"}`}>
-                {uploading || reading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />} {uploading ? "Uploading…" : reading ? "Reading it…" : `Upload the ${kind === "pssr" ? "PSSR" : "checklist"} (PDF)`}
-              </button>
-              {(uploading || failed) && (
-                <span className="basis-full sm:basis-auto inline-flex items-center gap-2 min-w-0 text-caption">
-                  <FileThumb file={(uploading ?? failed)!} size={32} />
-                  <span className="min-w-0 truncate text-[var(--color-text)]">{(uploading ?? failed)!.name} <span className="text-[var(--color-text-muted)]">· {fileSize((uploading ?? failed)!.size)}{uploading ? " · uploading…" : " · didn't upload"}</span></span>
-                  {failed && !uploading && (
-                    <button type="button" onClick={() => void upload(failed)} className="shrink-0 h-8 pointer-coarse:h-11 inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
-                      Try again
-                    </button>
-                  )}
-                </span>
+            <div className="space-y-2">
+              {/* It's filed where you pick, then read into items for you to check. */}
+              <DropZone accept="application/pdf,.pdf" what={`${kind === "pssr" ? "the PSSR" : "the checklist"} (PDF)`}
+                hint="Filed where you pick below, then read into items for you to check."
+                busy={uploading ? `Uploading ${uploading.name}` : reading ? "Reading it" : false}
+                disabled={!home?.place} disabledWhy={!home?.place ? "Pick where this project's files go, below, first." : undefined}
+                onFiles={(fs) => void upload(fs[0])}
+                onReject={() => setErr("Upload the checklist as a PDF (in Word or Excel: File › Save As › PDF).")} />
+              {failed && !uploading && (
+                <div className="flex items-center gap-2 min-w-0 text-caption">
+                  <FileThumb file={failed} size={32} />
+                  <span className="min-w-0 flex-1 truncate text-[var(--color-text)]">{failed.name} <span className="text-[var(--color-text-muted)]">· {fileSize(failed.size)} · didn&apos;t upload</span></span>
+                  <button type="button" onClick={() => void upload(failed)} className="shrink-0 h-8 pointer-coarse:h-11 inline-flex items-center gap-1.5 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+                    Try again
+                  </button>
+                </div>
               )}
-              <span className={`text-body flex-1 min-w-48 inline-flex items-center gap-1.5 ${drag.over ? "font-medium text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>{drag.over ? drag.say : <>Or drop it here. <HelpTooltip><span className="font-normal">It&apos;s filed where you pick below, then read into items for you to check.</span></HelpTooltip></>}</span>
-              <div className="basis-full">
-                <ProjectFilePlace orgId={orgId} projectId={projectId} uid={actor.uid} canManage home={home} onChange={setHome} what={kind === "pssr" ? "the PSSR" : "the checklist"} />
-              </div>
+              <ProjectFilePlace orgId={orgId} projectId={projectId} uid={actor.uid} canManage home={home} onChange={setHome} what={kind === "pssr" ? "the PSSR" : "the checklist"} />
             </div>
           )}
           <div className="flex items-center gap-2 flex-wrap">

@@ -14,7 +14,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Sparkles, Send, AlertTriangle, ExternalLink, History, Globe,
   ChevronRight, ChevronDown, Copy, Check, PenLine, Eye,
-  ThumbsUp, ThumbsDown, FlaskConical, X, Waypoints, Loader2, Printer, Upload, RefreshCw, ShieldCheck, Plus, CircleHelp,
+  ThumbsUp, ThumbsDown, FlaskConical, X, Waypoints, Loader2, Printer, RefreshCw, ShieldCheck, Plus, CircleHelp,
 } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import StepPath from "@/components/ui/StepPath";
@@ -35,7 +35,7 @@ import AnswerTestEditor from "@/components/knowledge/AnswerTestEditor";
 import CandidateTablePanel from "@/components/knowledge/answer/CandidateTablePanel";
 import { Modal, ModalHeader } from "@/components/ui/Modal";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { useDraft } from "@/hooks/useDraft";
 
 export type DocLink = NonNullable<KnowledgeAnswer["mentionedDocs"]>[number];
@@ -1130,14 +1130,12 @@ function SettleBox({ items, inline, onAttach, onRethink, primary }: {
   primary: boolean;
 }) {
   const [added, setAdded] = useState<File[]>([]);
-  const pick = React.useRef<HTMLInputElement>(null);
   const take = (list: FileList | File[] | null) => {
     const files = list ? [...list] : [];
     if (files.length === 0 || !onAttach) return;
     onAttach(files);
     setAdded((a) => [...a, ...files]);
   };
-  const drag = useFileDrag((fs) => take(fs), !onAttach);
   const { best, needs } = settleParts(items);
   if (needs.length === 0 && best.length === 0) return null;
   return (
@@ -1160,22 +1158,10 @@ function SettleBox({ items, inline, onAttach, onRethink, primary }: {
         <div key={i} className="text-reading leading-relaxed text-[var(--color-text-muted)]">{inline(b.text)}</div>
       ))}
       {onAttach && (
-        <div
-          {...drag.bind}
-          onClick={() => pick.current?.click()}
-          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick.current?.click(); } }}
-          role="button" tabIndex={0}
-          className={`rounded-lg border-2 border-dashed px-3 py-3.5 text-center cursor-pointer transition-colors border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] ${drag.ring}`}>
-          <input ref={pick} id="settle-drop" type="file" multiple hidden
-            accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
-            onChange={(e) => { take(e.target.files); e.target.value = ""; }} />
-          <div className="text-body font-medium text-[var(--color-text)] inline-flex items-center gap-1.5">
-            <Upload className="w-4 h-4 text-[var(--color-text-muted)]" /> {drag.over ? drag.say : "Drop the document here, or a photo of the page"}
-          </div>
-          <div className="text-body text-[var(--color-text-muted)]">
-            {added.length > 0 ? "Added below. It goes with the next ask." : "PDF or image, read for this question, not added to the library"}
-          </div>
-        </div>
+        <DropZone variant="compact" multiple inputId="settle-drop" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
+          kinds="PDF or image" what="the document, or a photo of the page" photos={{ title: "Photo of the page" }}
+          hint={added.length > 0 ? "Added below. It goes with the next ask." : "PDF or image, read for this question, not added to the library"}
+          onFiles={take} />
       )}
       {added.length > 0 && (
         <ul className="flex flex-wrap gap-1.5">

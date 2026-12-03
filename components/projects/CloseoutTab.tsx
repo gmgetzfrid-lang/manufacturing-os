@@ -55,7 +55,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { fileSize } from "@/components/projects/cost/FilePreview";
 import { sayError } from "@/components/projects/sayError";
@@ -974,11 +974,11 @@ function TurnoverRow({ it, canManage, busy, onRequired, onAccept, onFile }: { it
     catch (e) { setFailed({ file: f, error: sayError(e, "It didn't attach.") }); }
     finally { setSending(null); }
   };
-  const drag = useFileDrag((fs) => { void send(fs[0]); }, !canAttach || busy || !!sending);
   const st = it.required ? STATUS[it.status] : { word: "Not for this job", pill: "is-muted" };
   const small = "shrink-0 inline-flex items-center h-8 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50";
   return (
-    <div {...drag.bind} className={`${drag.ring}`}>
+    <DropZone variant="wrap" what={`the ${it.name}`} inputRef={file} disabled={!canAttach || busy || !!sending}
+      onFiles={(fs) => void send(fs[0])} className="rounded-lg">
     <div className={`py-2 flex items-center gap-3 text-body ${it.required ? "" : "opacity-60"}`}>
       <button type="button" role="switch" aria-checked={it.required} aria-label={`${it.name} needed for this job`} disabled={!canManage || busy} onClick={onRequired}
         className={`ui-hit relative w-9 h-5 rounded-full shrink-0 transition-colors ${it.required ? "bg-[var(--color-main)]" : "bg-[var(--color-border-strong)]"} disabled:opacity-60`}>
@@ -990,16 +990,12 @@ function TurnoverRow({ it, canManage, busy, onRequired, onAccept, onFile }: { it
         {st.word}
       </span>
       {canAttach && (
-        <>
-          <input ref={file} type="file" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) void send(f); if (file.current) file.current.value = ""; }} />
-          <button type="button" disabled={busy || !!sending} onClick={() => file.current?.click()} className={small}>Attach</button>
-        </>
+        <button type="button" disabled={busy || !!sending} onClick={() => file.current?.click()} className={small}>Attach</button>
       )}
       {canManage && it.required && it.status === "received" && (
         <button type="button" disabled={busy} onClick={onAccept} className={small}>Accept</button>
       )}
     </div>
-    {drag.over && <div className="pb-2 text-body font-medium text-[var(--color-text)]">{drag.say}</div>}
     {(sending || failed) && (
       <div className="pb-2 flex items-center gap-2 text-body">
         <FileThumb file={(sending ?? failed!.file)} size={28} />
@@ -1009,6 +1005,6 @@ function TurnoverRow({ it, canManage, busy, onRequired, onAccept, onFile }: { it
         {failed && !sending && <button type="button" onClick={() => void send(failed.file)} className={small}>Try again</button>}
       </div>
     )}
-    </div>
+    </DropZone>
   );
 }

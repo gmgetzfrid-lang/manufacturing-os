@@ -20,7 +20,7 @@
 // budget line it belongs on.
 
 import { PreviewButton, fileOfDoc, fileSize } from "@/components/projects/cost/FilePreview";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import FileThumb from "@/components/ui/FileThumb";
 import React, { useMemo, useState } from "react";
@@ -486,7 +486,6 @@ function InvoiceDrop({ orgId, projectId, actor, onDone, setErr }: {
   onDone: () => void; setErr: (m: string | null) => void;
 }) {
   const [jobs, setJobs] = useState<InvoiceJob[]>([]);
-  const input = React.useRef<HTMLInputElement>(null);
   const working = jobs.some((j) => j.state === "waiting" || j.state === "uploading" || j.state === "reading");
   const patch = (key: string, p: Partial<InvoiceJob>) => setJobs((js) => js.map((j) => (j.key === key ? { ...j, ...p } : j)));
 
@@ -524,25 +523,14 @@ function InvoiceDrop({ orgId, projectId, actor, onDone, setErr }: {
     onDone();
   };
   const retry = async (j: InvoiceJob) => { await one(j); onDone(); };
-  const drag = useFileDrag((fs) => { void run(fs); }, working);
   const doneCount = jobs.filter((j) => j.state === "done").length;
 
   return (
     <div className="px-4 pb-2.5 space-y-1.5">
-      <div
-        {...drag.bind}
-        onClick={() => !working && input.current?.click()}
-        role="button" tabIndex={0}
-        onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && !working) input.current?.click(); }}
-        className={`rounded-lg border border-dashed px-3 py-2 pointer-coarse:min-h-11 flex items-center gap-2 text-caption cursor-pointer transition-colors ${
-          drag.over ? `border-[var(--color-main)] ${drag.ring}` : "border-[var(--color-border-strong)] hover:border-[var(--color-accent-ring)] bg-[var(--color-surface-2)]/30"}`}>
-        {working ? <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--color-text-muted)]" /> : <UploadCloud className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />}
-        <span className={`truncate ${drag.over ? "font-bold text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>
-          {drag.over ? drag.say : working ? "Uploading and reading…" : "Drop invoices here (PDF or photo, several at once is fine), or click to choose"}
-        </span>
-        <input ref={input} type="file" multiple accept={INVOICE_ACCEPT} className="hidden"
-          onChange={(e) => { void run([...(e.target.files ?? [])]); e.target.value = ""; }} />
-      </div>
+      <DropZone variant="compact" multiple accept={INVOICE_ACCEPT} kinds="PDF or photo" what="invoices"
+        hint="Several at once is fine." busy={working ? "Uploading and reading" : false}
+        photos={{ title: "Photos of the invoices", doneLabel: (n) => `Read ${n} invoice${n === 1 ? "" : "s"}` }}
+        onFiles={(fs) => void run(fs)} />
       {jobs.length > 0 && (
         <ul className="rounded-lg border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
           {jobs.map((j) => (
@@ -999,7 +987,6 @@ function UploadRow({ orgId, projectId, actor, kind, existingGroups, onDone, setE
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  const drag = useFileDrag((fs) => { setFile(fs[0]); setFailed(null); }, saving);
 
   const submit = async () => {
     if (!file) { setErr("Choose the PDF first."); return; }
@@ -1022,15 +1009,11 @@ function UploadRow({ orgId, projectId, actor, kind, existingGroups, onDone, setE
   };
 
   return (
-    <div {...drag.bind} className={`px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface-2)]/30 flex items-center gap-2 flex-wrap ${drag.ring}`}>
-      <label className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[var(--color-border-strong)] px-2.5 py-1.5 cursor-pointer hover:border-[var(--color-accent-ring)] text-caption min-w-0">
-        {file ? <FileThumb file={file} size={24} /> : <UploadCloud className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />}
-        <span className={`max-w-56 truncate ${drag.over ? "font-medium text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>
-          {drag.over ? drag.say : file ? <><span className="text-[var(--color-text)] font-medium">{file.name}</span> · {fileSize(file.size)}</> : `${kind === "quote" ? "Quote" : "Invoice"} PDF or photo: drop or choose…`}
-        </span>
-        <input type="file" accept={INVOICE_ACCEPT} className="hidden"
-          onChange={(e) => { setFile(e.target.files?.[0] ?? null); setFailed(null); e.target.value = ""; }} />
-      </label>
+    <div className="px-4 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface-2)]/30 flex items-center gap-2 flex-wrap">
+      <DropZone variant="compact" accept={INVOICE_ACCEPT} kinds="PDF or photo" what={`the ${kind} PDF or photo`} hint={null}
+        disabled={saving} className="min-w-0 flex-1 basis-64" photos={{ title: kind === "quote" ? "Photo of the quote" : "Photo of the invoice", max: 1 }}
+        files={file ? [file] : []} onRemove={() => { setFile(null); setFailed(null); }}
+        onFiles={(fs) => { setFile(fs[0]); setFailed(null); }} />
       <input value={vendor} onChange={(e) => setVendor(e.target.value)} aria-label="Vendor" placeholder="Vendor (or let the AI read it)"
         className="h-8 pointer-coarse:h-11 w-52 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2 text-caption" />
       {kind === "quote" && (

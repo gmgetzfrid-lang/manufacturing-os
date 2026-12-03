@@ -16,10 +16,11 @@
 // large pixel buffer per page in a phone's memory.
 
 import React from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Camera, ImageIcon, Loader2, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import DropZone from "@/components/ui/DropZone";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { findPage } from "@/lib/scan/detect";
@@ -159,9 +160,13 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
     (which === "take" ? takeRef : chooseRef).current?.click();
   };
 
-  const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = ""; // the same photo can be picked again
+    void takeFile(file);
+  };
+  /** A photo from the camera, the picker, a drop or a paste. */
+  const takeFile = async (file: File | undefined) => {
     if (!file) return;
     setProblem(null);
     setBusy(READING);
@@ -181,7 +186,9 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
 
   const retake = () => {
     setPhoto(null);
-    setStep("camera");
+    // The picker lives in the camera step's drop zone: show it before
+    // opening it, still inside this tap.
+    flushSync(() => setStep("camera"));
     pick(lastPick);
   };
 
@@ -312,7 +319,11 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
 
         {/* The step */}
         {step === "camera" && (
-          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-8 flex flex-col items-center justify-center gap-4 text-center">
+          // A photo already on the computer can be dropped or pasted here
+          // too; Choose a photo opens this zone's picker.
+          <DropZone variant="wrap" accept="image/*" kinds="images" what="a photo of the page" inputRef={chooseRef} disabled={!!busy}
+            letGo={() => "Let go to use this photo"} onFiles={(fs) => { setLastPick("choose"); void takeFile(fs[0]); }}
+            className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-8 flex flex-col items-center justify-center gap-4 text-center">
             <p className="max-w-sm text-reading text-[var(--color-text)]">
               Lay the page flat on a darker surface, in good light. Get all four corners in the photo.
             </p>
@@ -321,7 +332,7 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
                 Back to {pageWord(n)}
               </Button>
             )}
-          </div>
+          </DropZone>
         )}
 
         {step === "adjust" && photo && (
@@ -429,10 +440,9 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
           )}
         </div>
 
-        {/* The phone's own camera app (capture), and a plain picker for
-            desktops or photos already taken. Opened by the buttons above. */}
+        {/* The phone's own camera app (capture), opened by Take a photo.
+            Choose a photo uses the drop zone's picker. */}
         <input ref={takeRef} type="file" accept="image/*" capture="environment" tabIndex={-1} aria-hidden className="sr-only" onChange={onFile} />
-        <input ref={chooseRef} type="file" accept="image/*" tabIndex={-1} aria-hidden className="sr-only" onChange={onFile} />
       </div>
     </div>,
     document.body,

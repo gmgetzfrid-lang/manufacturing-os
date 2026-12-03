@@ -6,7 +6,7 @@
 // (defaults to a sensible suggestion from the current rev).
 
 import React, { useCallback, useEffect, useState } from "react";
-import { X, Repeat2, Loader2, AlertTriangle, Check, Upload } from "lucide-react";
+import { X, Repeat2, Loader2, AlertTriangle, Check } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { setLevelRevUp } from "@/lib/documentLifecycle";
 import { suggestNextRevisionLabel } from "@/lib/revisions";
@@ -14,8 +14,7 @@ import { docRowToDocumentRecord } from "@/lib/documentRows";
 import type { DocumentRecord, DocumentVersion } from "@/types/schema";
 import { useEscapeClose } from "@/components/documents/useEscapeClose";
 import { useDraft } from "@/hooks/useDraft";
-import FileThumb from "@/components/ui/FileThumb";
-import PdfDrop, { formatSize } from "@/components/documents/lifecycle/PdfDrop";
+import DropZone from "@/components/ui/DropZone";
 
 import { friendlyError } from "@/lib/friendlyError";
 import { Field } from "@/components/ui/Field";
@@ -200,18 +199,9 @@ export default function SetRevUpModal(props: SetRevUpModalProps) {
                         placeholder="New rev" />
                     </div>
                     <div className="col-span-5">
-                      <PdfDrop onFile={(f) => updateSheet(i, { file: f })} file={s.file} className="p-1 text-body">
-                        {s.file ? (
-                          <span className="inline-flex items-center gap-1.5 text-[var(--color-text)] min-w-0 text-left">
-                            <FileThumb file={s.file} size={24} />
-                            <span className="min-w-0"><span className="block truncate">{s.file.name}</span><span className="block text-[var(--color-text-muted)]">{formatSize(s.file.size)}</span></span>
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[var(--color-text-muted)]">
-                            <Upload className="w-3 h-3" /> Drop or pick the PDF
-                          </span>
-                        )}
-                      </PdfDrop>
+                      <DropZone variant="compact" accept="application/pdf,.pdf" what={`the PDF for ${s.doc.documentNumber || "this sheet"}`} hint={null}
+                        files={s.file ? [s.file] : []} onRemove={() => updateSheet(i, { file: null })}
+                        onFiles={(fs) => updateSheet(i, { file: fs[0] ?? null })} />
                     </div>
                   </div>
                 ))}

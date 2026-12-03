@@ -11,7 +11,7 @@ import SlideTemplateSetup from "@/components/branding/SlideTemplateSetup";
 import { saveSlidesChoice, useSlidesChoice } from "@/lib/slidesChoice";
 import { cleanLetterhead, layerHtml, letterheadDocument, type Letterhead } from "@/lib/letterhead";
 import { saveLetterhead, useLetterhead } from "@/lib/letterheadStore";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import FileThumb from "@/components/ui/FileThumb";
 import { fileSize } from "@/components/projects/cost/FilePreview";
@@ -88,7 +88,7 @@ export function LetterheadStep({ projectId, canManage }: { projectId: string; ca
     } catch (e) { setErr(sayError(e)); setFailed(f); }
     finally { setBusy(null); setPicked(null); }
   };
-  const drag = useFileDrag((fs) => { void read(fs[0]); }, !!busy || !canManage);
+  const pickRef = React.useRef<HTMLInputElement | null>(null);
   const save = async () => {
     if (!draft) return;
     setBusy("save"); setErr(null);
@@ -108,30 +108,17 @@ export function LetterheadStep({ projectId, canManage }: { projectId: string; ca
     if (!lh || !Number.isFinite(v)) return;
     setDraft({ ...lh, margins: { ...lh.margins, [k]: Math.max(0, Math.min(k === "top" || k === "bottom" ? lh.page.h / 2 : lh.page.w / 3, Math.round(v * 100) / 100)) } });
   };
-  const fileInput = (label: string, primary: boolean) => (
-    <label className={`${primary ? btn : quiet} cursor-pointer ${busy || !canManage ? "pointer-events-none opacity-50" : ""}`}>
-      {busy === "read" ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileUp className="w-4 h-4" />} {busy === "read" ? "Reading…" : label}
-      <input type="file" accept={ACCEPT} className="sr-only" disabled={!!busy || !canManage}
-        onChange={(e) => { void read(e.target.files?.[0]); e.target.value = ""; }} />
-    </label>
-  );
-
   if (!loaded) return <div className="text-caption text-[var(--color-text-muted)] inline-flex items-center gap-1.5"><Loader2 className="w-4 h-4 animate-spin" /> Reading the saved letterhead…</div>;
 
   if (!lh) {
     return (
       <div className="space-y-2.5">
-        <label {...drag.bind}
-          className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center cursor-pointer ${drag.over ? `border-[var(--color-main)] ${drag.ring}` : "border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]"} ${!canManage ? "pointer-events-none opacity-60" : ""}`}>
-          {picked ? <FileThumb file={picked} size={44} /> : <FileUp className="w-6 h-6 text-[var(--color-text-muted)]" />}
-          <span className="text-body font-medium text-[var(--color-text)]">
-            {drag.over ? drag.say : picked ? <><Loader2 className="w-4 h-4 animate-spin inline mr-1" />Reading {picked.name} · {fileSize(picked.size)}</> : "Upload your letterhead"}
-          </span>
-          <span className="text-caption text-[var(--color-text-muted)] max-w-md">Word (.docx) keeps its logo, address and margins. A PDF or a picture of the page works too: the report goes in its blank part.</span>
-          <input type="file" accept={ACCEPT} className="sr-only" disabled={!!busy || !canManage}
-            onChange={(e) => { void read(e.target.files?.[0]); e.target.value = ""; }} />
-        </label>
-        {!canManage && <div className="text-caption text-[var(--color-text-muted)]">Only the project owner or an admin can set the letterhead.</div>}
+        <DropZone accept={ACCEPT} kinds="Word, PDF or a picture" what="your letterhead" icon={FileUp}
+          hint="Word (.docx) keeps its logo, address and margins. A PDF or a picture of the page works too: the report goes in its blank part."
+          busy={picked ? `Reading ${picked.name} · ${fileSize(picked.size)}` : busy === "read" ? "Reading" : false}
+          disabled={!!busy || !canManage}
+          disabledWhy={!canManage ? "Only the project owner or an admin can set the letterhead." : undefined}
+          onFiles={(fs) => void read(fs[0])} onReject={(m) => setErr(m[0])} />
         {err && (
           <div role="alert" className="flex items-center gap-2 flex-wrap border-l-2 border-[var(--state-overdue)] pl-2 text-caption text-[var(--state-overdue-text)]">
             {failed && <FileThumb file={failed} size={28} />}
@@ -147,7 +134,10 @@ export function LetterheadStep({ projectId, canManage }: { projectId: string; ca
   const hasRest = lh.pages !== "first";
   return (
     <div className="space-y-3">
-      <div className="flex flex-col md:flex-row gap-4">
+      {/* A letterhead dropped here replaces this one. */}
+      <DropZone variant="wrap" accept={ACCEPT} kinds="Word, PDF or a picture" what="a new letterhead" inputRef={pickRef}
+        disabled={!!busy || !canManage} onFiles={(fs) => void read(fs[0])} onReject={(m) => setErr(m[0])}
+        className="flex flex-col md:flex-row gap-4 rounded-lg">
         <div className="flex gap-3 shrink-0">
           <LetterheadPreview lh={lh} which="first" width={hasRest ? 170 : 220} />
           {hasRest && <LetterheadPreview lh={lh} which="rest" width={170} />}
@@ -195,7 +185,11 @@ export function LetterheadStep({ projectId, canManage }: { projectId: string; ca
             <button type="button" onClick={() => { if (!printLetterheadTest(lh)) setErr("Your browser blocked the print window. Allow pop-ups for this site."); }} className={quiet}>
               <Printer className="w-4 h-4" /> Print a test page
             </button>
-            {canManage && fileInput("Replace…", false)}
+            {canManage && (
+              <button type="button" onClick={() => pickRef.current?.click()} disabled={!!busy} className={quiet}>
+                {busy === "read" ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileUp className="w-4 h-4" />} {busy === "read" ? "Reading" : "Replace"}
+              </button>
+            )}
             {canManage && draft && saved && <button type="button" onClick={() => { setDraft(null); setErr(null); }} className={quiet}>Undo changes</button>}
             {canManage && saved && !draft && (
               <button type="button" onClick={() => void remove()} disabled={!!busy} className={`${quiet} text-[var(--state-overdue-text)]`}>
@@ -205,7 +199,7 @@ export function LetterheadStep({ projectId, canManage }: { projectId: string; ca
           </div>
           <p className="text-caption text-[var(--color-text-muted)]">The shift report&apos;s Print and Email / Print both use it. For the best result print at 100% (no &ldquo;fit to page&rdquo;), with headers and footers off.</p>
         </div>
-      </div>
+      </DropZone>
     </div>
   );
 }

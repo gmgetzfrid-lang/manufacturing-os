@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { CalendarRange, Check, ChevronDown, ChevronLeft, ChevronRight, FilePlus2, FileSpreadsheet, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import DropZone from "@/components/ui/DropZone";
 import TimeZoneSelect from "@/components/projects/TimeZoneSelect";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { supabase } from "@/lib/supabase";
@@ -77,7 +78,6 @@ export default function NewTurnaround({ orgId, actorUserId, actorEmail, actorRol
   const [reading, setReading] = useState<Start | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [drag, setDrag] = useState<Start | null>(null);
   const listInput = useRef<HTMLInputElement>(null);
   const schedInput = useRef<HTMLInputElement>(null);
 
@@ -213,9 +213,6 @@ export default function NewTurnaround({ orgId, actorUserId, actorEmail, actorRol
           <button type="button" onClick={onClose} disabled={busy} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
         </div>
 
-        <input ref={listInput} type="file" accept={LIST_ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void takeList(e.target.files?.[0]); e.target.value = ""; }} />
-        <input ref={schedInput} type="file" accept={SCHEDULE_ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void takeSchedule(e.target.files?.[0]); e.target.value = ""; }} />
-
         <div className="px-6 py-5 space-y-5 max-h-[calc(100dvh-12rem)] overflow-y-auto">
           {!start ? (
             // ── How do you want to start? ──
@@ -223,11 +220,13 @@ export default function NewTurnaround({ orgId, actorUserId, actorEmail, actorRol
               <legend className="text-reading font-semibold text-[var(--color-text)]">How do you want to start?</legend>
               <div className="mt-3 grid gap-2.5">
                 <StartCard icon={CalendarRange} title="From a schedule" body="MS Project (XML) or Primavera P6 (XER or XML) export, or CSV. Its steps and dates are the plan, and its work orders are the scope."
-                  action="Choose the schedule" busy={reading === "schedule"} dragging={drag === "schedule"}
-                  onPick={() => schedInput.current?.click()} onDrag={(on) => setDrag(on ? "schedule" : null)} onFile={(f) => { setDrag(null); void takeSchedule(f); }} />
+                  action="Choose the schedule" busy={reading === "schedule"}
+                  accept={SCHEDULE_ACCEPT} kinds="XML, XER or CSV" inputRef={schedInput} letGo="Let go to read the schedule"
+                  onPick={() => schedInput.current?.click()} onFile={(f) => void takeSchedule(f)} />
                 <StartCard icon={FileSpreadsheet} title="From a work order list" body="Excel or CSV, as exported from Infor or sorted by hand. The schedule comes later: import it, or make it from the packages."
-                  action="Choose the list" busy={reading === "list"} dragging={drag === "list"}
-                  onPick={() => listInput.current?.click()} onDrag={(on) => setDrag(on ? "list" : null)} onFile={(f) => { setDrag(null); void takeList(f); }} />
+                  action="Choose the list" busy={reading === "list"}
+                  accept={LIST_ACCEPT} kinds="Excel or CSV" inputRef={listInput} letGo="Let go to read the list"
+                  onPick={() => listInput.current?.click()} onFile={(f) => void takeList(f)} />
                 <StartCard icon={FilePlus2} title="Start empty" body="Just a name. Add the work, a list or a schedule from the project when you have them."
                   action="Start empty" onPick={() => { setError(null); setStart("empty"); }} />
               </div>
@@ -349,16 +348,15 @@ export default function NewTurnaround({ orgId, actorUserId, actorEmail, actorRol
 }
 
 /** One way to start: the whole card is the button; a file can be dropped on it. */
-function StartCard({ icon: Icon, title, body, action, onPick, onDrag, onFile, busy = false, dragging = false }: {
+function StartCard({ icon: Icon, title, body, action, onPick, onFile, accept, kinds, inputRef, letGo, busy = false }: {
   icon: React.ComponentType<{ className?: string }>; title: string; body: string; action: string;
-  onPick: () => void; onDrag?: (on: boolean) => void; onFile?: (f: File | undefined) => void; busy?: boolean; dragging?: boolean;
+  onPick: () => void; onFile?: (f: File | undefined) => void; busy?: boolean;
+  /** With onFile: what the card takes, its picker, and the words while a file is over it. */
+  accept?: string; kinds?: string; inputRef?: React.Ref<HTMLInputElement>; letGo?: string;
 }) {
-  return (
+  const card = (
     <button type="button" onClick={onPick} disabled={busy} aria-label={`${title}: ${action}`}
-      onDragOver={onFile ? (e) => { e.preventDefault(); onDrag?.(true); } : undefined}
-      onDragLeave={onFile ? () => onDrag?.(false) : undefined}
-      onDrop={onFile ? (e) => { e.preventDefault(); onFile(e.dataTransfer.files?.[0]); } : undefined}
-      className={`group w-full text-left rounded-xl border p-4 flex items-start gap-3.5 transition-colors ${dragging ? "border-[var(--color-current)] bg-[var(--color-surface-2)]" : "border-[var(--color-border-strong)] hover:border-[var(--color-border-control)] hover:bg-[var(--color-surface-2)]"}`}>
+      className="group w-full text-left rounded-xl border p-4 flex items-start gap-3.5 transition-colors border-[var(--color-border-strong)] hover:border-[var(--color-border-control)] hover:bg-[var(--color-surface-2)]">
       <Icon aria-hidden className="w-6 h-6 mt-0.5 shrink-0 text-[var(--color-text-muted)]" />
       <span className="flex-1 min-w-0">
         <span className="block text-reading font-semibold text-[var(--color-text)]">{title}</span>
@@ -370,6 +368,13 @@ function StartCard({ icon: Icon, title, body, action, onPick, onDrag, onFile, bu
       </span>
       <ChevronRight aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--color-text-muted)] group-hover:text-[var(--color-text)]" />
     </button>
+  );
+  if (!onFile) return card;
+  return (
+    <DropZone variant="wrap" accept={accept} kinds={kinds} what="the file" inputRef={inputRef} disabled={busy}
+      letGo={letGo ? () => letGo : undefined} onFiles={(fs) => onFile(fs[0])} className="rounded-xl">
+      {card}
+    </DropZone>
   );
 }
 

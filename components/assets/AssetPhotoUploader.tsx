@@ -20,7 +20,7 @@ import {
 } from "@/lib/assets";
 import { uploadToPath } from "@/lib/storage";
 import { tryUpload } from "@/lib/uploadRetry";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import FileThumb from "@/components/ui/FileThumb";
 import CameraSheet from "@/components/camera/CameraSheet";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -79,7 +79,6 @@ export default function AssetPhotoUploader({
     setPending((prev) => [...prev, ...staged]);
     return staged;
   }, []);
-  const drag = useFileDrag((files) => stagePendingFiles(files), submitting);
 
   // Escape closes, unless photos are on their way up.
   useEffect(() => {
@@ -241,28 +240,9 @@ export default function AssetPhotoUploader({
             className="pointer-fine:hidden mb-2 w-full h-12 inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-reading font-semibold text-[var(--color-text)] ui-press disabled:opacity-50">
             <Camera aria-hidden className="w-5 h-5" /> Take photos
           </button>
-          <div
-            {...drag.bind}
-            className={`relative rounded-xl border-2 border-dashed p-6 pointer-coarse:p-4 text-center transition-all border-[var(--color-border-strong)] bg-[var(--color-surface-2)] hover:border-[var(--color-text-faint)] ${drag.ring}`}
-          >
-            <input
-              type="file"
-              multiple
-              accept="image/*"
-              aria-label="Choose photos"
-              onChange={(e) => { stagePendingFiles(e.target.files); e.target.value = ""; }}
-              className="absolute inset-0 opacity-0 cursor-pointer"
-            />
-            <div className="pointer-coarse:hidden p-3 bg-[var(--color-surface)] rounded-xl border border-[var(--color-border)] w-fit mx-auto mb-3 shadow-sm">
-              <Upload className="w-5 h-5 text-[var(--color-text-muted)]" />
-            </div>
-            <p className="text-body font-medium text-[var(--color-text)]">
-              {drag.over ? drag.say : <><span className="pointer-coarse:hidden">Drag photos in or click to choose</span><span className="pointer-fine:hidden">Choose from your photos</span></>}
-            </p>
-            <p className="pointer-coarse:hidden text-body text-[var(--color-text-muted)] mt-1">
-              The date comes from the file name when it has one. Any image type.
-            </p>
-          </div>
+          <DropZone multiple accept="image/*" what="photos" chooseLabel="Choose photos" disabled={submitting}
+            hint="The date comes from the file name when it has one. Any image type."
+            onFiles={(fs) => { stagePendingFiles(fs); }} onReject={(m) => setError(m.join(" "))} />
         </div>
 
         {error && (

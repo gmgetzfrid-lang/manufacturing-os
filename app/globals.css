@@ -214,6 +214,10 @@
    the component to the trigger's side). */
 @keyframes float-in { from { opacity: 0; transform: scale(0.96); } }
 @keyframes skeleton-pulse { 50% { opacity: 0.55; } }
+/* A drop zone's arrow while a file is over it: a small lift, again and
+   again (decoration; none with reduced motion). */
+@keyframes dz-bob { 50% { transform: translateY(-3px); } }
+@media (prefers-reduced-motion: no-preference) { .dz-bob { animation: dz-bob 0.9s ease-in-out infinite; } }
 
 /* The browser's own parts (radios, checkboxes, date pickers, scrollbars)
    follow the app's light or dark choice, not the computer's. Without this

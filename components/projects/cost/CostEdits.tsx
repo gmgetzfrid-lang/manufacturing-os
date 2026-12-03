@@ -6,16 +6,15 @@
 // what it was and why (lib/costRevisions).
 
 import React, { useEffect, useState } from "react";
-import { Check, FileUp, History, Loader2, Pencil, X, CircleAlert } from "lucide-react";
+import { Check, History, Loader2, Pencil, X, CircleAlert } from "lucide-react";
 import { fmtMoney, saveParty, type CostAccount, type CostEntry, type CostParty, type Actor } from "@/lib/costs";
 import {
   saveAfe, loadAfeHistory, reviseAccount, reviseEntry, parseMoney, COST_CONTROLS_SQL,
   type Afe, type AfeRevision, type BudgetChange,
 } from "@/lib/costRevisions";
-import { PreviewButton, fileSize, type PreviewFile } from "@/components/projects/cost/FilePreview";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import { PreviewButton, type PreviewFile } from "@/components/projects/cost/FilePreview";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
-import FileThumb from "@/components/ui/FileThumb";
 import { sayError } from "@/components/projects/sayError";
 
 const field = "h-9 pointer-coarse:h-11 w-full rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2.5 text-body text-[var(--color-text)]";
@@ -106,7 +105,6 @@ export function AfeEditor({ orgId, projectId, afe, actor, cur, onCancel, onSaved
   const [err, setErr] = useState<string | null>(null);
   const n = parseMoney(amt);
   const changed = (num.trim() || null) !== afe.afeNumber || (acct.trim() || null) !== afe.chargeAccount || n !== afe.authorized || !!file;
-  const drag = useFileDrag((fs) => setFile(fs[0]), busy);
   const save = async () => {
     if (amt.trim() && n == null) { setErr("Enter the authorized amount as a number, e.g. 1250000."); return; }
     setBusy(true); setErr(null);
@@ -127,7 +125,7 @@ export function AfeEditor({ orgId, projectId, afe, actor, cur, onCancel, onSaved
     finally { setBusy(false); }
   };
   return (
-    <div {...drag.bind} className={`rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 space-y-3 ${drag.ring}`}>
+    <div className="rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 space-y-3">
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div><label className={label} htmlFor="afe-num">AFE number</label><input id="afe-num" value={num} onChange={(e) => setNum(e.target.value)} className={`${field} font-display tabular-nums`} placeholder="25008" /></div>
         <div><label className={label} htmlFor="afe-amt">Authorized amount ({cur})</label><input id="afe-amt" value={amt} onChange={(e) => setAmt(e.target.value)} inputMode="decimal" className={`${field} font-display tabular-nums`} placeholder="1250000" /></div>
@@ -137,14 +135,11 @@ export function AfeEditor({ orgId, projectId, afe, actor, cur, onCancel, onSaved
         <label className={label} htmlFor="afe-note">What changed</label>
         <input id="afe-note" value={note} onChange={(e) => setNote(e.target.value)} className={field} placeholder="e.g. Supplement 1 approved for the V-7 downcomer cleaning" />
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {file && <FileThumb file={file} size={32} />}
-        <label className={`${quiet} cursor-pointer min-w-0`}>
-          {!file && <FileUp className="w-3.5 h-3.5" />} <span className="truncate">{drag.over ? drag.say : file ? `${file.name} · ${fileSize(file.size)}` : "Replace the AFE document"}</span>
-          <input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg" className="sr-only" onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-        </label>
-        {file && <button type="button" onClick={() => setFile(null)} className="text-caption text-[var(--color-text-muted)] underline">Keep the current one</button>}
-        <span className="text-caption text-[var(--color-text-faint)]">{file ? "The old document stays on file." : "Or drop it here. The old document stays on file."}</span>
+      <div>
+        <DropZone variant="compact" accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg" kinds="PDF, Word, Excel or a photo"
+          what="a new AFE document" hint={null} disabled={busy}
+          files={file ? [file] : []} onRemove={() => setFile(null)} onFiles={(fs) => setFile(fs[0])} onReject={(m) => setErr(m[0])} />
+        <p className="mt-1 text-caption text-[var(--color-text-muted)]">{file ? "Saving replaces the AFE document. The old one stays on file." : "Only to replace the AFE document. The old one stays on file."}</p>
       </div>
       {err && <div role="alert" className="text-caption text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-3.5 h-3.5 shrink-0 mt-0.5" /><span>{err}</span></div>}
       <div className="flex gap-2">

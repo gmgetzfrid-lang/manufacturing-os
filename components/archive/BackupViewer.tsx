@@ -17,9 +17,7 @@ import {
 } from "lucide-react";
 import { archivedNotice, findInBackup } from "@/lib/archive";
 import { supabase } from "@/lib/supabase";
-import { useFileDrag } from "@/hooks/useFileDrag";
-import FileThumb from "@/components/ui/FileThumb";
-import { formatBytes } from "@/lib/formatBytes";
+import DropZone from "@/components/ui/DropZone";
 
 type ZipLike = {
   files: Record<string, { dir: boolean }>;
@@ -74,7 +72,6 @@ export default function BackupViewer({ target }: { target?: ArchiveTarget }) {
   const [previewBusy, setPreviewBusy] = useState(false);
   const [verify, setVerify] = useState<VerifyState | null>(null);
   const objectUrlRef = useRef<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
   // files-manifest.json from the dropped zip (key → recorded sha256), if present.
   const manifestRef = useRef<Record<string, { sha256?: string | null }> | null>(null);
   const verifySeqRef = useRef(0);
@@ -173,7 +170,6 @@ export default function BackupViewer({ target }: { target?: ArchiveTarget }) {
     }
   }, [revoke, openEntry, target]);
 
-  const drag = useFileDrag((files) => { if (files[0]) void handleFile(files[0]); }, loading);
 
   const clearAll = () => { revoke(); setZip(null); setEntries([]); setPreview(null); setError(null); setFilter(""); setPicked(null); };
 
@@ -190,38 +186,10 @@ export default function BackupViewer({ target }: { target?: ArchiveTarget }) {
       )}
 
       {!zip ? (
-        <div
-          {...drag.bind}
-          onClick={() => inputRef.current?.click()}
-          className={`rounded-lg p-10 text-center cursor-pointer transition-colors bg-[var(--color-surface)] border border-[var(--color-border)] hover:bg-[var(--color-surface-2)] ${drag.ring}`}
-        >
-          <input ref={inputRef} type="file" accept=".zip,application/zip" className="hidden"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleFile(f); e.target.value = ""; }} />
-          {loading ? (
-            <div className="flex flex-col items-center gap-2">
-              {picked && (
-                <div className="inline-flex items-center gap-2 text-left">
-                  <FileThumb file={picked} size={32} />
-                  <span className="min-w-0">
-                    <span className="block text-body font-medium text-[var(--color-text)] truncate max-w-[16rem]">{picked.name}</span>
-                    <span className="block text-body text-[var(--color-text-muted)]">{formatBytes(picked.size)}</span>
-                  </span>
-                </div>
-              )}
-              <div className="inline-flex items-center gap-2 text-body text-[var(--color-text-muted)]"><Loader2 className="w-4 h-4 animate-spin" /> Reading archive…</div>
-            </div>
-          ) : drag.over ? (
-            <div className="text-body font-medium text-[var(--color-text)]">{drag.say}</div>
-          ) : (
-            <>
-              <UploadCloud className="w-8 h-8 mx-auto text-[var(--color-text-faint)] mb-2" />
-              <div className="text-body font-medium text-[var(--color-text)]">Drop the backup .zip here, or tap to choose</div>
-              <div className="text-body text-[var(--color-text-muted)] mt-1 inline-flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-[var(--color-text-faint)]" /> Opened in your browser only. Never uploaded or saved again.
-              </div>
-            </>
-          )}
-        </div>
+        <DropZone accept=".zip,application/zip" kinds="ZIP" what="the backup .zip" icon={UploadCloud}
+          busy={loading ? `Reading ${picked?.name ?? "the archive"}` : false} onReject={(m) => setError(m[0])}
+          hint={<span className="inline-flex items-center gap-1.5"><ShieldCheck aria-hidden className="w-3.5 h-3.5 shrink-0" /> Opened in your browser only. Never uploaded or saved again.</span>}
+          onFiles={(fs) => void handleFile(fs[0])} className="bg-[var(--color-surface)] rounded-xl" />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[20rem_1fr] gap-3">
           {/* File list */}

@@ -10,14 +10,12 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  UploadCloud, Loader2, AlertTriangle, X, Eye, Download, ShieldCheck,
+  UploadCloud, AlertTriangle, X, Eye, Download, ShieldCheck,
   MessageSquare, Clock, Paperclip, FileText, Image as ImageIcon, File as FileIcon,
 } from "lucide-react";
 import { findInBackup } from "@/lib/archive";
-import { useFileDrag } from "@/hooks/useFileDrag";
-import FileThumb from "@/components/ui/FileThumb";
+import DropZone from "@/components/ui/DropZone";
 import Timeline from "@/components/ui/Timeline";
-import { formatBytes } from "@/lib/formatBytes";
 import { friendlyError } from "@/lib/friendlyError";
 
 
@@ -57,7 +55,6 @@ export default function TicketArchiveViewer({
   const [row, setRow] = useState<ArchivedRow | null>(null);
   const zipRef = useRef<ZipLike | null>(null);
   const entryPathsRef = useRef<string[]>([]);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   const [preview, setPreview] = useState<{ name: string; url: string; kind: ReturnType<typeof kindOf> } | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -111,7 +108,6 @@ export default function TicketArchiveViewer({
     }
   }, [revoke]);
 
-  const drag = useFileDrag((files) => { if (files[0]) void handleFile(files[0]); }, loading);
   const close = useCallback(() => { revoke(); onClose(); }, [revoke, onClose]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
@@ -137,36 +133,11 @@ export default function TicketArchiveViewer({
 
         {!row ? (
           <div className="flex-1 grid place-items-center p-8">
-            <div
-              {...drag.bind}
-              onClick={() => inputRef.current?.click()}
-              className={`w-full max-w-lg rounded-xl border border-dashed p-10 text-center cursor-pointer transition-colors border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] ${drag.ring}`}
-            >
-              <input ref={inputRef} type="file" accept=".zip,application/zip" className="hidden"
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleFile(f); e.target.value = ""; }} />
-              {loading ? (
-                <div className="flex flex-col items-center gap-2">
-                  {picked && (
-                    <div className="inline-flex items-center gap-2 text-left">
-                      <FileThumb file={picked} size={32} />
-                      <span className="min-w-0">
-                        <span className="block text-body font-medium text-[var(--color-text)] truncate max-w-[16rem]">{picked.name}</span>
-                        <span className="block text-body text-[var(--color-text-muted)]">{formatBytes(picked.size)}</span>
-                      </span>
-                    </div>
-                  )}
-                  <div className="inline-flex items-center gap-2 text-body text-[var(--color-text-muted)]"><Loader2 className="w-4 h-4 animate-spin" /> Reading the archive</div>
-                </div>
-              ) : drag.over ? (
-                <div className="text-body font-medium text-[var(--color-text)]">{drag.say}</div>
-              ) : (
-                <>
-                  <UploadCloud className="w-8 h-8 mx-auto text-[var(--color-text-faint)] mb-2" />
-                  <div className="text-body font-medium text-[var(--color-text)]">Drop {archiveId ? `${archiveId}.zip` : "the saved archive"} here, or click to choose</div>
-                  <div className="text-body text-[var(--color-text-muted)] mt-1">Its comments, history and files open here. Nothing is uploaded, and closing discards it.</div>
-                </>
-              )}
-            </div>
+            <DropZone accept=".zip,application/zip" kinds="ZIP" icon={UploadCloud}
+              what={archiveId ? `${archiveId}.zip` : "the saved archive"}
+              busy={loading ? `Reading ${picked?.name ?? "the archive"}` : false} onReject={(m) => setError(m[0])}
+              hint="Its comments, history and files open here. Nothing is uploaded, and closing discards it."
+              onFiles={(fs) => void handleFile(fs[0])} className="w-full max-w-lg" />
           </div>
         ) : (
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_18rem] gap-0">

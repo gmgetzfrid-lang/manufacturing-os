@@ -23,9 +23,9 @@
 // gate. Publishing over another user's checkout requires a note to them;
 // their checkout stays open and they're notified.
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  X, Upload, Loader2, ShieldCheck,
+  X, Loader2, ShieldCheck,
   ArrowUpFromLine, AlertTriangle, ChevronRight, Lock,
   GitBranch, MessageSquare, Diff, FileBox,
 } from "lucide-react";
@@ -40,8 +40,7 @@ import { postActivity } from "@/lib/activityThread";
 import CompareRevisionsModal from "@/components/documents/CompareRevisionsModal";
 import type { DocumentRecord, DocumentVersion, ReviewControl } from "@/types/schema";
 import IsoGuidance from "@/components/ui/IsoGuidance";
-import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { useDraft } from "@/hooks/useDraft";
 import { tryUpload } from "@/lib/uploadRetry";
 import { appAlert } from "@/components/providers/DialogProvider";
@@ -132,8 +131,6 @@ export default function RevUpModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const sourceInputRef = useRef<HTMLInputElement>(null);
 
   // Remember the last-used issue purpose + change type PER LIBRARY — a
   // publisher shipping ten IFC sheets should not re-pick both dropdowns ten
@@ -253,8 +250,6 @@ export default function RevUpModal({
     setError(null);
   }, []);
 
-  const pdfDrag = useFileDrag((fs) => handleFile(fs[0] ?? null), submitting);
-  const srcDrag = useFileDrag((fs) => setSourceFile(fs[0] ?? null), submitting);
 
   const doPublish = async (asBranch: boolean) => {
     setError(null);
@@ -580,40 +575,10 @@ export default function RevUpModal({
         <div className="px-6 py-5 space-y-5 max-h-[70vh] overflow-y-auto">
           {/* File drop zone */}
           <div>
-            <label className="text-body font-medium text-[var(--color-text)] ">New PDF</label>
-            <div
-              {...pdfDrag.bind}
-              onClick={() => fileInputRef.current?.click()}
-              role="button" tabIndex={0}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInputRef.current?.click(); } }}
-              className={`mt-1.5 rounded-xl border-2 border-dashed transition-colors cursor-pointer p-4 ${
-                file ? "border-[var(--color-border-strong)] bg-[var(--color-surface)]" : "border-[var(--color-border-strong)] hover:border-[var(--color-border-strong)] bg-[var(--color-surface-2)] text-center"
-              } ${pdfDrag.ring}`}
-            >
-              {pdfDrag.over ? (
-                <div className="text-body font-medium text-[var(--color-text)] text-center">{pdfDrag.say}</div>
-              ) : file ? (
-                <div className="flex items-center gap-3 text-left">
-                  <FileThumb file={file} />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-body font-medium text-[var(--color-text)] truncate">{file.name}</div>
-                    <div className="text-body text-[var(--color-text-muted)]">{formatSize(file.size)} · tap to pick another</div>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-center gap-2 text-body text-[var(--color-text-muted)]">
-                  <Upload className="w-4 h-4" />
-                  Drop the PDF here, or tap to pick it
-                </div>
-              )}
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,application/pdf"
-                className="hidden"
-                onChange={(e) => handleFile(e.target.files?.[0] ?? null)}
-              />
-            </div>
+            <div className="text-body font-medium text-[var(--color-text)] mb-1.5">New PDF</div>
+            <DropZone accept=".pdf,application/pdf" what="the PDF" disabled={submitting}
+              files={file ? [file] : []} onRemove={() => handleFile(null)}
+              onFiles={(fs) => handleFile(fs[0] ?? null)} onReject={(m) => setError(m[0])} />
           </div>
 
           {/* Base declaration — the publish contract's expected base. */}
@@ -780,42 +745,10 @@ export default function RevUpModal({
             label="Attach CAD Source (recommended)"
             hint="DWG or a zip with its xrefs. Kept with this revision for the next drafter."
           >
-            <div
-              onClick={() => sourceInputRef.current?.click()}
-              {...srcDrag.bind}
-              className={`rounded-xl border-2 border-dashed cursor-pointer p-3 transition-colors ${
-                sourceFile ? "border-[var(--color-border-strong)] bg-[var(--color-surface)]" : "border-[var(--color-border-strong)] hover:border-[var(--color-border-strong)] bg-[var(--color-surface-2)] text-center"
-              } ${srcDrag.ring}`}
-            >
-              {srcDrag.over ? (
-                <div className="text-body font-medium text-[var(--color-text)] text-center">{srcDrag.say}</div>
-              ) : sourceFile ? (
-                <div className="flex items-center gap-2.5 text-body text-left">
-                  <FileThumb file={sourceFile} size={32} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-medium text-[var(--color-text)] truncate">{sourceFile.name}</span>
-                    <span className="block text-body text-[var(--color-text-muted)]">{formatSize(sourceFile.size)}</span>
-                  </span>
-                  <button aria-label="Remove file"
-                    onClick={(e) => { e.stopPropagation(); setSourceFile(null); }}
-                    className="ui-hit ml-1 p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
-                    title="Remove"
-                  ><X className="w-3 h-3" /></button>
-                </div>
-              ) : (
-                <div className="flex items-center justify-center gap-2 text-body text-[var(--color-text-muted)]">
-                  <FileBox className="w-3.5 h-3.5" />
-                  Drop the DWG or zip here, or tap to pick it (optional)
-                </div>
-              )}
-              <input
-                ref={sourceInputRef}
-                type="file"
-                accept=".dwg,.dxf,.zip,.rvt,.step,.stp,application/zip,application/octet-stream"
-                className="hidden"
-                onChange={(e) => setSourceFile(e.target.files?.[0] ?? null)}
-              />
-            </div>
+            <DropZone variant="compact" accept=".dwg,.dxf,.zip,.rvt,.step,.stp,application/zip,application/octet-stream"
+              kinds="DWG, DXF, ZIP, RVT or STEP" what="the DWG or zip (optional)" icon={FileBox} disabled={submitting}
+              files={sourceFile ? [sourceFile] : []} onRemove={() => setSourceFile(null)}
+              onFiles={(fs) => setSourceFile(fs[0] ?? null)} />
           </Field>
 
           </>)}
@@ -879,12 +812,6 @@ export default function RevUpModal({
       </div>
     </div>
   );
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function Field({ label, hint, isoTopic, children }: { label: string; hint?: string; isoTopic?: import("@/components/ui/IsoGuidance").IsoTopic | undefined; children: React.ReactNode }) {

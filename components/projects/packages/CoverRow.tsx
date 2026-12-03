@@ -7,9 +7,9 @@
 // the package is shorter. Photos come from the package, the equipment's own
 // photos in the registry, or a new upload.
 
-import React, { useEffect, useRef, useState } from "react";
-import TakePhotosButton from "@/components/camera/TakePhotosButton";
-import { Check, FileStack, ImagePlus, Upload, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import DropZone from "@/components/ui/DropZone";
+import { Check, FileStack, ImagePlus, X } from "lucide-react";
 import SignedImg from "@/components/assets/SignedImg";
 import { listAssetPhotos, type AssetPhoto } from "@/lib/assets";
 import { uploadToPath } from "@/lib/storage";
@@ -38,7 +38,6 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
   const [theirs, setTheirs] = useState<AssetPhoto[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const fileIn = useRef<HTMLInputElement>(null);
   // The equipment's own photos, once the picker opens.
   useEffect(() => {
     if (!picking || !asset || theirs) return;
@@ -166,13 +165,11 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
                     )}
                 </div>
               )}
-              <div className="flex flex-wrap items-center gap-3">
-                <TakePhotosButton max={1} title="Cover photo" disabled={busy} className={link} onFiles={(fs) => void upload(fs[0])} />
-                <button type="button" onClick={() => fileIn.current?.click()} disabled={busy} className={link}><Upload aria-hidden className="w-4 h-4" />{busy ? "Uploading…" : "Upload a photo"}</button>
-                <button type="button" onClick={() => setPicking(false)} className="min-h-9 pointer-coarse:min-h-11 text-body text-[var(--color-text-muted)] hover:text-[var(--color-text)]">Done</button>
-              </div>
+              <DropZone variant="compact" accept="image/jpeg,image/png" kinds="JPEG or PNG" what="a cover photo"
+                chooseLabel="Choose a photo" busy={busy ? "Uploading the photo" : false}
+                photos={{ title: "Cover photo", max: 1 }} onFiles={(fs) => void upload(fs[0])} />
               {err && <p role="alert" className="text-body text-[var(--state-overdue-text)]">{err}</p>}
-              <input ref={fileIn} type="file" accept="image/jpeg,image/png" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+              <button type="button" onClick={() => setPicking(false)} className="justify-self-start min-h-9 pointer-coarse:min-h-11 text-body text-[var(--color-text-muted)] hover:text-[var(--color-text)]">Done</button>
             </div>
           )}
           {letterhead && letterheadFrom && <p className="text-caption text-[var(--color-text-muted)]">The letterhead saved on {letterheadFrom} ({letterhead.name}). Give this project its own in the schedule setup&apos;s Printed reports to use another.</p>}

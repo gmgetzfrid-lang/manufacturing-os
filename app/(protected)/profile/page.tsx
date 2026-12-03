@@ -21,7 +21,7 @@ import { ErrorNote } from "@/components/ui/ErrorNote";
 import ChangePassword from "@/components/admin/ChangePassword";
 import { StatusTag, field, label as labelCls, btnLink, tbl } from "@/components/admin/kit";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { friendlyError } from "@/lib/friendlyError";
 import { appConfirm } from "@/components/providers/DialogProvider";
@@ -62,7 +62,6 @@ export default function ProfilePage() {
     } catch (err) { setAvatarError(`The photo didn't upload. ${friendlyError(err)}`); }
     finally { setAvatarBusy(false); }
   };
-  const avatarDrag = useFileDrag((files) => { if (files[0]) void uploadAvatar(files[0]); }, avatarBusy);
 
   const removeAvatar = async () => {
     if (!uid) return;
@@ -166,12 +165,10 @@ export default function ProfilePage() {
                   is the face shown everywhere. Drop an image here to use it. */}
               <div>
                 <div className={labelCls}>Photo</div>
-                <div {...avatarDrag.bind} className={`flex items-center gap-4 rounded-lg ${avatarDrag.ring}`}>
-                  {avatarDrag.over ? (
-                    <div className="w-16 h-16 rounded-panel grid place-items-center border border-dashed border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] text-center">{avatarDrag.say}</div>
-                  ) : (
-                    <UserAvatar uid={uid} name={displayName || undefined} email={userEmail} size={64} rounded="xl" />
-                  )}
+                <DropZone variant="wrap" accept="image/*" maxSizeMb={5} what="your photo" inputRef={avatarInputRef} disabled={avatarBusy}
+                  onFiles={(fs) => void uploadAvatar(fs[0])} onReject={(m) => setAvatarError(m[0])}
+                  className="flex items-center gap-4 rounded-lg">
+                  <UserAvatar uid={uid} name={displayName || undefined} email={userEmail} size={64} rounded="xl" />
                   <div className="min-w-0 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                       <button type="button" onClick={() => avatarInputRef.current?.click()} disabled={avatarBusy} className={heroQuiet}>
@@ -203,18 +200,7 @@ export default function ProfilePage() {
                     )}
                     {avatarError && <p role="alert" className="text-body font-medium text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-px" /><span>{avatarError}</span></p>}
                   </div>
-                </div>
-                <input
-                  ref={avatarInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    if (file) void uploadAvatar(file);
-                  }}
-                />
+                </DropZone>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">

@@ -53,6 +53,7 @@ import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { FieldError } from "@/components/ui/Field";
+import DropZone from "@/components/ui/DropZone";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import CopyId from "@/components/ui/CopyId";
@@ -1571,24 +1572,17 @@ export default function FullScreenViewer({
                     ))}
                   </div>
 
-                  <div className="mt-3 pt-2 border-t border-[var(--color-border)] flex items-center justify-between px-2 pb-2">
+                  {/* A stamp image dropped or pasted here is added, like + Upload. */}
+                  <DropZone variant="wrap" accept="image/png,image/jpeg,image/webp,image/svg+xml" kinds="PNG, JPG or SVG" what="a stamp image"
+                    inputRef={stampFileInputRef} letGo={() => "Let go to add the stamp"} onFiles={(fs) => onUploadStamp(fs[0])}
+                    className="mt-3 rounded-md">
+                  <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between px-2 pb-2">
                     <span className="text-body font-medium text-[var(--color-text-muted)] ">Custom</span>
                     <button
                       type="button"
                       onClick={() => stampFileInputRef.current?.click()}
                       className="pointer-coarse:h-11 text-body font-medium h-7 px-2.5 rounded-lg bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)] text-[var(--color-text)]"
                     >+ Upload</button>
-                    <input
-                      ref={stampFileInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) onUploadStamp(f);
-                        e.target.value = "";
-                      }}
-                    />
                   </div>
                   {customStamps.length === 0 ? (
                     <div className="text-caption text-[var(--color-text-muted)] px-2 pb-2">Upload PNG, JPG or SVG stamps. They&apos;re kept on this device.</div>
@@ -1615,6 +1609,7 @@ export default function FullScreenViewer({
                       ))}
                     </div>
                   )}
+                  </DropZone>
                 </div>
               )}
             </div>

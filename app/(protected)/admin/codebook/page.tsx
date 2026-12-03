@@ -37,7 +37,6 @@ import MoreMenu from "@/components/ui/MoreMenu";
 import { friendlyError } from "@/lib/friendlyError";
 import { withViewTransition } from "@/lib/viewTransition";
 import StepPath from "@/components/ui/StepPath";
-import FileThumb from "@/components/ui/FileThumb";
 import { useDraft } from "@/hooks/useDraft";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import {
@@ -45,8 +44,7 @@ import {
   type Codebook, type CodebookEntry, type CodebookKind, type DrawingSegment, type ProposedEntry, type ImportDiff,
 } from "@/lib/codebook";
 import CodebookLearn from "@/components/admin/CodebookLearn";
-import { useFileDrag } from "@/hooks/useFileDrag";
-import { formatBytes } from "@/lib/formatBytes";
+import DropZone from "@/components/ui/DropZone";
 
 /** Full-screen overlays live on <body>, above the top bar (the page is its
  *  own stacking layer while it animates between views). */
@@ -631,7 +629,6 @@ function ImportModal({ orgId, uid, book, onClose, onApplied }: {
   const [readLine, setReadLine] = useState<string | null>(null);
   // Pasted standards text is kept on this device until it's applied.
   const pasteDraft = useDraft<string>(`codebook-import:${orgId}`, text, setText, (v) => !v.trim());
-  const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -659,7 +656,6 @@ function ImportModal({ orgId, uid, book, onClose, onApplied }: {
     setPickedFile({ name: file.name, base64: btoa(binary), file });
     setPickedDoc(null);
   };
-  const codeDrag = useFileDrag((fs) => { void handleFile(fs[0]); }, running);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !running && !applying) onClose(); };
@@ -852,28 +848,11 @@ function ImportModal({ orgId, uid, book, onClose, onApplied }: {
             <>
               <div>
                 <div className="text-body font-medium text-[var(--color-text)] mb-1.5">Upload your standard</div>
-                <input ref={fileInputRef} type="file" className="hidden"
+                <DropZone what="your standards document" disabled={running}
                   accept=".pdf,.docx,.txt,.md,.csv,.tsv,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleFile(f); e.target.value = ""; }} />
-                {pickedFile ? (
-                  <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-body">
-                    <FileThumb file={pickedFile.file} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block font-medium text-[var(--color-text)] truncate">{pickedFile.name}</span>
-                      <span className="block text-body text-[var(--color-text-muted)]">{formatBytes(pickedFile.file.size)}</span>
-                    </span>
-                    <button onClick={() => setPickedFile(null)} disabled={running} aria-label={`Remove ${pickedFile.name}`} className="ui-hit ml-auto p-0.5 text-[var(--color-text-faint)] hover:text-[var(--state-overdue)]"><X className="w-3.5 h-3.5" /></button>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    {...codeDrag.bind}
-                    className={`w-full border-2 border-dashed border-[var(--color-border-strong)] rounded-lg px-4 py-5 text-center hover:bg-[var(--color-surface-2)] transition-colors ${codeDrag.ring}`}
-                  >
-                    <div className="text-body font-medium text-[var(--color-text)]">{codeDrag.over ? codeDrag.say : "Drop your standards document here, or click to pick"}</div>
-                    <div className="text-body text-[var(--color-text-muted)] mt-0.5">PDF, Word (.docx), TXT, CSV, MD · up to 3 MB. Scanned and CAD PDFs are read page by page.</div>
-                  </button>
-                )}
+                  hint="PDF, Word (.docx), TXT, CSV, MD · up to 3 MB. Scanned and CAD PDFs are read page by page."
+                  files={pickedFile ? [pickedFile.file] : []} onRemove={() => setPickedFile(null)}
+                  onFiles={(fs) => void handleFile(fs[0])} onReject={(m) => setError(m[0])} />
               </div>
               <div className="text-center text-body font-medium text-[var(--color-text-faint)]">or</div>
               <div>

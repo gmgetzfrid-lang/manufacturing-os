@@ -10,12 +10,12 @@
 
 import React, { useState } from "react";
 import {
-  X, Loader2, Upload, FileText, Save, Sparkles, Database, Type, AlertTriangle, Trash2,
+  X, Loader2, FileText, Save, Sparkles, Database, Type, AlertTriangle, Trash2,
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { friendlyError } from "@/lib/friendlyError";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { useDraft } from "@/hooks/useDraft";
 import { tryUpload } from "@/lib/uploadRetry";
 import { Button } from "@/components/ui/Button";
@@ -137,8 +137,6 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
     catch (e) { showToast({ type: "error", title: "Couldn't read the example", message: friendlyError(e) }); }
     finally { setBusy(null); }
   };
-  const templateDrag = useFileDrag((fs) => { if (fs[0]) void onTemplatePicked(fs[0]); }, busy !== null);
-  const exampleDrag = useFileDrag((fs) => { if (fs[0]) void onExamplePicked(fs[0]); }, busy !== null);
 
   // Escape closes, as the X does (not while a file is going up).
   React.useEffect(() => {
@@ -212,20 +210,12 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
           </label>
 
           {/* ── Blank template ─────────────────────────────────────────── */}
-          <div {...templateDrag.bind} className={`rounded-xl border border-[var(--color-border)] p-3.5 ${templateDrag.ring}`}>
-            <div className="text-body font-medium text-[var(--color-text)] mb-1.5">
-              Blank template: it sets all the formatting
-              {templateDrag.over && <span className="normal-case tracking-normal font-medium text-[var(--color-text)]"> · {templateDrag.say}</span>}
-            </div>
+          <div className="rounded-xl border border-[var(--color-border)] p-3.5">
+            <div className="text-body font-medium text-[var(--color-text)] mb-1.5">Blank template: it sets all the formatting</div>
             <div className="flex items-center gap-2 flex-wrap">
-              <label className="inline-flex">
-                <input type="file" accept=".docx,.xlsx" hidden disabled={busy !== null}
-                  onChange={(e) => { void onTemplatePicked(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-                <span className="inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] cursor-pointer">
-                  {busy === "template" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  {templateFile ? "Replace file" : "Upload or drop .docx / .xlsx"}
-                </span>
-              </label>
+              <DropZone variant="compact" accept=".docx,.xlsx" kinds="Word or Excel" what="the blank template" className="min-w-0 flex-1 basis-64"
+                chooseLabel={templateFile ? "Replace file" : "Choose a file"} disabled={busy !== null && busy !== "template"}
+                busy={busy === "template" ? "Reading the template" : false} onFiles={(fs) => void onTemplatePicked(fs[0])} />
               {templateFile && (
                 <span className="inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)]">
                   {pickedFiles[templateFile.key]
@@ -300,23 +290,15 @@ export default function TemplateEditor({ orgId, template, onClose, onSaved }: {
           )}
 
           {/* ── Examples ───────────────────────────────────────────────── */}
-          <div {...exampleDrag.bind} className={`rounded-xl border border-[var(--color-border)] p-3.5 ${exampleDrag.ring}`}>
-            <div className="text-body font-medium text-[var(--color-text)] mb-1.5">
-              Example documents: the voice to copy
-              {exampleDrag.over && <span className="normal-case tracking-normal font-medium text-[var(--color-text)]"> · {exampleDrag.say}</span>}
-            </div>
+          <div className="rounded-xl border border-[var(--color-border)] p-3.5">
+            <div className="text-body font-medium text-[var(--color-text)] mb-1.5">Example documents: the voice to copy</div>
             <p className="text-body text-[var(--color-text-muted)] mb-2">
               One or two finished documents. The AI copies their phrasing and level of detail, never their formatting.
             </p>
             <div className="flex items-center gap-2 flex-wrap">
-              <label className="inline-flex">
-                <input type="file" accept=".docx" hidden disabled={busy !== null}
-                  onChange={(e) => { void onExamplePicked(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-                <span className="inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] cursor-pointer">
-                  {busy === "example" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  Add example
-                </span>
-              </label>
+              <DropZone variant="compact" accept=".docx" kinds="Word (.docx)" what="an example" className="min-w-0 basis-full"
+                chooseLabel="Add example" disabled={busy !== null && busy !== "example"}
+                busy={busy === "example" ? "Reading the example" : false} onFiles={(fs) => void onExamplePicked(fs[0])} />
               {examples.map((ex) => (
                 <span key={ex.key} className="inline-flex items-center gap-1.5 text-body font-medium px-2 py-1 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
                   {pickedFiles[ex.key] ? <FileThumb file={pickedFiles[ex.key]} size={28} /> : <FileText className="w-3 h-3" />} {ex.name}

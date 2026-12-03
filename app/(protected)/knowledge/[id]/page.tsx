@@ -21,7 +21,7 @@ import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { Button } from "@/components/ui/Button";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import MoreMenu from "@/components/ui/MoreMenu";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { useDraft } from "@/hooks/useDraft";
 import { tryUpload } from "@/lib/uploadRetry";
 import {
@@ -378,20 +378,15 @@ export default function KnowledgeLibraryPage() {
     await refresh();
   };
 
-  // The drop box answers back while files are over it. Folders need the
-  // drop's items (read here, before the event ends), so the hook only
-  // lights the box; the files are collected below.
-  const docsDrag = useFileDrag(() => undefined, !isController || uploadState !== null);
-  const onDrop = (e: React.DragEvent) => {
-    if (isController && uploadState === null && Array.from(e.dataTransfer?.types ?? []).includes("Files")) {
-      const { promise } = collectDroppedFiles(e.dataTransfer.items);
-      setDocsOpen(true);
-      void promise.then(
-        (files) => onFiles(files.map((f) => f.file)),
-        (err) => showToast({ type: "error", title: friendlyError(err) }),
-      );
-    }
-    docsDrag.bind.onDrop(e);
+  // Folders need the drop's items (read here, before the event ends), so
+  // the drop zone hands over the whole drop; the files are collected here.
+  const onDropEvent = (e: React.DragEvent) => {
+    const { promise } = collectDroppedFiles(e.dataTransfer.items);
+    setDocsOpen(true);
+    void promise.then(
+      (files) => onFiles(files.map((f) => f.file)),
+      (err) => showToast({ type: "error", title: friendlyError(err) }),
+    );
   };
 
   const resumeIndex = async (doc: KnowledgeDocument) => {
@@ -686,12 +681,11 @@ export default function KnowledgeLibraryPage() {
         </div>
         {/* The whole sheet is a drop target: files or folders (every PDF
             inside, any depth), straight from the desktop. */}
-        <div
-          {...docsDrag.bind}
-          onDrop={onDrop}
-          className={`rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:p-5 ${docsDrag.over ? docsDrag.ring : ""}`}
-        >
-          {docsDrag.over && <p className="mb-2 text-center text-reading font-medium text-[var(--color-text)]">{docsDrag.say}: PDFs and whole folders</p>}
+        <DropZone variant="wrap" accept=".pdf,application/pdf" kinds="PDF" multiple what="PDFs or folders"
+          inputRef={fileInput} disabled={!isController || uploadState !== null}
+          onDropEvent={onDropEvent} onFiles={(fs) => { setDocsOpen(true); void onFiles(fs); }}
+          letGo={(n) => `Let go to add ${n === 1 ? "it" : `these ${n}`}: PDFs and whole folders`}
+          className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:p-5">
           {activeOrgId && (
             <SourcesPanel orgId={activeOrgId} libraryId={libraryId}
               isController={isController} onChanged={() => void refresh()} />
@@ -707,8 +701,6 @@ export default function KnowledgeLibraryPage() {
             </button>
             {isController && (
               <>
-                <input ref={fileInput} type="file" accept=".pdf,application/pdf" multiple hidden
-                  onChange={(e) => { void onFiles(e.target.files ? Array.from(e.target.files) : null); e.target.value = ""; }} />
                 <input ref={folderInput} type="file" multiple hidden
                   {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
                   onChange={(e) => {
@@ -940,7 +932,7 @@ export default function KnowledgeLibraryPage() {
             )}
             </>
           )}
-        </div>
+        </DropZone>
 
       </section>
 

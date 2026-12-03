@@ -31,7 +31,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import { SubTabs } from "@/components/projects/SubTabs";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { fileSize } from "@/components/projects/cost/FilePreview";
 import { sayError } from "@/components/projects/sayError";
@@ -47,14 +47,18 @@ const card = "rounded-xl bg-[var(--color-surface)] border border-[var(--color-bo
 /** An error said plainly where it happened. */
 const Err = ({ children }: { children: React.ReactNode }) => <ErrorNote compact title={children} next="" />;
 
-/** A sheet to read (Excel or CSV): drop it on the button or pick it. */
-function SheetPick({ label: text, cls, disabled, onFile }: { label: React.ReactNode; cls: string; disabled?: boolean; onFile: (f: File) => void }) {
-  const drag = useFileDrag((fs) => onFile(fs[0]), disabled);
+/** A sheet to read (Excel or CSV): drop it anywhere on the row of buttons
+ *  it sits in, or pick it with its button. */
+function SheetPick({ label: text, cls, disabled, onFile, className = "", children }: { label: React.ReactNode; cls: string; disabled?: boolean; onFile: (f: File) => void; className?: string; children?: React.ReactNode }) {
+  const pick = React.useRef<HTMLInputElement | null>(null);
   return (
-    <label {...drag.bind} className={`${cls} cursor-pointer ${drag.ring}`}>
-      <FileUp className="w-4 h-4" /> {drag.over ? drag.say : text}
-      <input type="file" accept=".xlsx,.xls,.csv" className="sr-only" disabled={disabled} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onFile(f); }} />
-    </label>
+    <DropZone variant="wrap" accept=".xlsx,.xls,.csv" kinds="Excel or CSV" what="the sheet" inputRef={pick} disabled={disabled}
+      onFiles={(fs) => onFile(fs[0])} className={`rounded-lg ${className}`}>
+      <button type="button" onClick={() => pick.current?.click()} disabled={disabled} className={cls}>
+        <FileUp className="w-4 h-4" /> {text}
+      </button>
+      {children}
+    </DropZone>
   );
 }
 
@@ -558,12 +562,11 @@ function PlanSection(p: SectionProps) {
       {sheetFile && <PickedSheet file={sheetFile.file} failed={sheetFile.failed} onRetry={() => void readFile(sheetFile.file)} />}
       {msg && <p className="text-caption font-medium text-[var(--state-held-text)]">{msg}</p>}
       {p.canManage && !read && (
-        <div className="flex gap-1.5 flex-wrap">
-          <SheetPick cls={saved || draft ? btn : pri} onFile={(f) => void readFile(f)} label={p.scope ? (inPhase ? `Read a new sheet for ${p.scope.name}` : `Upload ${p.scope.name}'s sheet`) : saved ? "Read a sheet (replaces only its dates)" : "Upload its staffing plan"} />
+        <SheetPick className="flex gap-1.5 flex-wrap" cls={saved || draft ? btn : pri} onFile={(f) => void readFile(f)} label={p.scope ? (inPhase ? `Read a new sheet for ${p.scope.name}` : `Upload ${p.scope.name}'s sheet`) : saved ? "Read a sheet (replaces only its dates)" : "Upload its staffing plan"}>
           {!plan && <button type="button" onClick={() => setDraft(blank())} className={btn}><Plus className="w-4 h-4" /> Type it in</button>}
           {saved && !draft && <button type="button" onClick={() => void download()} className={btn}><Download className="w-4 h-4" /> Download (Excel)</button>}
           {saved && !draft && (!range || inPhase) && <button type="button" disabled={!!p.busy} onClick={() => void remove()} className={btn}><Trash2 className="w-4 h-4" /> {p.scope ? `Remove ${p.scope.name}'s plan` : "Remove"}</button>}
-        </div>
+        </SheetPick>
       )}
 
       {read && (
@@ -763,9 +766,7 @@ function RatesSection(p: SectionProps) {
       sub={saved?.file ? `Read from ${saved.file}.` : saved ? "Typed in." : "Not in yet."}>
       {msg && <p className="text-body font-medium text-[var(--color-text)]">{msg}</p>}
       {p.canManage && (
-        <div className="flex gap-2 flex-wrap items-center">
-          <SheetPick cls={btn} onFile={(f) => void readFile(f)} label="Read their rate sheet" />
-        </div>
+        <SheetPick className="flex gap-2 flex-wrap items-center" cls={btn} onFile={(f) => void readFile(f)} label="Read their rate sheet" />
       )}
       {sheetFile && <PickedSheet file={sheetFile.file} failed={sheetFile.failed} onRetry={() => void readFile(sheetFile.file)} />}
       {crafts.length === 0 ? <p className="text-caption text-[var(--color-text-muted)]">Put in the staffing plan first: its crafts are the rows here.</p> : (

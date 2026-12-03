@@ -16,6 +16,7 @@ import { PDFDocument } from "pdf-lib";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import DropZone from "@/components/ui/DropZone";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { sayError } from "@/components/projects/sayError";
 import SheetSetup, { type SheetKind, type SheetResult } from "@/components/projects/packages/SheetSetup";
@@ -75,10 +76,14 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
   const sheetIn = useRef<HTMLInputElement>(null);
   // Which button the file picker was opened from: the sheet is set up as that.
   const addAs = useRef<SheetKind | undefined>(undefined);
-  const pick = (kind?: SheetKind) => { addAs.current = kind; sheetIn.current?.click(); };
+  const pick = (kind?: SheetKind) => {
+    addAs.current = kind;
+    // Closed without a file: the next drop isn't set up as that kind.
+    sheetIn.current?.addEventListener("cancel", () => { addAs.current = undefined; }, { once: true });
+    sheetIn.current?.click();
+  };
   const bomRef = useRef<HTMLElement>(null);
   useEffect(() => { if (focus === "bom") bomRef.current?.scrollIntoView({ block: "center" }); }, [focus]);
-  const [dropping, setDropping] = useState(false);
   const boms = kit.forms.filter((f) => f.bom);
   const [addedAll, setAddedAll] = useState<string | null>(null);
   const addToAll = async (f: KitForm) => {
@@ -101,7 +106,7 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
     try { onSaved(await updateKit(orgId, actorEmail, fn)); } catch (e) { setError(sayError(e)); } finally { setBusy(null); }
   };
 
-  const addSheets = async (files: FileList | null, kind?: SheetKind) => {
+  const addSheets = async (files: FileList | File[] | null, kind?: SheetKind) => {
     if (!files?.length) return;
     setBusy("Adding"); setError(null);
     const added: Added[] = [];
@@ -171,12 +176,13 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
         <button type="button" onClick={onClose} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
       </div>
 
-      <div className={`px-5 sm:px-6 py-4 grid gap-5 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start relative ${dropping ? "ring-2 ring-inset ring-[var(--color-current)]" : ""}`}
-        onDragOver={(e) => { if (busy || !e.dataTransfer.types.includes("Files")) return; e.preventDefault(); setDropping(true); }}
-        onDragLeave={(e) => { if (e.currentTarget === e.target) setDropping(false); }}
-        onDrop={(e) => { if (!e.dataTransfer.files.length) return; e.preventDefault(); setDropping(false); void addSheets(e.dataTransfer.files); }}>
+      <DropZone variant="wrap" multiple accept="application/pdf,image/jpeg,image/png" kinds="PDF, JPEG or PNG" what="sheets"
+        disabled={!!busy} inputRef={sheetIn}
+        letGo={(n) => (n === 1 ? "Let go to add it to the kit" : `Let go to add ${n} sheets to the kit`)}
+        onFiles={(fs) => { const k = addAs.current; addAs.current = undefined; void addSheets(fs, k); }}
+        className="px-5 sm:px-6 py-4 grid gap-5 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <p className="min-w-0 flex-1 basis-60 text-body text-[var(--color-text-muted)]">Every package is printed with these. Add a sheet from its section below (or drop PDFs here), and the app reads its labels to fill in the work order, equipment, date and more, or prints it blank.</p>
+          <p className="min-w-0 flex-1 basis-60 text-body text-[var(--color-text-muted)]">Every package is printed with these. Add a sheet from its section below<span className="pointer-coarse:hidden"> (or drop PDFs here)</span>, and the app reads its labels to fill in the work order, equipment, date and more, or prints it blank.</p>
           <Button onClick={() => pick()} loading={busy === "Adding"} disabled={!!busy}><Plus className="w-4 h-4" /> Add sheets</Button>
         </div>
         {error && <ErrorNote title={error} />}
@@ -242,9 +248,7 @@ export default function PackageKitDialog({ orgId, kit, actorEmail, workspace, pr
             {!forms.length && <li className="rounded-lg border border-dashed border-[var(--color-border-strong)] px-3 py-4 text-body text-[var(--color-text-muted)]">None yet. Add the blanks you print with every package: flange log, hydro test sheet, closure forms.</li>}
           </ul>
         </section>
-      </div>
-
-      <input ref={sheetIn} type="file" accept="application/pdf,image/jpeg,image/png" multiple className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void addSheets(e.target.files, addAs.current); addAs.current = undefined; e.target.value = ""; }} />
+      </DropZone>
 
       {current && (
         <SheetSetup key={current.path} path={current.path} name={current.name} isNew kind={current.kind ?? null} samples={samples}

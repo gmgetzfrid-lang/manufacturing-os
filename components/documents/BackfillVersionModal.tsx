@@ -16,17 +16,16 @@
 // the prominent banner up top makes the distinction clear: this is
 // retroactive documentation, not a forward release.
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
-  X, Upload, Loader2, History,
+  X, Loader2, History,
   ArrowUpFromLine,
 } from "lucide-react";
-import FileThumb from "@/components/ui/FileThumb";
 import { useDraft } from "@/hooks/useDraft";
 import { tryUpload } from "@/lib/uploadRetry";
 import { backfillVersion, listVersions } from "@/lib/revisions";
 import type { DocumentRecord, DocumentVersion } from "@/types/schema";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { useEscapeClose } from "@/components/documents/useEscapeClose";
 
 import { friendlyError } from "@/lib/friendlyError";
@@ -82,7 +81,6 @@ export default function BackfillVersionModal({
   const [existingVersions, setExistingVersions] = useState<DocumentVersion[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
 
   // Load existing versions so the "supersedes" picker has options.
   useEffect(() => {
@@ -117,7 +115,6 @@ export default function BackfillVersionModal({
     setFile(f);
     if (f && !sourceFileName) setSourceFileName(f.name);
   };
-  const fileDrag = useFileDrag((fs) => onPickFile(fs[0] ?? null), busy);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,36 +188,10 @@ export default function BackfillVersionModal({
         <div className="p-5 space-y-4">
           {/* File picker */}
           <div>
-            <label className="text-body font-medium text-[var(--color-text)] ">File (PDF) *</label>
-            <div
-              className={`mt-1 border-2 border-dashed border-[var(--color-border-strong)] rounded-xl p-4 hover:bg-[var(--color-surface-2)] transition-colors cursor-pointer text-center ${fileDrag.ring}`}
-              onClick={() => inputRef.current?.click()}
-              {...fileDrag.bind}
-            >
-              <input
-                ref={inputRef}
-                type="file"
-                accept="application/pdf"
-                className="hidden"
-                onChange={(e) => onPickFile(e.target.files?.[0] ?? null)}
-              />
-              {fileDrag.over ? (
-                <div className="text-body font-medium text-[var(--color-text)]">{fileDrag.say}</div>
-              ) : file ? (
-                <div className="flex items-center gap-3 text-left">
-                  <FileThumb file={file} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-body font-medium text-[var(--color-text)] truncate">{file.name}</span>
-                    <span className="block text-body text-[var(--color-text-muted)]">{file.size < 1024 * 1024 ? `${(file.size / 1024).toFixed(0)} KB` : `${(file.size / (1024 * 1024)).toFixed(1)} MB`} · tap to pick another</span>
-                  </span>
-                </div>
-              ) : (
-                <div className="text-body text-[var(--color-text-muted)]">
-                  <Upload className="w-5 h-5 mx-auto mb-1 opacity-60" />
-                  Drop the PDF here, or tap to pick it
-                </div>
-              )}
-            </div>
+            <div className="text-body font-medium text-[var(--color-text)] mb-1">File (PDF) *</div>
+            <DropZone accept="application/pdf,.pdf" what="the PDF" disabled={busy}
+              files={file ? [file] : []} onRemove={() => onPickFile(null)}
+              onFiles={(fs) => onPickFile(fs[0] ?? null)} onReject={(m) => setError(m[0])} />
           </div>
 
           {/* Rev label + historical date */}

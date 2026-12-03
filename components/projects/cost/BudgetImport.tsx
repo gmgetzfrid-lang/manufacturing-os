@@ -12,7 +12,7 @@
 // paper on the project. Lines that already exist are left alone — an
 // existing budget changes only through a change order.
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   FileUp, Loader2, Sparkles, X, Check, CheckCircle2, Plus, Trash2, Building2, CircleAlert
 } from "lucide-react";
@@ -23,24 +23,21 @@ import {
 } from "@/lib/budgetDoc";
 import { readBudgetDoc, applyBudgetToProject, type BudgetReadResult } from "@/lib/budgetImport";
 import { listCompanies } from "@/lib/companies";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import FileThumb from "@/components/ui/FileThumb";
 import { fileSize } from "@/components/projects/cost/FilePreview";
 import { sayError } from "@/components/projects/sayError";
 
-export function BudgetDocDrop({ orgId, projectId, onRead, compact, label }: {
+export function BudgetDocDrop({ orgId, projectId, onRead, compact }: {
   orgId: string; projectId?: string | null;
   onRead: (r: BudgetReadResult) => void;
   compact?: boolean;
-  label?: string;
 }) {
   const [reading, setReading] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The file that failed, kept so Try again doesn't make them find it again.
   const [failed, setFailed] = useState<File | null>(null);
-  const input = useRef<HTMLInputElement>(null);
-
   const read = async (file: File | undefined) => {
     if (!file) return;
     setReading(file); setError(null); setFailed(null);
@@ -53,36 +50,15 @@ export function BudgetDocDrop({ orgId, projectId, onRead, compact, label }: {
       setFailed(file);
     } finally { setReading(null); }
   };
-  const drag = useFileDrag((fs) => { void read(fs[0]); }, !!reading);
 
   return (
     <div>
-      <div
-        {...drag.bind}
-        onClick={() => !reading && input.current?.click()}
-        role="button" tabIndex={0}
-        onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && !reading) input.current?.click(); }}
-        className={`rounded-xl border-2 border-dashed transition-colors cursor-pointer flex items-center gap-3 ${compact ? "px-3 py-2.5" : "px-4 py-5"} ${
-          drag.over ? `border-[var(--color-main)] ${drag.ring}` : "border-[var(--color-border-strong)] hover:border-[var(--color-accent-ring)] bg-[var(--color-surface-2)]/30"}`}
-      >
-        {reading ? <FileThumb file={reading} size={36} /> : (
-          <span className="p-2 rounded-lg bg-[var(--color-surface-2)] text-[var(--color-text)] shrink-0">
-            <FileUp className="w-4 h-4" />
-          </span>
-        )}
-        <span className="min-w-0">
-          <span className="block text-caption font-medium text-[var(--color-text)] truncate">
-            {drag.over ? drag.say : reading ? <><Loader2 className="w-3 h-3 animate-spin inline mr-1" />Reading {reading.name} · {fileSize(reading.size)}</> : label ?? "Drop your AFE, estimate, or budget sheet"}
-          </span>
-          <span className="block text-caption text-[var(--color-text-muted)]">
-            {reading
-              ? "Usually 20 to 60 seconds. Nothing is saved until you check it."
-              : "PDF (scanned is fine), photo, Excel, CSV, Word or text. You check it before anything is made."}
-          </span>
-        </span>
-        <input ref={input} type="file" accept={BUDGET_DOC_ACCEPT} className="hidden"
-          onChange={(e) => { void read(e.target.files?.[0]); e.target.value = ""; }} />
-      </div>
+      <DropZone variant={compact ? "compact" : "box"} accept={BUDGET_DOC_ACCEPT} icon={FileUp}
+        what="the AFE, estimate or budget sheet"
+        hint={reading ? "Usually 20 to 60 seconds. Nothing is saved until you check it." : "PDF (scanned is fine), photo, Excel, CSV, Word or text. You check it before anything is made."}
+        busy={reading ? `Reading ${reading.name} · ${fileSize(reading.size)}` : false}
+        photos={{ title: "Photo of the budget" }}
+        onFiles={(fs) => void read(fs[0])} onReject={(m) => { setError(m[0]); setFailed(null); }} />
       {error && (
         <div className="mt-2 flex items-center gap-2 flex-wrap border-l-2 border-[var(--state-overdue)] pl-2 text-caption font-medium text-[var(--state-overdue-text)]">
           {failed && <FileThumb file={failed} size={24} />}

@@ -54,6 +54,8 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 68. **Watch every reel and post he sends, the day he sends it.** If a download fails, retry until it works or tell him it failed; never carry on as if it was seen. (Dec 3)
 
+69. **Every place that takes a file is a drop zone.** One shared piece, components/ui/DropZone: a big target (or a compact row, or a wrap over an area that's already there, like a list or the chat box), Choose files beside it, Take photos on a phone where pictures go, paste works, a wrong kind is refused while still over it ("PDFs only"), and every zone on the page shows itself the moment a file is dragged into the window. Never a bare file button or a hand-made drop box; a phone is never told to "drop". (Dec 3: "when it comes to adding a file anywhere why dont i have a bad ass drag drop zone on everything!!!!!!")
+
 ## 5. Showing data
 
 28. **Scan first, dig if needed.** The key number or sentence up top; detail below or one tap away. Users scan, they don't study like an exam. (Nov 24)
@@ -120,6 +122,7 @@ Also read: `docs/design-rules.md` (rules are musts, ideas are optional) and `doc
 
 ## Mistakes log (newest first; add one line each time he corrects something)
 
+- Dec 3: "when it comes to adding a file anywhere why dont i have a bad ass drag drop zone on everything!!!!!!". Each place picked files its own way: plain buttons, a few hand-made drop boxes, some taking a drop with no sign of it. Built one DropZone (box, compact, wrap; page-wide "you can drop here", refuse while over, paste, keyboard) and put it on every place that takes a file. Lesson 69.
 - Dec 3: "youre accent colors arent that good" then "its the pink that doesnt fit in ive sent you tons of stuff on how colors should be used and just today a literal formula". His reel that morning (DgSvcZOxMfO) had the golden-ratio formula; its download had failed and I never watched it. The app's button was a made-up mustard, Branding offered made-up salmon and pink buttons from around the wheel, and the late red on the navy card (#f87171) read pink. Rebuilt the colors on his formula (lime button with navy words for a blue brand, periwinkle soft color, navy deep), the on-dark red leans orange, every pink and rose swapped out, the accent never drawn as a line or ring. Lessons 67 and 68.
 - Dec 3: "it only wants from file but why cant i take the picture and push all seamless". Photos went through the file picker; the one camera button took a single shot through the phone's camera app, then each photo waited in a list for Upload. Built the app's own camera (many shots in a row, one tap sends all), camera first and instant upload for equipment photos, and a Take photos button on package covers, package returns, drafting requests, project updates, slides and the profile photo. Lesson 66.
 - Dec 3: Screenshots of Home ("43 things need you") and Documents, and a recording of the Plan tab: the layout "vomits things", huge tiles and fonts in your face, too many options, no thought for what to show first or how to keep people exploring; a new person would not know what to do; I fix one area and leave the rest dated (the QR look differs, the AI is flat, the dashboard is text). Answered with a clickable mock-up of a new layout for every main screen, phone and desktop, for him to mark up before it is built in. Lesson 65.

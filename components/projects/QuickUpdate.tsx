@@ -29,7 +29,7 @@ import { shiftAt, previousShift, shiftWindow, type ShiftTimes, type ShiftWindow 
 import { fmtInTz, toDateTimeInput, fromDateTimeInput, dayKey } from "@/lib/scheduleTz";
 import type { Milestone } from "@/types/schema";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { sayError } from "@/components/projects/sayError";
 import { MoreDetails } from "@/components/ui/MoreDetails";
@@ -205,15 +205,12 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
     // A file typed up over a shift: which shift, from when it was last saved
     // (said plainly, and changeable).
     if (latest && from.id === "now") setFrom({ id: "shift", w: shiftAt(Math.min(latest, Date.now()), tz, times), auto: true });
-    if (fileRef.current) fileRef.current.value = "";
   };
   // What's folded in More details, and how much of it is set.
   const aboutShown = !!note.trim() || !!parts?.length;
   const moreTotal = (aboutShown ? 1 : 0) + 1;
   const moreFilled = (parts?.length ? (skip.size > 0 ? 1 : 0) : aboutShown && from.id === "shift" ? 1 : 0) + (words.length ? 1 : 0);
   const moreKey = `${from.id === "shift" && from.auto ? "file" : ""}${parts?.length ? "email" : ""}`;
-  // Drop files on the note box, as well as Add a file.
-  const drag = useFileDrag((fs) => void addFiles(fs), !!fileBusy || busy);
 
   /** One read of the AI: the words, against the steps, for the shift given. */
   const ask = async (text: string, cat: CatalogStep[], now: number, win: ShiftWindow | undefined) => {
@@ -417,12 +414,14 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
             <span className="flex-1 text-body font-medium text-[var(--color-text)]">Update by note</span>
             <button type="button" onClick={() => { recRef.current?.stop(); setOpen(false); }} aria-label="Close" className="ui-hit p-1 rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X className="w-4 h-4" /></button>
           </div>
-          <div {...drag.bind} className={`relative rounded-lg ${drag.ring}`}>
-          {drag.over && <div className="absolute inset-0 z-[1] flex items-center justify-center rounded-lg text-body font-medium text-[var(--color-text)] pointer-events-none">{drag.say}</div>}
+          {/* Drop files on the note box, as well as Add a file. */}
+          <DropZone variant="wrap" multiple what="files of notes" inputRef={fileRef} disabled={!!fileBusy || busy}
+            accept=".txt,.text,.md,.log,.csv,.tsv,.rtf,.docx,.xlsx,.xlsm,.xls,.pdf,image/*" kinds="Text, Word, Excel, PDF or a photo"
+            onFiles={(fs) => void addFiles(fs)} onReject={(m) => setErr(m.join(" "))} className="rounded-lg">
           <textarea value={note} onChange={(e) => setDraft(e.target.value)} rows={note.length > 400 ? 10 : 4} aria-label="What happened"
             placeholder={"What happened? Name the equipment or WO, like you'd tell your relief.\nE-02 channel head is on the ground, they pulled it and washed it, staging to put it back.\nV-1 trays 50%. V-3 on hold, scaffold not built."}
             className="w-full rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 py-2 text-body text-[var(--color-text)] placeholder:text-[var(--color-text-faint)]" />
-          </div>
+          </DropZone>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={toggleMic} disabled={!canSpeak} title={canSpeak ? undefined : "Use the microphone on your phone's keyboard to speak into the box"}
               className={`inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border text-body font-medium disabled:opacity-50 ${listening ? "border-[var(--state-overdue)] bg-[var(--state-overdue)] text-white" : "border-[var(--color-border-strong)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
@@ -436,9 +435,6 @@ export default function QuickUpdate({ milestones, tz, times, orgId, projectId, u
               className="ui-press inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"
               doneLabel={(n) => `Read ${n} photo${n === 1 ? "" : "s"}`}
               onFiles={(fs) => void addFiles(fs)} />
-            <input ref={fileRef} type="file" multiple className="hidden" aria-label="Add a file of notes"
-              accept=".txt,.text,.md,.log,.csv,.tsv,.rtf,.docx,.xlsx,.xlsm,.xls,.pdf,image/*"
-              onChange={(e) => void addFiles(e.target.files)} />
             <button type="button" onClick={() => void read()} disabled={busy || !!fileBusy || !note.trim()}
               className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-body font-medium hover:bg-[var(--color-accent-hover)] disabled:opacity-50">
               {busy ? <><Loader2 className="w-4 h-4 animate-spin" /> {progress ?? "Reading…"}</> : parts?.length ? `Read all ${parts.filter((p) => !skip.has(p.key)).length} shift${parts.filter((p) => !skip.has(p.key)).length === 1 ? "" : "s"}` : "Read it"}

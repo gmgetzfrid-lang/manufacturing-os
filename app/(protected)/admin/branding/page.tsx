@@ -15,7 +15,7 @@ import PalettePicker, { paletteFromTriplet } from "@/components/branding/Palette
 import { uploadToPath, getSignedUrlForPath } from "@/lib/storage";
 import { Upload, Loader2, CircleAlert } from "lucide-react";
 import { appAlert } from "@/components/providers/DialogProvider";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import FileThumb from "@/components/ui/FileThumb";
 import { tryUpload } from "@/lib/uploadRetry";
 import { PageShell } from "@/components/ui/PageShell";
@@ -79,10 +79,6 @@ export default function AdminBrandingPage() {
   const [picked, setPicked] = useState<File | null>(null);
   const [logoError, setLogoError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const drag = useFileDrag((files) => {
-    const f = files.find((x) => x.type.startsWith("image/"));
-    if (f) void handleLogo(f); else setLogoError("Pick an image file for the logo (PNG, SVG or JPG).");
-  }, uploading);
 
   const isAdmin = activeRole === "Admin";
 
@@ -161,17 +157,20 @@ export default function AdminBrandingPage() {
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,38fr)_minmax(0,62fr)] gap-x-6 gap-y-8 items-start">
         {/* LOGO */}
         <Card label="Logo">
-          {/* The drop area is a quiet fill, not a second box inside the card. */}
-          <div {...drag.bind} className={`rounded-lg bg-[var(--color-surface-2)] h-28 flex items-center justify-center mb-3 overflow-hidden ${drag.ring}`}>
-            {drag.over ? (
-              <span className="text-body font-medium text-[var(--color-text)]">{drag.say}</span>
-            ) : logoPreview ? (
-              // eslint-disable-next-line @next/next/no-img-element
+          {/* With a logo: its picture, and a file dropped on it replaces it.
+              Without one: the drop zone. */}
+          {logoPreview ? (
+            <DropZone variant="wrap" accept="image/*" what="a new logo" inputRef={fileRef} disabled={uploading}
+              onFiles={(fs) => void handleLogo(fs[0])} onReject={(m) => setLogoError(m[0])}
+              className="rounded-lg bg-[var(--color-surface-2)] h-28 flex items-center justify-center mb-3 overflow-hidden">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={logoPreview} alt="Logo preview" className="max-h-20 max-w-[80%] object-contain" />
-            ) : (
-              <span className="text-body text-[var(--color-text-muted)]">No logo yet. Drop one here.</span>
-            )}
-          </div>
+            </DropZone>
+          ) : (
+            <DropZone accept="image/*" kinds="PNG, SVG or JPG" what="your logo" inputRef={fileRef}
+              busy={uploading ? "Uploading the logo" : false}
+              onFiles={(fs) => void handleLogo(fs[0])} onReject={(m) => setLogoError(m[0])} className="mb-3" />
+          )}
           {picked && (
             <div className="mb-3 flex items-center gap-2.5">
               <FileThumb file={picked} size={32} />
@@ -188,11 +187,11 @@ export default function AdminBrandingPage() {
           )}
           {logoError && <p role="alert" className="mb-3 text-body font-medium text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-px" /><span>{logoError}</span></p>}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <input ref={fileRef} type="file" accept="image/*" className="hidden"
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleLogo(f); e.target.value = ""; }} />
-            <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading} className={btnQuiet}>
-              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} {logoPreview ? "Replace logo" : "Upload logo"}
-            </button>
+            {logoPreview && (
+              <button type="button" onClick={() => fileRef.current?.click()} disabled={uploading} className={btnQuiet}>
+                {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} Replace logo
+              </button>
+            )}
             {logoPreview && (
               // Takes the logo off the page; nothing changes for anyone until Save.
               <button type="button" onClick={() => { setLogoTouched(true); setLogoPath(undefined); setLogoPreview(null); setPicked(null); setLogoError(null); setLogoColors([]); setLogoNote(null); }}

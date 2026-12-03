@@ -11,7 +11,7 @@
 
 import React, { useState } from "react";
 import {
-  X, Loader2, Upload, Sparkles, Download, FileText, ChevronRight, AlertTriangle, Table2,
+  X, Loader2, Sparkles, Download, FileText, ChevronRight, AlertTriangle, Table2,
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
 import { friendlyError } from "@/lib/friendlyError";
@@ -21,7 +21,7 @@ import { Input, Textarea, Select } from "@/components/ui/Field";
 import { supabase } from "@/lib/supabase";
 import StepPath from "@/components/ui/StepPath";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import {
   uploadTemplateFile, draftDocuments, renderDocuments, fileDocumentsToLibrary,
@@ -119,7 +119,6 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
       setUploadError((e as Error).message);
     } finally { setBusy(null); }
   };
-  const dataDrag = useFileDrag((fs) => { if (fs[0]) void onFilePicked(fs[0]); }, busy !== null);
 
   // Escape closes, as the X does (not while something is running).
   React.useEffect(() => {
@@ -198,19 +197,12 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
         <div className="p-5 space-y-4">
           <StepPath steps={["Add your data", "Check the wording", "Make the files"]} current={docs.length === 0 ? 0 : 1} />
           {/* ── 1. Data ─────────────────────────────────────────────────── */}
-          <div {...dataDrag.bind} className={`rounded-xl border border-[var(--color-border)] p-3.5 ${dataDrag.ring}`}>
-            <div className="text-body font-medium text-[var(--color-text)] mb-2">
-              1 · Data {dataDrag.over && <span className="normal-case tracking-normal font-medium text-[var(--color-text)]"> · {dataDrag.say}</span>}
-            </div>
+          <div className="rounded-xl border border-[var(--color-border)] p-3.5">
+            <div className="text-body font-medium text-[var(--color-text)] mb-2">1 · Data</div>
             <div className="flex items-center gap-2 flex-wrap">
-              <label className="inline-flex">
-                <input type="file" accept=".xlsx,.xls,.csv" hidden disabled={busy !== null}
-                  onChange={(e) => { void onFilePicked(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-                <span className="inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] cursor-pointer">
-                  {busy === "upload" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                  {source ? "Replace spreadsheet" : "Upload or drop a spreadsheet (.xlsx / .csv)"}
-                </span>
-              </label>
+              <DropZone variant="compact" accept=".xlsx,.xls,.csv" kinds="Excel or CSV" what="a spreadsheet" className="min-w-0 flex-1 basis-64"
+                chooseLabel={source ? "Replace spreadsheet" : "Choose a spreadsheet"} disabled={busy !== null && busy !== "upload"}
+                busy={busy === "upload" ? "Uploading the spreadsheet" : false} onFiles={(fs) => void onFilePicked(fs[0])} />
               {picked ? (
                 <span className="inline-flex items-center gap-2 text-body font-medium text-[var(--color-text)] min-w-0">
                   <FileThumb file={picked} size={32} />

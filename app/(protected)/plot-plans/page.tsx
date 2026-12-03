@@ -24,15 +24,13 @@ import MoreMenu from "@/components/ui/MoreMenu";
 import { btnIcon, btnQuiet, Problem } from "@/components/admin/kit";
 import { friendlyError } from "@/lib/friendlyError";
 import { transitionPush } from "@/lib/viewTransition";
-import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import ViewTabs, { EQUIPMENT_VIEWS } from "@/components/navigation/ViewTabs";
 import { useToast } from "@/components/providers/ToastProvider";
 import type { PlotPlan } from "@/types/schema";
-import { formatBytes } from "@/lib/formatBytes";
 
 
 export default function PlotPlansPage() {
@@ -193,7 +191,6 @@ function CreatePlotPlanModal({
       img.src = url;
     } else setDims(null);
   };
-  const drag = useFileDrag((files) => { const f = files.find((x) => x.type.startsWith("image/")); if (f) onPick(f); }, busy);
 
   const submit = async () => {
     if (!name.trim() || busy) return;
@@ -224,25 +221,11 @@ function CreatePlotPlanModal({
         </Field>
         <div>
           <span className="block text-body font-medium text-[var(--color-text)] mb-1.5">Drawing</span>
-          <label {...drag.bind} className={`flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-2)] p-6 cursor-pointer hover:border-[var(--color-text-muted)] transition-colors ${drag.ring}`}>
-            {drag.over ? (
-              <span className="text-body font-medium text-[var(--color-text)]">{drag.say}</span>
-            ) : file ? (
-              <span className="flex items-center gap-2 min-w-0">
-                <FileThumb file={file} />
-                <span className="min-w-0 text-left">
-                  <span className="block text-body font-medium text-[var(--color-text)] truncate max-w-[14rem]">{file.name}</span>
-                  <span className="block text-body text-[var(--color-text-muted)]">{formatBytes(file.size)}{dims ? ` · ${dims.w} × ${dims.h}` : ""}</span>
-                </span>
-              </span>
-            ) : (
-              <>
-                <ImageIcon className="w-6 h-6 text-[var(--color-text-faint)]" />
-                <span className="text-body text-[var(--color-text-muted)]">Plot plan, P&amp;ID or unit layout (PNG or JPG)</span>
-              </>
-            )}
-            <input type="file" accept="image/*" className="sr-only" onChange={(e) => { onPick(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-          </label>
+          <DropZone accept="image/*" kinds="PNG or JPG" what="the plot plan" icon={ImageIcon} disabled={busy}
+            hint="Plot plan, P&ID or unit layout (PNG or JPG)" photos={{ title: "Plot plan" }}
+            files={file ? [file] : []} onRemove={() => onPick(null)}
+            onFiles={(fs) => onPick(fs[0])} onReject={(m) => setError(m[0])} />
+          {file && dims && <p className="mt-1 text-caption text-[var(--color-text-muted)] tabular-nums">{dims.w} × {dims.h} px</p>}
         </div>
         {error && <Problem>{error}</Problem>}
       </ModalBody>

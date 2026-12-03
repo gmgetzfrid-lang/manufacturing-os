@@ -7,14 +7,14 @@
 // test deck. Also shown inside each project's printed-reports setup (bare),
 // beside the letterhead, so nobody has to leave the project to set it.
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FileUp, Loader2, Download, Trash2, RefreshCw, Check, CircleAlert } from "lucide-react";
 import { Card } from "@/components/ui/PageHero";
 import { btnQuiet, btnDanger, fieldBox } from "@/components/admin/kit";
 import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
 import { useRole } from "@/components/providers/RoleContext";
 import { appConfirm } from "@/components/providers/DialogProvider";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { deleteFile } from "@/lib/storage";
 import { saveFile } from "@/lib/saveFile";
@@ -70,7 +70,7 @@ export default function SlideTemplateSetup({ bare = false }: { bare?: boolean } 
     } catch (e) { setErr(said(e, "The template didn't upload.")); }
     finally { setBusy(null); }
   };
-  const drag = useFileDrag((fs) => { void upload(fs[0]); }, !!busy || !canEdit);
+  const pickRef = useRef<HTMLInputElement | null>(null);
 
   const remove = async () => {
     if (!ref) return;
@@ -117,10 +117,9 @@ export default function SlideTemplateSetup({ bare = false }: { bare?: boolean } 
   };
 
   const fileButton = (label: string, Icon: typeof FileUp) => (
-    <label className={`${btnQuiet} cursor-pointer ${busy || !canEdit ? "pointer-events-none opacity-50" : ""}`}>
+    <button type="button" onClick={() => pickRef.current?.click()} disabled={!!busy || !canEdit} className={btnQuiet}>
       {busy === "read" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />} {busy === "read" ? "Reading" : label}
-      <input type="file" accept={TEMPLATE_ACCEPT} className="sr-only" disabled={!!busy || !canEdit} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-    </label>
+    </button>
   );
   const heading = "Slide template";
   const notes = (
@@ -140,14 +139,11 @@ export default function SlideTemplateSetup({ bare = false }: { bare?: boolean } 
   if (!ref) {
     return wrap(
       <>
-        <label {...drag.bind}
-          className={`flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-9 text-center cursor-pointer transition-colors ${drag.over ? `border-[var(--color-main)] ${drag.ring}` : "border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]"} ${!canEdit ? "pointer-events-none opacity-60" : ""}`}>
-          <span aria-hidden className="text-[var(--color-text-faint)]">{busy === "read" ? <Loader2 className="w-5 h-5 animate-spin" /> : <FileUp className="w-5 h-5" />}</span>
-          <span className="text-reading font-medium text-[var(--color-text)]">{drag.over ? drag.say : busy === "read" ? "Reading your template" : "Upload your company's PowerPoint template"}</span>
-          <span className="text-body text-[var(--color-text-muted)] max-w-md">A .pptx or .potx. Review slides go onto its layouts, fonts and colors.</span>
-          <input type="file" accept={TEMPLATE_ACCEPT} className="sr-only" disabled={!!busy || !canEdit} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-        </label>
-        {!canEdit && <p className="mt-2 text-body text-[var(--color-text-muted)]">Only an admin can set the slide template.</p>}
+        <DropZone accept={TEMPLATE_ACCEPT} kinds="PowerPoint" what="your company's PowerPoint template" icon={FileUp}
+          hint="A .pptx or .potx. Review slides go onto its layouts, fonts and colors."
+          busy={busy === "read" ? "Reading your template" : false} disabled={!!busy || !canEdit}
+          disabledWhy={!canEdit ? "Only an admin can set the slide template." : undefined}
+          onFiles={(fs) => void upload(fs[0])} onReject={(m) => setErr(m[0])} />
         {notes}
       </>
     );
@@ -156,7 +152,10 @@ export default function SlideTemplateSetup({ bare = false }: { bare?: boolean } 
   const roleRows: LayoutRole[] = LAYOUT_ROLES;
   return wrap(
     <>
-      <div className="flex flex-col sm:flex-row gap-5">
+      {/* A template dropped on this one replaces it. */}
+      <DropZone variant="wrap" accept={TEMPLATE_ACCEPT} kinds="PowerPoint" what="a new template" inputRef={pickRef}
+        disabled={!!busy || !canEdit} onFiles={(fs) => void upload(fs[0])} onReject={(m) => setErr(m[0])}
+        className="flex flex-col sm:flex-row gap-5 rounded-lg">
         <div className="min-w-0 flex-1">
           <div className="text-reading font-semibold text-[var(--color-text)] break-words">{ref.name}</div>
           <div className="mt-0.5 text-body text-[var(--color-text-muted)]">{ref.layouts.length} layouts · {mb(ref.size)} · Saved {day(ref.savedAt)}</div>
@@ -174,7 +173,7 @@ export default function SlideTemplateSetup({ bare = false }: { bare?: boolean } 
             {canEdit && <button type="button" onClick={() => void remove()} disabled={!!busy} className={btnDanger}>{busy === "remove" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />} Remove</button>}
           </div>
         </div>
-      </div>
+      </DropZone>
 
       <div className="mt-5" data-template-preview>
         <div className="mb-2 text-body font-medium text-[var(--color-text-muted)]">How slides come out on it</div>

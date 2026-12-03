@@ -1,6 +1,5 @@
 "use client";
 
-import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import React, { useState, useEffect } from 'react';
 import { useDraft } from "@/hooks/useDraft";
 import FileThumb from "@/components/ui/FileThumb";
@@ -10,7 +9,7 @@ import { Button } from "@/components/ui/Button";
 import { friendlyError } from "@/lib/friendlyError";
 import { field as kitField, label as kitLabel, fieldError } from "@/components/admin/kit";
 import { CircleAlert, Pencil, RotateCcw } from "lucide-react";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
@@ -29,7 +28,6 @@ import { PageHero, PageBody, heroQuiet } from '@/components/ui/PageHero';
 import { sentence, fmtDay } from '@/components/requests/RequestBits';
 import { appAlert } from '@/components/providers/DialogProvider';
 import {
-  UploadCloud,
   FileText,
   Loader2,
   X,
@@ -259,27 +257,10 @@ export default function NewTicketPage() {
 
   // --- HANDLERS ---
 
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   // Kept across a retry: the request's number, and the files already up
   // (a failed attachment never costs a new number or a second upload).
   const ticketNoRef = React.useRef<string | null>(null);
   const uploadedRef = React.useRef(new Map<File, TicketAttachment>());
-
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Snapshot the picked files synchronously. The setFiles updater runs
-    // during render — after the value reset below — so reading e.target.files
-    // inside the updater would see an already-cleared FileList and silently
-    // drop the selection. (This is why drag-drop worked but click-to-browse
-    // didn't.) Capture to a local first, mirroring every other upload handler.
-    const picked = Array.from(e.target.files ?? []);
-    if (picked.length > 0) {
-      setFiles(prev => [...prev, ...picked]);
-    }
-    // Reset so re-picking the same file fires onChange again
-    e.target.value = '';
-  };
-
-  const drag = useFileDrag((dropped) => setFiles((prev) => [...prev, ...dropped]), isSubmitting);
 
   const removeFile = (index: number) => {
     const f = files[index];
@@ -734,25 +715,10 @@ export default function NewTicketPage() {
             {cur.key === 'files' && (
               <div className="mt-5 space-y-3">
                 <p className="text-reading text-[var(--color-text-muted)]">Markups, photos, the drawings to change. Optional: you can add files to the request later too.</p>
-                <TakePhotosButton title="Photos for this request" disabled={isSubmitting} className={`${'w-full h-12 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] inline-flex items-center justify-center gap-2 text-reading font-semibold text-[var(--color-text)] ui-press disabled:opacity-50'}`}
-                  doneLabel={(n) => `Add ${n} photo${n === 1 ? "" : "s"}`}
+                <DropZone multiple what="files" disabled={isSubmitting}
+                  hint="PDF, JPG, PNG or DWG. Several at once is fine."
+                  photos={{ title: "Photos for this request", doneLabel: (n) => `Add ${n} photo${n === 1 ? "" : "s"}` }}
                   onFiles={(fs) => setFiles((prev) => [...prev, ...fs])} />
-                <div
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Add files"
-                  onClick={() => fileInputRef.current?.click()}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInputRef.current?.click(); } }}
-                  {...drag.bind}
-                  className={`flex flex-col items-center justify-center text-center min-h-36 gap-2 rounded-xl border border-dashed border-[var(--color-border-control)] px-4 py-6 cursor-pointer hover:bg-[var(--color-surface-2)] transition-colors ${drag.ring}`}
-                >
-                  <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileSelect} />
-                  <UploadCloud aria-hidden className="w-6 h-6 shrink-0 text-[var(--color-text-faint)]" />
-                  <div className="min-w-0 pointer-events-none">
-                    <p className="text-reading text-[var(--color-text)]">{drag.over ? drag.say : <>Drop files here, or <span className="text-[var(--color-accent-text)]">pick them</span></>}</p>
-                    <p className="text-body text-[var(--color-text-muted)]">PDF, JPG, PNG or DWG. Several at once is fine.</p>
-                  </div>
-                </div>
                 {fileList}
               </div>
             )}

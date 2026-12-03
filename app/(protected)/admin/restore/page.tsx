@@ -18,7 +18,7 @@ import { UploadCloud, Loader2, Check } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import { supabase } from "@/lib/supabase";
 import { appConfirm } from "@/components/providers/DialogProvider";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import FileThumb from "@/components/ui/FileThumb";
 import { PageShell } from "@/components/ui/PageShell";
 import { btnQuiet, link, sheet, Section, StatusTag, Problem } from "@/components/admin/kit";
@@ -317,7 +317,6 @@ export default function RestorePage() {
     }
   };
 
-  const drag = useFileDrag((files) => { if (files[0]) void handleFile(files[0]); }, busy);
 
   if (!isAdmin) {
     return (
@@ -379,11 +378,12 @@ export default function RestorePage() {
       </PageHero>
 
       <PageBody>
-      {/* Step 1: the backup. The box answers while a file is dragged over it. */}
-      <input ref={inputRef} type="file" accept=".json,.zip,application/json,application/zip" className="hidden"
-        onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleFile(f); e.target.value = ""; }} />
-      {picked && !drag.over ? (
-        <div className={`${sheet} p-4 flex items-center gap-3`} {...drag.bind}>
+      {/* Step 1: the backup. A file dropped on the picked one replaces it. */}
+      {picked ? (
+        <DropZone variant="wrap" accept=".json,.zip,application/json,application/zip" kinds="ZIP or JSON"
+          what="another backup" inputRef={inputRef} disabled={busy}
+          onFiles={(fs) => void handleFile(fs[0])} onReject={(m) => setError(m[0])}
+          className={`${sheet} p-4 flex items-center gap-3`}>
           <FileThumb file={picked} />
           <div className="min-w-0 flex-1">
             <div className="text-reading font-medium text-[var(--color-text)] truncate">{picked.name}</div>
@@ -398,24 +398,12 @@ export default function RestorePage() {
               Pick another
             </button>
           )}
-        </div>
+        </DropZone>
       ) : (
-        <button
-          type="button"
-          {...drag.bind}
-          onClick={() => inputRef.current?.click()}
-          className={`w-full rounded-xl border-2 border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] px-6 py-10 text-center transition-colors hover:bg-[var(--color-surface-2)] ${drag.ring}`}
-        >
-          {drag.over ? (
-            <span className="block text-reading font-medium text-[var(--color-text)]">{drag.say}</span>
-          ) : (
-            <>
-              <UploadCloud aria-hidden className="w-6 h-6 mx-auto mb-2.5 text-[var(--color-text-faint)]" />
-              <span className="block text-reading font-medium text-[var(--color-text)]">Drop a backup .zip or .json here, or choose one</span>
-              <span className="block text-body text-[var(--color-text-muted)] mt-1">Read in your browser. The full backup ZIP can also put the files back.</span>
-            </>
-          )}
-        </button>
+        <DropZone accept=".json,.zip,application/json,application/zip" kinds="ZIP or JSON" what="a backup .zip or .json"
+          inputRef={inputRef} icon={UploadCloud} disabled={busy}
+          hint="Read in your browser. The full backup ZIP can also put the files back."
+          onFiles={(fs) => void handleFile(fs[0])} onReject={(m) => setError(m[0])} />
       )}
 
       {error && <Problem>{error}</Problem>}

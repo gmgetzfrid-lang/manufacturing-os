@@ -11,8 +11,7 @@ import { Search, Loader2, FileText, Check, X, Upload, FolderPlus, Plus, Library 
 import { supabase } from "@/lib/supabase";
 import { searchDocuments, type DocumentRow } from "@/lib/search";
 import { createDocumentWithFile } from "@/lib/revisions";
-import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { createFolder, createLibrary, listLibraryFoldersOnce, type PickerFolder } from "@/lib/libraryCollections";
 import { appPrompt, appAlert } from "@/components/providers/DialogProvider";
@@ -64,7 +63,6 @@ export default function DocumentLinkPicker({ orgId, userId, canManage = false, e
   const [folders, setFolders] = useState<PickerFolder[]>([]);
   const [folderId, setFolderId] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const pdfDrag = useFileDrag((fs) => setFile(fs[0] ?? null));
   const [docNum, setDocNum] = useState("");
   const [docTitle, setDocTitle] = useState("");
   const [creating, setCreating] = useState(false);
@@ -201,23 +199,9 @@ export default function DocumentLinkPicker({ orgId, userId, canManage = false, e
             </div>
 
             <div className="space-y-1">
-              <label className="text-body font-medium text-[var(--color-text-muted)]">PDF</label>
-              <label {...pdfDrag.bind} className={`flex items-center gap-3 rounded-lg border-2 border-dashed border-[var(--color-border-strong)] p-3 cursor-pointer hover:bg-[var(--color-surface-2)] ${pdfDrag.ring}`}>
-                <input type="file" accept="application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="sr-only" />
-                {pdfDrag.over ? (
-                  <span className="text-body font-medium text-[var(--color-text)]">{pdfDrag.say}</span>
-                ) : file ? (
-                  <>
-                    <FileThumb file={file} size={32} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-body font-medium text-[var(--color-text)] truncate">{file.name}</span>
-                      <span className="block text-body text-[var(--color-text-muted)]">{file.size < 1024 * 1024 ? `${(file.size / 1024).toFixed(0)} KB` : `${(file.size / (1024 * 1024)).toFixed(1)} MB`} · tap to pick another</span>
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-caption text-[var(--color-text-muted)] inline-flex items-center gap-1.5"><Upload className="w-3.5 h-3.5" /> Drop the PDF here, or tap to pick it</span>
-                )}
-              </label>
+              <div className="text-body font-medium text-[var(--color-text-muted)]">PDF</div>
+              <DropZone variant="compact" accept="application/pdf,.pdf" what="the PDF"
+                files={file ? [file] : []} onRemove={() => setFile(null)} onFiles={(fs) => setFile(fs[0] ?? null)} />
             </div>
 
             <div className="grid grid-cols-2 gap-2">

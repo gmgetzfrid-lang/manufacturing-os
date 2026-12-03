@@ -9,7 +9,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  UploadCloud, FileText, Loader2, CheckCircle2, X, CircleAlert,
+  UploadCloud, FileText, Loader2, CheckCircle2, CircleAlert,
 } from "lucide-react";
 import { PageHero, PageBody, Card, heroQuiet } from "@/components/ui/PageHero";
 import { PublicBar } from "@/components/marketing/PublicChrome";
@@ -20,34 +20,13 @@ import { StatusTag } from "@/components/requests/RequestBits";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { friendlyError } from "@/lib/friendlyError";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import FileThumb from "@/components/ui/FileThumb";
 import { useDraft } from "@/hooks/useDraft";
 import PackageReturns from "@/components/projects/packages/PackageReturns";
 
 const sizeOf = (n: number) => (n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
-
-/** The drop box for one file: lights up while a file is over it, then
- *  shows the file picked (picture or type, name, size) with a way to take
- *  it off. */
-function FileDrop({ file, onFile, hint, accept, disabled }: { file: File | null; onFile: (f: File | null) => void; hint: string; accept?: string; disabled?: boolean }) {
-  const drag = useFileDrag((fs) => onFile(fs[0]), disabled);
-  return (
-    <label {...drag.bind} className={`flex items-center gap-3 rounded-xl border border-dashed border-[var(--color-border-control)] px-3 py-3 min-h-16 cursor-pointer hover:bg-[var(--color-surface-2)] ${drag.ring}`}>
-      {file ? <FileThumb file={file} size={36} /> : <UploadCloud aria-hidden className="w-5 h-5 text-[var(--color-text-faint)] shrink-0" />}
-      <span className="min-w-0 flex-1 text-reading [overflow-wrap:anywhere]">
-        {drag.over ? <b className="text-[var(--color-text)]">{drag.say}</b>
-          : file ? <><b className="text-[var(--color-text)]">{file.name}</b> <span className="text-[var(--color-text-muted)]">· {sizeOf(file.size)}</span></>
-            : <span className="text-[var(--color-text-muted)]">{hint}</span>}
-      </span>
-      {file && !disabled && (
-        <button type="button" onClick={(e) => { e.preventDefault(); onFile(null); }} aria-label="Take this file off" title="Take this file off" className="shrink-0 w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"><X className="w-4 h-4" /></button>
-      )}
-      <input type="file" accept={accept} className="hidden" disabled={disabled} onChange={(e) => { onFile(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-    </label>
-  );
-}
 
 /** One upload to the portal. Throws the server's words when it's refused. */
 async function sendForm(form: FormData): Promise<string | undefined> {
@@ -230,7 +209,9 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
           <p className="text-reading text-[var(--color-text-muted)]">
             Upload your quote as a PDF with your price breakdown, labor hours and crew size, and any exclusions. Bids are compared on all three.
           </p>
-          <FileDrop file={file} onFile={(f) => { setFile(f); setMsg(null); }} accept=".pdf,application/pdf" disabled={busy} hint="Drop your quote here or choose it (PDF, up to 100 MB)" />
+          <DropZone accept=".pdf,application/pdf" maxSizeMb={100} what="your quote" icon={UploadCloud} disabled={busy}
+            files={file ? [file] : []} onRemove={() => { setFile(null); setMsg(null); }}
+            onFiles={(fs) => { setFile(fs[0]); setMsg(null); }} />
           <div>
             <label htmlFor="q-note" className={kitLabel}>Note to the project team <span className="font-normal text-[var(--color-text-muted)]">(optional)</span></label>
             <input id="q-note" value={changeNote} onChange={(e) => setChangeNote(e.target.value)} className={field} />
@@ -303,7 +284,9 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
             <label htmlFor="s-note" className={kitLabel}>What changed <span className="font-normal text-[var(--color-text-muted)]">(goes on the record)</span></label>
             <input id="s-note" value={changeNote} onChange={(e) => setChangeNote(e.target.value)} className={field} />
           </div>
-          <FileDrop file={file} onFile={(f) => { setFile(f); setMsg(null); }} disabled={busy} hint="Drop the file here or choose it (PDF, DWG or ZIP, up to 100 MB)" />
+          <DropZone maxSizeMb={100} what="the file" icon={UploadCloud} disabled={busy} hint="PDF, DWG or ZIP · up to 100 MB"
+            files={file ? [file] : []} onRemove={() => { setFile(null); setMsg(null); }}
+            onFiles={(fs) => { setFile(fs[0]); setMsg(null); }} />
           <Button onClick={() => void submit()} loading={busy} variant={file ? "primary" : "secondary"} className="w-full">
             {!busy && <UploadCloud className="w-4 h-4" />} {busy ? `Sending ${file?.name ?? "it"}` : msg?.tone === "err" && file ? "Try again" : "Submit"}
           </Button>
@@ -355,20 +338,22 @@ export default function IntakePortal({ params }: { params: Promise<{ token: stri
 /** One redline request: drop the markups on it or choose them; one that
  *  didn't go through keeps its file for Try again. */
 function RedlineRow({ r, busy, failed, onFile }: { r: RedlineRequest; busy: boolean; failed: { file: File; error: string } | null; onFile: (f: File) => void }) {
-  const drag = useFileDrag((fs) => onFile(fs[0]), busy);
+  const pick = React.useRef<HTMLInputElement | null>(null);
   return (
-    <li {...drag.bind} className={`py-3 text-body ${drag.ring}`}>
+    <li className="py-3 text-body">
+      <DropZone variant="wrap" what="your markups" inputRef={pick} disabled={busy} className="rounded-lg"
+        onFiles={(fs) => onFile(fs[0])}>
       <div className="flex items-center gap-x-3 gap-y-2 flex-wrap">
         <span className="min-w-0 flex-1 basis-[220px]">
           <span className="block font-medium text-reading text-[var(--color-text)]">{r.title}</span>
           <span className="block text-body text-[var(--color-text-muted)] tabular-nums">{r.ticketNumber ?? ""}{r.docLabel ? `, ${r.docLabel}` : ""}</span>
         </span>
-        <label className={`${heroQuiet} cursor-pointer ${busy ? "opacity-50 pointer-events-none" : ""}`}>
+        <button type="button" onClick={() => pick.current?.click()} disabled={busy} className={heroQuiet}>
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <UploadCloud className="w-4 h-4" />}
-          {drag.over ? drag.say : busy ? "Sending" : "Upload redlines"}
-          <input type="file" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) onFile(f); }} />
-        </label>
+          {busy ? "Sending" : "Upload redlines"}
+        </button>
       </div>
+      </DropZone>
       {failed && !busy && (
         <div className="mt-1.5 flex items-center gap-2">
           <FileThumb file={failed.file} size={28} />

@@ -20,6 +20,7 @@ import { Card } from "@/components/ui/PageHero";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { SubTabs } from "@/components/projects/SubTabs";
 import { ChevronDown, ChevronRight, CircleAlert, Loader2, Package, Plus, Search, Trash2 } from "lucide-react";
+import DropZone from "@/components/ui/DropZone";
 import { phaseIndex, type ProjectPhase } from "@/lib/projectPhases";
 import type { Milestone } from "@/types/schema";
 import { supabase } from "@/lib/supabase";
@@ -809,7 +810,6 @@ function BomImport({ rows, workOrders, onApply }: {
   rows: Material[]; workOrders: string[];
   onApply: (wo: string, plan: ReturnType<typeof planImport>) => Promise<void>;
 }) {
-  const input = React.useRef<HTMLInputElement>(null);
   const [read, setRead] = useState<{ name: string; rows: ReadRow[] } | null>(null);
   const [wo, setWo] = useState("");
   const [busy, setBusy] = useState(false);
@@ -837,8 +837,10 @@ function BomImport({ rows, workOrders, onApply }: {
   };
   return (
     <div className="mt-2 grid gap-2">
-      {!read && <button type="button" onClick={() => input.current?.click()} className={`${link} !px-0 justify-self-start`}>Read a filled bill of materials (PDF)</button>}
-      <input ref={input} type="file" accept="application/pdf" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void open(e.target.files?.[0]); e.target.value = ""; }} />
+      {!read && (
+        <DropZone variant="compact" accept="application/pdf,.pdf" what="a filled bill of materials" chooseLabel="Read a filled BOM"
+          onFiles={(fs) => void open(fs[0])} onReject={(m) => setMsg({ bad: true, text: m[0] })} />
+      )}
       {read && plan && (
         <div className="rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-2">
           <p className="text-body text-[var(--color-text)]"><b className="font-semibold">{read.name}</b>: {read.rows.length} line{read.rows.length === 1 ? "" : "s"} on it.</p>

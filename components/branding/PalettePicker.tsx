@@ -9,12 +9,13 @@
 // shows where it lands.
 
 import React from "react";
-import { Check, Upload, Loader2, RefreshCw, ArrowLeftRight } from "lucide-react";
+import { Check, RefreshCw, ArrowLeftRight } from "lucide-react";
 import { PALETTE_PRESETS, sideOf, deepOf, type Palette } from "@/components/providers/ThemeProvider";
 import { signalScale, isColorful, deepFor, accentFor, accentUsesOwn, logoTriplets, tripletGap, paintTriplet, type Triplet } from "@/lib/brandColors";
 import { extractLogoColors } from "@/lib/logoTheme";
 import { btnQuiet } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
+import DropZone from "@/components/ui/DropZone";
 
 type Role = keyof Triplet;
 const ROLES: { role: Role; label: string }[] = [
@@ -237,11 +238,9 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
           </div>
           {logoButton && (
             <div>
-              <button type="button" disabled={disabled || reading} onClick={() => fileRef.current?.click()} className={`${btnQuiet} h-10`}>
-                {reading ? <><Loader2 className="w-4 h-4 animate-spin" /> Reading the logo</> : <><Upload className="w-4 h-4" /> Use colors from a logo</>}
-              </button>
-              <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" className="hidden"
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) void readLogo(f); e.currentTarget.value = ""; }} />
+              <DropZone variant="compact" accept="image/png,image/jpeg,image/svg+xml,image/webp" what="a logo"
+                chooseLabel="Use colors from a logo" inputRef={fileRef} disabled={disabled}
+                busy={reading ? "Reading the logo" : false} onFiles={(fs) => void readLogo(fs[0])} />
             </div>
           )}
           {note && <p role="status" className="text-body text-[var(--color-text-muted)]">{note}</p>}

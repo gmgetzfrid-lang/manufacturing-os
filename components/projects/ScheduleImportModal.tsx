@@ -19,7 +19,7 @@
 // The parse happens entirely in the browser; nothing leaves the
 // client until the user clicks "Import N milestones".
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useScheduleTz } from "@/components/projects/ScheduleTzContext";
 import { fmtInTz } from "@/lib/scheduleTz";
 import {
@@ -32,10 +32,9 @@ import { rowsForPhase, phaseRef, type ProjectPhase } from "@/lib/projectPhases";
 import { importMilestonesFromParsed, clearProjectSchedule, snapshotSchedule, undoImport, rollbackImport, reapplyCancellations, type ScheduleSnapshot, type ImportResult } from "@/lib/milestones";
 import type { MilestoneSource } from "@/types/schema";
 import { Select } from "@/components/ui/Field";
-import Spinner from "@/components/ui/Spinner";
 import StepPath from "@/components/ui/StepPath";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { sayError } from "@/components/projects/sayError";
 import { SCHEDULE_ACCEPT } from "@/lib/scheduleScope";
@@ -118,7 +117,6 @@ export default function ScheduleImportModal({
   const existingCount = phased ? existing?.length ?? 0 : projectCount;
   // Progress already recorded, that a replace would cut off.
   const replaceWarning = progressNote ?? "";
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [filename, setFilename] = useState<string | null>(null);
   const [parsing, setParsing] = useState(false);
@@ -329,7 +327,6 @@ export default function ScheduleImportModal({
   }, [parseResult, orgId, projectId, userId, userName, userEmail, userRole, applyColConfig, tz, replaceExisting, existingCount, phased, target, ownKeys, filename]);
 
   // Escape or the X closes (not while the import is writing).
-  const drag = useFileDrag((files) => { if (files[0]) void handleFile(files[0]); }, parsing || importing);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !importing) (importResult ? onDone : onClose)(); };
     window.addEventListener("keydown", onKey);
@@ -380,46 +377,18 @@ export default function ScheduleImportModal({
           <StepPath steps={["Pick the file", "Check it", "Import"]} current={!parseResult ? 0 : importResult ? 3 : 1} />
           {/* Drop zone OR results */}
           {!parseResult ? (
-            <div
-              {...drag.bind}
-              onClick={() => fileInputRef.current?.click()}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") fileInputRef.current?.click(); }}
-              className={`relative border-2 border-dashed rounded-2xl p-10 text-center cursor-pointer transition-all border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)] ${drag.ring}`}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                className="hidden"
-                accept={SCHEDULE_ACCEPT}
-                onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleFile(f); }}
-              />
-              {drag.over ? (
-                <div className="text-body font-medium text-[var(--color-text)] py-6">{drag.say}</div>
-              ) : parsing ? (
-                <div className="flex flex-col items-center gap-2">
-                  <Spinner size="lg" />
-                  <div className="text-body font-medium text-[var(--color-text)]">Reading {filename}…</div>
-                </div>
-              ) : (
-                <>
-                  <div className="w-16 h-16 mx-auto rounded-2xl bg-[var(--color-surface-2)] flex items-center justify-center mb-3 border border-[var(--color-border)]">
-                    <FileUp className="w-8 h-8 text-[var(--color-text-muted)]" />
-                  </div>
-                  <div className="text-body font-medium text-[var(--color-text)]">Drop your schedule here</div>
-                  <div className="text-body text-[var(--color-text-muted)] mt-1">or tap to pick a file</div>
-                  <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
-                    <FormatBadge label=".xml" hint="MS Project / P6 XML" />
-                    <FormatBadge label=".xer" hint="Primavera P6 native" />
-                    <FormatBadge label=".csv" hint="Direct export or generic" />
-                  </div>
-                  <div className="mt-2 text-caption text-[var(--color-text-muted)]">
-                    Have a .mpp or .mpx? Export XML first. In MS Project: File → Save As → XML Format.
-                  </div>
-                </>
-              )}
-            </div>
+            <DropZone accept={SCHEDULE_ACCEPT} kinds="XML, XER or CSV" what="your schedule" icon={FileUp} hint={null}
+              busy={parsing ? `Reading ${filename ?? "the file"}` : false} disabled={importing}
+              onFiles={(fs) => void handleFile(fs[0])}>
+              <div className="mt-2 flex items-center justify-center gap-2 flex-wrap">
+                <FormatBadge label=".xml" hint="MS Project / P6 XML" />
+                <FormatBadge label=".xer" hint="Primavera P6 native" />
+                <FormatBadge label=".csv" hint="Direct export or generic" />
+              </div>
+              <div className="text-caption text-[var(--color-text-muted)] text-center">
+                Have a .mpp or .mpx? Export XML first. In MS Project: File → Save As → XML Format.
+              </div>
+            </DropZone>
           ) : (
             <>
               {/* File header strip */}

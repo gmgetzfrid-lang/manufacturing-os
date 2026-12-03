@@ -7,9 +7,9 @@
 // in the review itself, so the report says the same). Numbers counted from
 // the records can't be typed over.
 
-import TakePhotosButton from "@/components/camera/TakePhotosButton";
+import DropZone from "@/components/ui/DropZone";
 import React, { useState } from "react";
-import { Check, ImagePlus, Loader2, RotateCcw, Trash2, Upload, X, CircleAlert } from "lucide-react";
+import { Check, ImagePlus, Loader2, RotateCcw, Trash2, X, CircleAlert } from "lucide-react";
 import SignedImg from "@/components/assets/SignedImg";
 import { btnQuiet, btnRow } from "@/components/admin/kit";
 import { normalizeTag } from "@/lib/assets";
@@ -131,12 +131,9 @@ export default function SlideEditPanel({ edit, slideKey, slideNo, rowKey, rowKin
                         {tags.map((t) => <option key={t} value={t}>{t}</option>)}
                       </select>
                     </label>
-                    <label className={`${btnQuiet} w-full cursor-pointer ${busy ? "pointer-events-none opacity-50" : ""}`}>
-                      {busy === "upload" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} {busy === "upload" ? "Uploading" : "Upload a photo"}
-                      <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
-                    </label>
-                    <TakePhotosButton max={1} title="Photo for this slide" disabled={!!busy}
-                      className={`${btnQuiet} w-full`} onFiles={(fs) => void upload(fs[0])} />
+                    <DropZone variant="compact" accept="image/jpeg,image/png,image/webp" what="a photo"
+                      busy={busy === "upload" ? "Uploading" : false} disabled={!!busy}
+                      photos={{ title: "Photo for this slide", max: 1 }} onFiles={(fs) => void upload(fs[0])} />
                   </div>
                 </div>
               )}

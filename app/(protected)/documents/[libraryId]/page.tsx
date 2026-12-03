@@ -73,7 +73,8 @@ import { isDocumentCheckedOut } from "@/lib/documentGuards";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import WatchButton from "@/components/ui/WatchButton";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
+import { letGoWords } from "@/lib/fileDrop";
 import CommandPalette from "@/components/documents/CommandPalette";
 import StatusFooter from "@/components/documents/StatusFooter";
 import InspectorDrawer from "@/components/documents/InspectorDrawer";
@@ -569,7 +570,7 @@ export default function LibraryExplorerPage() {
     writePlace(libraryId, currentFolderId ?? null, { sort: { key, dir } });
   };
 
-  // The drop area answers back like every other drop box (useFileDrag): it
+  // The drop area answers back like every other drop zone (DropZone): it
   // lights up and says "Let go to add …". Only FILES from the OS count:
   // internal drags (a folder tile, a document row) carry their own MIME keys
   // and their own drop targets, so they never light it up. The whole drop
@@ -606,9 +607,6 @@ export default function LibraryExplorerPage() {
     }
     handleUploadFiles(e.dataTransfer.files);
   };
-  // onFiles is not used: with the third argument the hook hands over the
-  // whole drop (files and folders) to handleDropEvent.
-  const fileDrag = useFileDrag(() => undefined, false, handleDropEvent);
 
   /** Stage a batch that carries subfolder structure (folder drop or the
    *  Upload-folder picker). The tree is only CREATED at upload-confirm time —
@@ -3016,7 +3014,7 @@ export default function LibraryExplorerPage() {
   // ── Phase 1: metadata-first upload ──────────────────────────────
   // Step 1: file selection / drag-drop → just stage the files. NO
   // bytes leave the browser yet. The staging modal opens for review.
-  const handleUploadFiles = (list: FileList | null) => {
+  const handleUploadFiles = (list: FileList | File[] | null) => {
     // Take the files BEFORE resetting the picker: clearing it empties the
     // very list the browser handed over (the pick then did nothing).
     const files = list ? Array.from(list) : [];
@@ -4490,23 +4488,10 @@ export default function LibraryExplorerPage() {
             <div className={findOn ? "hidden" : "contents"}>
 
             {/* Files dropped anywhere on the folders, map or list upload here. */}
-            <div
-              {...fileDrag.bind}
-              className={`relative flex flex-col gap-4 rounded-lg transition-shadow ${fileDrag.ring}`}
-            >
-              {fileDrag.over && (
-                // Lit up while files are over it, saying what letting go does.
-                // The line rides in view however long the list below is.
-                <div className="absolute inset-0 z-[35] rounded-lg bg-[color-mix(in_srgb,var(--color-surface)_82%,transparent)] pointer-events-none" aria-live="polite">
-                  <div className="sticky top-[38vh] flex flex-col items-center text-center px-4 py-8">
-                    <UploadCloud className="w-8 h-8 text-[var(--color-text-muted)] mb-2" />
-                    <p className="text-reading font-medium text-[var(--color-text)]">
-                      {fileDrag.say} to {currentFolder ? `"${currentFolder.name}"` : "this library"}
-                    </p>
-                    <p className="text-body text-[var(--color-text-muted)] mt-1">A dropped folder keeps its subfolders.</p>
-                  </div>
-                </div>
-              )}
+            <DropZone variant="wrap" multiple what="files or folders"
+              onDropEvent={handleDropEvent} onFiles={(fs) => handleUploadFiles(fs)}
+              letGo={(n) => `${letGoWords(n, true)} to ${currentFolder ? `"${currentFolder.name}"` : "this library"}`}
+              className="flex flex-col gap-4 rounded-lg">
 
               {/* FOLDERS: a compact table, one row per folder with its counts. */}
               {filteredFolders.length > 0 && (
@@ -5391,7 +5376,7 @@ export default function LibraryExplorerPage() {
               </div>
             </div>
             </section>
-            </div>
+            </DropZone>
 
             </div>
             </PageBody>

@@ -19,10 +19,13 @@ import { Button } from "@/components/ui/Button";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
 import TakePhotosButton from "@/components/camera/TakePhotosButton";
+import DropZone from "@/components/ui/DropZone";
 import DocScanner from "@/components/scan/DocScanner";
 import { friendlyError } from "@/lib/friendlyError";
 import { tryUpload } from "@/lib/uploadRetry";
 import type { ReturnsPackage, ReturnsView } from "@/app/api/package-returns/resolve/route";
+
+const RETURN_ACCEPT = "application/pdf,image/jpeg,image/png";
 
 // The same page as every printed QR opens (components/public/Verdict):
 // the drawings' verdict fills the screen, the facts and the returns on
@@ -290,7 +293,13 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
 
         <ul className="mt-4 grid gap-1">
           {pkg.forms.map((f) => (
-            <li key={f.id} className="flex items-center gap-3 min-h-12 py-1">
+            <li key={f.id}>
+              {/* A signed copy dropped on the form's row goes in as that form. */}
+              <DropZone variant="wrap" accept={RETURN_ACCEPT} kinds="PDF, JPEG or PNG" what={`the signed ${f.title}`}
+                disabled={!sendOpen || busy} inputId={`pr-up-${f.id}`}
+                letGo={() => `Let go to send it as ${f.title}`}
+                onFiles={(fs) => void send({ itemId: f.id, title: f.title }, fs[0])}
+                className="flex items-center gap-3 min-h-12 py-1 rounded-lg">
               <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${f.signed ? "bg-[var(--state-released)]" : "bg-[var(--color-text-faint)]"}`} />
               <span className="min-w-0 flex-1">
                 <span className="block text-reading text-[var(--color-text)] truncate">{f.title}</span>
@@ -301,11 +310,12 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
                   className="shrink-0 inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
                   <Camera aria-hidden className="w-4 h-4" /> {f.signed || f.waiting ? "Rescan" : "Scan"}
                 </button>
-                <label className="shrink-0 inline-flex items-center justify-center w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] cursor-pointer" title={`Upload ${f.title} as a file`} aria-label={`Upload ${f.title} as a file`}>
+                <button type="button" disabled={busy} onClick={() => document.getElementById(`pr-up-${f.id}`)?.click()}
+                  className="shrink-0 inline-flex items-center justify-center w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] disabled:opacity-50" title={`Upload ${f.title} as a file`} aria-label={`Upload ${f.title} as a file`}>
                   <Upload aria-hidden className="w-4 h-4" />
-                  <input type="file" accept="application/pdf,image/jpeg,image/png" className="sr-only" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void send({ itemId: f.id, title: f.title }, file); }} />
-                </label>
+                </button>
               </>}
+              </DropZone>
             </li>
           ))}
           {!pkg.forms.length && <li className="text-body text-[var(--color-text-muted)]">This package has no forms to return.</li>}
@@ -318,7 +328,10 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         {pkg.added.length > 0 && (
           <ul className="mt-2 grid gap-0.5">{pkg.added.map((a) => <li key={a.id} className="text-body text-[var(--color-text)]">{a.title}{a.at ? <span className="text-[var(--color-text-muted)]"> · {when(a.at)}</span> : null}</li>)}</ul>
         )}
-        <div className="mt-3 flex flex-wrap gap-2">
+        <DropZone className="mt-3" variant="compact" multiple accept={RETURN_ACCEPT} kinds="PDF, JPEG or PNG" what="files" hint={null}
+          chooseLabel="Upload files" disabled={busy}
+          onFiles={(fs) => void (async () => { for (const file of fs) await send({ itemId: "add", title: file.name.replace(/\.[a-z0-9]+$/i, "") }, file); })()} />
+        <div className="mt-2 flex flex-wrap gap-2">
           <TakePhotosButton title="Photos for this package" disabled={busy}
             doneLabel={(n) => `Send ${n} photo${n === 1 ? "" : "s"}`}
             onFiles={(fs) => {
@@ -326,10 +339,6 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
               void (async () => { for (const f of fs) await send({ itemId: "add", title: `Photo, ${when(new Date(f.lastModified).toISOString())}` }, f); })();
             }} />
           <Button variant="secondary" disabled={busy} onClick={() => { setMsg(null); setPending(null); setScanning({ itemId: "add", title: "" }); }}><FilePlus2 className="w-4 h-4" /> Scan pages to add</Button>
-          <label className="inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] cursor-pointer">
-            <Upload aria-hidden className="w-4 h-4" /> Upload a file
-            <input type="file" accept="application/pdf,image/jpeg,image/png" className="sr-only" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void send({ itemId: "add", title: file.name.replace(/\.[a-z0-9]+$/i, "") }, file); }} />
-          </label>
         </div>
       </Card>}
 

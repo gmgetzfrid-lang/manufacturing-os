@@ -176,7 +176,7 @@ const NAVY = "#000A72", TINT = "#EEF1F8", RULE = "#D5DAE6", INK = "#111827", MUT
 const CALL = {
   ok: { fg: "#065F46", bg: "#ECFDF5", dot: "#059669", icon: "&#10003;" },
   warn: { fg: "#92400E", bg: "#FFFBEB", dot: "#D97706", icon: "!" },
-  bad: { fg: "#9F1239", bg: "#FFF1F2", dot: "#E11D48", icon: "!" },
+  bad: { fg: "#B91C1C", bg: "#FEF3F1", dot: "#DC2626", icon: "!" },
 } as const;
 const cellOf = (style: string, html: string, attrs = "") => `<td ${attrs}style="${FONT}${style}">${html}</td>`;
 const grid = (rows: string, max = "") => `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse;${max ? `max-width:${max};` : ""}">${rows}</table>`;

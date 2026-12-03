@@ -23,10 +23,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowRight, Check, CheckCircle2, Loader2, ShieldAlert, Upload, X,
+  ArrowRight, Check, CheckCircle2, Loader2, ShieldAlert, X,
 } from "lucide-react";
 import FileThumb from "@/components/ui/FileThumb";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import { useDraft } from "@/hooks/useDraft";
 import { tryUpload } from "@/lib/uploadRetry";
 import { supabase } from "@/lib/supabase";
@@ -135,7 +135,6 @@ export default function CheckInPanel({
   const [alsoHold, setAlsoHold] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showRevUp, setShowRevUp] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   // The note is kept on this device until the check-in goes through.
   useDraft<string>(doc.id ? `checkin:${doc.id}` : null, note, setNote, (v) => !v.trim());
 
@@ -148,7 +147,6 @@ export default function CheckInPanel({
   const uploadedRef = useRef(new Map<File, Record<string, unknown>>());
   const ticketNoRef = useRef<string | null>(null);
   const addFiles = (picked: File[]) => { if (picked.length) setFiles((prev) => [...prev, ...picked]); };
-  const fileDrag = useFileDrag(addFiles, busy);
 
   // If the card the user picked ever vanishes from the set (post-factsReady
   // this only happens when the handoff card retires because the last
@@ -633,24 +631,8 @@ export default function CheckInPanel({
 
       {selected?.allowUploads && (
         <div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              addFiles(Array.from(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
-          <button
-            type="button"
-            {...fileDrag.bind}
-            onClick={() => fileInputRef.current?.click()}
-            className={`w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] transition-colors ${fileDrag.ring}`}
-          >
-            <Upload className="w-3.5 h-3.5" /> {fileDrag.over ? fileDrag.say : "Drop or attach redline photos or marked-up files"}
-          </button>
+          <DropZone variant="compact" multiple what="redline photos or marked-up files" disabled={busy}
+            photos={{ title: "Redline photos" }} onFiles={addFiles} />
           {files.length > 0 && (
             <ul className="mt-1.5 space-y-1.5">
               {files.map((f, i) => {

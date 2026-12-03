@@ -13,7 +13,7 @@ import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { uploadToPath } from "@/lib/storage";
 import { tryUpload } from "@/lib/uploadRetry";
-import { useFileDrag } from "@/hooks/useFileDrag";
+import DropZone from "@/components/ui/DropZone";
 import FileThumb from "@/components/ui/FileThumb";
 import { formatBytes } from "@/lib/formatBytes";
 import { Modal, ModalHeader, ModalBody } from "@/components/ui/Modal";
@@ -65,22 +65,24 @@ export default function LogoUploadModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const drag = useFileDrag((files) => void pick(files[0]), !!busy);
-
   return (
     <Modal onClose={onClose} size="sm" dismissable={!busy}>
       <ModalHeader title="Workspace logo" onClose={busy ? undefined : onClose} />
       <ModalBody className="space-y-4">
-        <div {...drag.bind} className={`rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface-2)] h-24 grid place-items-center overflow-hidden p-2 ${drag.ring}`}>
-          {drag.over ? (
-            <div className="text-body font-medium text-[var(--color-text)]">{drag.say}</div>
-          ) : logoUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element -- signed storage URL
+        {/* With a logo: its picture, and a file dropped on it replaces it.
+            Without one: the drop zone. */}
+        {logoUrl ? (
+          <DropZone variant="wrap" accept="image/*" what="a new logo" inputRef={fileRef} disabled={!!busy}
+            onFiles={(fs) => void pick(fs[0])} onReject={(m) => setError(m[0])}
+            className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)] h-24 grid place-items-center overflow-hidden p-2">
+            {/* eslint-disable-next-line @next/next/no-img-element -- signed storage URL */}
             <img src={logoUrl} alt="Workspace logo" className="max-h-16 max-w-[80%] object-contain" draggable={false} />
-          ) : (
-            <div className="text-body text-[var(--color-text-muted)]">No logo yet. Drop one here.</div>
-          )}
-        </div>
+          </DropZone>
+        ) : (
+          <DropZone accept="image/*" kinds="PNG, SVG or JPG" what="your logo" inputRef={fileRef}
+            busy={busy === "upload" ? "Uploading the logo" : false} disabled={!!busy}
+            onFiles={(fs) => void pick(fs[0])} onReject={(m) => setError(m[0])} />
+        )}
 
         <div>
           <div className="text-body font-medium text-[var(--color-text)] mb-1.5">Show it as</div>
@@ -107,11 +109,12 @@ export default function LogoUploadModal({ onClose }: { onClose: () => void }) {
         )}
         {error && <p role="alert" className="text-body font-medium text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-px" /><span>{error}</span></p>}
 
-        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={(e) => { void pick(e.target.files?.[0]); e.target.value = ""; }} />
-        <Button className="w-full" loading={busy === "upload"} disabled={!!busy} onClick={() => fileRef.current?.click()}>
-          {busy !== "upload" && <Upload className="w-4 h-4" />}
-          {busy === "upload" ? "Uploading" : logoUrl ? "Replace logo" : "Upload logo"}
-        </Button>
+        {logoUrl && (
+          <Button className="w-full" loading={busy === "upload"} disabled={!!busy} onClick={() => fileRef.current?.click()}>
+            {busy !== "upload" && <Upload className="w-4 h-4" />}
+            {busy === "upload" ? "Uploading" : "Replace logo"}
+          </Button>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Link href="/admin/branding" onClick={onClose} className={`${link} text-body`}>Colors and slide template</Link>

@@ -14,7 +14,7 @@
 // audit, supersession links).
 
 import React, { useMemo, useState } from "react";
-import { X, Split as SplitIcon, Plus, Trash2, ArrowRight, AlertTriangle, Loader2, Check, Upload, ChevronLeft } from "lucide-react";
+import { X, Split as SplitIcon, Plus, Trash2, ArrowRight, AlertTriangle, Loader2, Check, ChevronLeft } from "lucide-react";
 import { splitDocument, type SplitTargetSpec } from "@/lib/documentLifecycle";
 import type { DocumentRecord, AssetTag } from "@/types/schema";
 import FirstRunHint from "@/components/ui/FirstRunHint";
@@ -25,8 +25,7 @@ import { translatePostgresError } from "@/lib/inputValidation";
 import { useEscapeClose } from "@/components/documents/useEscapeClose";
 import { useDraft } from "@/hooks/useDraft";
 import StepPath from "@/components/ui/StepPath";
-import FileThumb from "@/components/ui/FileThumb";
-import PdfDrop, { formatSize } from "@/components/documents/lifecycle/PdfDrop";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 
 interface SplitWizardProps {
@@ -312,21 +311,9 @@ function Step1Targets({
               </Field>
             </div>
             <div className="mt-2 flex items-center gap-2">
-              <PdfDrop onFile={(f) => onUpdate(i, { file: f })} file={t.file}>
-                {t.file ? (
-                  <span className="inline-flex items-center gap-2 text-body text-[var(--color-text)] text-left min-w-0">
-                    <FileThumb file={t.file} size={28} />
-                    <span className="min-w-0">
-                      <span className="block truncate">{t.file.name}</span>
-                      <span className="block text-[var(--color-text-muted)]">{formatSize(t.file.size)}</span>
-                    </span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-body text-[var(--color-text-muted)]">
-                    <Upload className="w-3.5 h-3.5" /> Drop or pick the PDF
-                  </span>
-                )}
-              </PdfDrop>
+              <DropZone variant="compact" accept="application/pdf,.pdf" what="the PDF" className="flex-1 min-w-0"
+                files={t.file ? [t.file] : []} onRemove={() => onUpdate(i, { file: null })}
+                onFiles={(fs) => onUpdate(i, { file: fs[0] ?? null })} />
             </div>
             <Field label="Initial change note (optional)" hint={`Left empty, it reads "Created via split of ${doc.documentNumber ?? "source"}".`} className="mt-2">
               <input

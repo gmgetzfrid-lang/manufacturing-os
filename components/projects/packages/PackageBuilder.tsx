@@ -29,6 +29,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import DropZone from "@/components/ui/DropZone";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { sayError } from "@/components/projects/sayError";
@@ -106,7 +107,6 @@ export default function PackageBuilder({
   const [suggestOff, setSuggestOff] = useState(false);
   // Files offered for filing to the equipment for good ("auto": it has nothing on file).
   const [offer, setOffer] = useState<{ ids: string[]; auto: boolean } | null>(null);
-  const [dropping, setDropping] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [scan, setScan] = useState<null | { for: "add" } | { for: "signed"; id: string; title: string }>(null);
   // A scan back from "Scan pages" whose code didn't say which form it is: asked.
@@ -256,7 +256,7 @@ export default function PackageBuilder({
   }
 
   // ── Adding ──
-  const addFiles = async (files: FileList | null) => {
+  const addFiles = async (files: FileList | File[] | null) => {
     if (!files?.length) return;
     setBusy("Adding files"); setError(null);
     try {
@@ -473,7 +473,7 @@ export default function PackageBuilder({
   return (
     <>
     {/* While the package is open in the viewer, the viewer is the screen. */}
-    {!shown && <Sheet onClose={onClose} nav={navBar} dismissable={!busy} dropping={dropping} onDragState={setDropping} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
+    {!shown && <Sheet onClose={onClose} nav={navBar} dismissable={!busy} fileIn={fileIn} onFiles={canManage && !filed ? (fs) => void addFiles(fs) : undefined} title={title} sub={<>{pkg.wos.length ? `${pkg.equipment} · ` : ""}<span className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>{st.forms ? <span className="tabular-nums"> · {st.signed} of {st.forms} forms signed back</span> : null}</>}
       footer={!canManage ? null : (
         <>
           {!filed && <Button variant="secondary" onClick={() => void preview()} disabled={!!busy}><Eye className="w-4 h-4" /> Preview</Button>}
@@ -699,10 +699,9 @@ export default function PackageBuilder({
             { icon: <Camera aria-hidden className="w-4 h-4" />, label: "Scan pages", onClick: () => setScan({ for: "add" }) },
           ]} trigger={<span className="inline-flex items-center gap-1.5"><Plus aria-hidden className="w-4 h-4" />Add</span>} />
           <button type="button" onClick={() => onOpenKit()} className="min-h-10 pointer-coarse:min-h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">Package kit</button>
-          <span className="text-caption text-[var(--color-text-muted)] hidden sm:inline">Drag to reorder; the contents and page numbers follow. Drop files from your computer anywhere here.</span>
+          <span className="text-caption text-[var(--color-text-muted)] hidden sm:inline pointer-coarse:hidden">Drag to reorder; the contents and page numbers follow. Drop files from your computer anywhere here.</span>
         </div>
       )}
-      <input ref={fileIn} type="file" multiple accept="application/pdf,image/jpeg,image/png" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }} />
       <input ref={signedIn} type="file" accept="application/pdf,image/jpeg,image/png" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => {
         const f = e.target.files?.[0]; e.target.value = ""; const id = signedFor.current; signedFor.current = null;
         const it = items.find((x) => x.id === id);
@@ -761,16 +760,16 @@ export default function PackageBuilder({
 
 /** The package's dialog: the app's one dialog shell (drawn over the whole
  *  page, Escape closes the top dialog only). */
-function Sheet({ title, sub, nav, footer, onClose, dismissable = true, onFiles, dropping, onDragState, children }: {
+function Sheet({ title, sub, nav, footer, onClose, dismissable = true, onFiles, fileIn, children }: {
   title: React.ReactNode; sub?: React.ReactNode; footer?: React.ReactNode; onClose: () => void; dismissable?: boolean;
   /** Previous and Next, under the title. */
   nav?: React.ReactNode;
-  /** Files dropped from the computer anywhere on the package. */
-  onFiles?: (files: FileList) => void; dropping?: boolean; onDragState?: (on: boolean) => void;
+  /** Files dropped, pasted or chosen from the computer anywhere on the package. */
+  onFiles?: (files: File[]) => void;
+  /** The package's file picker, for the Add menu. */
+  fileIn?: React.Ref<HTMLInputElement>;
   children: React.ReactNode;
 }) {
-  // Only files from outside count (rows dragged to reorder don't).
-  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
   return (
     <Modal onClose={onClose} size="xl" dismissable={dismissable} labelledBy="pb-title">
       <div className="px-5 sm:px-6 pt-4 pb-3 border-b border-[var(--color-border)] grid gap-2 shrink-0">
@@ -784,17 +783,15 @@ function Sheet({ title, sub, nav, footer, onClose, dismissable = true, onFiles, 
         </div>
         {nav}
       </div>
-      <div className="relative px-5 sm:px-6 py-4 grid gap-4 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start"
-        onDragOver={onFiles ? (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; if (!dropping) onDragState?.(true); } : undefined}
-        onDragLeave={onFiles ? (e) => { if (e.currentTarget.contains(e.relatedTarget as Node | null)) return; onDragState?.(false); } : undefined}
-        onDrop={onFiles ? (e) => { if (!hasFiles(e)) return; e.preventDefault(); onDragState?.(false); if (e.dataTransfer.files?.length) onFiles(e.dataTransfer.files); } : undefined}>
+      {/* Files from the computer drop anywhere on the package (rows dragged
+          to reorder don't count: only files do). */}
+      <DropZone variant="wrap" multiple accept="application/pdf,image/jpeg,image/png" kinds="PDF, JPEG or PNG"
+        what="files to add to the package" disabled={!onFiles} inputRef={fileIn}
+        letGo={(n) => (n === 1 ? "Let go to add it to the package" : `Let go to add ${n} files to the package`)}
+        onFiles={(fs) => onFiles?.(fs)}
+        className="px-5 sm:px-6 py-4 grid gap-4 overflow-y-auto custom-scrollbar flex-1 min-h-0 content-start">
         {children}
-        {dropping && (
-          <div aria-hidden className="pointer-events-none absolute inset-2 rounded-lg border-2 border-dashed border-[var(--color-current)] bg-[color-mix(in_srgb,var(--color-current)_8%,var(--color-surface))] grid place-items-center">
-            <span className="text-reading font-semibold text-[var(--color-text)]">Drop to add to the package</span>
-          </div>
-        )}
-      </div>
+      </DropZone>
       {footer && <div className="px-5 sm:px-6 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface-2)] rounded-b-xl flex flex-wrap items-center gap-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] shrink-0">{footer}</div>}
     </Modal>
   );

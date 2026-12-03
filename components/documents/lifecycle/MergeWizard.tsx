@@ -8,7 +8,7 @@
 //   3. Asset tag union + reason + carry-over toggles.
 
 import React, { useEffect, useMemo, useState } from "react";
-import { X, Merge, Plus, Trash2, ArrowRight, AlertTriangle, Loader2, Check, Upload, ChevronLeft, Search } from "lucide-react";
+import { X, Merge, Plus, Trash2, ArrowRight, AlertTriangle, Loader2, Check, ChevronLeft, Search } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { mergeDocuments, type MergeTargetSpec } from "@/lib/documentLifecycle";
 import type { DocumentRecord, AssetTag } from "@/types/schema";
@@ -19,8 +19,7 @@ import { translatePostgresError } from "@/lib/inputValidation";
 import { useEscapeClose } from "@/components/documents/useEscapeClose";
 import { useDraft } from "@/hooks/useDraft";
 import StepPath from "@/components/ui/StepPath";
-import FileThumb from "@/components/ui/FileThumb";
-import PdfDrop, { formatSize } from "@/components/documents/lifecycle/PdfDrop";
+import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { Field } from "@/components/ui/Field";
 
@@ -415,18 +414,9 @@ function Step2Target(props: {
               <input value={props.newSheetNumber} onChange={(e) => props.setNewSheetNumber(e.target.value)} className="w-full text-body border border-[var(--color-border-strong)] rounded px-2 py-1.5 font-display tabular-nums" />
             </Field>
           </div>
-          <PdfDrop onFile={props.setNewFile} file={props.newFile}>
-            {props.newFile ? (
-              <span className="inline-flex items-center gap-2 text-body text-[var(--color-text)] min-w-0">
-                <FileThumb file={props.newFile} size={28} />
-                <span className="min-w-0"><span className="block truncate">{props.newFile.name}</span><span className="block text-[var(--color-text-muted)]">{formatSize(props.newFile.size)}</span></span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-body text-[var(--color-text-muted)]">
-                <Upload className="w-3.5 h-3.5" /> Drop or pick the combined PDF
-              </span>
-            )}
-          </PdfDrop>
+          <DropZone variant="compact" accept="application/pdf,.pdf" what="the combined PDF"
+            files={props.newFile ? [props.newFile] : []} onRemove={() => props.setNewFile(null)}
+            onFiles={(fs) => props.setNewFile(fs[0] ?? null)} />
           <Field label="Initial change note">
             <input value={props.newChangeLog} onChange={(e) => props.setNewChangeLog(e.target.value)} className="w-full text-body border border-[var(--color-border-strong)] rounded px-2 py-1.5" />
           </Field>
@@ -463,18 +453,9 @@ function Step2Target(props: {
                   <input value={props.extendRevLabel} onChange={(e) => props.setExtendRevLabel(e.target.value)} className="w-full text-body border border-[var(--color-border-strong)] rounded px-2 py-1.5 font-display tabular-nums" />
                 </Field>
               </div>
-              <PdfDrop onFile={props.setExtendFile} file={props.extendFile}>
-                {props.extendFile ? (
-                  <span className="inline-flex items-center gap-2 text-body text-[var(--color-text)] min-w-0">
-                    <FileThumb file={props.extendFile} size={28} />
-                    <span className="min-w-0"><span className="block truncate">{props.extendFile.name}</span><span className="block text-[var(--color-text-muted)]">{formatSize(props.extendFile.size)}</span></span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-body text-[var(--color-text-muted)]">
-                    <Upload className="w-3.5 h-3.5" /> Drop or pick the merged PDF
-                  </span>
-                )}
-              </PdfDrop>
+              <DropZone variant="compact" accept="application/pdf,.pdf" what="the merged PDF"
+                files={props.extendFile ? [props.extendFile] : []} onRemove={() => props.setExtendFile(null)}
+                onFiles={(fs) => props.setExtendFile(fs[0] ?? null)} />
               <Field label="Change narrative">
                 <input value={props.extendChangeLog} onChange={(e) => props.setExtendChangeLog(e.target.value)} className="w-full text-body border border-[var(--color-border-strong)] rounded px-2 py-1.5" />
               </Field>
