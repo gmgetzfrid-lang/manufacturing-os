@@ -989,7 +989,7 @@ function ProjectDetail() {
         )}
         {/* The one next step, with its button: the screen's one accent. */}
         {showNext && (
-          <section aria-label="Next step" className="ui-reveal mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center rounded-2xl p-4 border border-[color-mix(in_srgb,var(--color-accent)_32%,transparent)] bg-[color-mix(in_srgb,var(--color-accent)_7%,var(--color-surface))]">
+          <section aria-label="Next step" className="ui-reveal mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center rounded-2xl p-4 border border-[color-mix(in_srgb,var(--color-complement,var(--color-main))_55%,transparent)] bg-[color-mix(in_srgb,var(--color-complement,var(--color-main))_14%,var(--color-surface))]">
             <div className="flex items-start gap-3 min-w-0">
               {nextRing ? (
                 <ProgressRing value={nextRing.value} max={nextRing.max} size={52} stroke={6} color={nextRing.color} track="var(--color-surface)" label={nextRing.label}>{nextRing.center}</ProgressRing>

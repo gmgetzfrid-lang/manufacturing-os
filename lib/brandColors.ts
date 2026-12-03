@@ -161,53 +161,112 @@ export function chartColor(hex: string): string {
   return fromOklch(0.62, c, h);
 }
 
-// ── The pair and the accent ──────────────────────────────────────
-// Two main colors set the mood and cover the big areas: the DEEP shade of
-// the brand (side menu) and the brand at full strength (the header band,
-// plus links, tabs, the current menu item, progress). The ACCENT is the
-// surprise, kept small so it draws the eye: the one main button per screen.
+// ── The golden-ratio colors ──────────────────────────────────────
+// The owner's formula (Dec 3, 2026); every number in it is the golden
+// ratio. From the main color (the brand as the app paints it), on the
+// hue wheel (hue, saturation, brightness):
+//   accent         the hue turned back 137.5° (360 ÷ 1.618 = 222.5, and
+//                  360 − 222.5 = 137.5): the one main button per screen
+//   complementary  the main with its saturation cut by 61.8% and its
+//                  brightness at 81%: quiet marks and words on the deep
+//                  shade, "you are here" tints
+//   contrast       the main with its brightness × 0.382: the side menu,
+//                  the focal card, and the words on a light accent
+// The main itself carries links, tabs, the current menu item and focus.
+// No other hue is made up. (Colors picked around the wheel gave a blue
+// workspace a pink button, and its late red on the navy card read pink.)
+// A logo's own second color stands in for the accent only when it is
+// truly another color and not the late red.
 
-/** The deep shade of the brand: a big, quiet, dark area. */
+/** The golden angle: 360 − 360 ÷ 1.618. */
+export const GOLDEN_ANGLE = 137.5;
+/** 1 − 0.618: the formula's cut and multiplier. */
+const MINOR = 0.382;
+
+/** A color on the hue wheel: hue 0-360, saturation and brightness 0-1. */
+export function toHsb(hex: string): [number, number, number] {
+  const [r, g, b] = hexToRgb(hex).map((c) => c / 255);
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  let h = 0;
+  if (d) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = (h * 60 + 360) % 360;
+  }
+  return [h, max ? d / max : 0, max];
+}
+
+export function fromHsb(h: number, s: number, v: number): string {
+  const sat = Math.max(0, Math.min(1, s)), val = Math.max(0, Math.min(1, v));
+  const f = (n: number) => { const k = (n + h / 60) % 6; return 255 * (val - val * sat * Math.max(0, Math.min(k, 4 - k, 1))); };
+  return rgbToHex([f(5), f(3), f(1)]);
+}
+
+/** The late red: a button in it reads as "delete" or "late". */
+const isLateRed = (oklchHue: number) => hueGap(oklchHue, 27) < 18;
+
+export interface GoldenColors { main: string; accentHue: number; complement: string; contrast: string }
+
+/** The formula's four colors from a brand color. The accent is a hue (the
+ *  app sets its brightness so its words read). When the turn lands on the
+ *  late red, the same angle the other way round the wheel. */
+export function golden(hex: string): GoldenColors {
+  const main = signalScale(hex)[600];
+  const [h, s, v] = toHsb(main);
+  let accentHue = (h - GOLDEN_ANGLE + 360) % 360;
+  if (isLateRed(toOklch(fromHsb(accentHue, s, 0.9))[2])) accentHue = (h + GOLDEN_ANGLE) % 360;
+  return { main, accentHue, complement: fromHsb(h, s * MINOR, 0.81), contrast: fromHsb(h, s, v * MINOR) };
+}
+
+/** The deep shade (the formula's contrast color): a big, quiet, dark area.
+ *  In dark mode a further × 0.618, so it still sits under the page. */
 export function deepFor(hex: string, mode: "light" | "dark" = "light"): string {
-  const sc = signalScale(hex);
-  const [, c, h] = toOklch(sc[600]);
-  return fromOklch(mode === "dark" ? 0.19 : 0.245, Math.min(0.085, c * 0.45), h);
+  const [h, s, v] = toHsb(signalScale(hex)[600]);
+  return fromHsb(h, s, v * MINOR * (mode === "dark" ? 0.618 : 1));
+}
+
+/** The complementary color: the main, soft. */
+export function complementFor(hex: string): string {
+  return golden(hex).complement;
 }
 
 export interface AccentColor { fill: string; hover: string; fg: string; text: string }
 
-/** True when the accent is its own color: it has color and stands apart
- *  from the brand by hue. Otherwise the accent is the brand's opposite. */
+/** True when the logo's own second color stands in for the formula's
+ *  accent: it has color, stands apart from the brand by hue, and isn't the
+ *  late red. */
 export function accentUsesOwn(primary: string, secondary?: string | null): secondary is string {
   if (!secondary || !isHex(secondary) || !isColorful(secondary)) return false;
-  return hueGap(toOklch(secondary)[2], toOklch(signalScale(primary)[600])[2]) >= 50;
+  const h = toOklch(secondary)[2];
+  return !isLateRed(h) && hueGap(h, toOklch(signalScale(primary)[600])[2]) >= 50;
 }
 
-/** The accent: the logo's second color when it stands apart from the
- *  brand, otherwise the brand's opposite on the color wheel. Tuned to be
- *  bright enough to pop and still carry its text (white, or graphite on
- *  light colors like gold). */
-export function accentFor(primary: string, secondary?: string | null): AccentColor {
-  const sc = signalScale(primary);
-  const h0 = toOklch(sc[600])[2];
-  let h: number;
-  let c: number;
-  if (accentUsesOwn(primary, secondary)) {
-    [, c, h] = toOklch(secondary);
-  } else {
-    h = (h0 + 165) % 360;
-    c = 0.19;
+/** The button for a hue: bright, with the deep shade's words on it; a hue
+ *  too dark for them (blue, violet) carries white words and is as bright
+ *  as they allow. Words always read (4.5:1). A logo's own color keeps its
+ *  own strength and brightness where its words still read. */
+function shadeAccent(h: number, sat: number, ink: string, v0 = 0.9): AccentColor {
+  let v = v0;
+  let fill = fromHsb(h, sat, v);
+  let fg = ink;
+  if (contrast(fill, ink) < 4.5) {
+    fg = "#ffffff";
+    while (contrast(fill, fg) < 4.5 && v > 0.3) { v -= 0.01; fill = fromHsb(h, sat, v); }
   }
-  c = Math.min(0.2, Math.max(0.15, c));
-  const yellow = h >= 75 && h < 112;
-  const L = yellow ? 0.8 : h >= 112 && h < 200 ? 0.6 : 0.66;
-  const fill = fromOklch(L, c, h);
-  const hover = fromOklch(L - 0.06, c, h);
-  const fg = contrast(fill, "#ffffff") >= 3 ? "#ffffff" : "#1f2733";
-  // The accent as text on white (rarely used): dark enough to read.
-  let tl = Math.min(L, 0.5), text = fromOklch(tl, c, h);
-  while (contrast(text, "#ffffff") < 4.5 && tl > 0.25) { tl -= 0.02; text = fromOklch(tl, c, h); }
+  const hover = fromHsb(h, sat, v - 0.06);
+  // The accent as words on white (rarely used): dark enough to read.
+  let tv = Math.min(v, 0.6), text = fromHsb(h, sat, tv);
+  while (contrast(text, "#ffffff") < 4.5 && tv > 0.2) { tv -= 0.02; text = fromHsb(h, sat, tv); }
   return { fill, hover, fg, text };
+}
+
+/** The accent (the main button): the formula's, or the logo's own second
+ *  color when it is truly another color. */
+export function accentFor(primary: string, secondary?: string | null): AccentColor {
+  const g = golden(primary);
+  if (accentUsesOwn(primary, secondary)) { const [h, s, v] = toHsb(secondary); return shadeAccent(h, s, g.contrast, v); }
+  return shadeAccent(g.accentHue, Math.min(0.85, Math.max(0.55, toHsb(g.main)[1])), g.contrast);
 }
 
 // ── Three colors from a logo ─────────────────────────────────────
@@ -239,13 +298,17 @@ export function tripletGap(a: Triplet, b: Triplet): number {
 const isYellowHue = (h: number) => h >= 75 && h < 112;
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
-/** Ways to use a logo's colors (most prominent first), best first. Logo
- *  colors go on all three roles where they fit; the side menu can also be
- *  the main color's own deep shade, and the button the main's opposite.
- *  Each is scored for readability (white text on the band and the side
- *  menu), for a button that stands apart from the main color, and for
- *  staying true to the logo. Near-duplicates (once painted) are dropped.
- *  A logo with only black, white or grey gives none. */
+/** The button is the formula's accent (the accent saved as the main). */
+const GOLDEN = -2;
+
+/** Ways to use a logo's colors (most prominent first), best first. Each
+ *  logo color can be the main; the side menu is a dark logo color or the
+ *  main's own deep shade; the button is the formula's accent, or a logo
+ *  color that is truly another color. Never a color the logo and the
+ *  formula don't give. Scored for readability (white words on the band
+ *  and the side menu), for the formula, and for staying true to the logo.
+ *  Near-duplicates (once painted) are dropped. A logo with only black,
+ *  white or grey gives none. */
 export function logoTriplets(colors: string[]): Triplet[] {
   const usable: string[] = [];
   for (const c of colors) if (isHex(c) && isColorful(c) && !usable.some((u) => labGap(u, c) < 0.03)) usable.push(c.toLowerCase());
@@ -254,14 +317,12 @@ export function logoTriplets(colors: string[]): Triplet[] {
   const prom = (i: number) => 1 - i / logo.length;
   const scored: { t: Triplet; score: number }[] = [];
 
-  const add = (mi: number, deepHex: string, di: number, accentHex: string, ai: number, bonus = 0) => {
+  const add = (mi: number, deepHex: string, di: number, accentHex: string, ai: number) => {
     const main = logo[mi];
     const t: Triplet = { deep: deepHex, main, accent: accentHex };
     const p = paintTriplet(t);
-    // Readability first: white text on the band, the side menu and (or
-    // graphite on) the button.
     const acc = accentFor(main, accentHex);
-    if (contrast(p.main, "#ffffff") < 4.5 || contrast(p.deep, "#ffffff") < 7 || contrast(acc.fill, acc.fg) < 3) return;
+    if (contrast(p.main, "#ffffff") < 4.5 || contrast(p.deep, "#ffffff") < 7 || contrast(acc.fill, acc.fg) < 4.5) return;
     const [mL, , mH0] = toOklch(main);
     const [m6L, , mH] = toOklch(p.main);
     let s = 0;
@@ -273,49 +334,28 @@ export function logoTriplets(colors: string[]): Triplet[] {
     s += 0.8 * clamp01((0.7 - dL) / 0.45) + 0.5 * (1 - Math.min(hueGap(dH, mH), 90) / 90);
     if (di !== mi) s += 0.3 * prom(di);
     if (isYellowHue(dH)) s -= 1;
-    // Button: stands apart from the main color by hue; the logo's own
-    // color beats a made-up one.
-    const aH = toOklch(p.accent)[2];
-    s += Math.min(hueGap(aH, mH), 150) / 150;
-    if (ai >= 0) s += 0.6;
-    if (hueGap(aH, toOklch(p.deep)[2]) < 30) s -= 0.3;
+    // Button: the formula's accent first; a logo color that is truly
+    // another color is the other way.
+    s += ai === GOLDEN ? 1.2 : 0.8;
     // Using more of the logo reads as more on brand.
     s += 0.25 * (new Set([mi, di, ai].filter((i) => i >= 0)).size - 1);
-    scored.push({ t, score: s + bonus });
+    scored.push({ t, score: s });
   };
 
   logo.forEach((main, mi) => {
-    const mH = toOklch(signalScale(main)[600])[2];
-    const deeps = logo.map((hex, i) => ({ hex, i }));
-    for (const d of deeps) {
+    for (const [di, deep] of logo.entries()) {
       for (let ai = 0; ai < logo.length; ai++) {
-        if (ai === mi || ai === d.i || hueGap(toOklch(logo[ai])[2], mH) < 50) continue;
-        add(mi, d.hex, d.i, logo[ai], ai);
+        if (ai === mi || ai === di || !accentUsesOwn(main, logo[ai])) continue;
+        add(mi, deep, di, logo[ai], ai);
       }
-      add(mi, d.hex, d.i, accentFor(main, main).fill, -1); // the main's opposite
+      add(mi, deep, di, main, GOLDEN);
     }
   });
 
-  const pick = (list: { t: Triplet; score: number }[]) => {
-    const out: Triplet[] = [];
-    for (const { t } of [...list].sort((a, b) => b.score - a.score)) {
-      if (out.length >= 8) break;
-      if (!out.some((o) => tripletGap(o, t) < 0.06)) out.push(t);
-    }
-    return out;
-  };
-  let out = pick(scored);
-  // Few colors (one, or all the same family): more buttons around the
-  // opposite of the best main color, so there is still a choice.
-  if (out.length < 4) {
-    const best = out[0];
-    const mi = logo.indexOf(best.main);
-    const h0 = toOklch(signalScale(best.main)[600])[2];
-    [135, 195, 120, 240, 90, 270].forEach((off, k) => {
-      const seed = fromOklch(0.66, 0.19, (h0 + off) % 360);
-      add(mi, best.deep, logo.indexOf(best.deep), accentFor(best.main, seed).fill, -1, -0.01 * (k + 1) - 5);
-    });
-    out = pick(scored);
+  const out: Triplet[] = [];
+  for (const { t } of scored.sort((a, b) => b.score - a.score)) {
+    if (out.length >= 8) break;
+    if (!out.some((o) => tripletGap(o, t) < 0.06)) out.push(t);
   }
   return out;
 }

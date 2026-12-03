@@ -86,7 +86,7 @@ export default function ConnectPreview({ orgId, plan, loading, canChange, onStar
                 {l.neverAi && <span aria-hidden className="absolute left-0 inset-y-0 w-[3px] bg-[var(--state-overdue)]" />}
                 <div className="flex items-center gap-x-3 gap-y-1.5 flex-wrap">
                   <label className={`inline-flex items-center gap-2.5 min-w-0 ${l.neverAi ? "opacity-60" : "cursor-pointer"}`}>
-                    <input type="checkbox" checked={tick} disabled={l.neverAi} onChange={(e) => setPicked((s) => { const n = new Set(s); if (e.target.checked) n.add(l.id); else n.delete(l.id); return n; })} className="w-4 h-4 accent-[var(--color-accent)]" />
+                    <input type="checkbox" checked={tick} disabled={l.neverAi} onChange={(e) => setPicked((s) => { const n = new Set(s); if (e.target.checked) n.add(l.id); else n.delete(l.id); return n; })} className="w-4 h-4 accent-[var(--color-current)]" />
                     {l.neverAi ? <ShieldOff className="w-4 h-4 text-[var(--color-text-muted)] shrink-0" /> : <FileText className="w-4 h-4 text-[var(--color-text-muted)] shrink-0" />}
                     <span className="text-reading font-medium text-[var(--color-text)] truncate">{l.name}</span>
                   </label>

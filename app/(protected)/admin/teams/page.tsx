@@ -27,7 +27,7 @@ import { plural, bandInput, bandInputIcon } from "@/components/admin/band";
 
 interface OrgMember { uid: string; display_name: string | null; email: string | null; role: string }
 
-const TEAM_COLORS = ["#4f46e5", "#2563eb", "#0d9488", "#059669", "#ea580c", "#e11d48", "#db2777", "#7c3aed"];
+const TEAM_COLORS = ["#4f46e5", "#2563eb", "#0d9488", "#059669", "#ea580c", "#dc2626", "#0891b2", "#7c3aed"];
 
 export default function AdminTeamsPage() {
   const { activeRole, activeOrgId, uid } = useRole();

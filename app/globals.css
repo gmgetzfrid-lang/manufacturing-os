@@ -94,20 +94,22 @@
   /* Sheets sit on the page with a hairline and a faint shadow under it. */
   --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.06);
 
-  /* The action color: the one filled button per screen (the workspace's
-     accent; the app's own is orange, the third color beside the navy and
-     the blue, lib/brandColors accentFor("#2262e6", "#f97316")).
-     accent-text is the brand's readable shade for links. */
-  --color-accent: #e46916;
+  /* The action color: the one filled button per screen, by the golden-
+     ratio formula (the brand's hue turned back 137.5°, with the deep
+     shade's words on it: lib/brandColors accentFor("#2262e6", "#2262e6")).
+     complement is the formula's soft color. accent-text is the brand's
+     readable shade for links. */
+  --color-accent: #9be623;
   --color-accent-text: #0a4bce;
-  --color-accent-hover: #ca5b09;
-  --color-accent-fg: #ffffff;
+  --color-accent-hover: #90d621;
+  --color-accent-fg: #0d2558;
+  --color-complement: #8ca1cf;
   --color-accent-soft: #e6efff;
   --color-accent-ring: #2262e6;
 
-  --color-accent-2: #e46916;
-  --color-accent-2-hover: #ca5b09;
-  --color-accent-2-fg: #ffffff;
+  --color-accent-2: #9be623;
+  --color-accent-2-hover: #90d621;
+  --color-accent-2-fg: #0d2558;
   --color-accent-2-soft: #f3f7fd;
   --brand-gradient: linear-gradient(135deg, #2262e6, #2262e6);
 
@@ -162,7 +164,7 @@
   --viz-neutral: #9aa1ad;
   --viz-track: color-mix(in oklab, var(--color-border) 55%, transparent);
   --viz-up:    #047857;  /* trend up (paired with ▲, never color-alone) */
-  --viz-down:  #be123c;  /* trend down (paired with ▼) */
+  --viz-down:  #c42323;  /* trend down (paired with ▼): the late red, never rose */
 
   /* ── Motion ──────────────────────────────────────────────────────
      150 to 300 ms, ease-out. `ease-fluid` for entrances and most things;
@@ -239,7 +241,7 @@
   --crew-1: #E69F00;  /* orange      */
   --crew-2: #56B4E9;  /* sky blue    */
   --crew-3: #009E73;  /* green       */
-  --crew-4: #CC79A7;  /* pink        */
+  --crew-4: #857a00;  /* olive (no pink) */
   --crew-5: #7a4800;  /* brown       */
   --crew-6: #0072B2;  /* blue        */
   --crew-7: #7f3c8d;  /* plum        */
@@ -258,7 +260,7 @@
   --color-focus: #73a3fd;
   --color-accent-ring: #73a3fd;
   --viz-neutral: #6b7280;
-  --state-overdue-text: #f87171;
+  --state-overdue-text: #ff6e52;
   --state-held-text: #fbbf24;
   --state-released-text: #4ade80;
 
@@ -278,13 +280,13 @@
   --crew-1: #c08509;
   --crew-2: #3c9cd0;
   --crew-3: #028661;
-  --crew-4: #c673a1;
+  --crew-4: #b3a632;
   --crew-5: #8a5100;
   --crew-6: #00669f;
   --crew-7: #883898;
   --crew-8: #9e71ff;
   --viz-up:    #34d399;  /* emerald-400 — reads on dark, always with ▲ */
-  --viz-down:  #fb7185;  /* rose-400 — always with ▼ */
+  --viz-down:  #ff6e52;  /* the on-dark late red, always with ▼ */
   --color-text: #e8ebf0;
   --color-text-muted: #a9b2bf;
   --color-text-faint: #8a94a3;
@@ -325,9 +327,10 @@
 
 :root {
   /* Status colors for words on any dark viewer background (drawings,
-     photos, the charcoal), the same in light and dark theme: 4.7:1 or
-     better on #29323f and darker. */
-  --on-dark-bad: #f87171;
+     photos, the charcoal, the deep card), the same in light and dark
+     theme: 4.6:1 or better on #29323f and darker. The red leans to orange
+     (hue 33), not to blue: a light red with blue in it reads pink. */
+  --on-dark-bad: #ff6e52;
   --on-dark-warn: #fbbf24;
   --on-dark-good: #4ade80;
 }
@@ -1187,7 +1190,7 @@ html.vt-on .side-marker { view-transition-name: side-marker; }
   .ui-spot::after {
     content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
     transition: opacity .25s ease;
-    background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--color-accent) 11%, transparent), transparent 60%);
+    background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--color-main) 9%, transparent), transparent 60%);
   }
   @media (hover: hover) and (pointer: fine) {
     .ui-spot:hover::after { opacity: 1; }

@@ -27,7 +27,7 @@ export default function PageBackground({ bg }: { bg: ResolvedBackground }) {
   }, [bg.type, bg.imagePath]);
 
   const tintBase = bg.tint === "brand"
-    ? "color-mix(in srgb, var(--color-accent) 12%, var(--color-canvas))"
+    ? "color-mix(in srgb, var(--color-main) 12%, var(--color-canvas))"
     : "var(--color-surface-2)";
 
   if (bg.type === "tint") {

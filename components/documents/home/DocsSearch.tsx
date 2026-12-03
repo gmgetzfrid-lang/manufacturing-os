@@ -92,7 +92,7 @@ export default function DocsSearch({ value, onChange, onSubmit, placeholder, rec
           autoComplete="off"
           spellCheck={false}
           data-find-input
-          className="w-full h-14 pl-12 pr-12 rounded-xl border border-[var(--color-border-control)] bg-[var(--color-surface)] text-reading text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] shadow-[var(--shadow-control)] transition-[border-color,box-shadow] hover:border-[var(--color-border-strong)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)] [&::-webkit-search-cancel-button]:appearance-none"
+          className="w-full h-14 pl-12 pr-12 rounded-xl border border-[var(--color-border-control)] bg-[var(--color-surface)] text-reading text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] shadow-[var(--shadow-control)] transition-[border-color,box-shadow] hover:border-[var(--color-border-strong)] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)] [&::-webkit-search-cancel-button]:appearance-none"
         />
         {value && (
           <button type="button" aria-label="Clear the search" title="Clear the search"

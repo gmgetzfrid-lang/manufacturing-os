@@ -52,7 +52,7 @@ export function NeededFromYou({
 }: NeededFromYouProps) {
   const edge = done
     ? "var(--state-released)"
-    : when?.late ? "var(--state-overdue)" : when?.soon ? "var(--state-held)" : "var(--color-accent)";
+    : when?.late ? "var(--state-overdue)" : when?.soon ? "var(--state-held)" : "var(--color-current)";
   return (
     <section
       id={id}

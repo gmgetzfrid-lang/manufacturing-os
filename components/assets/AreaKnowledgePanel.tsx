@@ -533,14 +533,14 @@ function AreaKnowledgeWizard({ orgId, userId, userName, unit, status, onClose, o
             <div className="rounded-md border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
               {status.knowledgeLibraries.map((l) => (
                 <label key={l.id} className="flex items-center gap-2.5 px-3 min-h-10 hover:bg-[var(--color-surface-2)] cursor-pointer">
-                  <input type="radio" name="area-kl" checked={libChoice === l.id} onChange={() => setLibChoice(l.id)} className="accent-[var(--color-accent)]" />
+                  <input type="radio" name="area-kl" checked={libChoice === l.id} onChange={() => setLibChoice(l.id)} className="accent-[var(--color-current)]" />
                   <BookOpen className="w-4 h-4 text-[var(--color-text-muted)]" />
                   <span className="text-reading font-medium text-[var(--color-text)] flex-1 min-w-0 truncate">{l.name}</span>
                   {bound?.id === l.id && <StatusTag tone="none">Current</StatusTag>}
                 </label>
               ))}
               <label className="flex items-center gap-2.5 px-3 py-2 hover:bg-[var(--color-surface-2)] cursor-pointer">
-                <input type="radio" name="area-kl" checked={libChoice === "__new"} onChange={() => setLibChoice("__new")} className="accent-[var(--color-accent)]" />
+                <input type="radio" name="area-kl" checked={libChoice === "__new"} onChange={() => setLibChoice("__new")} className="accent-[var(--color-current)]" />
                 <Plus className="w-4 h-4 text-[var(--color-text-muted)]" />
                 <input value={newName} onChange={(e) => { setNewName(e.target.value); setLibChoice("__new"); }}
                   aria-label="New library name"
@@ -584,7 +584,7 @@ function AreaKnowledgeWizard({ orgId, userId, userName, unit, status, onClose, o
                     <label className={`flex items-center gap-2.5 min-h-9 text-reading font-medium text-[var(--color-text)] cursor-pointer ${libWatched ? "opacity-50" : ""}`}>
                       <input type="checkbox" disabled={libWatched}
                         checked={libWatched || checked.has(`library:${libId}`)}
-                        onChange={() => toggle(`library:${libId}`)} className="w-4 h-4 accent-[var(--color-accent)]" />
+                        onChange={() => toggle(`library:${libId}`)} className="w-4 h-4 accent-[var(--color-current)]" />
                       <FolderOpen className="w-4 h-4 text-[var(--color-text-muted)]" /> {g.libraryName}
                       <span className="text-body font-normal text-[var(--color-text-muted)]">
                         {libWatched ? "Whole library, already watched" : "Whole library"}
@@ -600,7 +600,7 @@ function AreaKnowledgeWizard({ orgId, userId, userName, unit, status, onClose, o
                           <label key={f.id} className={`flex items-center gap-2.5 min-h-8 text-body cursor-pointer ${watched ? "opacity-50" : ""}`}>
                             <input type="checkbox" disabled={watched}
                               checked={watched || checked.has(`folder:${f.id}`)}
-                              onChange={() => toggle(`folder:${f.id}`)} className="w-4 h-4 accent-[var(--color-accent)]" />
+                              onChange={() => toggle(`folder:${f.id}`)} className="w-4 h-4 accent-[var(--color-current)]" />
                             <span className="truncate text-[var(--color-text)]" style={{ paddingLeft: Math.max(0, f.pathNames.length - 1) * 16 }}>
                               {f.name}
                             </span>

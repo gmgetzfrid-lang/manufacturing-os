@@ -121,7 +121,7 @@ export function ModalHeader({
   onClose,
 }: {
   icon?: React.ComponentType<{ className?: string }>;
-  /** Override for semantic tones, e.g. "bg-rose-50 text-rose-600". */
+  /** Override for semantic tones, e.g. a state tint and its readable state word color. */
   iconClassName?: string;
   title: React.ReactNode;
   subtitle?: React.ReactNode;

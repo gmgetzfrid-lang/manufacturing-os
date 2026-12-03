@@ -23,7 +23,7 @@ import { badgeText } from "@/lib/badge";
 
 import { friendlyError } from "@/lib/friendlyError";
 // Aging-distribution colors (cool → hot) for the per-column trail.
-const AGE_BUCKET_COLORS = ["#34d399", "#fde047", "#fbbf24", "#fb7185"]; // new, 7d, 30d, 90d+
+const AGE_BUCKET_COLORS = ["#34d399", "#fde047", "#fbbf24", "var(--state-overdue)"]; // new, 7d, 30d, 90d+
 
 function agingBuckets(items: { updatedAt: string | null }[]) {
   const b = [0, 0, 0, 0]; // <7d, 7-30d, 30-90d, 90d+

@@ -83,7 +83,7 @@ export const PRINT_CSS = `
 .wop .sub{font-size:12px;color:#64748b;margin:2px 0 16px}
 .wop .wo{margin:0 0 16px}
 .wop .head{display:flex;justify-content:space-between;gap:12px;background-color:#f1f5f9;border-left:4px solid #f1f5f9;border-radius:8px;padding:8px 12px;break-inside:avoid;break-after:avoid}
-.wop .head.late{border-left-color:#e11d48}
+.wop .head.late{border-left-color:#dc2626}
 .wop .head.held{border-left-color:#d97706}
 .wop .chip{font-family:Consolas,Menlo,"Courier New",monospace;font-size:12px;font-weight:bold;color:#1e3a8a;background-color:#eef2ff;border-radius:6px;padding:1px 6px;white-space:nowrap}
 .wop .name{font-size:16px;font-weight:bold}
@@ -96,7 +96,7 @@ export const PRINT_CSS = `
 .wop .stand{font-weight:bold}
 .wop .pct{font-size:16px;font-weight:bold}
 .wop .dot{display:inline-block;width:8px;height:8px;border-radius:4px;margin-right:6px;vertical-align:1px}
-.wop .behind{color:#9f1239;font-weight:bold}
+.wop .behind{color:#c42323;font-weight:bold}
 .wop .ahead{color:#065f46;font-weight:bold}
 .wop .added{font-size:12px;font-weight:600;color:#5b21b6;background-color:#f5f3ff;border:1px solid #ddd6fe;border-radius:6px;padding:0 4px;white-space:nowrap}
 .wop table{width:100%;border-collapse:collapse;margin-top:4px;table-layout:fixed}

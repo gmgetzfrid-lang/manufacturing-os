@@ -960,7 +960,7 @@ function ReplaySection({ input, replay, delays, tz, finished, planFinish }: { in
             {delays.map((d) => (
               <li key={d.id}>
                 <label className="flex items-start gap-2 min-h-10 pointer-coarse:min-h-11 py-1 text-body text-[var(--color-text)] cursor-pointer">
-                  <input type="checkbox" checked={out.includes(d.id)} onChange={() => flip(d.id)} className="mt-0.5 w-4 h-4 shrink-0 accent-[var(--color-accent)]" />
+                  <input type="checkbox" checked={out.includes(d.id)} onChange={() => flip(d.id)} className="mt-0.5 w-4 h-4 shrink-0 accent-[var(--color-current)]" />
                   <span className="min-w-0">
                     {d.short} <span className="text-[var(--color-text-muted)] tabular-nums whitespace-nowrap">· {hoursDays(d.hours)}</span>
                     {d.said && <span className="block text-caption text-[var(--color-text-muted)]">Written: &ldquo;{d.said}&rdquo;</span>}

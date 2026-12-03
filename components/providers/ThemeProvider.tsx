@@ -4,12 +4,18 @@
 // the document root as CSS variables (see globals.css). Saved per device.
 //
 // The workspace's palette (from its logo: primary, secondary, deep) is
-// placed on roles, 60 / 30 / 10:
+// placed on roles, 60 / 30 / 10, by the golden-ratio formula
+// (lib/brandColors: golden):
 //   page     a light neutral with about 4% of the brand hue (60)
-//   side     the side menu in the brand's deep shade, calm and dark (30):
-//            the brand's, or its own color (a logo's darkest, say)
+//   side     the side menu in the formula's contrast color (the brand with
+//            its brightness × 0.382), calm and dark (30): the brand's, or
+//            its own color (a logo's darkest, say)
 //   action   the ONE filled color: the main button per screen (10). The
-//            logo's second color, or the brand's opposite.
+//            formula's accent (the brand's hue turned back 137.5°), or
+//            the logo's second color when it is truly another color.
+//   soft     the formula's complementary color (the brand with its
+//            saturation × 0.382 at brightness 81%): quiet marks and words
+//            on the deep shade.
 //   brand    the brand's readable shade: links, the current tab's
 //            underline, the side menu's marker, the focus ring, the one
 //            series that matters in a chart.
@@ -18,7 +24,7 @@
 // lightness (lib/brandColors), so any logo works.
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { signalScale, chartColor, toOklch, fromOklch, mix, deepFor, accentFor, tintedNeutrals, isColorful } from "@/lib/brandColors";
+import { signalScale, chartColor, toOklch, fromOklch, mix, deepFor, accentFor, complementFor, tintedNeutrals, isColorful } from "@/lib/brandColors";
 
 export type ThemeMode = "light" | "dark";
 
@@ -26,20 +32,20 @@ const isHex = (s: string) => /^#[0-9a-fA-F]{6}$/.test(s);
 
 /** A workspace's colors: `primary` the brand, `secondary` the accent's
  *  source (the logo's second color; the same as primary means "use the
- *  brand's opposite"), `deep` the side menu's own source color (the
+ *  formula's accent"), `deep` the side menu's own source color (the
  *  brand when unset), `side` the side menu ("deep" by default). */
 export interface Palette { id: string; name: string; primary: string; secondary: string; deep?: string; side?: "deep" | "light" | "dark"; base?: string; accent?: string }
 
-/** Ready-made pairs: a brand color and the accent that makes it pop. */
+/** Ready-made brand colors. The formula makes the rest (the button, the
+ *  deep shade, the soft color), so each is one pick. */
 export const PALETTE_PRESETS: Palette[] = [
-  { id: "blue",    name: "Blue and tangerine", primary: "#1f5bd6", secondary: "#f97316" },
-  { id: "navy",    name: "Navy and gold",      primary: "#1e3a8a", secondary: "#eab308" },
-  { id: "teal",    name: "Teal and coral",     primary: "#0f766e", secondary: "#fb7185" },
-  { id: "green",   name: "Green and orange",   primary: "#15803d", secondary: "#f97316" },
-  { id: "red",     name: "Red and teal",       primary: "#b91c1c", secondary: "#14b8a6" },
-  { id: "orange",  name: "Orange and blue",    primary: "#c2410c", secondary: "#2563eb" },
-  { id: "violet",  name: "Violet and gold",    primary: "#6d28d9", secondary: "#eab308" },
-  { id: "magenta", name: "Magenta and teal",   primary: "#be185d", secondary: "#14b8a6" },
+  { id: "blue",   name: "Blue",   primary: "#1f5bd6", secondary: "#1f5bd6" },
+  { id: "navy",   name: "Navy",   primary: "#1e3a8a", secondary: "#1e3a8a" },
+  { id: "teal",   name: "Teal",   primary: "#0f766e", secondary: "#0f766e" },
+  { id: "green",  name: "Green",  primary: "#15803d", secondary: "#15803d" },
+  { id: "red",    name: "Red",    primary: "#b91c1c", secondary: "#b91c1c" },
+  { id: "orange", name: "Orange", primary: "#c2410c", secondary: "#c2410c" },
+  { id: "violet", name: "Violet", primary: "#6d28d9", secondary: "#6d28d9" },
 ];
 
 /** The side menu as saved: "deep" unless someone chose light. */
@@ -53,6 +59,7 @@ export const deepOf = (p: Palette): string => (p.deep && isHex(p.deep) && isColo
 export function themeVars(mode: ThemeMode, p: Palette): Record<string, string> {
   const sc = signalScale(p.primary);
   const acc = accentFor(p.primary, p.secondary);
+  const soft = complementFor(p.primary);
   const n = tintedNeutrals(p.primary, mode);
   const v: Record<string, string> = {};
   // Greys with a breath of the brand (the page, sheets, hairlines, and a
@@ -81,6 +88,8 @@ export function themeVars(mode: ThemeMode, p: Palette): Record<string, string> {
   v["--color-accent-2-soft"] = mode === "light" ? sc[50] : mix(sc[900], n.surface, 0.6);
   v["--brand-gradient"] = `linear-gradient(135deg, ${sc[600]}, ${sc[600]})`;
   v["--charcoal-accent-text"] = sc[300];
+  // The formula's complementary color: the brand, soft.
+  v["--color-complement"] = soft;
   // Charts: the brand first, the accent's hue next.
   v["--viz-cat-1"] = mode === "dark" ? sc[400] : sc[600];
   v["--viz-cat-2"] = chartColor(acc.fill);
@@ -99,7 +108,7 @@ export function themeVars(mode: ThemeMode, p: Palette): Record<string, string> {
       "--side-border": "rgb(255 255 255 / 0.12)", "--side-border-strong": "rgb(255 255 255 / 0.22)",
       // The logo's white plate, and a quiet gray for anything drawn on it
       // (the workspace menu's arrow).
-      "--side-accent-text": sc[200], "--side-logo-plate": "#ffffff", "--side-logo-ink": "#5b6675", "--side-glow": sc[400], ...current,
+      "--side-accent-text": soft, "--side-logo-plate": "#ffffff", "--side-logo-ink": "#5b6675", "--side-glow": sc[400], ...current,
     });
   } else {
     Object.assign(v, {

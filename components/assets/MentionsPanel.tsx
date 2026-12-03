@@ -158,7 +158,7 @@ function DocRow({ doc }: { doc: MentionedDocument }) {
                 {href ? (
                   <Link
                     href={href}
-                    className="block ml-6 border-l-2 border-[var(--color-border-strong)] pl-3 py-1.5 mt-1.5 hover:border-[var(--color-accent)]"
+                    className="block ml-6 border-l-2 border-[var(--color-border-strong)] pl-3 py-1.5 mt-1.5 hover:border-[var(--color-current)]"
                   >
                     {body}
                   </Link>

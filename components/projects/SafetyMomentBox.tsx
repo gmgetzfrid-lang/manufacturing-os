@@ -18,7 +18,7 @@ import type { ShiftWindow } from "@/lib/shiftReport";
 // the number on the charcoal of Present.
 const TONE = [
   { bar: "border-t-[var(--color-border-strong)]", num: "bg-[var(--color-text)] text-[var(--color-surface)]", numDark: "bg-white text-[var(--color-ink)]", kick: "text-[var(--color-text-muted)]", dot: "bg-[var(--color-text-muted)]" },
-  { bar: "border-t-rose-500", num: "bg-[var(--state-overdue)] text-white", numDark: "bg-[var(--state-overdue)] text-white", kick: "text-[var(--state-overdue-text)]", dot: "bg-[var(--state-overdue)]" },
+  { bar: "border-t-[var(--state-overdue)]", num: "bg-[var(--state-overdue)] text-white", numDark: "bg-[var(--state-overdue)] text-white", kick: "text-[var(--state-overdue-text)]", dot: "bg-[var(--state-overdue)]" },
   { bar: "border-t-[var(--color-border-strong)]", num: "bg-[var(--color-text)] text-[var(--color-surface)]", numDark: "bg-white text-[var(--color-ink)]", kick: "text-[var(--color-text-muted)]", dot: "bg-[var(--color-text-muted)]" },
 ];
 

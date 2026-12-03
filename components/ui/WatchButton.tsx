@@ -79,7 +79,7 @@ export default function WatchButton({ orgId, userId, resourceType, resourceId, s
       disabled={busy || state === "unknown"}
       className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 pointer-coarse:min-h-11 rounded-lg text-caption font-medium border transition-colors ${
         state === "on"
-          ? "bg-[var(--color-accent-soft)] border-[var(--color-accent)] text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]"
+          ? "bg-[var(--color-accent-soft)] border-[var(--color-current)] text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]"
           : "bg-[var(--color-surface)] border-[var(--color-border)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"
       } ${className}`}
     >

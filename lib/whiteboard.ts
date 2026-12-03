@@ -27,7 +27,7 @@ export const STATE_CONFIG: Record<WhiteboardState, {
   drafting:  { label: "Drafting",  hex: "#334155", chip: "bg-[var(--color-surface-2)] text-[var(--color-text)] border-[var(--color-border-strong)]",     dot: "bg-[var(--color-text)]" },
   executing: { label: "Executing", hex: "#d97706", chip: "bg-amber-100 text-amber-800 border-amber-200",  dot: "bg-amber-500" },
   completed: { label: "Completed", hex: "#16a34a", chip: "bg-emerald-100 text-emerald-700 border-emerald-200", dot: "bg-emerald-500" },
-  blocked:   { label: "Blocked",   hex: "#dc2626", chip: "bg-rose-100 text-rose-700 border-rose-200",      dot: "bg-rose-500" },
+  blocked:   { label: "Blocked",   hex: "#dc2626", chip: "bg-[color-mix(in_srgb,var(--state-overdue)_12%,var(--color-surface))] text-[var(--state-overdue-text)] border-[color-mix(in_srgb,var(--state-overdue)_30%,transparent)]", dot: "bg-[var(--state-overdue)]" },
 };
 
 /** The click-to-advance cycle. `blocked` is a deliberate side branch — it's

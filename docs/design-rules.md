@@ -148,6 +148,8 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 **C7. Color is never the only signal.** Status has a word or icon; color swatches and color-coded items carry a word. (Dd8tUtdhVYZ, Dd-o8qwRHYh, Ddg450QpmE2)
 
+**C8. The colors come from the golden-ratio formula.** From the main color, on the hue wheel: accent = hue turned back 137.5° (360 ÷ 1.618 = 222.5; 360 − 222.5 = 137.5); complementary = saturation × 0.382 at brightness 81%; contrast = brightness × 0.382. Main: links, tabs, focus, current item. Accent: the main button's fill only (never a line, ring, tint or text: a light accent can't be seen as one). Complementary: soft marks and words on the deep shade. Contrast: the side menu, the focal card, and the words on a light accent. No hue is picked around the wheel; when the turn lands on the late red, the same angle the other way. Status keeps red / amber / green; no pink or rose anywhere. Check: `lib/brandColors` `golden()`, and grep for pink, rose and fuchsia. (DgSvcZOxMfO)
+
 ## 8. Status, counts and badges
 
 **S1. Status is a small colored dot plus one word in text color.** Color never fills a card, row or pill in a long list: 20 items with one error look calm, and the error stands out. (DfMkz9JB-xC, Df9fWE8hcgI, Dc-4jNbtyJg)

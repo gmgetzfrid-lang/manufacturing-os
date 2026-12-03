@@ -25,7 +25,7 @@ export function PhaseStrip({
       <div aria-hidden className="grid gap-1" style={{ gridTemplateColumns: `repeat(${phases.length}, minmax(0, 1fr))` }}>
         {phases.map((_, i) => (
           <span key={i} className={`h-1.5 rounded-full overflow-hidden ${i < current ? "bg-[var(--state-released)]" : "bg-[var(--color-surface-2)] shadow-[inset_0_0_0_1px_var(--color-border)]"}`}>
-            {i === current && <span className="ui-grow block h-full rounded-full bg-[var(--color-accent)]" style={{ width: `${p * 100}%` }} />}
+            {i === current && <span className="ui-grow block h-full rounded-full bg-[var(--color-current)]" style={{ width: `${p * 100}%` }} />}
           </span>
         ))}
       </div>

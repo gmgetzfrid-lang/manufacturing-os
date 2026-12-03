@@ -24,7 +24,7 @@ const ROLES: { role: Role; label: string }[] = [
 ];
 
 /** A palette's three colors as picked. The button's is its own color, or
- *  the brand's opposite (as painted) when it has none. */
+ *  the golden-ratio accent (as painted) when it has none. */
 export function tripletOf(p: Palette): Triplet {
   return { deep: deepOf(p), main: p.primary, accent: accentUsesOwn(p.primary, p.secondary) ? p.secondary : accentFor(p.primary, p.secondary).fill };
 }
@@ -101,7 +101,7 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
   const match = suggestions.findIndex((t) => tripletGap(t, current) < 0.012);
   const onLogo = usable.length > 0;
   // A button color too close to the header's hue gives way to the
-  // header's opposite; say so, or the swap looks like it did nothing.
+  // golden-ratio accent; say so, or the swap looks like it did nothing.
   const [tooClose, setTooClose] = React.useState(false);
 
   const pick = (primary: string, name: string, id: string, secondary?: string) => {
@@ -183,7 +183,7 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
               {ROLES.map(swatch)}
             </div>
             <p aria-live="polite" className="mt-2.5 text-body text-[var(--color-text-muted)]">
-              {tooClose ? "Too close to the header color, so the button uses the opposite."
+              {tooClose ? "Too close to the header color, so the button uses the golden-ratio color."
                 : sel ? "Tap another color to swap, or pick one here."
                 : "Tap a color to change it, or tap two to swap."}
             </p>
@@ -230,7 +230,7 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
             </div>
           </div>
           <div className="@container">
-            <h3 className="text-body font-medium text-[var(--color-text)] mb-2">Ready-made pairs</h3>
+            <h3 className="text-body font-medium text-[var(--color-text)] mb-2">Ready-made colors</h3>
             <div className="grid grid-cols-1 @md:grid-cols-2 gap-1.5">
               {PALETTE_PRESETS.map(pairSwatch)}
             </div>

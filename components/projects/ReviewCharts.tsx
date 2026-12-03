@@ -93,7 +93,7 @@ export function LateHours({ bars, late, onPick, findings = [] }: { bars: LateBar
   const byKey = new Map(findings.map((f) => [f.key, f]));
   const why = (x: Seg) => (x.key ? causeWords(x, byKey.get(x.key)) : !x.title ? "No reason recorded" : /not explained|no reason/i.test(x.title) ? x.title : `${x.title} (no reason recorded)`);
   const total = Math.max(late, ...bars.map((b) => b.hours), 0.1);
-  const rowBtn = "block w-[calc(100%+1rem)] text-left rounded-md -mx-2 px-2 py-1.5 pointer-coarse:min-h-11 hover:bg-[var(--color-surface-2)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]";
+  const rowBtn = "block w-[calc(100%+1rem)] text-left rounded-md -mx-2 px-2 py-1.5 pointer-coarse:min-h-11 hover:bg-[var(--color-surface-2)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-focus)]";
   const bar = (b: LateBar) => (
     <span role="img" aria-label={`${b.label}: ${b.hours} h of the ${late} h late. ${b.segs.map((x) => `${x.hours} h, ${why(x)}`).join("; ")}`} className="relative mt-1.5 block h-4 rounded-[4px]" style={{ background: "var(--viz-track)" }}>
       <span aria-hidden className="absolute inset-y-0 left-0 flex gap-[2px]" style={{ width: `${Math.max(1.5, (b.hours / total) * 100)}%` }}>

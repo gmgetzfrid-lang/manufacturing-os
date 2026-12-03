@@ -27,7 +27,7 @@ import type { KnowledgeAnswer, KnowledgeCitation } from "@/lib/knowledge";
  *  it (sentence case), in its tone (the emailed update's tones). */
 const GOOD = { fg: "#065f46", bg: "#ecfdf5", edge: "#059669" };
 const WARN = { fg: "#92400e", bg: "#fffbeb", edge: "#d97706" };
-const BAD = { fg: "#9f1239", bg: "#fff1f2", edge: "#e11d48" };
+const BAD = { fg: "#c42323", bg: "#fef3f1", edge: "#dc2626" };
 const OPEN = { fg: "#0f172a", bg: "#f1f5f9", edge: "#64748b" };
 const VERDICT_LABEL: Record<Verdict, { text: string; word: string; tone: typeof GOOD }> = {
   yes: { text: "YES", word: "Yes", tone: GOOD },

@@ -30,7 +30,7 @@ describe("a report copied for an update", () => {
     expect(h).not.toMatch(/class=|<style|display:\s*(flex|grid)/);
     expect(h).toContain("Acme &lt;Mech&gt;");
     // The verdict's word in its shaded box.
-    expect(h).toMatch(/bgcolor="#fff1f2"[^>]*>[\s\S]*?>Behind<\/div>/);
+    expect(h).toMatch(/bgcolor="#fef3f1"[^>]*>[\s\S]*?>Behind<\/div>/);
     expect((h.match(/<table/g) ?? []).length).toBeGreaterThan(4);
   });
 });

@@ -578,7 +578,7 @@ export default function AdvancedRedlineEditor({ fileUrl, onClose, onSave, isSavi
               {toolBtn('line', Minus, 'Straight line')}
               {toolBtn('highlight', Highlighter, 'Highlighter')}
               <button type="button" onClick={addText} className={vTool(false, 'w-9 h-9')} title="Add text" aria-label="Add text"><Type className="w-[18px] h-[18px]" /></button>
-              <button type="button" onClick={deleteSelected} className="pointer-coarse:w-11 pointer-coarse:h-11 w-9 h-9 shrink-0 rounded-lg grid place-items-center text-[var(--color-text-muted)] hover:text-rose-400 hover:bg-[var(--color-ink-2)] transition-colors" title="Delete what's selected" aria-label="Delete what's selected"><Trash2 className="w-[18px] h-[18px]" /></button>
+              <button type="button" onClick={deleteSelected} className="pointer-coarse:w-11 pointer-coarse:h-11 w-9 h-9 shrink-0 rounded-lg grid place-items-center text-[var(--color-text-muted)] hover:text-[var(--on-dark-bad)] hover:bg-[var(--color-ink-2)] transition-colors" title="Delete what's selected" aria-label="Delete what's selected"><Trash2 className="w-[18px] h-[18px]" /></button>
             </div>
 
             {/* Pen color (the markup colors on the sheet) and line width */}
@@ -631,7 +631,7 @@ export default function AdvancedRedlineEditor({ fileUrl, onClose, onSave, isSavi
 
         {/* What happened, said here: a save that couldn't go, or marks brought back. */}
         {saveMsg ? (
-          <p role="alert" className={`${vNote} ${saveMsg.tone === 'bad' ? 'text-rose-300' : 'text-[var(--color-text)]'}`}>
+          <p role="alert" className={`${vNote} ${saveMsg.tone === 'bad' ? 'text-[var(--on-dark-bad)]' : 'text-[var(--color-text)]'}`}>
             {saveMsg.tone === 'bad' && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
             <span className="min-w-0">{saveMsg.text}</span>
             <button type="button" onClick={() => setSaveMsg(null)} aria-label="Dismiss" className="ui-hit ml-auto shrink-0 w-7 h-7 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-ink-2)]"><X className="w-3.5 h-3.5" /></button>
@@ -664,7 +664,7 @@ export default function AdvancedRedlineEditor({ fileUrl, onClose, onSave, isSavi
                    file={fileUrl}
                    onLoadSuccess={({ numPages }) => setNumPages(numPages)}
                    loading={<div className="w-[min(80vw,720px)] h-[60vh] grid place-items-center bg-[var(--color-surface)] text-[var(--color-text-muted)] text-body"><span className="inline-flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> Opening the sheet</span></div>}
-                   error={<div role="alert" className="w-[min(80vw,720px)] h-[40vh] grid place-items-center bg-[var(--color-surface)] text-rose-300 text-body font-medium px-6 text-center">Couldn&apos;t open this file for redlines. Close and try again.</div>}
+                   error={<div role="alert" className="w-[min(80vw,720px)] h-[40vh] grid place-items-center bg-[var(--color-surface)] text-[var(--on-dark-bad)] text-body font-medium px-6 text-center">Couldn&apos;t open this file for redlines. Close and try again.</div>}
                    className="block"
                  >
                    <Page

@@ -137,7 +137,7 @@ export default function ExecutionReportView({ milestones, shiftTimes, critical: 
 
       {/* Critical path — what's driving the finish */}
       {critical.ids.size > 0 && (
-        <div className={`rounded-2xl bg-[var(--color-surface)] px-4 py-3 ${print ? "border border-[var(--color-border)] border-l-2 border-l-rose-500 shadow-sm" : "shadow-[var(--shadow-card)]"}`}>
+        <div className={`rounded-2xl bg-[var(--color-surface)] px-4 py-3 ${print ? "border border-[var(--color-border)] border-l-2 border-l-[var(--state-overdue)] shadow-sm" : "shadow-[var(--shadow-card)]"}`}>
           <div className="flex items-center gap-2 flex-wrap">
             <Zap className="w-4 h-4 text-[var(--state-overdue-text)]" />
             <span className={print ? "text-caption font-medium text-[var(--color-text-faint)]" : "text-body font-medium text-[var(--color-text-muted)]"}>Driving the finish</span>
@@ -156,7 +156,7 @@ export default function ExecutionReportView({ milestones, shiftTimes, critical: 
 
       {/* Baseline drift — planned vs now */}
       {r.baseline && (
-        <div className={`rounded-2xl bg-[var(--color-surface)] px-4 py-3 ${print ? `border border-[var(--color-border)] shadow-sm ${r.baseline.finishDriftDays > 0 ? "border-l-2 border-l-rose-500" : r.baseline.finishDriftDays < 0 ? "border-l-2 border-l-emerald-500" : ""}` : "shadow-[var(--shadow-card)]"}`}>
+        <div className={`rounded-2xl bg-[var(--color-surface)] px-4 py-3 ${print ? `border border-[var(--color-border)] shadow-sm ${r.baseline.finishDriftDays > 0 ? "border-l-2 border-l-[var(--state-overdue)]" : r.baseline.finishDriftDays < 0 ? "border-l-2 border-l-emerald-500" : ""}` : "shadow-[var(--shadow-card)]"}`}>
           <div className="flex items-center gap-3 flex-wrap">
             <span className={print ? "text-caption font-medium text-[var(--color-text-faint)]" : "text-body font-medium text-[var(--color-text-muted)]"}>Vs. approved plan</span>
             <span className={`${print ? "text-lg font-semibold" : "text-body font-bold"} ${r.baseline.finishDriftDays > 0 ? "text-[var(--state-overdue-text)]" : r.baseline.finishDriftDays < 0 ? "text-[var(--state-released-text)]" : "text-[var(--color-text)]"}`}>
@@ -195,7 +195,7 @@ export default function ExecutionReportView({ milestones, shiftTimes, critical: 
 
       {/* Blockers — what's stopping work, with reasons */}
       {r.blockers.length > 0 && (
-        <div className={`bg-[var(--color-surface)] rounded-2xl overflow-hidden ${print ? "border border-[var(--color-border)] border-l-2 border-l-rose-500 shadow-sm" : "shadow-[var(--shadow-card)]"}`}>
+        <div className={`bg-[var(--color-surface)] rounded-2xl overflow-hidden ${print ? "border border-[var(--color-border)] border-l-2 border-l-[var(--state-overdue)] shadow-sm" : "shadow-[var(--shadow-card)]"}`}>
           <div className={`px-4 py-2.5 border-b border-[var(--color-border)] flex items-center gap-2 ${print ? "bg-[var(--color-surface-2)]" : ""}`}>
             <AlertTriangle className="w-4 h-4 text-[var(--state-overdue-text)]" />
             <span className={print ? "font-medium text-[var(--color-text)] text-sm" : "text-body font-medium text-[var(--color-text-muted)]"}>Needs attention</span>

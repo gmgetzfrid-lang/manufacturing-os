@@ -203,7 +203,7 @@ export default function EquipmentStartOver({ orgId, onClose, onChanged }: { orgI
         )}
         {p.totals.edited > 0 && (
           <label className="mt-3 flex items-center gap-2 text-body cursor-pointer">
-            <input type="checkbox" checked={keepEdited} disabled={busy} className="w-4 h-4 accent-[var(--color-accent)]"
+            <input type="checkbox" checked={keepEdited} disabled={busy} className="w-4 h-4 accent-[var(--color-current)]"
               onChange={(e) => { setKeepEdited(e.target.checked); void load(e.target.checked); }} />
             Keep the {plural(p.totals.edited, "record")} changed after the reader added {p.totals.edited === 1 ? "it" : "them"}
           </label>

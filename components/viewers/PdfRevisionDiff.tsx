@@ -611,7 +611,7 @@ export default function PdfRevisionDiff({
         )}
         {error && (
           <div role="alert" className="absolute inset-0 z-10 flex flex-col items-center justify-center px-6 text-center">
-            <AlertTriangle className="w-9 h-9 mb-2 text-rose-400" />
+            <AlertTriangle className="w-9 h-9 mb-2 text-[var(--on-dark-bad)]" />
             <span className="text-body font-medium text-[var(--color-text)]">Couldn&apos;t compare these revisions</span>
             <span className="text-body mt-1 max-w-md text-[var(--color-text-muted)]">{error}</span>
           </div>

@@ -40,21 +40,49 @@ describe("signal colors", () => {
   });
 });
 
-describe("the pair and the accent", () => {
-  it("uses the logo's second color as the accent when it stands apart", async () => {
+describe("the golden-ratio colors", () => {
+  it("works the formula on the hue wheel exactly as written (main #00B2A9)", async () => {
+    const { toHsb, fromHsb } = await import("@/lib/brandColors");
+    const [h, s, v] = toHsb("#00b2a9");
+    expect(Math.round(h)).toBe(177);
+    expect(fromHsb(h - 137.5, 1, 0.95)).toBe("#f29f00"); // accent: 177 - 137.5 = 39.5
+    expect(fromHsb(h, s * 0.382, 0.81)).toBe("#80cfcb"); // complementary
+    expect(fromHsb(h, s, v * 0.382)).toBe("#004441"); // contrast: 70 x 0.382 = 27
+  });
+
+  it("makes the accent, the soft color and the deep shade from the brand", async () => {
+    const { golden, toHsb, fromHsb, signalScale, deepFor, complementFor } = await import("@/lib/brandColors");
+    const g = golden("#000972");
+    const [h, s, v] = toHsb(signalScale("#000972")[600]);
+    expect(g.accentHue).toBeCloseTo((h - 137.5 + 360) % 360, 5);
+    expect(g.complement).toBe(fromHsb(h, s * 0.382, 0.81));
+    expect(g.contrast).toBe(fromHsb(h, s, v * 0.382));
+    expect(deepFor("#000972")).toBe(g.contrast);
+    expect(complementFor("#000972")).toBe(g.complement);
+  });
+
+  it("turns the other way round the wheel rather than land on the late red", async () => {
     const { accentFor, toOklch } = await import("@/lib/brandColors");
+    const h = toOklch(accentFor("#15803d", "#15803d").fill)[2]; // green turned back 137.5 is red
+    const d = Math.abs(h - 27) % 360;
+    expect(Math.min(d, 360 - d)).toBeGreaterThanOrEqual(18);
+  });
+
+  it("uses the logo's second color as the accent when it is truly another color", async () => {
+    const { accentFor, deepFor, toOklch } = await import("@/lib/brandColors");
     const a = accentFor("#0b1f6b", "#d4a017");
     const h = toOklch(a.fill)[2];
     expect(h).toBeGreaterThan(60);
     expect(h).toBeLessThan(115);
-    expect(a.fg).toBe("#1f2733"); // gold carries graphite text
+    expect(a.fg).toBe(deepFor("#0b1f6b")); // gold carries the deep shade's words
   });
 
-  it("falls back to the brand's opposite, and its text always reads", async () => {
+  it("always gives the button words that read, and a readable text shade", async () => {
     const { accentFor, contrast } = await import("@/lib/brandColors");
-    for (const c of ["#1f5bd6", "#0f766e", "#b91c1c", "#6d28d9", "#15803d"]) {
+    for (const c of ["#1f5bd6", "#0f766e", "#b91c1c", "#6d28d9", "#15803d", "#c2410c", "#000972"]) {
       const a = accentFor(c, c);
-      expect(contrast(a.fill, a.fg)).toBeGreaterThanOrEqual(3);
+      expect(contrast(a.fill, a.fg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(a.hover, a.fg)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(a.text, "#ffffff")).toBeGreaterThanOrEqual(4.5);
     }
   });
@@ -85,10 +113,12 @@ describe("three colors from a logo", () => {
     const list = logoTriplets([navy, lightBlue, green, gold]);
     expect(list.length).toBeGreaterThanOrEqual(4);
     expect(list.length).toBeLessThanOrEqual(8);
-    // The navy is the side menu, a blue the header, the gold the button.
+    // The navy is the side menu, a blue the header, the formula's accent
+    // the button (saved as the main itself); the gold is offered too.
     expect(list[0].deep).toBe(navy.toLowerCase());
     expect([navy, lightBlue].map((c) => c.toLowerCase())).toContain(list[0].main);
-    expect(list[0].accent).toBe(gold.toLowerCase());
+    expect(list[0].accent).toBe(list[0].main);
+    expect(list.some((t) => t.accent === gold.toLowerCase())).toBe(true);
     // Gold never carries the white-text header band in the top picks.
     expect(list.slice(0, 4).every((t) => t.main !== gold.toLowerCase())).toBe(true);
     // The green shows up as an option too.
@@ -97,14 +127,12 @@ describe("three colors from a logo", () => {
     distinct(list);
   });
 
-  it("still gives a choice for a one-color logo", () => {
+  it("gives the formula's colors for a one-color logo, and no made-up ones", () => {
     const list = logoTriplets(["#0f766e"]);
-    expect(list.length).toBeGreaterThanOrEqual(4);
-    for (const t of list) { expect(t.main).toBe("#0f766e"); expect(t.deep).toBe("#0f766e"); }
-    // The first button is the brand's opposite, as the app picks today.
+    expect(list).toHaveLength(1);
+    expect(list[0]).toEqual({ deep: "#0f766e", main: "#0f766e", accent: "#0f766e" });
     expect(paintTriplet(list[0]).accent).toBe(accentFor("#0f766e", "#0f766e").fill);
     readable(list);
-    distinct(list);
   });
 
   it("gives nothing for a logo with no color", () => {

@@ -189,7 +189,7 @@ function PhotoTagChip({
 
     if (!interactive) {
       return (
-        <span className={`ui-tag tabular-nums ${hit ? "ring-2 ring-[var(--color-accent)]" : ""}`} data-hit={hit || undefined}>
+        <span className={`ui-tag tabular-nums ${hit ? "ring-2 ring-[var(--color-current)]" : ""}`} data-hit={hit || undefined}>
           <span className="text-[var(--color-main)]" aria-hidden>{getIconByType(type, tag)}</span>
           {tag}
         </span>
@@ -199,7 +199,7 @@ function PhotoTagChip({
     return (
       <>
         {/* The pill's clicks are its own: never the row's select or open. */}
-        <span className={`ui-tag tabular-nums shrink-0 !p-0 !gap-0 overflow-hidden ${hit ? "ring-2 ring-[var(--color-accent)]" : ""}`} data-hit={hit || undefined}
+        <span className={`ui-tag tabular-nums shrink-0 !p-0 !gap-0 overflow-hidden ${hit ? "ring-2 ring-[var(--color-current)]" : ""}`} data-hit={hit || undefined}
           onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
           <button
             ref={buttonRef}

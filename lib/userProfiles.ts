@@ -45,7 +45,7 @@ export function initialsOf(nameOrEmail?: string | null): string {
  *  the same color chip everywhere. */
 export function avatarToneOf(nameOrEmail?: string | null): string {
   const TONES = [
-    "#0ea5e9", "#6366f1", "#8b5cf6", "#ec4899", "#f59e0b",
+    "#0ea5e9", "#6366f1", "#8b5cf6", "#0f766e", "#f59e0b",
     "#10b981", "#14b8a6", "#f97316", "#64748b", "#84cc16",
   ];
   const s = (nameOrEmail ?? "?").toLowerCase();

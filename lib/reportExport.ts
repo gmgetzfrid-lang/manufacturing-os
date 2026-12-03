@@ -365,13 +365,13 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const FONT = "font-family:Arial,Helvetica,sans-serif;";
 const INK = "#0f172a", MUTED = "#64748b", LINE = "#cbd5e1";
 const TONE: Record<Tone, { fg: string; bg: string; bd: string }> = {
-  rose: { fg: "#9f1239", bg: "#fff1f2", bd: "#fda4af" },
+  rose: { fg: "#c42323", bg: "#fef3f1", bd: "#f3b4a8" },
   amber: { fg: "#92400e", bg: "#fffbeb", bd: "#fcd34d" },
   emerald: { fg: "#065f46", bg: "#ecfdf5", bd: "#6ee7b7" },
   slate: { fg: INK, bg: "#f1f5f9", bd: LINE },
   muted: { fg: "#475569", bg: "#f1f5f9", bd: LINE },
 };
-const SOLID: Record<Tone, string> = { rose: "#e11d48", amber: "#d97706", emerald: "#059669", slate: "#334155", muted: "#64748b" };
+const SOLID: Record<Tone, string> = { rose: "#dc2626", amber: "#d97706", emerald: "#059669", slate: "#334155", muted: "#64748b" };
 
 const tagHtml = (t: ExportTag) =>
   `<span style="${FONT}font-size:12px;font-weight:600;color:${TONE[t.tone].fg};background-color:${TONE[t.tone].bg};border:1px solid ${TONE[t.tone].bd};padding:0 3px;">${esc(t.t)}</span>`;

@@ -137,7 +137,7 @@ function MiniTimeline({ spans, win, today }: { spans: Span[]; win: { a: string; 
         const l = x(s.a), w = Math.max(1.5, x(s.b, true) - l);
         const past = s.b < today;
         return <span key={i} title={s.name} className="ui-grow absolute top-1 h-2 rounded-full"
-          style={{ left: `${Math.min(l, 98.5)}%`, width: `${w}%`, background: past ? "var(--state-released)" : "color-mix(in srgb, var(--color-accent) 80%, transparent)" }} />;
+          style={{ left: `${Math.min(l, 98.5)}%`, width: `${w}%`, background: past ? "var(--state-released)" : "color-mix(in srgb, var(--color-main) 80%, transparent)" }} />;
       })}
       <span className="absolute -top-0.5 h-4 w-0.5 -translate-x-1/2 rounded-full bg-[var(--color-text)]" style={{ left: `${t}%` }}>
         <span className="absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 rounded-full bg-[var(--color-text)]" />
