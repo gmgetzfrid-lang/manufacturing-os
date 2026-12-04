@@ -4,9 +4,11 @@
 // news), what needs you (late or your turn, the Inbox badge's number)
 // counted up in the middle, a short legend whose rows open the Inbox on
 // that part, then the one thing to do first with the screen's one accent
-// button and a quiet Later. It sits on the app's deep color (the side
-// menu's, so a workspace with a light menu gets a light card), calm, no
-// decoration. On a desktop the soft light under the mouse follows it.
+// button and a quiet Later. In light mode it's a light card with a soft
+// wash of the workspace's color that fades into the page: never a dark
+// slab dropped on a white page (he called that "sticker slappy"). In dark
+// mode it takes the side menu's deep color, which sits close to the page.
+// On a desktop the soft light under the mouse follows it.
 
 import React from "react";
 import Link from "next/link";
@@ -17,7 +19,7 @@ import UserAvatar from "@/components/ui/UserAvatar";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { heroPrimary } from "@/components/ui/PageHero";
 import { friendlyError } from "@/lib/friendlyError";
-import { useTheme, sideOf } from "@/components/providers/ThemeProvider";
+import { useTheme } from "@/components/providers/ThemeProvider";
 import type { NeedsRow } from "@/components/cockpit/needsYou";
 import type { TodayNeeds } from "./useTodayNeeds";
 import { GROUP_LABEL, groupColor, groupOf, inboxHref, shortName, verbFor, whenWords, type NeedGroup } from "./needs";
@@ -26,7 +28,7 @@ const GROUPS: NeedGroup[] = ["overdue", "turn", "updates"];
 
 /** Words in a group's color, readable on the card (4.5:1). */
 function groupInk(g: NeedGroup, deep: boolean): string {
-  if (g === "updates") return "var(--side-accent-text, #cedffd)";
+  if (g === "updates") return deep ? "var(--side-accent-text, #cedffd)" : "var(--color-accent-text)";
   if (deep) return g === "overdue" ? "var(--on-dark-bad)" : "var(--on-dark-warn)";
   return g === "overdue" ? "var(--state-overdue-text)" : "var(--state-held-text)";
 }
@@ -34,10 +36,10 @@ function groupInk(g: NeedGroup, deep: boolean): string {
 const quietOnPanel = "ui-press inline-flex items-center justify-center gap-1.5 whitespace-nowrap h-10 pointer-coarse:h-11 px-4 rounded-lg border border-[var(--color-border-strong)] text-reading font-medium text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_8%,transparent)] transition-colors";
 
 export default function NeedsHero({ needs }: { needs: TodayNeeds }) {
-  const { mode, palette } = useTheme();
-  // The card is the side menu's color: deep (white words) unless the
-  // workspace picked a light menu and the app is in light mode.
-  const deep = sideOf(palette) === "deep" || mode === "dark";
+  const { mode } = useTheme();
+  // Deep only where the page is dark too, so the card never jumps from
+  // white to dark.
+  const deep = mode === "dark";
   const { counts, total, first, loading, loadError, who } = needs;
   const failed = !!loadError && total === 0;
   const waiting = loading && total === 0 && !failed;
@@ -56,7 +58,7 @@ export default function NeedsHero({ needs }: { needs: TodayNeeds }) {
 
   return (
     <section aria-labelledby="today-needs-h" aria-busy={waiting || undefined}
-      className="@container/hero surface-side side-panel ui-spot relative rounded-panel border border-[var(--color-border)] p-4 sm:p-5 shadow-[var(--shadow-card)] after:[background:radial-gradient(360px_circle_at_var(--mx,50%)_var(--my,50%),color-mix(in_srgb,var(--color-text)_9%,transparent),transparent_60%)]">
+      className={`@container/hero ${deep ? "surface-side side-panel" : "hero-soft"} ui-spot relative rounded-panel border border-[var(--color-border)] p-4 sm:p-5 shadow-[var(--shadow-card)] after:[background:radial-gradient(360px_circle_at_var(--mx,50%)_var(--my,50%),color-mix(in_srgb,var(--color-text)_9%,transparent),transparent_60%)]`}>
       <h2 id="today-needs-h" className="sr-only">What needs you</h2>
       {/* Narrow: the ring over First up. Wide: side by side. */}
       <div className={`grid gap-4 ${first || onlyNews ? "@min-[40rem]/hero:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @min-[40rem]/hero:items-center @min-[40rem]/hero:gap-6" : ""}`}>

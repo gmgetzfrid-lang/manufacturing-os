@@ -22,7 +22,7 @@ export const GROUP_LABEL: Record<NeedGroup, string> = { overdue: "Overdue", turn
 export function groupColor(g: NeedGroup, deep: boolean): string {
   if (g === "overdue") return deep ? "var(--on-dark-bad)" : "var(--state-overdue)";
   if (g === "turn") return deep ? "var(--on-dark-warn)" : "var(--state-held)";
-  return deep ? "var(--side-accent-text, #cedffd)" : "var(--state-locked)";
+  return deep ? "var(--side-accent-text, #cedffd)" : "var(--color-complement)";
 }
 
 /** The Inbox filtered to one group (the Inbox reads `filter`). */

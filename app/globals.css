@@ -401,6 +401,17 @@ body {
     linear-gradient(180deg, color-mix(in oklab, var(--side-bg, #081d48) 90%, white) 0%, var(--side-bg, #081d48) 40%, color-mix(in oklab, var(--side-bg, #081d48) 94%, black) 100%);
 }
 
+/* A focal card on a light page (Home's "need you"): the sheet with a soft
+   wash of the workspace's soft color in the top corner that fades into
+   it, and an edge just warmer than a plain card's. Emphasis by a gentle
+   change, never a dark slab on white. */
+.hero-soft {
+  background:
+    radial-gradient(90% 120% at 0% 0%, color-mix(in oklab, var(--color-complement) 22%, transparent), transparent 70%),
+    var(--color-surface);
+  border-color: color-mix(in oklab, var(--color-complement) 45%, var(--color-border)) !important;
+}
+
 /* The sheet's own colors, kept so anything opened from a dark or tinted
    area (a menu, a help popover) can return to them. */
 :root, .dark {
