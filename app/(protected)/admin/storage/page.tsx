@@ -965,15 +965,19 @@ export default function StorageBackupPage() {
               {/* Plan headroom: real use against the hosting plan's ceilings. */}
               {stats.freeTier && (
                 <Disclosure title="Hosting plan limits"
-                  meta={<StatusTag tone={bandTone(stats.freeTier.dbBand === "crit" || stats.r2Real?.band === "crit" ? "crit" : stats.freeTier.dbBand === "warn" || stats.r2Real?.band === "warn" ? "warn" : "ok")}>
-                    {stats.freeTier.dbBand === "ok" && (stats.r2Real?.band ?? "ok") === "ok" ? "Within limits" : "Near a limit"}
-                  </StatusTag>}
+                  meta={stats.freeTier.source === "default" && (stats.freeTier.dbBand !== "ok" || (stats.r2Real?.band ?? "ok") !== "ok")
+                    // Measured against the free tiers because no one set the plan: a guess, not an alarm.
+                    ? <StatusTag tone={bandTone("warn")}>Your plan isn&apos;t set</StatusTag>
+                    : <StatusTag tone={bandTone(stats.freeTier.dbBand === "crit" || stats.r2Real?.band === "crit" ? "crit" : stats.freeTier.dbBand === "warn" || stats.r2Real?.band === "warn" ? "warn" : "ok")}>
+                        {stats.freeTier.dbBand === "ok" && (stats.r2Real?.band ?? "ok") === "ok" ? "Within limits" : "Near a limit"}
+                      </StatusTag>}
                   open={stats.freeTier.dbBand !== "ok" || stats.r2Real?.band === "warn" || stats.r2Real?.band === "crit"}>
                   <div className="space-y-3">
                     {stats.r2Real && (
-                      <Meter label="Cloudflare R2 (files)" used={stats.r2Real.bytes} limit={stats.freeTier.r2LimitBytes} pct={stats.r2Real.pct} tone={bandTone(stats.r2Real.band)} bar={bandBar(stats.r2Real.band)} />
+                      <Meter label="Cloudflare R2 (files)" used={stats.r2Real.bytes} limit={stats.freeTier.r2LimitBytes} pct={stats.r2Real.pct} tone={stats.freeTier.source === "default" ? "none" : bandTone(stats.r2Real.band)} bar={bandBar(stats.freeTier.source === "default" ? "ok" : stats.r2Real.band)} />
                     )}
-                    <Meter label="Supabase (database)" used={stats.db.totalBytes} limit={stats.freeTier.dbLimitBytes} pct={stats.freeTier.dbPct} tone={bandTone(stats.freeTier.dbBand)} bar={bandBar(stats.freeTier.dbBand)} />
+                    {/* No plan set: measured against the free tiers, a guess, so grey, not red. */}
+                    <Meter label="Supabase (database)" used={stats.db.totalBytes} limit={stats.freeTier.dbLimitBytes} pct={stats.freeTier.dbPct} tone={stats.freeTier.source === "default" ? "none" : bandTone(stats.freeTier.dbBand)} bar={bandBar(stats.freeTier.source === "default" ? "ok" : stats.freeTier.dbBand)} />
                   </div>
                   {editingLimits ? (
                     <form className="mt-4 flex items-end gap-3 flex-wrap" onSubmit={(e) => { e.preventDefault(); void saveLimits(); }}>
@@ -999,7 +1003,7 @@ export default function StorageBackupPage() {
                         setDbLimitDraft(String(Math.round(stats.freeTier!.dbLimitBytes / 1024 ** 2)));
                         setEditingLimits(true);
                       }} className={link}>
-                        {stats.freeTier.source === "settings" ? "Change plan limits" : "Upgraded your plan? Set the real limits"}
+                        {stats.freeTier.source === "settings" ? "Change plan limits" : "On a paid plan? Set its limits"}
                       </button>
                     </p>
                   )}

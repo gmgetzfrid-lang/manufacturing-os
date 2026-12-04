@@ -204,6 +204,48 @@ export async function measurePlatformStorage(sb: SupabaseClient): Promise<Platfo
 const fmtGb = (bytes: number) => (bytes / GiB).toFixed(bytes >= GiB ? 1 : 2);
 const fmtMb = (bytes: number) => Math.round(bytes / MiB);
 
+/** The notices the watchdog sends for a measured status. When no one has
+ *  set the hosting plan's limits, the ceiling is the free tier's: a guess,
+ *  not the plan. Then it says so and asks for the real limit, instead of
+ *  calling a paid plan "critical" against a free plan's number. */
+export function platformAlerts(status: Pick<PlatformStorageStatus, "r2" | "db" | "limitsSource">): Array<{ key: string; title: string; body: string }> {
+  const guessed = status.limitsSource === "default";
+  const setIt = "If you're on a paid plan, enter its limits in Admin → Storage → Hosting plan limits, and these notices stop.";
+  const hot: Array<{ key: string; title: string; body: string }> = [];
+  if (status.r2.band !== "ok") {
+    const held = `Cloudflare R2 holds ${fmtGb(status.r2.bytes)} GB (${status.r2.objects.toLocaleString()} files)`;
+    hot.push(guessed ? {
+      key: "platform_r2",
+      title: `File storage: ${fmtGb(status.r2.bytes)} GB. Set your plan's limit`,
+      body: `${held}. The app doesn't know your R2 plan, so it compares against the free 10 GB. ${setIt}`,
+    } : {
+      key: "platform_r2",
+      title: status.r2.band === "crit"
+        ? `File storage critical - ${status.r2.pct}% of plan`
+        : `File storage high - ${status.r2.pct}% of plan`,
+      body:
+        `${held} of the plan's ${fmtGb(status.r2.limitBytes)} GB. ${status.r2.pct >= 100 ? "Over" : "Close to"} the plan's limit: upgrade the R2 plan ` +
+        "or archive old revisions from Admin → Storage before uploads start failing.",
+    });
+  }
+  if (status.db.band !== "ok" && status.db.bytes !== null) {
+    hot.push(guessed ? {
+      key: "platform_db",
+      title: `Database: ${fmtMb(status.db.bytes).toLocaleString()} MB. Set your plan's limit`,
+      body: `The Supabase database holds ${fmtMb(status.db.bytes).toLocaleString()} MB. The app doesn't know your Supabase plan, so it compares against the free plan's 500 MB. ${setIt}`,
+    } : {
+      key: "platform_db",
+      title: status.db.band === "crit"
+        ? `Database critical - ${status.db.pct}% of plan`
+        : `Database high - ${status.db.pct}% of plan`,
+      body:
+        `The Supabase database holds ${fmtMb(status.db.bytes).toLocaleString()} MB of the plan's ${fmtMb(status.db.limitBytes).toLocaleString()} MB. ` +
+        `${status.db.pct >= 100 ? "Over" : "Close to"} the plan's limit: upgrade the Supabase plan or purge disposable rows from Admin → Storage.`,
+    });
+  }
+  return hot;
+}
+
 /** Daily watchdog: notify every org's Admin/DocCtrl when a platform
  *  resource runs hot against its plan ceiling. Deduped per person per
  *  resource per week. Returns the measured status for the cron log. */
@@ -213,30 +255,7 @@ export async function runPlatformStorageAlerts(sb: SupabaseClient): Promise<{
   const status = await measurePlatformStorage(sb);
   let alerts = 0;
 
-  const hot: Array<{ key: string; title: string; body: string }> = [];
-  if (status.r2.band !== "ok") {
-    hot.push({
-      key: "platform_r2",
-      title: status.r2.band === "crit"
-        ? `File storage critical - ${status.r2.pct}% of plan`
-        : `File storage high - ${status.r2.pct}% of plan`,
-      body:
-        `Cloudflare R2 holds ${fmtGb(status.r2.bytes)} GB of ${fmtGb(status.r2.limitBytes)} GB ` +
-        `(${status.r2.objects.toLocaleString()} files). Approaching the plan ceiling - upgrade the R2 plan ` +
-        "or archive old revisions from Admin → Storage before uploads start failing.",
-    });
-  }
-  if (status.db.band !== "ok" && status.db.bytes !== null) {
-    hot.push({
-      key: "platform_db",
-      title: status.db.band === "crit"
-        ? `Database critical - ${status.db.pct}% of plan`
-        : `Database high - ${status.db.pct}% of plan`,
-      body:
-        `The Supabase database holds ${fmtMb(status.db.bytes)} MB of ${fmtMb(status.db.limitBytes)} MB. ` +
-        "Approaching the plan ceiling - upgrade the Supabase plan or purge disposable rows from Admin → Storage.",
-    });
-  }
+  const hot = platformAlerts(status);
   if (hot.length === 0) return { status, alerts };
 
   const { data: orgs } = await sb.from("orgs").select("id");
