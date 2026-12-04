@@ -38,6 +38,10 @@ import { CopyId } from "@/components/ui/CopyId";
 import MoreMenu from "@/components/ui/MoreMenu";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import Disclosure from "@/components/admin/Disclosure";
+import {
+  limitRows, worstBand, planName, NOT_CONNECTED, PUBLISHED,
+  type ProviderRead, type SupabaseFacts, type CloudflareFacts, type LimitRow,
+} from "@/lib/storageLimits";
 
 interface TableRow {
   name: string; rows: number; bytes: number;
@@ -47,19 +51,21 @@ interface Stats {
   generatedAt: string;
   db: { totalBytes: number; tables: TableRow[]; byCategory: Record<DataClass, number> };
   r2Estimate: { totalBytes: number; versionsBytes: number; photosBytes: number; versionCount: number; photoCount: number };
-  /** REAL bucket walk — actual object sizes, not row-recorded estimates. */
+  /** REAL bucket walk: actual object sizes, not row-recorded estimates.
+   *  `live` false = today's walk failed and this is the last complete one. */
   r2Real: {
-    bytes: number; objects: number; truncated: boolean; pct: number; band: "ok" | "warn" | "crit";
+    bytes: number; objects: number; truncated: boolean;
     segments?: Array<{ label: string; bytes: number; objects: number; newest: string | null }>;
     newest?: string | null;
+    live?: boolean; readAt?: string;
   } | null;
   /** Why the bucket walk failed, when it did — the estimate that replaces it
    *  can't see knowledge PDFs at all, so this must never be silent. */
   r2Error?: string | null;
-  freeTier?: {
-    r2LimitBytes: number; dbLimitBytes: number; dbPct: number; dbBand: "ok" | "warn" | "crit";
-    source?: "settings" | "env" | "default";
-  };
+  /** The hosting limits as Supabase and Cloudflare report them. */
+  hosting?: { supabase: ProviderRead<SupabaseFacts>; cloudflare: ProviderRead<CloudflareFacts> };
+  /** This workspace's own budget, and its records plus files. */
+  workspace?: { quotaBytes: number | null; filesBytes: number; filesMeasured: boolean; usedBytes: number; orgCount: number };
   dedup: { totalVersions: number; totalBytes: number; distinctHashes: number; dupGroups: number; reclaimableBytes: number } | null;
   ai: { last24h: number; last30d: number } | null;
   note: string;
@@ -77,11 +83,6 @@ interface CatalogArchive {
   docPending: number; docCommitted: number; ticketPending: number; ticketCommitted: number;
   status: "full" | "producing" | "pending" | "committed" | "empty";
 }
-
-// Soft budget used to drive the watermark. This is a GUIDELINE default, not a
-// hard hosting limit — change it to match your plan's storage allowance. The
-// point is to nudge a backup + purge before you ever get close.
-const SOFT_BUDGET_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB
 
 function fmtBytes(n: number): string {
   if (!n || n < 1) return "0 B";
@@ -182,13 +183,6 @@ export default function StorageBackupPage() {
   const [editingQuota, setEditingQuota] = useState(false);
   const [quotaDraft, setQuotaDraft] = useState("");
   const [savingQuota, setSavingQuota] = useState(false);
-
-  // Hosting-plan ceilings (platform_settings) — editable so a plan upgrade
-  // is a 5-second change here, no redeploy.
-  const [editingLimits, setEditingLimits] = useState(false);
-  const [r2LimitDraft, setR2LimitDraft] = useState("");   // GB
-  const [dbLimitDraft, setDbLimitDraft] = useState("");   // MB
-  const [savingLimits, setSavingLimits] = useState(false);
 
   // Orphaned-file sweeper
   const [orphanScan, setOrphanScan] = useState<{
@@ -360,39 +354,13 @@ export default function StorageBackupPage() {
       });
       if (!res.ok) throw await responseError(res);
       setQuotaBytes(bytes);
+      setStats((st) => (st?.workspace ? { ...st, workspace: { ...st.workspace, quotaBytes: bytes } } : st));
       setEditingQuota(false);
     } catch (e) {
-      setError(said(e, "Couldn't save the limit."));
+      setError(said(e, "Couldn't save the budget."));
     } finally {
       setSavingQuota(false);
     }
-  };
-
-  // Hosting-plan ceilings: R2 in GB, DB in MB → platform_settings.
-  const saveLimits = async () => {
-    if (!activeOrgId) return;
-    const r2Gb = Number(r2LimitDraft);
-    const dbMb = Number(dbLimitDraft);
-    if (!(r2Gb > 0) || !(dbMb > 0)) { setError("Enter both limits: files (R2) in GB, database in MB."); return; }
-    setSavingLimits(true); setError(null);
-    try {
-      const token = await authToken();
-      const res = await fetch(`/api/admin/storage-stats`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          orgId: activeOrgId,
-          r2LimitBytes: Math.round(r2Gb * 1024 ** 3),
-          dbLimitBytes: Math.round(dbMb * 1024 ** 2),
-        }),
-      });
-      const body = await res.json().catch(() => null);
-      if (!res.ok) throw httpError(res.status, body?.error);
-      setEditingLimits(false);
-      await load();
-    } catch (e) {
-      setError(said(e, "Couldn't save the plan limits."));
-    } finally { setSavingLimits(false); }
   };
 
   // Orphaned files: scan (read-only) then confirmed reclaim.
@@ -807,11 +775,21 @@ export default function StorageBackupPage() {
 
   const tables = stats?.db.tables ?? [];
   const maxBytes = tables.reduce((m, t) => Math.max(m, t.bytes), 0);
-  const isRealQuota = !!(quotaBytes && quotaBytes > 0);
-  const budgetBytes = isRealQuota ? (quotaBytes as number) : SOFT_BUDGET_BYTES;
-  const usedBytes = (stats?.db.totalBytes ?? 0) + (stats?.r2Real?.bytes ?? stats?.r2Estimate.totalBytes ?? 0);
-  const pct = Math.min(100, Math.round((usedBytes / budgetBytes) * 100));
-  const health: "ok" | "warn" | "crit" = pct >= 90 ? "crit" : pct >= 70 ? "warn" : "ok";
+  // Limits only as read from Supabase, plus the budget an admin set. No
+  // read, no limit: the hero then says what's stored, never a guessed %.
+  const budget = stats?.workspace ? stats.workspace.quotaBytes : quotaBytes;
+  const isRealQuota = !!(budget && budget > 0);
+  const storedBytes = stats?.workspace?.usedBytes
+    ?? (stats?.db.totalBytes ?? 0) + (stats?.r2Real?.bytes ?? stats?.r2Estimate.totalBytes ?? 0);
+  const supa = stats?.hosting?.supabase ?? null;
+  const cf = stats?.hosting?.cloudflare ?? null;
+  const rows: LimitRow[] = stats ? limitRows({ supabase: supa, workspace: { quotaBytes: budget, usedBytes: storedBytes } }) : [];
+  const hostRows = rows.filter((r) => r.from === "Supabase");
+  const budgetRow = rows.find((r) => r.key === "workspace") ?? null;
+  const top = rows[0] ?? null;
+  const pct = top ? Math.min(100, top.pct) : 0;
+  const health: "ok" | "warn" | "crit" = top?.band ?? "ok";
+  const hostBand = worstBand(hostRows);
   const byCat = stats?.db.byCategory ?? { purge: 0, archive: 0, reference: 0 };
   const reclaimNow = (preview?.totalEstBytes ?? 0) + (stats?.dedup?.reclaimableBytes ?? 0);
   const ticketRow = tables.find((t) => t.name === "tickets");
@@ -824,13 +802,17 @@ export default function StorageBackupPage() {
       <PageHero
         kicker="Admin · Storage and backup"
         back={{ href: "/settings", label: "Back to Settings" }}
-        title={stats ? `${pct}% full.` : error && !loading ? "Couldn't measure storage." : "Storage and backup"}
+        title={stats ? (top ? `${top.pct}% full.` : `${fmtBytes(storedBytes)} stored.`) : error && !loading ? "Couldn't measure storage." : "Storage and backup"}
         sub={stats
-          ? (health === "crit" ? "Act now: take a full backup, then free up space." : health === "warn" ? "Time to take a full backup and free up space." : "Plenty of room. Take a full backup every quarter.")
+          ? (!top
+            ? (supa?.connected && supa.failure
+              ? "Couldn't read the limits from Supabase just now. Hosting limits below says why."
+              : "No limit read yet. Connect Supabase under Hosting limits to see how full the database disk is.")
+            : `${top.label}${top.from === "Supabase" ? ", as Supabase reports it" : ""}. ${health === "crit" ? "Act now: take a full backup, then free up space." : health === "warn" ? "Time to take a full backup and free up space." : "Plenty of room. Take a full backup every quarter."}`)
           : "How full storage is, what can be cleared, and backups."}
         facts={stats ? [
-          { label: "Used", value: fmtBytes(usedBytes), tone: health === "crit" ? "bad" : health === "warn" ? "warn" : undefined, hero: true },
-          { label: isRealQuota ? "Limit" : "Soft budget", value: fmtBytes(budgetBytes) },
+          { label: "Used", value: fmtBytes(top ? top.usedBytes : storedBytes), tone: health === "crit" ? "bad" : health === "warn" ? "warn" : undefined, hero: true },
+          ...(top ? [{ label: top.key === "workspace" ? "Budget" : "Limit", value: fmtBytes(top.limitBytes) }] : []),
           // Nothing to free isn't news; it shows only when there is (B7).
           ...(reclaimNow > 0 ? [{ label: "Can free now", value: fmtBytes(reclaimNow) }] : []),
         ] : undefined}
@@ -847,8 +829,8 @@ export default function StorageBackupPage() {
           </Button>
         }
       >
-        {stats && (
-          <div className="h-2 rounded-full bg-[var(--color-surface-2)] border border-[var(--color-border)] overflow-hidden" role="img" aria-label={`${pct}% of storage used`}>
+        {stats && top && (
+          <div className="h-2 rounded-full bg-[var(--color-surface-2)] border border-[var(--color-border)] overflow-hidden" role="img" aria-label={`${top.label}: ${top.pct}% used`}>
             <div className="h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${Math.max(2, pct)}%`, background: health === "crit" ? "var(--state-overdue)" : health === "warn" ? "var(--state-held)" : "var(--color-text-muted)" }} />
           </div>
         )}
@@ -873,13 +855,19 @@ export default function StorageBackupPage() {
           <Section label="Where it stands">
             {/* Three facts: space between them, no rule under each (B3). */}
             <div className={sheet}>
-              <FormRow label="Storage limit" hint={isRealQuota ? "Admins are alerted at 70% and 90%." : "A guide until you set your plan's real limit."}>
+              <FormRow label="Workspace budget" hint={isRealQuota ? "Your own budget for records and files, not a hosting limit. Admins are told at 70% and 90%." : "Optional. Your own budget for records and files, not a hosting limit."}>
                 <div className="@xl:pt-1 flex items-center gap-x-4 gap-y-2 flex-wrap">
-                  <span className="text-reading font-medium tabular-nums text-[var(--color-text)]">{fmtBytes(budgetBytes)}</span>
-                  <StatusTag tone={health === "crit" ? "bad" : health === "warn" ? "warn" : "none"}>{health === "crit" ? "Act now" : health === "warn" ? "Plan a backup" : "Healthy"}</StatusTag>
+                  {budgetRow ? (
+                    <>
+                      <span className="text-reading font-medium tabular-nums text-[var(--color-text)]">{fmtBytes(budgetRow.usedBytes)} of {fmtBytes(budgetRow.limitBytes)}</span>
+                      <StatusTag tone={bandTone(budgetRow.band)}>{budgetRow.band === "crit" ? "Act now" : budgetRow.band === "warn" ? "Plan a backup" : `${budgetRow.pct}% used`}</StatusTag>
+                    </>
+                  ) : (
+                    <span className="text-reading text-[var(--color-text-muted)]">Not set</span>
+                  )}
                   {canPurge && (editingQuota ? (
                     <form className="inline-flex items-center gap-2 flex-wrap" onSubmit={(e) => { e.preventDefault(); void saveQuota(); }}>
-                      <label className="text-body text-[var(--color-text-muted)]" htmlFor="quota-gb">Limit in GB</label>
+                      <label className="text-body text-[var(--color-text-muted)]" htmlFor="quota-gb">Budget in GB</label>
                       <input id="quota-gb" value={quotaDraft} onChange={(e) => setQuotaDraft(e.target.value)} inputMode="decimal" placeholder="10"
                         className={`${fieldBox} h-9 pointer-coarse:h-11 w-24 text-reading tabular-nums`} />
                       <Button size="sm" variant="secondary" type="submit" loading={savingQuota}>Save</Button>
@@ -887,7 +875,7 @@ export default function StorageBackupPage() {
                     </form>
                   ) : (
                     <button type="button" onClick={() => setEditingQuota(true)} className={btnLink}>
-                      {isRealQuota ? "Change the limit" : "Set your limit"}
+                      {isRealQuota ? "Change the budget" : "Set a budget"}
                     </button>
                   ))}
                 </div>
@@ -900,7 +888,7 @@ export default function StorageBackupPage() {
                   <span className="text-reading font-medium tabular-nums">{stats.r2Real ? fmtBytes(stats.r2Real.bytes) : `~${fmtBytes(stats.r2Estimate.totalBytes)}`}</span>{" "}
                   <span className="text-body text-[var(--color-text-muted)]">
                     {stats.r2Real
-                      ? `${plural(stats.r2Real.objects, "file")}, measured ${new Date(stats.generatedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
+                      ? `${plural(stats.r2Real.objects, "file")}, ${stats.r2Real.live === false && stats.r2Real.readAt ? `last full count ${shortDateTime(stats.r2Real.readAt)}` : `measured ${new Date(stats.generatedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`}`
                       : `${plural(stats.r2Estimate.versionCount, "revision")}, ${plural(stats.r2Estimate.photoCount, "photo")}`}
                     {stats.r2Real?.newest && `. Newest ${shortDateTime(stats.r2Real.newest)}`}
                   </span>
@@ -918,6 +906,15 @@ export default function StorageBackupPage() {
                   <b className="font-medium">The file total is an estimate, not a measurement.</b> Measuring the bucket failed, so it
                   only counts document revisions and asset photos, not knowledge PDFs, request attachments, output templates or orphaned files.
                   {stats.r2Error && <> {said(stats.r2Error, "Why it failed:")}</>}
+                </span>
+              </p>
+            )}
+            {stats.r2Real?.live === false && (
+              <p role="alert" className="mt-3 text-body text-[var(--color-text)] flex items-start gap-2">
+                <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
+                <span>
+                  <b className="font-medium">Counting the files failed just now, so this is the last full count.</b>{" "}
+                  {stats.r2Error && said(stats.r2Error, "Why it failed:")}
                 </span>
               </p>
             )}
@@ -962,51 +959,78 @@ export default function StorageBackupPage() {
                 </Disclosure>
               )}
 
-              {/* Plan headroom: real use against the hosting plan's ceilings. */}
-              {stats.freeTier && (
-                <Disclosure title="Hosting plan limits"
-                  meta={stats.freeTier.source === "default" && (stats.freeTier.dbBand !== "ok" || (stats.r2Real?.band ?? "ok") !== "ok")
-                    // Measured against the free tiers because no one set the plan: a guess, not an alarm.
-                    ? <StatusTag tone={bandTone("warn")}>Your plan isn&apos;t set</StatusTag>
-                    : <StatusTag tone={bandTone(stats.freeTier.dbBand === "crit" || stats.r2Real?.band === "crit" ? "crit" : stats.freeTier.dbBand === "warn" || stats.r2Real?.band === "warn" ? "warn" : "ok")}>
-                        {stats.freeTier.dbBand === "ok" && (stats.r2Real?.band ?? "ok") === "ok" ? "Within limits" : "Near a limit"}
-                      </StatusTag>}
-                  open={stats.freeTier.dbBand !== "ok" || stats.r2Real?.band === "warn" || stats.r2Real?.band === "crit"}>
-                  <div className="space-y-3">
-                    {stats.r2Real && (
-                      <Meter label="Cloudflare R2 (files)" used={stats.r2Real.bytes} limit={stats.freeTier.r2LimitBytes} pct={stats.r2Real.pct} tone={stats.freeTier.source === "default" ? "none" : bandTone(stats.r2Real.band)} bar={bandBar(stats.freeTier.source === "default" ? "ok" : stats.r2Real.band)} />
-                    )}
-                    {/* No plan set: measured against the free tiers, a guess, so grey, not red. */}
-                    <Meter label="Supabase (database)" used={stats.db.totalBytes} limit={stats.freeTier.dbLimitBytes} pct={stats.freeTier.dbPct} tone={stats.freeTier.source === "default" ? "none" : bandTone(stats.freeTier.dbBand)} bar={bandBar(stats.freeTier.source === "default" ? "ok" : stats.freeTier.dbBand)} />
+              {/* Hosting limits: read from Supabase and Cloudflare, never typed in. */}
+              {stats.hosting && supa && cf && (
+                <Disclosure title="Hosting limits"
+                  meta={!supa.connected
+                    ? <StatusTag tone="warn">Not connected</StatusTag>
+                    : !supa.facts
+                      ? <StatusTag tone="warn">Couldn&apos;t read</StatusTag>
+                      : <StatusTag tone={supa.failure && hostBand === "ok" ? "warn" : bandTone(hostBand)}>
+                          {hostBand === "crit" ? "Act now" : hostBand === "warn" ? "Near a limit" : supa.failure ? "Today's read failed" : "Within limits"}
+                        </StatusTag>}
+                  open={!supa.connected || !!supa.failure || hostBand !== "ok"}>
+                  <div className="space-y-5">
+                    {/* Supabase: the database disk is the limit that stops work. */}
+                    <div className="space-y-2">
+                      <p className="text-body font-medium text-[var(--color-text)]">
+                        Supabase{supa.facts && <span className="font-normal text-[var(--color-text-muted)]"> · {planName(supa.facts.plan)} plan</span>}
+                      </p>
+                      {hostRows.map((r) => (
+                        <div key={r.key}>
+                          <Meter label={r.label} used={r.usedBytes} limit={r.limitBytes} pct={r.pct} tone={bandTone(r.band)} bar={bandBar(r.band)} />
+                          <p className="mt-1 text-body text-[var(--color-text-muted)]">{r.atLimit}</p>
+                        </div>
+                      ))}
+                      {supa.facts && (
+                        <p className="text-body text-[var(--color-text-muted)]">
+                          {supa.live
+                            ? `Read from Supabase at ${new Date(supa.readAt ?? stats.generatedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
+                            : `Last read from Supabase ${shortDateTime(supa.readAt)}`}
+                          {supa.facts.dbBytes ? `. The database itself is ${fmtBytes(supa.facts.dbBytes)}; the rest of the disk is Postgres's own logs and system files.` : "."}
+                        </p>
+                      )}
+                      {supa.failure && (
+                        <p role="alert" className="text-body text-[var(--color-text)] flex items-start gap-2">
+                          <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
+                          <span>
+                            {supa.facts && <b className="font-medium">Today&apos;s read failed, so these are the last good numbers. </b>}
+                            {supa.failure.reason} {supa.failure.fix}
+                          </span>
+                        </p>
+                      )}
+                      {!supa.connected && (
+                        <p role="alert" className="text-body text-[var(--color-text)] flex items-start gap-2">
+                          <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
+                          <span>{NOT_CONNECTED.Supabase.reason} {NOT_CONNECTED.Supabase.fix}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Cloudflare R2: no size limit to fill. */}
+                    <div className="space-y-2">
+                      <p className="text-body font-medium text-[var(--color-text)]">Cloudflare R2</p>
+                      <p className="text-body text-[var(--color-text)]">
+                        No size limit: Cloudflare doesn&apos;t cap R2 storage, so files never stop for space.
+                        {stats.r2Real && <> This app&apos;s bucket holds <span className="tabular-nums">{fmtBytes(stats.r2Real.bytes)}</span>, counted file by file.</>}
+                      </p>
+                      {cf.facts && (
+                        <p className="text-body text-[var(--color-text-muted)]">
+                          Every bucket on the account: <span className="tabular-nums">{fmtBytes(cf.facts.bytes)}</span> in {plural(cf.facts.objects, "file")},{" "}
+                          {cf.live ? "read from Cloudflare just now" : `last read from Cloudflare ${shortDateTime(cf.readAt)}`}. Cloudflare says this total can lag a little.
+                        </p>
+                      )}
+                      <p className="text-body text-[var(--color-text-muted)]">
+                        Billing, not a limit: the first {PUBLISHED.r2.freeGbMonth} GB-month of Standard storage each month is free, then ${PUBLISHED.r2.perGbMonth} per GB a month. Cloudflare publishes these; no API returns them (checked {PUBLISHED.checkedOn}).
+                      </p>
+                      {cf.failure && (
+                        <p className="text-body text-[var(--color-text-muted)]">Couldn&apos;t read the account total: {cf.failure.reason} {cf.failure.fix}</p>
+                      )}
+                      {!cf.connected && (
+                        <p className="text-body text-[var(--color-text-muted)]">{NOT_CONNECTED.Cloudflare.reason} {NOT_CONNECTED.Cloudflare.fix}</p>
+                      )}
+                    </div>
                   </div>
-                  {editingLimits ? (
-                    <form className="mt-4 flex items-end gap-3 flex-wrap" onSubmit={(e) => { e.preventDefault(); void saveLimits(); }}>
-                      <label className="block">
-                        <span className={label}>Files (GB)</span>
-                        <input value={r2LimitDraft} onChange={(e) => setR2LimitDraft(e.target.value)} inputMode="decimal"
-                          className={`${fieldBox} h-10 pointer-coarse:h-11 w-28 text-reading tabular-nums`} />
-                      </label>
-                      <label className="block">
-                        <span className={label}>Database (MB)</span>
-                        <input value={dbLimitDraft} onChange={(e) => setDbLimitDraft(e.target.value)} inputMode="decimal"
-                          className={`${fieldBox} h-10 pointer-coarse:h-11 w-28 text-reading tabular-nums`} />
-                      </label>
-                      <Button variant="secondary" type="submit" loading={savingLimits}>Save limits</Button>
-                      <button type="button" onClick={() => setEditingLimits(false)} className={`${btnLink} h-10`}>Cancel</button>
-                    </form>
-                  ) : (
-                    <p className="mt-3 text-body text-[var(--color-text-muted)]">
-                      Use is measured. The limits are your hosting plan&apos;s
-                      {stats.freeTier.source === "settings" ? ", set by an admin here." : ": the free tiers until changed (R2 10 GB, Supabase 500 MB)."}{" "}
-                      <button type="button" onClick={() => {
-                        setR2LimitDraft(String(Math.round((stats.freeTier!.r2LimitBytes / 1024 ** 3) * 10) / 10));
-                        setDbLimitDraft(String(Math.round(stats.freeTier!.dbLimitBytes / 1024 ** 2)));
-                        setEditingLimits(true);
-                      }} className={link}>
-                        {stats.freeTier.source === "settings" ? "Change plan limits" : "On a paid plan? Set its limits"}
-                      </button>
-                    </p>
-                  )}
                 </Disclosure>
               )}
             </div>

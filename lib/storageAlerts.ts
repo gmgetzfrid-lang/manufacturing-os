@@ -5,6 +5,7 @@
 // and unit-tested; runStorageAlerts wires it to the DB from the daily cron.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { workspaceFileBytes } from "@/lib/storageLimits";
 
 export type AlertBand = "ok" | "warn" | "crit";
 
@@ -17,28 +18,40 @@ export function alertBand(usedBytes: number, quotaBytes: number): { pct: number;
 }
 
 /**
- * Check every org that has set a quota and drop an in-app notification to its
- * admins when usage is high. Deduped: an admin won't be re-alerted within 7
- * days. Usage is deployment-wide (DB + R2 estimate) — exact for the common
- * single-workspace deployment.
+ * Check every org that has set a budget and drop an in-app notification to
+ * its admins when use is high. Deduped: an admin isn't told again within 7
+ * days. Use = the database tables plus the workspace's files, as measured
+ * by the bucket walk (lib/storageUsage), so it matches the Storage page.
+ * Without a walk (it failed and none was ever kept), the files fall back to
+ * the sizes the records hold, which can only be lower: it still warns when
+ * even that is over.
  */
-export async function runStorageAlerts(sb: SupabaseClient): Promise<{ alerts: number; orgsChecked: number; usedBytes: number }> {
-  let dbBytes = 0, r2Bytes = 0;
-  try {
-    const { data } = await sb.rpc("mfg_table_stats");
-    for (const r of (data as Array<{ total_bytes: number }> | null) ?? []) dbBytes += Number(r.total_bytes) || 0;
-  } catch { /* stats fn may not be migrated */ }
-  try {
-    const { data } = await sb.rpc("mfg_storage_estimate");
-    const e = ((data as Array<{ versions_bytes: number; photos_bytes: number }> | null) ?? [])[0];
-    if (e) r2Bytes = (Number(e.versions_bytes) || 0) + (Number(e.photos_bytes) || 0);
-  } catch { /* best-effort */ }
-  const usedBytes = dbBytes + r2Bytes;
+export async function runStorageAlerts(sb: SupabaseClient, measured?: {
+  tablesBytes: number | null;
+  bucket: { bytes: number; byOrg: Record<string, number> } | null;
+}): Promise<{ alerts: number; orgsChecked: number }> {
+  let dbBytes = measured?.tablesBytes ?? null;
+  if (dbBytes === null) {
+    try {
+      const { data } = await sb.rpc("mfg_table_stats");
+      dbBytes = 0;
+      for (const r of (data as Array<{ total_bytes: number }> | null) ?? []) dbBytes += Number(r.total_bytes) || 0;
+    } catch { dbBytes = 0; }
+  }
+  let estimateBytes = 0;
+  if (!measured?.bucket) {
+    try {
+      const { data } = await sb.rpc("mfg_storage_estimate");
+      const e = ((data as Array<{ versions_bytes: number; photos_bytes: number; knowledge_bytes?: number }> | null) ?? [])[0];
+      if (e) estimateBytes = (Number(e.versions_bytes) || 0) + (Number(e.photos_bytes) || 0) + (Number(e.knowledge_bytes) || 0);
+    } catch { /* best-effort */ }
+  }
 
   const { data: settings } = await sb
     .from("archive_settings")
     .select("org_id, quota_bytes")
     .not("quota_bytes", "is", null);
+  const { count: orgCount } = await sb.from("orgs").select("id", { count: "exact", head: true });
 
   let alerts = 0, orgsChecked = 0;
   const sevenDaysAgo = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
@@ -46,7 +59,8 @@ export async function runStorageAlerts(sb: SupabaseClient): Promise<{ alerts: nu
     const quota = Number(s.quota_bytes) || 0;
     if (!(quota > 0)) continue;
     orgsChecked++;
-    const { pct, band } = alertBand(usedBytes, quota);
+    const files = measured?.bucket ? workspaceFileBytes(measured.bucket, s.org_id, orgCount ?? 1) : estimateBytes;
+    const { pct, band } = alertBand((dbBytes ?? 0) + files, quota);
     if (band === "ok") continue;
 
     const { data: admins } = await sb
@@ -59,12 +73,12 @@ export async function runStorageAlerts(sb: SupabaseClient): Promise<{ alerts: nu
       if ((count ?? 0) > 0) continue;
       await sb.from("notifications").insert({
         org_id: s.org_id, user_id: a.uid, kind: "storage_alert",
-        title: band === "crit" ? `Storage critical - ${pct}% full` : `Storage high - ${pct}% full`,
-        body: `This workspace is at ${pct}% of its storage limit. Take a full backup and free up space (archive superseded revisions, purge disposable rows).`,
+        title: band === "crit" ? `Workspace budget ${pct}% used: act now` : `Workspace budget ${pct}% used`,
+        body: `This workspace's records and files are at ${pct}% of the budget an admin set. It's your own budget, not a hosting limit. Take a full backup and free up space (archive superseded revisions, purge disposable rows), or raise the budget in Admin → Storage.`,
         link: "/admin/storage",
       });
       alerts++;
     }
   }
-  return { alerts, orgsChecked, usedBytes };
+  return { alerts, orgsChecked };
 }

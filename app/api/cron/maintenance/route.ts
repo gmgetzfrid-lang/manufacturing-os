@@ -42,7 +42,7 @@ import { drainEmbedBacklog } from "@/lib/knowledgeEmbedDrain";
 import { resolveAllOrgs } from "@/lib/estate/resolverServer";
 import { registryAllOrgs } from "@/lib/estate/connectServer";
 import { supabaseAdmin as estateAdmin } from "@/lib/supabaseAdmin";
-import { runPlatformStorageAlerts } from "@/lib/storageUsage";
+import { measurePlatformStorage, runPlatformStorageAlerts, type PlatformStorageStatus } from "@/lib/storageUsage";
 import { suspendExpiredTempPasswords } from "@/lib/signinPolicyServer";
 
 export const runtime = "nodejs";
@@ -78,7 +78,11 @@ async function handler(req: NextRequest) {
     folderTrashPurged?: number;
     knowledgeSync?: { libraries: number; added: number; refreshed: number; removed: number };
     knowledgeIngest?: { docs: number; pages: number; completed: number };
-    platformStorage?: { r2Pct: number; dbPct: number; alerts: number };
+    platformStorage?: {
+      diskPct: number | null; plan: string | null; supabaseRead: "live" | "saved" | "none";
+      supabaseFailure: string | null; cloudflareRead: "live" | "saved" | "none";
+      bucketBytes: number | null; alerts: number; cleared: number;
+    };
     tempPasswords?: { checked: number; suspended: number };
     embedDrain?: { libraries: number; embedded: number };
     estateResolve?: { orgs: number; applied: number; pending: number };
@@ -127,9 +131,18 @@ async function handler(req: NextRequest) {
     result.errors.push(`notifications: ${(e as Error).message}`);
   }
 
-  // 3. Storage watermark alerts: notify admins of orgs over their set quota.
+  // 3. Measure storage once for steps 3 and 9: walk the bucket, sum the
+  //    tables, read the hosting limits from Supabase and Cloudflare (each
+  //    part falls back to its last good reading; this never throws).
+  //    Then the workspace budget alerts.
+  let storage: PlatformStorageStatus | null = null;
   try {
-    const { alerts } = await runStorageAlerts(sb);
+    storage = await measurePlatformStorage(sb, { budgetMs: 25000 });
+  } catch (e) {
+    result.errors.push(`storage-measure: ${(e as Error).message}`);
+  }
+  try {
+    const { alerts } = await runStorageAlerts(sb, storage ? { tablesBytes: storage.tablesBytes, bucket: storage.bucket } : undefined);
     result.storageAlerts = alerts;
   } catch (e) {
     result.errors.push(`storage-alerts: ${(e as Error).message}`);
@@ -284,14 +297,23 @@ async function handler(req: NextRequest) {
     result.errors.push(`knowledge-ingest: ${(e as Error).message}`);
   }
 
-  // 9. PLATFORM STORAGE WATCHDOG — real measurements (walk the R2 bucket,
-  //    exact DB relation sizes) against the plan ceilings (free tiers by
-  //    default). Admins get an in-app notification at 70%/90%, deduped to
-  //    one per person per resource per week — "upgrade before it breaks",
-  //    not "why did uploads stop".
+  // 9. HOSTING LIMITS WATCHDOG: the database disk as Supabase reports it
+  //    (size, use, plan, autoscale ceiling), measured in step 3. Admins are
+  //    told when it runs high, and when the reads themselves keep failing,
+  //    so the check can't go quiet unseen. Never a guessed plan.
   try {
-    const { status, alerts } = await runPlatformStorageAlerts(sb);
-    result.platformStorage = { r2Pct: status.r2.pct, dbPct: status.db.pct, alerts };
+    const { status, alerts, cleared } = await runPlatformStorageAlerts(sb, storage ?? undefined);
+    const disk = status.rows.find((r) => r.key === "disk");
+    const how = (r: { facts: unknown; live: boolean }) => (r.facts ? (r.live ? "live" : "saved") : "none") as "live" | "saved" | "none";
+    result.platformStorage = {
+      diskPct: disk?.pct ?? null,
+      plan: status.supabase.facts?.plan ?? null,
+      supabaseRead: how(status.supabase),
+      supabaseFailure: status.supabase.connected ? status.supabase.failure?.reason ?? null : "not connected",
+      cloudflareRead: how(status.cloudflare),
+      bucketBytes: status.bucket?.bytes ?? null,
+      alerts, cleared,
+    };
   } catch (e) {
     result.errors.push(`platform-storage: ${(e as Error).message}`);
   }

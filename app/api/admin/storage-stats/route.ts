@@ -1,15 +1,17 @@
 // GET /api/admin/storage-stats?orgId=...
 //
 // Read-only deployment-wide storage/usage snapshot for the admin "Storage &
-// Usage" dashboard. Returns per-table sizes + row estimates and an R2 binary
-// estimate. Admin-gated; computes nothing destructive. Backed by the
-// SECURITY DEFINER functions in migration 20260805 (aggregates only).
+// Usage" dashboard: per-table sizes, the real bucket walk, and the hosting
+// limits as Supabase and Cloudflare report them (lib/platformFacts; never a
+// guessed plan, never set by hand). Admin-gated; changes nothing except
+// keeping the last good reading for next time. Backed by the SECURITY
+// DEFINER functions in migration 20260805 (aggregates only).
 
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeOrgRole } from "@/lib/serverAuth";
 import { classifyTable, type DataClass } from "@/lib/storageClassify";
-import { measureR2Usage, loadPlatformLimits, STORAGE_LIMITS_KEY } from "@/lib/storageUsage";
-import { alertBand } from "@/lib/storageAlerts";
+import { measurePlatformStorage } from "@/lib/storageUsage";
+import { workspaceFileBytes } from "@/lib/storageLimits";
 
 export const runtime = "nodejs";
 
@@ -108,82 +110,40 @@ export async function GET(req: NextRequest) {
     if (!a.error && !b.error) ai = { last24h: a.count ?? 0, last30d: b.count ?? 0 };
   } catch { ai = null; }
 
-  // REAL R2 usage: walk the bucket and sum actual object sizes — the truth
-  // the estimate above approximates. Best-effort: a bucket/creds hiccup
-  // degrades to null rather than failing the whole dashboard.
-  const limits = await loadPlatformLimits(sb);
-  let r2Real: Awaited<ReturnType<typeof measureR2Usage>> & { pct: number; band: string } | null = null;
-  // WHY the walk failed, kept for the UI. Falling back to the row-sum
-  // silently is how a number that structurally cannot see knowledge PDFs
-  // ends up presented as the storage total.
-  let r2Error: string | null = null;
-  try {
-    const measured = await measureR2Usage();
-    const band = alertBand(measured.bytes, limits.r2Bytes);
-    // A truncated walk is a floor, not a total — never band it "ok".
-    r2Real = { ...measured, pct: band.pct, band: measured.truncated && band.band === "ok" ? "warn" : band.band };
-  } catch (e) {
-    r2Real = null;
-    r2Error = (e as Error).message;
-  }
-  const dbBand = alertBand(dbBytes, limits.dbBytes);
+  // REAL use and the hosting limits: walk the bucket, read Supabase and
+  // Cloudflare. Never throws; each part says why it failed and falls back
+  // to its last good reading.
+  const measured = await measurePlatformStorage(sb, { tablesBytes: dbBytes, budgetMs: 12000 });
+  const [{ data: settingsRow }, { count: orgCount }] = await Promise.all([
+    sb.from("archive_settings").select("quota_bytes").eq("org_id", orgId).maybeSingle(),
+    sb.from("orgs").select("id", { count: "exact", head: true }),
+  ]);
+  const quotaBytes = Number((settingsRow as { quota_bytes?: number | null } | null)?.quota_bytes) || null;
+  const filesBytes = measured.bucket ? workspaceFileBytes(measured.bucket, orgId, orgCount ?? 1) : r2.totalBytes;
 
   return NextResponse.json({
     generatedAt: new Date().toISOString(),
     db: { totalBytes: dbBytes, tables, byCategory },
     r2Estimate: r2,
-    r2Real,
-    r2Error,
-    freeTier: {
-      r2LimitBytes: limits.r2Bytes,
-      dbLimitBytes: limits.dbBytes,
-      dbPct: dbBand.pct,
-      dbBand: dbBand.band,
-      source: limits.source,
+    // Without the per-workspace split: other workspaces' IDs aren't this
+    // admin's business.
+    r2Real: measured.bucket ? (({ byOrg: _byOrg, ...rest }) => rest)(measured.bucket) : null,
+    r2Error: measured.bucketError,
+    hosting: {
+      supabase: measured.supabase,
+      cloudflare: measured.cloudflare,
+    },
+    workspace: {
+      quotaBytes,
+      filesBytes,
+      filesMeasured: !!measured.bucket,
+      usedBytes: dbBytes + filesBytes,
+      orgCount: orgCount ?? 1,
     },
     dedup,
     ai,
     note:
       "Table sizes on disk are exact; row counts are Postgres planner estimates (refresh with ANALYZE). " +
-      "The measured R2 figure walks the actual bucket; the estimate breaks it down by what records sizes " +
-      "(revisions, photos) - the gap is ticket attachments, knowledge PDFs, and orphans.",
+      "The file total walks the actual bucket. Hosting limits are read from Supabase and Cloudflare.",
   });
-}
-
-/** POST { orgId, r2LimitBytes, dbLimitBytes } — set the hosting-plan storage
- *  ceilings (Admin). Stored in platform_settings: survives deploys, applies
- *  instantly to every bar and the cron watchdog. Providers don't expose plan
- *  limits to the credentials this app holds, so the ceiling is an explicit
- *  admin setting; usage is always measured. */
-export async function POST(req: NextRequest) {
-  let body: { orgId?: string; r2LimitBytes?: number; dbLimitBytes?: number };
-  try { body = await req.json(); } catch {
-    return NextResponse.json({ error: "Expected JSON body" }, { status: 400 });
-  }
-  const orgId = String(body.orgId ?? "").trim();
-  const actor = await authorizeOrgRole(req, orgId, ["Admin", "DocCtrl"]);
-  if ("error" in actor) return NextResponse.json({ error: actor.error }, { status: actor.status });
-
-  const r2LimitBytes = Number(body.r2LimitBytes);
-  const dbLimitBytes = Number(body.dbLimitBytes);
-  if (!Number.isFinite(r2LimitBytes) || r2LimitBytes <= 0 ||
-      !Number.isFinite(dbLimitBytes) || dbLimitBytes <= 0) {
-    return NextResponse.json({ error: "r2LimitBytes and dbLimitBytes must be positive numbers." }, { status: 400 });
-  }
-
-  const { error } = await actor.admin.from("platform_settings").upsert({
-    key: STORAGE_LIMITS_KEY,
-    value: { r2Bytes: Math.round(r2LimitBytes), dbBytes: Math.round(dbLimitBytes) },
-    updated_by: actor.userId,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "key" });
-  if (error) {
-    const missing = error.code === "42P01" || /does not exist/i.test(error.message);
-    return NextResponse.json({
-      error: missing
-        ? "The platform_settings table doesn't exist yet - run migration 20260920 in Supabase first."
-        : `Couldn't save the limits: ${error.message}`,
-    }, { status: missing ? 424 : 500 });
-  }
-  return NextResponse.json({ ok: true });
 }

@@ -1,80 +1,27 @@
-// lib/storageUsage.ts — SERVER-ONLY. REAL platform storage measurement.
+// lib/storageUsage.ts: SERVER-ONLY. Real storage measurement.
 //
-// The admin storage page previously showed an R2 figure summed from rows
-// that happen to record a size — an estimate that misses knowledge PDFs,
-// intake/transmittal uploads, and orphans. This module measures TRUTH:
+//   - Files: walk this app's R2 bucket with ListObjectsV2 and sum the real
+//     object sizes (about 1 list call per 1,000 files).
+//   - Database tables: mfg_table_stats() (exact on-disk sizes from the
+//     Postgres catalogs).
+//   - Hosting limits: read from Supabase and Cloudflare (lib/platformFacts),
+//     never set by hand and never a default. See lib/storageLimits.
 //
-//   - R2: walk the bucket with ListObjectsV2 and sum actual object sizes.
-//     Listing is ~1 class-A op per 1000 objects — measuring daily costs
-//     effectively nothing against the free tier's 1M ops/month.
-//   - DB: the existing mfg_table_stats() SECURITY DEFINER fn (exact on-disk
-//     relation sizes from pg catalogs).
-//
-// Free-tier ceilings are constants (Cloudflare R2 free: 10 GB storage;
-// Supabase free: 500 MB database). When the deployment upgrades plans,
-// override via env: STORAGE_LIMIT_R2_BYTES / STORAGE_LIMIT_DB_BYTES.
-//
-// runPlatformStorageAlerts() is the daily watchdog: when DB or R2 crosses
-// 70% (high) / 90% (critical) of its ceiling, every Admin/DocCtrl gets an
-// in-app notification, deduped to one per week per person per resource.
+// runPlatformStorageAlerts() is the nightly check. It tells every
+// Admin/DocCtrl when the database disk Supabase reports runs high, and when
+// the reads themselves stop working, so the check can't go quiet unseen.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { r2, R2_BUCKET } from "@/lib/r2";
-import { alertBand, type AlertBand } from "@/lib/storageAlerts";
-
-const GiB = 1024 * 1024 * 1024;
-const MiB = 1024 * 1024;
-
-const envBytes = (name: string, fallback: number): number => {
-  const v = Number(process.env[name]);
-  return Number.isFinite(v) && v > 0 ? v : fallback;
-};
-
-export interface PlatformLimits {
-  r2Bytes: number;
-  dbBytes: number;
-  /** Where the numbers came from — shown in the UI so nobody trusts a
-   *  default as if it were their real plan. */
-  source: "settings" | "env" | "default";
-}
-
-/** Built-in fallbacks = the current FREE tiers (Cloudflare R2 10 GB,
- *  Supabase 500 MB). Neither provider exposes plan limits to the
- *  credentials this app holds (S3 keys / service role), so the ceiling is
- *  a SETTING: admins edit it on the storage page (stored in
- *  platform_settings — survives deploys, changes instantly) and it defaults
- *  to free tier until they do. Usage, by contrast, is always MEASURED. */
-export const DEFAULT_LIMITS = {
-  r2Bytes: 10 * GiB,
-  dbBytes: 500 * MiB,
-};
-
-export const STORAGE_LIMITS_KEY = "storage_limits";
-
-/** Resolve the plan ceilings: admin-set value → env override → free tier. */
-export async function loadPlatformLimits(sb: SupabaseClient): Promise<PlatformLimits> {
-  try {
-    const { data } = await sb
-      .from("platform_settings").select("value").eq("key", STORAGE_LIMITS_KEY).maybeSingle();
-    const v = data?.value as { r2Bytes?: number; dbBytes?: number } | null;
-    const r2 = Number(v?.r2Bytes);
-    const db = Number(v?.dbBytes);
-    if (Number.isFinite(r2) && r2 > 0 && Number.isFinite(db) && db > 0) {
-      return { r2Bytes: r2, dbBytes: db, source: "settings" };
-    }
-  } catch { /* pre-migration DB — fall through */ }
-  const envR2 = envBytes("STORAGE_LIMIT_R2_BYTES", 0);
-  const envDb = envBytes("STORAGE_LIMIT_DB_BYTES", 0);
-  if (envR2 > 0 || envDb > 0) {
-    return {
-      r2Bytes: envR2 > 0 ? envR2 : DEFAULT_LIMITS.r2Bytes,
-      dbBytes: envDb > 0 ? envDb : DEFAULT_LIMITS.dbBytes,
-      source: "env",
-    };
-  }
-  return { ...DEFAULT_LIMITS, source: "default" };
-}
+import {
+  limitRows, storageNotices, RETIRED_NOTICE_KINDS,
+  type CloudflareFacts, type LimitRow, type ProviderRead, type SupabaseFacts,
+} from "@/lib/storageLimits";
+import {
+  loadSavedFacts, saveFacts, mergeRead, projectRef, readSupabaseFacts, readCloudflareFacts,
+  type SavedFacts,
+} from "@/lib/platformFacts";
 
 export interface R2Segment {
   /** Human label for the kind of file ("Knowledge library PDFs"). */
@@ -96,6 +43,8 @@ export interface R2Usage {
   /** Newest object anywhere in the bucket. If this predates an upload the
    *  user just made, the number on screen is stale — not wrong. */
   newest: string | null;
+  /** Bytes under each workspace's own folder (orgs/<id>/). */
+  byOrg: Record<string, number>;
 }
 
 /** Which kind of file a storage key holds. Keys are laid out by feature
@@ -135,6 +84,7 @@ export async function measureR2Usage(maxPages = 500): Promise<R2Usage> {
   let pages = 0;
   let newest: string | null = null;
   const groups = new Map<string, R2Segment>();
+  const byOrg: Record<string, number> = {};
   do {
     const res = await r2.send(new ListObjectsV2Command({
       Bucket: R2_BUCKET,
@@ -147,7 +97,12 @@ export async function measureR2Usage(maxPages = 500): Promise<R2Usage> {
       objects++;
       const at = obj.LastModified?.toISOString() ?? null;
       if (at && (!newest || at > newest)) newest = at;
-      const label = segmentForKey(obj.Key ?? "");
+      const key = obj.Key ?? "";
+      if (key.startsWith("orgs/")) {
+        const org = key.split("/")[1];
+        if (org) byOrg[org] = (byOrg[org] ?? 0) + size;
+      }
+      const label = segmentForKey(key);
       const seg = groups.get(label) ?? { label, bytes: 0, objects: 0, newest: null };
       seg.bytes += size;
       seg.objects++;
@@ -158,7 +113,7 @@ export async function measureR2Usage(maxPages = 500): Promise<R2Usage> {
     pages++;
   } while (token && pages < maxPages);
   const segments = [...groups.values()].sort((a, b) => b.bytes - a.bytes);
-  return { bytes, objects, truncated: !!token, segments, newest };
+  return { bytes, objects, truncated: !!token, segments, newest, byOrg };
 }
 
 /** Exact DB bytes via the migrated stats function; null when unavailable. */
@@ -173,111 +128,103 @@ export async function measureDbBytes(sb: SupabaseClient): Promise<number | null>
 }
 
 export interface PlatformStorageStatus {
-  r2: {
-    bytes: number; objects: number; truncated: boolean; segments: R2Segment[]; newest: string | null;
-    limitBytes: number; pct: number; band: AlertBand;
-  };
-  db: { bytes: number | null; limitBytes: number; pct: number; band: AlertBand };
-  limitsSource: PlatformLimits["source"];
+  /** This app's bucket: the live walk, or the last complete one when the
+   *  walk failed (then `live` is false and `error` says why). */
+  bucket: (Omit<R2Usage, "segments" | "newest"> & { segments: R2Segment[]; newest: string | null; readAt: string; live: boolean }) | null;
+  bucketError: string | null;
+  /** Database tables, summed (mfg_table_stats). */
+  tablesBytes: number | null;
+  supabase: ProviderRead<SupabaseFacts>;
+  cloudflare: ProviderRead<CloudflareFacts>;
+  /** Hosting limits read from Supabase, tightest first (no workspace row). */
+  rows: LimitRow[];
 }
 
-export async function measurePlatformStorage(sb: SupabaseClient): Promise<PlatformStorageStatus> {
-  const [r2Usage, dbBytes, limits] = await Promise.all([
-    measureR2Usage(),
-    measureDbBytes(sb),
-    loadPlatformLimits(sb),
+/** Measure everything and read the limits. Never throws: each part that
+ *  fails says why and falls back to its last good reading. */
+export async function measurePlatformStorage(sb: SupabaseClient, opts?: { tablesBytes?: number | null; budgetMs?: number }): Promise<PlatformStorageStatus> {
+  const now = new Date().toISOString();
+  const deadline = Date.now() + (opts?.budgetMs ?? 15000);
+  const saved: SavedFacts = await loadSavedFacts(sb);
+  // A reading saved for another project (the app was moved) isn't this one's.
+  const ref = projectRef();
+  const savedSupabase = saved.supabase && saved.supabase.facts?.ref === ref ? saved.supabase : null;
+
+  const [walk, tablesBytes, sbLive, cfLive] = await Promise.all([
+    measureR2Usage().then((u) => ({ ok: true as const, u }), (e) => ({ ok: false as const, error: String((e as Error)?.message ?? e) })),
+    opts?.tablesBytes !== undefined ? Promise.resolve(opts.tablesBytes) : measureDbBytes(sb).catch(() => null),
+    readSupabaseFacts(deadline).catch((e) => ({ ok: false as const, connected: true, reason: `The Supabase read broke: ${String((e as Error)?.message ?? e)}`, fix: "Tell whoever maintains the app." })),
+    readCloudflareFacts(deadline).catch((e) => ({ ok: false as const, connected: true, reason: `The Cloudflare read broke: ${String((e as Error)?.message ?? e)}`, fix: "Tell whoever maintains the app." })),
   ]);
-  const r2Band = alertBand(r2Usage.bytes, limits.r2Bytes);
-  // A truncated walk measured a FLOOR, not the total. Reporting "ok" from a
-  // number we know is incomplete is the failure mode that lets a bucket sail
-  // past its ceiling while the dashboard stays green — never band a
-  // truncated measurement below "warn".
-  if (r2Usage.truncated && r2Band.band === "ok") r2Band.band = "warn";
-  const dbBand = alertBand(dbBytes ?? 0, limits.dbBytes);
+
+  const s = mergeRead(sbLive, savedSupabase, saved.supabaseFailSince, now);
+  const c = mergeRead(cfLive, saved.cloudflare, saved.cloudflareFailSince, now);
+
+  let bucket: PlatformStorageStatus["bucket"] = null;
+  let bucketError: string | null = null;
+  let savedBucket = saved.bucket ?? null;
+  if (walk.ok) {
+    bucket = { ...walk.u, readAt: now, live: true };
+    // Only a complete walk is worth keeping as the last good one.
+    if (!walk.u.truncated) savedBucket = { bytes: walk.u.bytes, objects: walk.u.objects, byOrg: walk.u.byOrg, readAt: now };
+  } else {
+    bucketError = walk.error;
+    if (savedBucket) bucket = { ...savedBucket, truncated: false, segments: [], newest: null, live: false };
+  }
+
+  await saveFacts(sb, {
+    supabase: s.save, supabaseFailSince: s.failSince,
+    cloudflare: c.save, cloudflareFailSince: c.failSince,
+    bucket: savedBucket,
+  });
+
   return {
-    r2: { ...r2Usage, limitBytes: limits.r2Bytes, pct: r2Band.pct, band: r2Band.band },
-    db: { bytes: dbBytes, limitBytes: limits.dbBytes, pct: dbBand.pct, band: dbBand.band },
-    limitsSource: limits.source,
+    bucket, bucketError, tablesBytes,
+    supabase: s.read, cloudflare: c.read,
+    rows: limitRows({ supabase: s.read }),
   };
 }
 
-const fmtGb = (bytes: number) => (bytes / GiB).toFixed(bytes >= GiB ? 1 : 2);
-const fmtMb = (bytes: number) => Math.round(bytes / MiB);
-
-/** The notices the watchdog sends for a measured status. When no one has
- *  set the hosting plan's limits, the ceiling is the free tier's: a guess,
- *  not the plan. Then it says so and asks for the real limit, instead of
- *  calling a paid plan "critical" against a free plan's number. */
-export function platformAlerts(status: Pick<PlatformStorageStatus, "r2" | "db" | "limitsSource">): Array<{ key: string; title: string; body: string }> {
-  const guessed = status.limitsSource === "default";
-  const setIt = "If you're on a paid plan, enter its limits in Admin → Storage → Hosting plan limits, and these notices stop.";
-  const hot: Array<{ key: string; title: string; body: string }> = [];
-  if (status.r2.band !== "ok") {
-    const held = `Cloudflare R2 holds ${fmtGb(status.r2.bytes)} GB (${status.r2.objects.toLocaleString()} files)`;
-    hot.push(guessed ? {
-      key: "platform_r2",
-      title: `File storage: ${fmtGb(status.r2.bytes)} GB. Set your plan's limit`,
-      body: `${held}. The app doesn't know your R2 plan, so it compares against the free 10 GB. ${setIt}`,
-    } : {
-      key: "platform_r2",
-      title: status.r2.band === "crit"
-        ? `File storage critical - ${status.r2.pct}% of plan`
-        : `File storage high - ${status.r2.pct}% of plan`,
-      body:
-        `${held} of the plan's ${fmtGb(status.r2.limitBytes)} GB. ${status.r2.pct >= 100 ? "Over" : "Close to"} the plan's limit: upgrade the R2 plan ` +
-        "or archive old revisions from Admin → Storage before uploads start failing.",
-    });
-  }
-  if (status.db.band !== "ok" && status.db.bytes !== null) {
-    hot.push(guessed ? {
-      key: "platform_db",
-      title: `Database: ${fmtMb(status.db.bytes).toLocaleString()} MB. Set your plan's limit`,
-      body: `The Supabase database holds ${fmtMb(status.db.bytes).toLocaleString()} MB. The app doesn't know your Supabase plan, so it compares against the free plan's 500 MB. ${setIt}`,
-    } : {
-      key: "platform_db",
-      title: status.db.band === "crit"
-        ? `Database critical - ${status.db.pct}% of plan`
-        : `Database high - ${status.db.pct}% of plan`,
-      body:
-        `The Supabase database holds ${fmtMb(status.db.bytes).toLocaleString()} MB of the plan's ${fmtMb(status.db.limitBytes).toLocaleString()} MB. ` +
-        `${status.db.pct >= 100 ? "Over" : "Close to"} the plan's limit: upgrade the Supabase plan or purge disposable rows from Admin → Storage.`,
-    });
-  }
-  return hot;
-}
-
-/** Daily watchdog: notify every org's Admin/DocCtrl when a platform
- *  resource runs hot against its plan ceiling. Deduped per person per
- *  resource per week. Returns the measured status for the cron log. */
-export async function runPlatformStorageAlerts(sb: SupabaseClient): Promise<{
-  status: PlatformStorageStatus; alerts: number;
+/** Nightly: tell every org's Admin/DocCtrl when a hosting limit read from
+ *  Supabase runs high, or when the reads stop working. Each notice repeats
+ *  at most once per its own window. Clears unread notices of kinds this
+ *  check no longer sends (the old ones measured against a guessed plan). */
+export async function runPlatformStorageAlerts(sb: SupabaseClient, measured?: PlatformStorageStatus): Promise<{
+  status: PlatformStorageStatus; alerts: number; cleared: number;
 }> {
-  const status = await measurePlatformStorage(sb);
+  const status = measured ?? await measurePlatformStorage(sb);
   let alerts = 0;
+  let cleared = 0;
 
-  const hot = platformAlerts(status);
-  if (hot.length === 0) return { status, alerts };
+  try {
+    const { data } = await sb.from("notifications").update({ read_at: new Date().toISOString() })
+      .in("kind", [...RETIRED_NOTICE_KINDS]).is("read_at", null).select("id");
+    cleared = (data as unknown[] | null)?.length ?? 0;
+  } catch { /* nothing to clear */ }
+
+  const notices = storageNotices({ rows: status.rows, supabase: status.supabase });
+  if (notices.length === 0) return { status, alerts, cleared };
 
   const { data: orgs } = await sb.from("orgs").select("id");
-  const sevenDaysAgo = new Date(Date.now() - 7 * 86400 * 1000).toISOString();
   for (const org of (orgs as Array<{ id: string }> | null) ?? []) {
     const { data: admins } = await sb
       .from("org_members").select("uid")
       .eq("org_id", org.id).eq("status", "active").in("role", ["Admin", "DocCtrl"]);
     for (const a of (admins as Array<{ uid: string }> | null) ?? []) {
-      for (const alert of hot) {
+      for (const n of notices) {
+        const since = new Date(Date.now() - n.everyDays * 86400 * 1000).toISOString();
         const { count } = await sb
           .from("notifications").select("id", { count: "exact", head: true })
           .eq("org_id", org.id).eq("user_id", a.uid)
-          .eq("kind", `storage_${alert.key}`).gte("created_at", sevenDaysAgo);
+          .eq("kind", n.kind).gte("created_at", since);
         if ((count ?? 0) > 0) continue;
         const { error } = await sb.from("notifications").insert({
-          org_id: org.id, user_id: a.uid, kind: `storage_${alert.key}`,
-          title: alert.title, body: alert.body, link: "/admin/storage",
+          org_id: org.id, user_id: a.uid, kind: n.kind,
+          title: n.title, body: n.body, link: "/admin/storage",
         });
         if (!error) alerts++;
       }
     }
   }
-  return { status, alerts };
+  return { status, alerts, cleared };
 }
