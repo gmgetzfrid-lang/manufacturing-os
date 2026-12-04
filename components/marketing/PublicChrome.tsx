@@ -44,7 +44,7 @@ const SECTIONS = [
 /** `base` is "" on /about (anchors on the page) and "/about" elsewhere. */
 export function PublicNav({ base = "" }: { base?: string }) {
   return (
-    <header className="surface-side sticky top-0 z-50">
+    <header className="surface-door sticky top-0 z-50">
       <div className={`${wrap} h-14 flex items-center gap-6`}>
         <Link href="/about" aria-label="Manufacturing OS home"><Logo /></Link>
         <nav aria-label="Sections" className="hidden lg:flex items-center gap-5 text-body font-medium text-[var(--color-text-muted)]">
@@ -63,7 +63,7 @@ export function PublicFooter({ base = "" }: { base?: string }) {
   const col = "text-body text-[var(--color-text-muted)] mb-2";
   const a = "text-body text-[var(--color-text)] hover:text-[var(--color-accent-text)] hover:underline underline-offset-2";
   return (
-    <footer className="surface-side">
+    <footer className="surface-door">
       <div className={`${wrap} py-10 grid grid-cols-2 md:grid-cols-4 gap-8`}>
         <div className="col-span-2">
           <Logo />

@@ -93,33 +93,55 @@ export function themeVars(mode: ThemeMode, p: Palette): Record<string, string> {
   // Charts: the brand first, the accent's hue next.
   v["--viz-cat-1"] = mode === "dark" ? sc[400] : sc[600];
   v["--viz-cat-2"] = chartColor(acc.fill);
-  // Side menu: the deep shade (default), or light. The deep shade comes
-  // from its own color when one is set; the app still sets its lightness.
-  // Its current item takes the white of the top bar and the page header
-  // beside it, and joins them (on a light menu, which is that white
-  // itself, it takes the page color so it still shows).
+  // The door (sign-in and the public pages' header and footer): the deep
+  // shade, or light. The deep shade comes from the side menu's own color
+  // when one is set; the app still sets its lightness.
   const current = { "--side-current": sideOf(p) === "deep" ? n.surface : n.canvas, "--side-current-text": mode === "dark" ? "#e8ebf0" : "#1f2733" };
+  let door: Record<string, string>;
   if (sideOf(p) === "deep") {
     const deep = deepFor(deepOf(p), mode);
     const [dl, , dh] = toOklch(deep);
-    Object.assign(v, {
+    door = {
       "--side-bg": deep, "--side-surface": fromOklch(dl + 0.06, 0.04, dh), "--side-text": "#ffffff",
       "--side-muted": "rgb(255 255 255 / 0.78)", "--side-faint": "rgb(255 255 255 / 0.6)",
       "--side-border": "rgb(255 255 255 / 0.12)", "--side-border-strong": "rgb(255 255 255 / 0.22)",
       // The logo's white plate, and a quiet gray for anything drawn on it
       // (the workspace menu's arrow).
-      "--side-accent-text": soft, "--side-logo-plate": "#ffffff", "--side-logo-ink": "#5b6675", "--side-glow": sc[400], ...current,
-    });
+      "--side-accent-text": soft, "--side-logo-plate": "#ffffff", "--side-logo-ink": "#5b6675", "--side-glow": sc[400], "--side-depth": "#000000", ...current,
+    };
   } else {
-    Object.assign(v, {
+    door = {
       "--side-bg": mode === "dark" ? n.surface : "#ffffff", "--side-surface": n.surface2, "--side-text": mode === "dark" ? "#e8ebf0" : "#1f2733",
       "--side-muted": mode === "dark" ? "#a9b2bf" : "#4f5b6b", "--side-faint": mode === "dark" ? "#8a94a3" : "#677283",
       "--side-border": n.border, "--side-border-strong": n.borderStrong,
-      "--side-accent-text": mode === "dark" ? sc[300] : sc[700], "--side-logo-plate": "transparent", "--side-logo-ink": mode === "dark" ? "#a9b2bf" : "#4f5b6b", "--side-glow": "transparent", ...current,
+      "--side-accent-text": mode === "dark" ? sc[300] : sc[700], "--side-logo-plate": "transparent", "--side-logo-ink": mode === "dark" ? "#a9b2bf" : "#4f5b6b", "--side-glow": "transparent", "--side-depth": "#000000", ...current,
+    };
+  }
+  for (const [k, val] of Object.entries(door)) v[k.replace("--side-", "--door-")] = val;
+  // The side menu in the app. In dark mode it is the door's colors. In
+  // light mode a tinted menu is never the deep shade beside a white page
+  // (a hard light/dark split, owner Dec 4): it is the page with a soft
+  // wash of the menu's own color, a little stronger in the top corner,
+  // with dark words. Its current item is the white of the top bar beside
+  // it and joins it.
+  if (mode === "light" && sideOf(p) === "deep") {
+    const tint = menuTint(p);
+    Object.assign(v, door, {
+      "--side-bg": mix(n.canvas, tint, 0.2), "--side-surface": mix("#ffffff", tint, 0.08), "--side-text": "#1f2733",
+      "--side-muted": "#4f5b6b", "--side-faint": "#545f6f",
+      "--side-border": mix(n.border, tint, 0.35), "--side-border-strong": mix(n.borderStrong, tint, 0.3),
+      "--side-accent-text": sc[700], "--side-logo-plate": "#ffffff", "--side-logo-ink": "#5b6675", "--side-glow": tint, "--side-depth": tint,
     });
+  } else {
+    Object.assign(v, door);
   }
   return v;
 }
+
+/** The soft color a tinted side menu is washed with in light mode: the
+ *  formula's complementary color of the menu's own color (the brand's
+ *  when it has none). */
+export const menuTint = (p: Palette): string => complementFor(deepOf(p));
 
 const LS_VARS = "mfgos.theme.vars";
 

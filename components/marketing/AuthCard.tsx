@@ -78,7 +78,7 @@ export function AuthCard({ title, sub, children, footer, wide = false, status, s
     <div className={`relative min-h-dvh flex flex-col md:block bg-[var(--color-canvas)] [overflow-x:clip] ${mode === "quick" ? "bp-quick" : ""} ${leaving ? "bp-leaving" : ""}`}>
       {/* The sheet. On a phone it takes the room the card leaves (at least
           enough for the words) and runs under the card's round corners. */}
-      <div className="bp-stage surface-side relative flex-1 min-h-[10.5rem] -mb-5 md:mb-0 md:absolute md:inset-x-0 md:top-0 md:h-[52dvh] lg:fixed lg:inset-0 lg:h-auto overflow-hidden">
+      <div className="bp-stage surface-door relative flex-1 min-h-[10.5rem] -mb-5 md:mb-0 md:absolute md:inset-x-0 md:top-0 md:h-[52dvh] lg:fixed lg:inset-0 lg:h-auto overflow-hidden">
         {/* Placed, not in the flow: the drawing never sets the band's height. */}
         {mode && <div className="bp-camera absolute inset-0"><Blueprint /></div>}
         <div aria-hidden className="bp-border inset-2.5 lg:inset-5" />
@@ -89,7 +89,7 @@ export function AuthCard({ title, sub, children, footer, wide = false, status, s
           {["A", "B", "C", "D"].map((z) => <span key={z}>{z}</span>)}
         </div>
         {/* On a phone the words sit over the drawing: the top fades back. */}
-        <div aria-hidden className="md:hidden absolute inset-x-0 top-0 h-44" style={{ background: "linear-gradient(var(--side-bg, #081d48) 58%, transparent)" }} />
+        <div aria-hidden className="md:hidden absolute inset-x-0 top-0 h-44" style={{ background: "linear-gradient(var(--door-bg, #081d48) 58%, transparent)" }} />
         <div className="bp-intro absolute left-5 right-5 top-6 sm:left-7 sm:right-7 lg:left-16 lg:top-16 lg:right-auto max-w-[30rem]">
           <p className="text-caption font-medium uppercase tracking-[0.14em] text-[var(--color-text-muted)]">Manufacturing OS</p>
           <p className="mt-2 font-display text-section sm:text-[26px] lg:text-[34px] leading-[1.15] font-semibold text-balance text-[var(--color-text)]">

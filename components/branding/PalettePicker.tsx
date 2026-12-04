@@ -1,7 +1,8 @@
 "use client";
 
 // Pick the workspace's colors: three, each shown by what it paints. The
-// side menu (a deep shade), the header band and links (the main color),
+// side menu (its color: a soft wash in light mode, the deep shade in dark
+// mode), links and tabs (the main color),
 // and the one main button per screen (the accent, kept small so it pops).
 // From a logo the app offers ways to place its colors, best first: Try
 // another moves to the next, and tapping two colors swaps them. Whatever
@@ -10,8 +11,8 @@
 
 import React from "react";
 import { Check, RefreshCw, ArrowLeftRight, Undo2 } from "lucide-react";
-import { PALETTE_PRESETS, sideOf, deepOf, type Palette } from "@/components/providers/ThemeProvider";
-import { signalScale, isColorful, deepFor, accentFor, accentUsesOwn, logoTriplets, tripletGap, paintTriplet, type Triplet } from "@/lib/brandColors";
+import { PALETTE_PRESETS, sideOf, deepOf, menuTint, type Palette } from "@/components/providers/ThemeProvider";
+import { signalScale, isColorful, deepFor, accentFor, mix, accentUsesOwn, logoTriplets, tripletGap, paintTriplet, type Triplet } from "@/lib/brandColors";
 import { extractLogoColors } from "@/lib/logoTheme";
 import { btnQuiet } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
@@ -20,7 +21,7 @@ import DropZone from "@/components/ui/DropZone";
 type Role = keyof Triplet;
 const ROLES: { role: Role; label: string }[] = [
   { role: "deep", label: "Side menu" },
-  { role: "main", label: "Header and links" },
+  { role: "main", label: "Links and tabs" },
   { role: "accent", label: "Main button" },
 ];
 
@@ -39,20 +40,22 @@ export function paletteFromTriplet(t: Triplet, side: "deep" | "light", fromLogo 
 export function PalettePreview({ palette, className = "" }: { palette: Palette; className?: string }) {
   const sc = signalScale(palette.primary);
   const acc = accentFor(palette.primary, palette.secondary);
-  const deep = sideOf(palette) === "deep";
-  const menuBg = deep ? deepFor(deepOf(palette)) : "#ffffff";
-  const menuLine = deep ? "rgba(255,255,255,.35)" : "#c7ced7";
+  // Light mode, as the app paints it: a tinted menu is the page with a
+  // soft wash of the menu's color (never a dark slab), or white.
+  const tinted = sideOf(palette) === "deep";
+  const menuBg = tinted ? mix("#eef1f7", menuTint(palette), 0.2) : "#ffffff";
+  const menuLine = tinted ? mix("#c7ced7", menuTint(palette), 0.3) : "#c7ced7";
   return (
     <div aria-hidden className={`flex h-36 rounded-lg overflow-hidden border border-[var(--color-border-strong)] bg-[#eef1f7] ${className}`}>
-      <div className="w-[24%] p-2.5 flex flex-col gap-2" style={{ background: menuBg, borderRight: deep ? "none" : "1px solid #e0e4e9" }}>
-        <span className="h-3 w-12 rounded-sm" style={{ background: deep ? "#ffffff" : "#1f2733" }} />
+      <div className="w-[24%] p-2.5 flex flex-col gap-2" style={{ background: menuBg, borderRight: "1px solid #e0e4e9" }}>
+        <span className="h-3 w-12 rounded-sm" style={{ background: "#1f2733" }} />
         <span className="h-4 rounded" style={{ background: sc[600] }} />
         <span className="h-1.5 w-10 rounded-full" style={{ background: menuLine }} />
         <span className="h-1.5 w-7 rounded-full" style={{ background: menuLine }} />
       </div>
       <div className="flex-1 flex flex-col min-w-0">
-        <div className="px-3 py-2.5 flex items-center justify-between gap-2" style={{ background: sc[600] }}>
-          <span className="h-3 w-20 rounded-sm" style={{ background: "#ffffff" }} />
+        <div className="px-3 py-2.5 flex items-center justify-between gap-2" style={{ background: "#ffffff", borderBottom: "1px solid #e0e4e9" }}>
+          <span className="flex flex-col gap-1"><span className="h-3 w-20 rounded-sm" style={{ background: "#1f2733" }} /><span className="h-[3px] w-8 rounded-full" style={{ background: sc[600] }} /></span>
           <span className="h-5 w-12 rounded" style={{ background: acc.fill }} />
         </div>
         <div className="flex-1 p-2.5 flex flex-col gap-1.5">
@@ -152,7 +155,7 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
     const hex = painted[role];
     return (
       <button key={role} type="button" disabled={disabled || off} onClick={() => tap(role)} aria-pressed={on}
-        aria-label={off ? `${label}: not used with the light menu` : `${label}, ${hex}`}
+        aria-label={off ? `${label}: not used with the plain menu` : `${label}, ${hex}`}
         className="group flex flex-col min-w-0 text-left rounded-lg disabled:cursor-not-allowed">
         <span className={`relative h-16 w-full rounded-lg grid place-items-center transition-shadow ${on ? "ring-[3px] ring-[var(--color-text)] ring-offset-2 ring-offset-[var(--color-surface)]" : off ? "ring-1 ring-[var(--color-border-strong)] opacity-30" : "ring-1 ring-[var(--color-border-strong)] group-hover:ring-2 group-hover:ring-[var(--color-text-faint)]"}`}
           style={{ background: hex, color: role === "accent" ? acc.fg : "#ffffff" }}>
@@ -160,7 +163,7 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
           {target && <span className="inline-flex items-center gap-1 text-body font-medium"><ArrowLeftRight className="w-4 h-4" /> Swap</span>}
         </span>
         <span className={`mt-1.5 text-body font-medium leading-tight ${off ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`}>{label}</span>
-        <span className="mt-0.5 text-caption leading-tight text-[var(--color-text-muted)] tabular-nums">{off ? "Light menu" : hex}</span>
+        <span className="mt-0.5 text-caption leading-tight text-[var(--color-text-muted)] tabular-nums">{off ? "Plain menu" : hex}</span>
       </button>
     );
   };
@@ -236,10 +239,11 @@ export default function PalettePicker({ value, onChange, disabled = false, logoB
                 <button key={k} type="button" role="radio" aria-checked={side === k} disabled={disabled}
                   onClick={() => { setSel(null); onChange({ ...value, side: k }); }}
                   className={bandSegItem(side === k)}>
-                  {k === "deep" ? "Deep" : "Light"}
+                  {k === "deep" ? "Tinted" : "Plain"}
                 </button>
               ))}
             </div>
+            <p className="w-full text-caption text-[var(--color-text-muted)]">{side === "deep" ? "A soft wash of the side menu color. Deep in dark mode." : "The same white as the page's sheets."}</p>
           </div>
           <div className="@container">
             <h3 className="text-body font-medium text-[var(--color-text)] mb-2">Ready-made colors</h3>
