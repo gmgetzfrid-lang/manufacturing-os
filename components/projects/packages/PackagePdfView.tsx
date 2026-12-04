@@ -26,11 +26,13 @@ export interface ShownPdf {
   marks?: Record<number, object>;
 }
 
-export default function PackagePdfView({ shown, onClose, primary, onPrinted, onMarks }: {
+export default function PackagePdfView({ shown, onClose, primary, secondary, onPrinted, onMarks }: {
   shown: ShownPdf;
   onClose: () => void;
   /** The package's next step (Approve, Print for the field), with the marks as they are. */
   primary?: { label: string; icon?: LucideIcon; run: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>; prints?: boolean };
+  /** A second choice beside it, quiet (Reject, beside Accept). */
+  secondary?: { label: string; icon?: LucideIcon; run: () => void | Promise<void> };
   /** This copy went to the field (printed or downloaded): mark it printed. */
   onPrinted?: () => void | Promise<void>;
   /** Save: keep the marks on the package (and before the next step). */
@@ -48,6 +50,7 @@ export default function PackagePdfView({ shown, onClose, primary, onPrinted, onM
         print: async (pdf) => { await printPdf(pdf); await onPrinted?.(); },
         download: async (pdf) => { download(pdf, shown.fileName); await onPrinted?.(); },
         primary,
+        secondary,
       }} />
   );
 }

@@ -176,6 +176,8 @@ interface FullScreenViewerProps {
     download: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>;
     print: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>;
     primary?: { label: string; icon?: LucideIcon; run: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>; prints?: boolean };
+    /** A second choice beside the main one, quiet (Reject, beside Accept). Its word shows on a phone too. */
+    secondary?: { label: string; icon?: LucideIcon; run: () => void | Promise<void> };
   };
 }
 
@@ -1499,12 +1501,25 @@ export default function FullScreenViewer({
                 brings its own (a work package: approve it, print it). */}
             {file ? (file.primary && (() => {
               const Icon = file.primary.icon ?? Check;
+              const Second = file.secondary?.icon;
+              // With a second choice (Accept or Reject) both words show, and
+              // on a phone the two go to a bar at the bottom (the top row has
+              // no room for them, and the thumb is there).
               return (
-                <button type="button" onClick={() => void runFile(file.primary!.run)} disabled={actionBusy}
-                  className={vPrimary} aria-label={file.primary.label}>
-                  {actionBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />}
-                  <span className="max-md:hidden">{file.primary.label}</span>
-                </button>
+                <>
+                  {file.secondary && (
+                    <button type="button" onClick={() => void file.secondary!.run()} disabled={actionBusy}
+                      className={`${vQuiet} max-sm:hidden`} aria-label={file.secondary.label}>
+                      {Second && <Second className="w-4 h-4" />}
+                      <span>{file.secondary.label}</span>
+                    </button>
+                  )}
+                  <button type="button" onClick={() => void runFile(file.primary!.run)} disabled={actionBusy}
+                    className={`${vPrimary} ${file.secondary ? "max-sm:hidden" : ""}`} aria-label={file.primary.label}>
+                    {actionBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />}
+                    <span className={file.secondary ? "" : "max-md:hidden"}>{file.primary.label}</span>
+                  </button>
+                </>
               );
             })()) : (
               <button type="button" onClick={() => void sendToDrafting()} disabled={!docRecord || sendingDraft}
@@ -1794,6 +1809,26 @@ export default function FullScreenViewer({
             </div>
           </div>
         </div>
+
+        {/* A choice to make on a phone (Accept or Reject): both, full width, at the bottom. */}
+        {file?.primary && file.secondary && !editing && (() => {
+          const Icon = file.primary.icon ?? Check;
+          const Second = file.secondary.icon;
+          return (
+            <div className="sm:hidden shrink-0 border-t border-[var(--color-border)] px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex gap-2">
+              <button type="button" onClick={() => void file.secondary!.run()} disabled={actionBusy}
+                className={`${vQuiet} flex-1`} aria-label={file.secondary.label}>
+                {Second && <Second className="w-4 h-4" />}
+                <span>{file.secondary.label}</span>
+              </button>
+              <button type="button" onClick={() => void runFile(file.primary!.run)} disabled={actionBusy}
+                className={`${vPrimary} flex-1`} aria-label={file.primary.label}>
+                {actionBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />}
+                <span>{file.primary.label}</span>
+              </button>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Phase 4 — revision compare (true overlay, with version pickers) */}

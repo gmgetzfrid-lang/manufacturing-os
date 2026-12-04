@@ -38,6 +38,8 @@ export interface AttentionFeedProps {
 
 export const KIND_GROUPS: Array<{ key: string; label: string; match: (k: string) => boolean }> = [
   { key: "mentions", label: "Mentions and comments", match: (k) => k.includes("mention") || k.includes("comment") || k.includes("message") },
+  // Before documents: "package" holds "ack" (acknowledge).
+  { key: "projects", label: "Projects and packages", match: (k) => k.includes("project") || k.includes("package") },
   { key: "documents", label: "Documents and revisions", match: (k) => k.includes("rev") || k.includes("version") || k.includes("doc") || k.includes("review") || k.includes("ack") || k.includes("effective") || k.includes("retention") || k.includes("transmittal") },
   { key: "requests", label: "Requests", match: (k) => k.includes("ticket") || k.includes("assign") || k.includes("approval") || k.includes("engineer") || k.includes("markup") },
   { key: "locks", label: "Checkouts and holds", match: (k) => k.includes("checkout") || k.includes("lock") || k.includes("hold") || k.includes("conflict") },

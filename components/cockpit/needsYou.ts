@@ -49,6 +49,7 @@ const KIND_TODO: Record<string, string> = {
   review_complete: "Publish the approved revision",
   ack_overdue: "Remind who hasn't acknowledged",
   review_overdue: "Follow up on the sign-off",
+  package_return: "Check the scan: accept or reject",
 };
 
 /** Kinds whose title is "<what happened>: <document>", so the document is
@@ -57,7 +58,7 @@ const KIND_TODO: Record<string, string> = {
 const LABELLED_KINDS = new Set([
   "review_due", "review_overdue", "review_requested", "review_invalidated", "review_signed", "review_complete",
   "ack_overdue", "owner_behind", "access_recert_due", "owner_assigned",
-  "ack_requested", "deletion_requested", "markup_request",
+  "ack_requested", "deletion_requested", "markup_request", "package_return",
 ]);
 
 /** "KE-DDRT-26-0003 do stuff" → ["KE-DDRT-26-0003", "do stuff"]. */

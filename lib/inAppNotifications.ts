@@ -58,6 +58,8 @@ export type NotificationKind =
   | "access_recert_due"          // (to owner/Admin/DocCtrl) a library's access needs recertification
   | "orchestrator_message"       // a colleague sent this via the document-controller assistant
   | "security_export"            // (to other Admins/DocCtrl) a full workspace export was run
+  | "package_return"             // (to the project's controllers + owner) a scan came back from a package's QR: review it
+  | "package_return_abuse"       // (same) someone is guessing the crew code or sending too much
   | "material_verify";           // (to a material's warehouse owner) it is to be in hand and checked by its date
 
 export interface NotificationInput {
@@ -158,7 +160,7 @@ export interface NotificationRow {
 }
 
 export async function listMyNotifications(
-  opts?: { limit?: number; onlyUnread?: boolean; orgId?: string | null },
+  opts?: { limit?: number; onlyUnread?: boolean; orgId?: string | null; kinds?: readonly string[] },
 ): Promise<NotificationRow[]> {
   let q = supabase
     .from("notifications")
@@ -171,6 +173,7 @@ export async function listMyNotifications(
   // user; this restricts to the workspace they're actually looking at.
   if (opts?.orgId) q = q.eq("org_id", opts.orgId);
   if (opts?.onlyUnread) q = q.is("read_at", null);
+  if (opts?.kinds?.length) q = q.in("kind", [...opts.kinds]);
   const { data, error } = await q;
   if (error) throw error;
   return (data || []).map(rowToNotification);
@@ -204,7 +207,27 @@ export const DECISION_KINDS: ReadonlySet<NotificationKind> = new Set<Notificatio
   "request_pending_approval", "markup_request", "equipment_request", "deletion_requested",
   "ack_requested", "review_requested", "review_invalidated", "review_due", "hold_opened",
   "checkout_conflict", "checkout_released", "overlap_advisory", "branch_open",
+  // A scan back from the field: it waits until someone accepts or rejects it.
+  "package_return",
 ]);
+
+/** A scan back from the field stays in "needs you" until someone accepts or
+ *  rejects it (opening the notice doesn't clear it). Once it's reviewed,
+ *  this clears the reviewer's own notices of it at once; everyone else's
+ *  clear the next time their list loads (useTicketNotifications). */
+export async function clearScanNotices(pendingIds: string[]): Promise<void> {
+  if (!pendingIds.length) return;
+  await supabase.from("notifications").update({ read_at: new Date().toISOString() })
+    .eq("kind", "package_return").is("read_at", null).in("metadata->>pendingId", pendingIds);
+}
+
+/** An accept taken back (Undo): the scan waits again, so the reviewer's
+ *  own notice of it does too. */
+export async function reopenScanNotices(pendingIds: string[]): Promise<void> {
+  if (!pendingIds.length) return;
+  await supabase.from("notifications").update({ read_at: null })
+    .eq("kind", "package_return").in("metadata->>pendingId", pendingIds);
+}
 
 /** Mark every unread notification read, except the ones waiting on a
  *  decision (those clear when opened). Pass the active workspace's orgId to

@@ -30,6 +30,7 @@ import NewTurnaround from "@/components/projects/setup/NewTurnaround";
 import { exportAllProjectsToCsv } from "@/lib/projectExport";
 import StaleCheckoutBanner from "@/components/projects/StaleCheckoutBanner";
 import { ProjectCard, useProjectCardFacts } from "@/components/projects/ProjectCard";
+import { useProjectNeeds } from "@/hooks/useTicketNotifications";
 import { Segmented } from "@/components/ui/Segmented";
 import { isLate, lifeOf, spansOf, todayFor, windowOf } from "@/components/projects/projectLife";
 import type { Project } from "@/types/schema";
@@ -108,6 +109,8 @@ export default function ProjectsPage() {
 
   // What each card shows beyond the row: its schedule, scope and crew.
   const { facts, settled } = useProjectCardFacts(activeOrgId, scopedAll);
+  // What waits on you in each project (a scan to review): its card badges it.
+  const needs = useProjectNeeds();
   // Today, read once (each project's own plant day from it).
   const [nowMs] = useState(() => Date.now());
   const viewOf = useCallback((p: Project): View => {
@@ -300,7 +303,7 @@ export default function ProjectsPage() {
               const open = !folded.has(g.key) || !!typeFilter;
               const grid = (
                 <div className="ui-stagger grid gap-3 sm:gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                  {g.items.map((p) => <ProjectCard key={p.id} project={p} facts={p.id ? facts.get(p.id) : undefined} timeline={timeline} />)}
+                  {g.items.map((p) => <ProjectCard key={p.id} project={p} facts={p.id ? facts.get(p.id) : undefined} timeline={timeline} needs={p.id ? needs.get(p.id) : undefined} />)}
                 </div>
               );
               // One kind: just the cards. Several: each under its heading, foldable.

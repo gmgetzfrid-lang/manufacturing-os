@@ -98,6 +98,8 @@ export function sectionForKind(kind: NotificationRow['kind'] | 'ticket'): Attent
       return 'documents';
     case 'project_member':
     case 'project_status':
+    case 'package_return':
+    case 'package_return_abuse':
       return 'projects';
     default:
       return 'other';
@@ -116,8 +118,12 @@ export interface AttentionItem {
   subtitle: string;
   link: string;
   when: string;
-  /** Present for notification-sourced items so they can be marked read. */
+  /** Present for notification-sourced items so they can be marked read.
+   *  Left off a scan to review: it stays until someone accepts or rejects
+   *  the scan, so opening it or "Mark read" never hides it. */
   notificationId?: string;
+  /** The project it's about, for the badge on that project's row. */
+  projectId?: string;
 }
 
 export interface SectionCount { total: number; actionRequired: number; }
@@ -179,12 +185,44 @@ export async function loadAttention(orgId: string, uid: string, roles: Role[]): 
 
   // 2) My unread in-app notifications (the bell's events), scoped to the
   //    active workspace. Read alongside the tickets, not after them.
-  const [{ list, complete }, unread] = await Promise.all([
+  // What waits on a decision is read on its own too, so a busy day's news
+  // never pushes it out of the newest 50.
+  const [{ list, complete }, unread, decisions] = await Promise.all([
     loadList(),
     listMyNotifications({ onlyUnread: true, limit: 50, orgId })
       .catch((e: Error) => { note(e); return [] as NotificationRow[]; }),
+    listMyNotifications({ onlyUnread: true, limit: 100, orgId, kinds: [...DECISION_KINDS] })
+      .catch((e: Error) => { note(e); return [] as NotificationRow[]; }),
   ]);
-  let n = unread;
+  const seenIds = new Set(unread.map((r) => r.id));
+  let n = [...unread, ...decisions.filter((r) => !seenIds.has(r.id))];
+
+  // 2b) A scan back from the field is waiting until someone accepts or
+  //     rejects it: one that isn't waiting any more (anyone reviewed it)
+  //     is read here, the same as a request that moved on.
+  const scans = n.filter((r) => r.kind === 'package_return' && r.resourceId && typeof r.metadata?.pendingId === 'string');
+  if (scans.length > 0) {
+    const projects = [...new Set(scans.map((r) => r.resourceId as string))];
+    const { data: rows, error } = await supabase.from('org_configurations').select('key, data')
+      .eq('org_id', orgId).in('key', projects.map((id) => `wo_packages:${id}`));
+    if (error) note(error);
+    else {
+      const waiting = new Set<string>();
+      const read = new Set<string>();
+      for (const row of (rows || []) as Array<{ key: string; data: { packages?: Record<string, { pending?: Array<{ id?: string }> }> } | null }>) {
+        read.add(row.key.slice('wo_packages:'.length));
+        for (const p of Object.values(row.data?.packages ?? {})) for (const x of p?.pending ?? []) if (x?.id) waiting.add(x.id);
+      }
+      // Only projects whose packages could be read: one that couldn't (no
+      // access) is never called done.
+      const done = scans.filter((r) => read.has(r.resourceId as string) && !waiting.has(r.metadata!.pendingId as string)).map((r) => r.id);
+      if (done.length > 0) {
+        const doneSet = new Set(done);
+        void markManyRead(done).catch(() => { /* best-effort cleanup */ });
+        n = n.filter((r) => !doneSet.has(r.id));
+      }
+    }
+  }
 
   // 3) Reconcile stale workflow alerts. A workflow notification (one that
   //    carries metadata.action) means "this ticket entered state X —
@@ -284,6 +322,18 @@ function subscribeFeed(orgId: string, uid: string, listener: () => void): () => 
   };
 }
 
+/** A scan's notice opens the scan itself: its project, its package, and
+ *  the scan in the viewer with Accept and Reject (notices sent before this
+ *  carried only the package). */
+function scanLink(n: NotificationRow): string {
+  const pkg = typeof n.metadata?.packageKey === 'string' ? n.metadata.packageKey : null;
+  const id = typeof n.metadata?.pendingId === 'string' ? n.metadata.pendingId : null;
+  if (!n.resourceId || !pkg) return n.link || '/projects';
+  const sp = new URLSearchParams({ tab: 'plan', package: pkg });
+  if (id) sp.set('review', id);
+  return `/projects/${n.resourceId}?${sp.toString()}`;
+}
+
 export function useTicketNotifications() {
   const { roles, activeOrgId, uid } = useRole();
   const key = uid && activeOrgId ? attentionKey(activeOrgId, uid, roles) : null;
@@ -381,6 +431,7 @@ export function useTicketNotifications() {
       // Dedupe: if a ticket is already in the feed, fold its notification in.
       if (n.resourceId && ticketIds.has(n.resourceId)) continue;
       const section = sectionForKind(n.kind);
+      const scan = n.kind === 'package_return';
       out.push({
         key: `notif:${n.id}`,
         source: 'notification',
@@ -390,14 +441,16 @@ export function useTicketNotifications() {
         title: n.title,
         subtitle: n.body || '',
         // The link carries what is wanted (?ask=), so the screen it opens
-        // says it at the top with the button (lib/asks.ts).
-        link: withAsk(n.link || (n.resourceId
+        // says it at the top with the button (lib/asks.ts). A scan opens
+        // itself, with Accept and Reject.
+        link: scan ? scanLink(n) : withAsk(n.link || (n.resourceId
           ? (n.resourceType === 'document' ? `/search?q=${encodeURIComponent(n.resourceId)}`
              : n.resourceType === 'library' ? `/documents/${n.resourceId}`
              : `/requests/${n.resourceId}`)
           : '/inbox'), askForNotification(n.kind, n.metadata), n.id),
         when: n.createdAt,
-        notificationId: n.id,
+        ...(scan ? {} : { notificationId: n.id }),
+        ...(n.resourceType === 'project' && n.resourceId ? { projectId: n.resourceId } : {}),
       });
       tally(section, actionKinds.has(n.kind));
       if (actionKinds.has(n.kind)) ar++; else ur++;
@@ -426,4 +479,28 @@ export function useTicketNotifications() {
     // workspace's bell, not every workspace the user belongs to.
     markAllRead: () => markAllRead(activeOrgId),
   };
+}
+
+/** What waits on you in each project (a scan to review), from the same feed
+ *  as the bell and the side menu's Projects badge, so the project's badge
+ *  adds up to the menu's. Keyed by project id: how many, what to call
+ *  them, and where the first one opens. */
+export interface ProjectNeeds { n: number; words: string; href: string }
+export function useProjectNeeds(): Map<string, ProjectNeeds> {
+  const { items } = useTicketNotifications();
+  return useMemo(() => {
+    const by = new Map<string, AttentionItem[]>();
+    for (const it of items) {
+      if (!it.actionRequired || it.section !== 'projects' || !it.projectId) continue;
+      by.set(it.projectId, [...(by.get(it.projectId) ?? []), it]);
+    }
+    const out = new Map<string, ProjectNeeds>();
+    for (const [id, list] of by) {
+      // The one that has waited longest opens first.
+      const first = [...list].sort((a, b) => (a.when || '').localeCompare(b.when || ''))[0];
+      const scans = list.every((i) => i.kind === 'package_return');
+      out.set(id, { n: list.length, href: first.link, words: scans ? (list.length === 1 ? 'A scan to review' : `${list.length} scans to review`) : `${list.length} waiting on you` });
+    }
+    return out;
+  }, [items]);
 }

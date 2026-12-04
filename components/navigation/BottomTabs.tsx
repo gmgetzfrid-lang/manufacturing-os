@@ -5,6 +5,8 @@
 // The current tab's pill slides to the tab you pick. The Inbox tab
 // carries the bell's badge (useInboxBadge): a number for what waits on
 // your decision, a dot for news; on phones it stands in for the bell.
+// Projects carries the count of what waits on you in a project (a scan
+// to review), as the side menu's Projects does.
 //
 // It sits under the page in the column (not over it), so nothing on the
 // page hides under it; things pinned to the screen's bottom add
@@ -15,6 +17,7 @@ import { usePathname } from "next/navigation";
 import { Home, Briefcase, FileStack, Sparkles, Inbox, MailPlus } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import { useInboxBadge } from "@/hooks/useInboxBadge";
+import { useTicketNotifications } from "@/hooks/useTicketNotifications";
 
 type Tab = { href: string; label: string; icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean }>; also?: string[] };
 
@@ -30,6 +33,10 @@ export default function BottomTabs() {
   const pathname = usePathname() ?? "";
   const { uid, activeRole } = useRole();
   const { decisions, changed } = useInboxBadge();
+  // Projects badges what waits on you in a project (a scan to review), as
+  // the side menu's Projects does.
+  const { sectionCounts } = useTicketNotifications();
+  const inProjects = sectionCounts.projects.actionRequired;
   // Viewers and contractors have no Ask; their fourth daily place is
   // Drafting requests (the side menu's daily four).
   const tabs = React.useMemo(() => (activeRole === "Viewer" || activeRole === "Contractor")
@@ -65,7 +72,7 @@ export default function BottomTabs() {
         const cur = on(t);
         const Icon = t.icon;
         const inbox = t.href === "/inbox";
-        const n = inbox ? decisions : 0;
+        const n = inbox ? decisions : t.href === "/projects" ? inProjects : 0;
         const dot = inbox && n === 0 && changed;
         return (
           <Link key={t.href} href={t.href} aria-current={cur ? "page" : undefined}

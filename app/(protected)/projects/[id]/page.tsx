@@ -30,6 +30,7 @@ import {
   UploadCloud, ClipboardList, Sun, FileBarChart, RotateCcw, ListChecks, Bell, BellOff, CalendarRange,
 } from "lucide-react";
 import { PageHero, PageBody, Card, heroPrimary, heroQuiet, type HeroFact } from "@/components/ui/PageHero";
+import ScansToReviewCard, { useScansToReview } from "@/components/projects/packages/ScansToReview";
 import { PhaseStrip } from "@/components/ui/PhaseStrip";
 import { ProgressRing } from "@/components/ui/Rings";
 import { AvatarStack, type StackPerson } from "@/components/ui/AvatarStack";
@@ -370,6 +371,9 @@ function ProjectDetail() {
   // The planning path's current action (ScopeList), carried by the
   // next-step card as the page's one accent button.
   const [scopeNext, setScopeNext] = useState<ScopeNext | null>(null);
+  // Scans sent back from the field, waiting on whoever can accept them:
+  // said first, on every tab (its notice opens the same scan).
+  const scans = useScansToReview(project?.orgId, project?.id, !!canManage);
   // What's left to close: read here once the work is done; the Close-out
   // tab says it again each time it reads (so the band keeps up with it).
   const closing = !!project && workDone && project.status !== "completed" && project.status !== "cancelled" && project.status !== "archived";
@@ -811,7 +815,10 @@ function ProjectDetail() {
     : running && !workDone ? { value: running.pct, max: 100, center: `${running.pct}%`, label: `${who(running)} is ${running.pct}% done`, color: running.standing === "behind" || running.overdue > 0 ? "var(--state-overdue)" : "var(--state-released)" }
       : null;
   const NextIcon = project.status === "paused" ? Pause : workDone || project.status === "completed" ? CheckCircle2 : CalendarRange;
-  const showNext = onPlan && !askStep && (answer !== project.name || !!nextBtn);
+  // A scan waiting on you comes before the planning step (its card carries
+  // the accent then).
+  const reviewFirst = scans.length > 0;
+  const showNext = onPlan && !askStep && !reviewFirst && (answer !== project.name || !!nextBtn);
 
   // Setup opens in place, on whichever tab is open (SetupHost below).
   const openSetup = () => requestSetup();
@@ -1016,6 +1023,10 @@ function ProjectDetail() {
             {nextBtn && <div className="max-sm:[&>*]:w-full max-sm:[&>*]:!whitespace-normal max-sm:[&>*]:!h-auto max-sm:[&>*]:min-h-11 max-sm:[&>*]:py-2.5">{nextBtn}</div>}
           </section>
         )}
+        {/* Scans back from the field: waiting on you, whatever tab is open. */}
+        {reviewFirst && project.id && (
+          <ScansToReviewCard scans={scans} projectId={project.id} tz={tz} accent={onPlan && !askStep} className="ui-reveal mt-5" />
+        )}
         {/* Sent here for one step (from the Inbox): what is asked comes
             first, above the tabs, with its buttons. */}
         {askStep && project.id && (
@@ -1102,7 +1113,7 @@ function ProjectDetail() {
         {tab === "plan" && project.id && (
           <ScopeList orgId={project.orgId} projectId={project.id} projectName={project.name} uid={uid ?? null} canManage={!!canManage} noSchedule={!!noSchedule} actorEmail={userEmail ?? undefined} tz={tz}
             finish={project.targetCompletionDate ? String(project.targetCompletionDate).slice(0, 10) : undefined}
-            onNext={setScopeNext} pathButton={nextBtn ? "quiet" : "accent"} />
+            onNext={setScopeNext} pathButton={nextBtn || reviewFirst ? "quiet" : "accent"} />
         )}
         {/* Everything this project asks for, from day one, each changed in
             place. With no schedule yet, importing it comes first (below). */}

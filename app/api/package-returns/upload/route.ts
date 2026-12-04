@@ -143,7 +143,7 @@ export async function POST(req: NextRequest) {
     kind: "package_return",
     title: `To review: ${title}, ${woWords}`,
     body: `${sender} sent ${itemId === "add" ? "pages to add" : "a signed copy"} for ${pkg.equipment}. It changes nothing until you accept it.`,
-    link: `/projects/${link.project_id}?tab=plan&package=${encodeURIComponent(key)}`, actor: sender,
+    link: `/projects/${link.project_id}?tab=plan&package=${encodeURIComponent(key)}&review=${encodeURIComponent(waiting.id)}`, actor: sender,
     metadata: { packageKey: key, itemId, pendingId: waiting.id },
   });
   await supabaseAdmin.from("audit_logs").insert({

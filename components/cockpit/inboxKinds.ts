@@ -63,6 +63,8 @@ const BY_KIND: Record<string, Icon> = {
   deletion_requested: Trash2,
   retention_eligible: Archive,
   security_export: Download,
+  package_return: PackageCheck,
+  package_return_abuse: ShieldCheck,
 };
 
 export function kindIcon(kind: string): Icon {

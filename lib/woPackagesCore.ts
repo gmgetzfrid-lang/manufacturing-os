@@ -49,6 +49,8 @@ export interface SignedCopy {
   /** Sent from the QR or a returns link: who sent it (as they gave it), and who on the team accepted it. */
   from?: { name: string; company: string };
   acceptedBy?: string; acceptedAt?: string;
+  /** The waiting scan it came in as (so its notice can say it's done, and Undo can put it back). */
+  pendingId?: string;
 }
 
 /** A scan sent from the package's QR (or a contractor's returns link),
@@ -329,13 +331,48 @@ export const pendingCount = (p: WoPackage | undefined) => p?.pending?.length ?? 
 export function acceptPending(p: WoPackage, id: string, by: string, at = new Date().toISOString()): WoPackage {
   const x = (p.pending ?? []).find((r) => r.id === id);
   if (!x) return p;
-  const signed: SignedCopy = { path: x.path, pages: x.pages, at: x.at, by: `${x.from.name}, ${x.from.company}`, via: "link", mime: "application/pdf", from: { name: x.from.name, company: x.from.company }, acceptedBy: by, acceptedAt: at };
+  const signed: SignedCopy = { path: x.path, pages: x.pages, at: x.at, by: `${x.from.name}, ${x.from.company}`, via: "link", mime: "application/pdf", from: { name: x.from.name, company: x.from.company }, acceptedBy: by, acceptedAt: at, pendingId: x.id };
   const pending = (p.pending ?? []).filter((r) => r.id !== id);
   const target = x.itemId === "add" ? undefined : p.items.find((i) => i.id === x.itemId && i.kind === "form");
   if (!target) {
     return { ...p, pending, items: [...p.items, { id: newItemId(), kind: "file", title: x.title, path: x.path, mime: "application/pdf", pages: x.pages, signed }] };
   }
   return { ...p, pending, items: p.items.map((i) => (i.id !== target.id ? i : { ...i, signed, history: i.signed ? [...(i.history ?? []), i.signed] : i.history })) };
+}
+
+/** An accept taken back: the scan waits for review again, and the form has
+ *  the copy it had before (an earlier signed copy, or the blank). Pages it
+ *  added come out. Nothing is deleted. */
+export function undoAccept(p: WoPackage, x: PendingReturn): WoPackage {
+  const pending = (p.pending ?? []).some((r) => r.id === x.id) ? p.pending : [...(p.pending ?? []), x];
+  const items = p.items.flatMap((i): PkgItem[] => {
+    if (i.signed?.path !== x.path) return [i];
+    // It came in as pages of its own: out again.
+    if (i.kind !== "form") return [];
+    const history = (i.history ?? []).slice();
+    const before = history.pop();
+    return [{ ...i, signed: before, history: history.length ? history : undefined }];
+  });
+  return { ...p, pending, items };
+}
+
+/** A form back to its blank: the signed copy is kept with the earlier ones,
+ *  so it can be put back. */
+export function backToBlank(p: WoPackage, itemId: string): WoPackage {
+  return { ...p, items: p.items.map((i) => (i.id !== itemId || !i.signed ? i : { ...i, signed: undefined, history: [...(i.history ?? []), i.signed] })) };
+}
+
+/** An earlier copy of a form put back in the package, in place of the one
+ *  in it now (kept with the earlier ones). Null path: the blank. */
+export function putCopyBack(p: WoPackage, itemId: string, path: string | null): WoPackage {
+  if (path === null) return backToBlank(p, itemId);
+  return { ...p, items: p.items.map((i) => {
+    if (i.id !== itemId) return i;
+    const pick = (i.history ?? []).find((h) => h.path === path);
+    if (!pick) return i;
+    const rest = (i.history ?? []).filter((h) => h !== pick);
+    return { ...i, signed: pick, history: [...rest, ...(i.signed ? [i.signed] : [])] };
+  }) };
 }
 
 /** A waiting scan rejected: out of the package (its file is deleted by the caller). */

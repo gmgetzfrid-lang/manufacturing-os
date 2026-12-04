@@ -14,6 +14,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Check, ChevronDown, ClipboardList, FileSpreadsheet, FileText, Upload, Package, CalendarRange, Handshake, RotateCcw, Plus } from "lucide-react";
 import { planningPath, scheduleMatch, type PathKey } from "@/lib/planningPath";
 import { Button } from "@/components/ui/Button";
@@ -98,7 +99,10 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
     setSoFirst(!!opts?.stepOut);
     setBuilding(key);
   };
-  const closePackage = () => { setBuilding(null); setWalk(null); setSoFirst(false); };
+  // A scan to review, from its notice or the project's "to review" card:
+  // the package opens with the scan in the viewer.
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const closePackage = () => { setBuilding(null); setWalk(null); setSoFirst(false); setReviewing(null); };
   // The site codebook: each work order's unit and equipment type.
   const [book, setBook] = useState<Codebook | null>(null);
   const [kitOpen, setKitOpen] = useState(false);
@@ -143,10 +147,24 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
       .then((next) => { setPkgs(next); sayPackagesChanged(projectId); }, () => undefined)
       .finally(() => { syncing.current = false; });
   }, [scope, pkgs, canManage, orgId, projectId]);
-  // Opened from a notification ("Signed form back"): straight to that package.
+  // Opened from a notification ("Signed form back") or the "to review"
+  // card: straight to that package, and to the scan when it names one.
+  // Read whenever the address changes, not only on the first load (a
+  // notice opened while this project is already on screen).
+  const search = useSearchParams();
+  const askedPkg = search?.get("package") ?? null;
+  const askedReview = search?.get("review") ?? null;
   useEffect(() => {
-    const k = new URLSearchParams(window.location.search).get("package");
-    if (k) setBuilding(k);
+    if (askedPkg) setBuilding((b) => (b === askedPkg ? b : askedPkg));
+    if (askedReview) setReviewing(askedReview);
+  }, [askedPkg, askedReview]);
+  /** The scan named in the address is open (or isn't waiting): off the address. */
+  const reviewShown = useCallback(() => {
+    setReviewing(null);
+    try {
+      const u = new URL(window.location.href);
+      if (u.searchParams.has("review")) { u.searchParams.delete("review"); window.history.replaceState(window.history.state, "", u.href); }
+    } catch { /* a convenience */ }
   }, []);
   // The open package stays in the address: a phone that reloads comes back to it.
   const urlRead = useRef(false);
@@ -670,6 +688,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
           <PackageBuilder key={building} orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
             uid={uid} group={g} pkgKey={building} listChange={listChanges.find((c) => c.key === building) ?? null} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit}
             nav={navIn(walk ?? liveWalk, building, openPackage)} openStepOut={soFirst}
+            reviewId={reviewing} onReviewShown={reviewShown}
             onMarkScope={(what) => markScope(g.map((x) => x.wo), what)} />
         ) : null;
       })()}

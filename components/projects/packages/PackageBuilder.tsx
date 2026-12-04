@@ -18,7 +18,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera, Check, ClipboardList, ClipboardCopy, Clock, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
-  ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Upload, X, Eye,
+  ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Upload, X, Eye, History, Undo2,
 } from "lucide-react";
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
 import PackageNavBar from "@/components/projects/packages/PackageNavBar";
@@ -48,9 +48,10 @@ import { contentsAfterCover, contentsPages, stepOutPages } from "@/lib/packagePd
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
 import {
-  COVER_PHOTOS, acceptPending, coverPhotos, draftPackage, groupProfile, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, rejectPending, sayPackagesChanged,
-  updatePackage, updatePackages, type PackageKit, type PkgItem, type ProjectPackages, type WoPackage,
+  COVER_PHOTOS, acceptPending, backToBlank, coverPhotos, putCopyBack, undoAccept, draftPackage, groupProfile, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, rejectPending, sayPackagesChanged,
+  updatePackage, updatePackages, type PackageKit, type PendingReturn, type PkgItem, type ProjectPackages, type SignedCopy, type WoPackage,
 } from "@/lib/woPackages";
+import { clearScanNotices, reopenScanNotices } from "@/lib/inAppNotifications";
 import {
   buildPackagePdf, canWriteToFolder, checkQrLands, deleteWorkingCopies, download, drawingPages, fetchStored, packageCodesWithDesk, packageUrl, printPdf, type Built, type QrCheck,
   pagesOf, projectFolder, rememberedFolderName, withDrawings, writeToFolder,
@@ -76,6 +77,7 @@ const when = (iso: string, tz?: string) => new Date(iso).toLocaleString("en-US",
 
 export default function PackageBuilder({
   orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, group, pkgKey, listChange = null, kit, all, onClose, onMarkScope, onOpenKit, nav, openStepOut = false,
+  reviewId = null, onReviewShown,
 }: {
   orgId: string; projectId: string; projectName: string; workspace: string; logoUrl?: string | null; tz?: string;
   /** The signed-in person (filing a file to the equipment makes a controlled document). */
@@ -99,6 +101,10 @@ export default function PackageBuilder({
   nav?: PackageNav | null;
   /** Open on its step-out (going through the step-outs one by one). */
   openStepOut?: boolean;
+  /** A waiting scan to open in the viewer at once (from its notice). */
+  reviewId?: string | null;
+  /** That scan is open, or isn't waiting any more. */
+  onReviewShown?: () => void;
 }) {
   const key = pkgKey ?? group[0].wo;
   const pkg = all.packages[key];
@@ -106,11 +112,15 @@ export default function PackageBuilder({
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // What the note just said can be taken back (an accepted scan).
+  const [undo, setUndo] = useState<{ label: string; run: () => Promise<void> } | null>(null);
+  // A form's copies: the one in the package, the earlier ones, the blank.
+  const [copiesOf, setCopiesOf] = useState<string | null>(null);
   // Photos just dropped in as pages while the cover had room: one tap puts them on it.
   const [coverOffer, setCoverOffer] = useState<string[] | null>(null);
   // The package shown in the app (a preview, or the copy to print), and
   // the drawings it was put together with (kept when it's printed).
-  const [shown, setShown] = useState<(ShownPdf & { mode: "preview" | "print" | "review"; reviewId?: string; status: WoPackage["status"]; drawings: Built["drawings"]; anchors: string[] }) | null>(null);
+  const [shown, setShown] = useState<(ShownPdf & { mode: "preview" | "print" | "review" | "copy"; reviewId?: string; status: WoPackage["status"]; drawings: Built["drawings"]; anchors: string[] }) | null>(null);
   const [adding, setAdding] = useState<null | "forms" | "app">(null);
   // Whether the cover's QR opens the package page for someone who scans it.
   const [qr, setQr] = useState<QrCheck | null>(null);
@@ -194,11 +204,50 @@ export default function PackageBuilder({
   }, [pkg, projectId, key]);
 
   const change = useCallback(async (words: string, fn: (p: WoPackage) => WoPackage): Promise<boolean> => {
-    setBusy(words); setError(null); setNote(null); setCoverOffer(null);
+    setBusy(words); setError(null); setNote(null); setUndo(null); setCoverOffer(null);
     try { await updatePackage(orgId, projectId, key, fn); sayPackagesChanged(projectId); return true; }
     catch (e) { setError(sayError(e)); return false; }
     finally { setBusy(null); }
   }, [orgId, projectId, key]);
+
+  // A waiting scan in the drawing viewer, Accept as its main button and
+  // Reject beside it.
+  const pkgStatus = pkg?.status;
+  const openScan = useCallback(async (x: PendingReturn) => {
+    setBusy("Opening the scan"); setError(null);
+    try {
+      const bytes = await fetchStored(x.path);
+      setShown({ pdf: bytes, fileName: `${x.title}.pdf`, title: x.title, mode: "review", reviewId: x.id, status: pkgStatus ?? "issued", drawings: [], anchors: [],
+        kicker: `To review · sent by ${x.from.name}, ${x.from.company} · ${when(x.at, tz)}` });
+    } catch (e) { setError(sayError(e)); }
+    finally { setBusy(null); }
+  }, [pkgStatus, tz]);
+  // Opened from a scan's notice: that scan, at once. One the list here
+  // doesn't have yet (it came in after the page loaded) is read again
+  // first; one no longer waiting says who took it.
+  const reviewTry = useRef<{ id: string; done: boolean } | null>(null);
+  useEffect(() => {
+    if (!pkg || !reviewId || (reviewTry.current?.id === reviewId && reviewTry.current.done)) return;
+    const x = (pkg.pending ?? []).find((r) => r.id === reviewId);
+    if (x) {
+      reviewTry.current = { id: reviewId, done: true };
+      void openScan(x);
+      onReviewShown?.();
+      return;
+    }
+    if (reviewTry.current?.id !== reviewId) {
+      reviewTry.current = { id: reviewId, done: false };
+      sayPackagesChanged(projectId);
+      return;
+    }
+    reviewTry.current = { id: reviewId, done: true };
+    const copy: SignedCopy | undefined = pkg.items.flatMap((i) => [i.signed, ...(i.history ?? [])]).find((c) => c?.pendingId === reviewId);
+    setNote(copy
+      ? `That scan isn't waiting any more: ${copy.acceptedBy ?? "someone on the team"} accepted it${copy.acceptedAt ? ` ${when(copy.acceptedAt, tz)}` : ""}.`
+      : "That scan isn't waiting any more: someone on the team already accepted or rejected it.");
+    void clearScanNotices([reviewId]).catch(() => undefined);
+    onReviewShown?.();
+  }, [pkg, reviewId, openScan, onReviewShown, projectId, tz]);
 
   // Each drawing's page count, read once, so every item's page number is
   // known before printing.
@@ -394,27 +443,40 @@ export default function PackageBuilder({
   const waiting = pkg.pending ?? [];
   const accept = async (id: string) => {
     const x = waiting.find((r) => r.id === id);
-    await change("Accepting", (p) => acceptPending(p, id, actorEmail ?? "the project team"));
-    if (x) setNote(x.itemId === "add" ? `${x.title} is in the package.` : `${x.title} is in, in place of ${items.find((i) => i.id === x.itemId)?.signed ? "the earlier copy (kept)" : "the blank"}.`);
-  };
-  const reject = async (id: string) => {
-    const x = waiting.find((r) => r.id === id);
+    if (!(await change("Accepting", (p) => acceptPending(p, id, actorEmail ?? "the project team")))) return;
+    void clearScanNotices([id]).catch(() => undefined);
     if (!x) return;
-    if (!(await appConfirm({ title: `Reject ${x.title} from ${x.from.name}?`, message: "It's deleted and never goes in the package.", confirmLabel: "Reject and delete it", tone: "danger" }))) return;
+    const had = x.itemId !== "add" && !!items.find((i) => i.id === x.itemId)?.signed;
+    setNote(x.itemId === "add" ? `${x.title} is in the package.` : `${x.title} is in, in place of ${had ? "the earlier copy (kept)" : "the blank"}.`);
+    // Taken back: the scan waits again and the form has what it had.
+    setUndo({ label: "Undo", run: async () => {
+      if (!(await change("Taking it back", (p) => undoAccept(p, x)))) return;
+      void reopenScanNotices([x.id]).catch(() => undefined);
+      setNote(`${x.title} is back waiting for review, and the package has ${had ? "the earlier copy" : x.itemId === "add" ? "what it had" : "the blank"} again.`);
+    } });
+  };
+  const reject = async (id: string): Promise<boolean> => {
+    const x = waiting.find((r) => r.id === id);
+    if (!x) return false;
+    if (!(await appConfirm({ title: `Reject ${x.title} from ${x.from.name}?`, message: "It's deleted and never goes in the package.", confirmLabel: "Reject and delete it", tone: "danger" }))) return false;
     let path: string | null = null;
-    await change("Rejecting", (p) => { const r = rejectPending(p, id); path = r.path; return r.pkg; });
+    if (!(await change("Rejecting", (p) => { const r = rejectPending(p, id); path = r.path; return r.pkg; }))) return false;
+    void clearScanNotices([id]).catch(() => undefined);
     if (path) void import("@/lib/storage").then((m) => m.deleteFile(path!)).catch(() => undefined);
     setNote(`${x.title} from ${x.from.name} was rejected and deleted.`);
+    return true;
   };
-  // A waiting scan in the drawing viewer, Accept as its main button.
   const look = async (id: string) => {
     const x = waiting.find((r) => r.id === id);
-    if (!x) return;
-    setBusy("Opening the scan"); setError(null);
+    if (x) await openScan(x);
+  };
+  // A form's earlier copy (or a signed one) in the viewer, to look at only.
+  const lookCopy = async (title: string, c: SignedCopy) => {
+    setBusy("Opening the copy"); setError(null);
     try {
-      const bytes = await fetchStored(x.path);
-      setShown({ pdf: bytes, fileName: `${x.title}.pdf`, title: x.title, mode: "review", reviewId: id, status: pkg.status, drawings: [], anchors: [],
-        kicker: `To review · sent by ${x.from.name}, ${x.from.company} · ${when(x.at, tz)}` });
+      const bytes = await fetchStored(c.path);
+      setShown({ pdf: bytes, fileName: `${title}.pdf`, title, mode: "copy", status: pkg.status, drawings: [], anchors: [],
+        kicker: `A copy of ${title} · ${c.from ? `sent by ${c.from.name}, ${c.from.company}` : c.by ? `added by ${c.by}` : "added"} · ${when(c.at, tz)}` });
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); }
   };
@@ -523,7 +585,7 @@ export default function PackageBuilder({
   };
 
   // The viewer's main button: the package's next step, its marks kept first.
-  const viewPrimary = !shown || !canManage ? undefined
+  const viewPrimary = !shown || !canManage || shown.mode === "copy" ? undefined
     : shown.mode === "review"
       ? { label: "Accept", icon: Check, run: async () => { const id = shown.reviewId!; setShown(null); await accept(id); } }
     : shown.mode === "preview" && shown.status === "draft"
@@ -536,6 +598,10 @@ export default function PackageBuilder({
             await saveMarks(marks, shown.anchors); await printPdf(pdf); await printed(shown.drawings); setShown(null);
           } }
         : undefined;
+  // Beside Accept on a scan: Reject (it asks first; the scan stays open if not).
+  const viewSecondary = shown?.mode === "review" && canManage
+    ? { label: "Reject", icon: X, run: async () => { const id = shown.reviewId!; if (await reject(id)) setShown(null); } }
+    : undefined;
 
   // Building a package, in order: the cover, the step-out, the forms and
   // drawings, then print. Each says where it stands; the first not done is
@@ -573,7 +639,35 @@ export default function PackageBuilder({
         </>
       )}>
       {error && <ErrorNote title={error} />}
-      {note && <p role="status" className="text-body text-[var(--color-text)] flex items-start gap-1.5"><Check aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" />{note}</p>}
+      {note && (
+        <p role="status" className="text-body text-[var(--color-text)] flex flex-wrap items-start gap-x-1.5 gap-y-1">
+          <Check aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" /><span className="min-w-0 flex-1">{note}</span>
+          {undo && canManage && <button type="button" onClick={() => void undo.run()} disabled={!!busy} className="ui-press inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 px-2 -my-1.5 rounded-lg font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]"><Undo2 aria-hidden className="w-4 h-4" />{undo.label}</button>}
+        </p>
+      )}
+      {/* Sent from the QR or a returns link: nothing changes until someone accepts it. */}
+      {waiting.length > 0 && (
+        <section aria-labelledby="pb-review" className="rounded-lg border border-[var(--state-held)] bg-[color-mix(in_srgb,var(--state-held)_8%,var(--color-surface))] p-3 grid gap-2">
+          <h3 id="pb-review" className="text-reading font-semibold text-[var(--color-text)] flex items-center gap-2"><Clock aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />Waiting for your review <span className="font-normal text-[var(--color-text-muted)] tabular-nums">{waiting.length}</span></h3>
+          <p className="text-caption text-[var(--color-text-muted)]">Sent from the QR on the cover or a returns link, with no account. Open one to check it, then Accept or Reject. Nothing changes in the package until you accept it; a copy it replaces is kept, and Copies on the form puts it back.</p>
+          <ul className="grid gap-1.5">
+            {waiting.map((x) => {
+              const form = x.itemId === "add" ? null : items.find((i) => i.id === x.itemId);
+              return (
+                <li key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-[var(--color-surface)] px-3 py-2">
+                  <span className="min-w-0 flex-1 basis-60">
+                    <span className="block text-body font-medium text-[var(--color-text)]">{x.itemId === "add" ? `New pages: ${x.title}` : `Signed ${x.title}`}{form?.signed ? <span className="font-normal text-[var(--color-text-muted)]"> (a newer copy)</span> : null}</span>
+                    <span className="block text-caption text-[var(--color-text-muted)]">From {x.from.name}, {x.from.company} · {when(x.at, tz)} · {x.pages} page{x.pages === 1 ? "" : "s"}{x.from.via === "qr" ? " · from the QR" : " · from a returns link"}</span>
+                  </span>
+                  <Button variant="ghost" onClick={() => void look(x.id)} disabled={!!busy}><Eye className="w-4 h-4" /> Look</Button>
+                  {canManage && <Button variant="secondary" onClick={() => void accept(x.id)} disabled={!!busy}><Check className="w-4 h-4" /> Accept</Button>}
+                  {canManage && <Button variant="ghost" onClick={() => void reject(x.id)} disabled={!!busy} aria-label={`Reject ${x.title} from ${x.from.name}`}><X className="w-4 h-4" /> Reject</Button>}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
       {coverOffer && canManage && !filed && (
         <p role="status" className="text-body text-[var(--color-text)] flex flex-wrap items-center gap-x-2 gap-y-1">
           <Check aria-hidden className="w-4 h-4 shrink-0 text-[var(--state-released)]" />
@@ -607,30 +701,6 @@ export default function PackageBuilder({
           })()} />
       )}
       {canManage && !filed && <BuildSteps steps={flow} />}
-      {/* Sent from the QR or a returns link: nothing changes until someone accepts it. */}
-      {waiting.length > 0 && (
-        <section aria-labelledby="pb-review" className="rounded-lg border border-[var(--state-held)] bg-[color-mix(in_srgb,var(--state-held)_8%,var(--color-surface))] p-3 grid gap-2">
-          <h3 id="pb-review" className="text-reading font-semibold text-[var(--color-text)] flex items-center gap-2"><Clock aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />Waiting for your review <span className="font-normal text-[var(--color-text-muted)] tabular-nums">{waiting.length}</span></h3>
-          <p className="text-caption text-[var(--color-text-muted)]">Sent from the QR on the cover or a returns link, with no account. Nothing changes in the package until you accept it; a copy it replaces is kept.</p>
-          <ul className="grid gap-1.5">
-            {waiting.map((x) => {
-              const form = x.itemId === "add" ? null : items.find((i) => i.id === x.itemId);
-              return (
-                <li key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-[var(--color-surface)] px-3 py-2">
-                  <span className="min-w-0 flex-1 basis-60">
-                    <span className="block text-body font-medium text-[var(--color-text)]">{x.itemId === "add" ? `New pages: ${x.title}` : `Signed ${x.title}`}{form?.signed ? <span className="font-normal text-[var(--color-text-muted)]"> (a newer copy)</span> : null}</span>
-                    <span className="block text-caption text-[var(--color-text-muted)]">From {x.from.name}, {x.from.company} · {when(x.at, tz)} · {x.pages} page{x.pages === 1 ? "" : "s"}{x.from.via === "qr" ? " · from the QR" : " · from a returns link"}</span>
-                  </span>
-                  <Button variant="ghost" onClick={() => void look(x.id)} disabled={!!busy}><Eye className="w-4 h-4" /> Look</Button>
-                  {canManage && <Button variant="secondary" onClick={() => void accept(x.id)} disabled={!!busy}><Check className="w-4 h-4" /> Accept</Button>}
-                  {canManage && <Button variant="ghost" onClick={() => void reject(x.id)} disabled={!!busy} aria-label={`Reject ${x.title} from ${x.from.name}`}><X className="w-4 h-4" /> Reject</Button>}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
       {/* Marks drawn on it in the viewer: said here, so a printed note never surprises anyone. */}
       {markedPages(pkg) > 0 && (
         <p className="text-body text-[var(--color-text-muted)] flex flex-wrap items-center gap-x-2">
@@ -774,7 +844,8 @@ export default function PackageBuilder({
             ...(it.kind === "form" && !it.ref ? [
               { icon: <Camera aria-hidden className="w-4 h-4" />, label: it.signed ? "Rescan the signed copy" : "Scan the signed copy", line: true, onClick: () => setScan({ for: "signed", id: it.id, title: it.title }) },
               { icon: <Upload aria-hidden className="w-4 h-4" />, label: "Upload the signed copy", onClick: () => { signedFor.current = it.id; signedIn.current?.click(); } },
-              ...(it.signed ? [{ icon: <X aria-hidden className="w-4 h-4" />, label: "Back to the blank", onClick: () => void change("Putting the blank back", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, signed: undefined } : x)) })) }] : []),
+              ...(it.signed || it.history?.length ? [{ icon: <History aria-hidden className="w-4 h-4" />, label: `Copies (${(it.signed ? 1 : 0) + (it.history?.length ?? 0)} signed, and the blank)`, onClick: () => setCopiesOf(copiesOf === it.id ? null : it.id) }] : []),
+              ...(it.signed ? [{ icon: <X aria-hidden className="w-4 h-4" />, label: "Back to the blank (the signed copy is kept)", onClick: () => void change("Putting the blank back", (p) => backToBlank(p, it.id)).then((ok) => { if (ok) setNote(`${it.title} is back to the blank. The signed copy is kept: Copies puts it back.`); }) }] : []),
             ] : []),
             ...(asset && it.path && (it.kind === "file" || it.kind === "photo") ? [{ icon: <Library aria-hidden className="w-4 h-4" />, label: `File to ${asset.tag} for good`, line: true, onClick: () => setOffer({ ids: [it.id], auto: false }) }] : []),
           ];
@@ -824,7 +895,36 @@ export default function PackageBuilder({
               {canManage && !filed && <MoreMenu items={menu} label={`${it.title}: more`} iconOnly triggerClass="shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]" />}
             </li>
           );
-          return undoAt === i ? <React.Fragment key={it.id}>{outRow}{row}</React.Fragment> : row;
+          // Its copies: the signed one in the package, the earlier ones
+          // (newest first) and the blank. Any of them can go back in; none
+          // is ever deleted from here.
+          const copies = copiesOf === it.id && it.kind === "form" && (it.signed || it.history?.length) ? (
+            <li key={`${it.id}-copies`} className="px-2.5 max-sm:px-1.5 py-2.5 bg-[var(--color-surface-2)] grid gap-1.5">
+              <div className="flex items-center gap-2">
+                <History aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+                <span className="min-w-0 flex-1 text-body font-medium text-[var(--color-text)]">Copies of {it.title}</span>
+                <button type="button" onClick={() => setCopiesOf(null)} aria-label={`Close the copies of ${it.title}`} title="Close"
+                  className="ui-press shrink-0 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-text)]"><X aria-hidden className="w-4 h-4" /></button>
+              </div>
+              <ul className="grid gap-1">
+                {[...(it.signed ? [{ c: it.signed, now: true }] : []), ...[...(it.history ?? [])].reverse().map((c) => ({ c, now: false }))].map(({ c, now }) => (
+                  <li key={c.path} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-[var(--color-surface)] px-3 py-2">
+                    <span className="min-w-0 flex-1 basis-48">
+                      <span className="block text-body text-[var(--color-text)]">{c.from ? `From ${c.from.name}, ${c.from.company}` : c.by ? `Added by ${c.by}` : "Signed copy"}{now && <span className="font-semibold"> · in the package</span>}</span>
+                      <span className="block text-caption text-[var(--color-text-muted)]">{when(c.at, tz)}{c.acceptedBy ? ` · accepted by ${c.acceptedBy}` : ""} · {c.pages} page{c.pages === 1 ? "" : "s"}</span>
+                    </span>
+                    <Button variant="ghost" onClick={() => void lookCopy(it.title, c)} disabled={!!busy}><Eye className="w-4 h-4" /> Look</Button>
+                    {!now && <Button variant="secondary" onClick={() => void change("Putting that copy back", (p) => putCopyBack(p, it.id, c.path)).then((ok) => { if (ok) setNote(`The copy ${c.from ? `from ${c.from.name}` : "from " + when(c.at, tz)} is back in the package. The one it replaced is kept.`); })} disabled={!!busy}>Use this one</Button>}
+                  </li>
+                ))}
+                <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-[var(--color-surface)] px-3 py-2">
+                  <span className="min-w-0 flex-1 basis-48 text-body text-[var(--color-text)]">The blank{!it.signed && <span className="font-semibold"> · in the package</span>}</span>
+                  {it.signed && <Button variant="secondary" onClick={() => void change("Putting the blank back", (p) => backToBlank(p, it.id)).then((ok) => { if (ok) setNote(`${it.title} is back to the blank. The signed copy is kept here.`); })} disabled={!!busy}>Use the blank</Button>}
+                </li>
+              </ul>
+            </li>
+          ) : null;
+          return undoAt === i ? <React.Fragment key={it.id}>{outRow}{row}{copies}</React.Fragment> : copies ? <React.Fragment key={it.id}>{row}{copies}</React.Fragment> : row;
         })}
         {out && out.key === key && undoAt == null && outRow}
         {!listed.length && <li className="px-3 py-3 text-body text-[var(--color-text-muted)]">Nothing in it yet. {kit.forms.length ? "Add forms, drawings or files." : "The kit has no forms yet: add them once and every package gets the right ones."}</li>}
@@ -891,9 +991,9 @@ export default function PackageBuilder({
             projectType={ptype} actorEmail={actorEmail} canEdit={canManage} onClose={() => setStepOutOpen(false)}
             nav={nav ? { ...nav, go: (k) => nav.go(k, { stepOut: true }) } : null} />
     )}
-    {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary}
+    {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary} secondary={viewSecondary}
       onPrinted={shown.mode === "print" ? () => printed(shown.drawings) : undefined}
-      onMarks={shown.mode === "review" ? undefined : (states) => saveMarks(states, shown.anchors)} />}
+      onMarks={shown.mode === "review" || shown.mode === "copy" ? undefined : (states) => saveMarks(states, shown.anchors)} />}
     </>
   );
 }

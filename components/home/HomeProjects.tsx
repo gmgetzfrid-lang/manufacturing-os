@@ -11,6 +11,7 @@ import { ChevronRight } from "lucide-react";
 import { ProjectCard, useProjectCardFacts } from "@/components/projects/ProjectCard";
 import { listProjects, myProjectIds } from "@/lib/projects";
 import type { Project } from "@/types/schema";
+import { useProjectNeeds } from "@/hooks/useTicketNotifications";
 import { useKept } from "./useKept";
 
 const SHOW = 6;
@@ -34,6 +35,7 @@ export function useMyProjects(orgId: string | null, uid: string | null) {
 
 export default function HomeProjects({ orgId, projects }: { orgId: string | null; projects: MyProjects }) {
   const { facts } = useProjectCardFacts(orgId, projects.list);
+  const needs = useProjectNeeds();
   if (!projects.list.length) return null;
   return (
     <section aria-labelledby="today-proj-h" className="min-w-0">
@@ -46,7 +48,7 @@ export default function HomeProjects({ orgId, projects }: { orgId: string | null
       <ul className="ui-deck [--deck-cols:2] sm:[&>*:nth-child(n+3)]:hidden" aria-label="Your projects">
         {projects.list.map((p) => (
           <li key={p.id} className="grid min-w-0">
-            <ProjectCard project={p} facts={facts.get(p.id!)} />
+            <ProjectCard project={p} facts={facts.get(p.id!)} needs={needs.get(p.id!)} />
           </li>
         ))}
       </ul>

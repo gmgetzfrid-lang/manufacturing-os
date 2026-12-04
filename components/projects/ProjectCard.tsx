@@ -16,7 +16,9 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, Lock } from "lucide-react";
+import { ArrowRight, Check, Lock } from "lucide-react";
+import { badgeText } from "@/lib/badge";
+import type { ProjectNeeds } from "@/hooks/useTicketNotifications";
 import { supabase } from "@/lib/supabase";
 import { listMilestones } from "@/lib/milestones";
 import { scheduleByWo } from "@/lib/woIntake";
@@ -36,8 +38,11 @@ export type { ProjectCardFacts } from "@/components/projects/projectLife";
 
 // ── The card ──
 
-export function ProjectCard({ project: p, facts, timeline, className = "" }: {
+export function ProjectCard({ project: p, facts, timeline, needs, className = "" }: {
   project: Project;
+  /** What waits on you here (useProjectNeeds): a red count on the card's
+   *  corner and a line that opens the first one. */
+  needs?: ProjectNeeds;
   /** From useProjectCardFacts; missing while it reads. */
   facts?: ProjectCardFacts;
   /** A calendar shared by the cards on a list (windowOf): shows the
@@ -59,8 +64,10 @@ export function ProjectCard({ project: p, facts, timeline, className = "" }: {
   const crew = facts?.crew ?? (p.ownerUserId ? [{ uid: p.ownerUserId, name: p.ownerUserName ?? null }] : []);
   const toneText = cd.tone === "bad" ? "text-[var(--state-overdue-text)]" : cd.tone === "good" ? "text-[var(--state-released-text)]" : "text-[var(--color-text)]";
   return (
-    <article className={`ui-spot ui-lift ui-press relative grid gap-3.5 content-start min-w-0 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-card)] p-4 ${className}`}>
+    <article className={`ui-spot ui-lift ui-press relative grid gap-3.5 content-start min-w-0 rounded-2xl border ${needs ? "border-[color-mix(in_srgb,var(--state-overdue)_45%,var(--color-border))] bg-[color-mix(in_srgb,var(--state-overdue)_4%,var(--color-surface))]" : "border-[var(--color-border)] bg-[var(--color-surface)]"} shadow-[var(--shadow-card)] p-4 ${className}`}>
       {late && <span aria-hidden className="absolute left-0 top-4 bottom-4 w-[3px] rounded-r-full bg-[var(--state-overdue)]" />}
+      {/* Waiting on you: the count on the card's corner (as on the side menu's Projects). */}
+      {needs && <span aria-hidden className="ui-badge absolute -top-2 -right-2 z-[2] shadow-[0_0_0_2px_var(--color-bg)]">{badgeText(needs.n)}</span>}
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="font-display text-reading font-semibold leading-snug text-[var(--color-text)] line-clamp-2 [overflow-wrap:anywhere]">
@@ -85,6 +92,12 @@ export function ProjectCard({ project: p, facts, timeline, className = "" }: {
           {cd.day && <span aria-hidden className="block text-caption leading-tight text-[var(--color-text-faint)]">{cd.day}</span>}
         </div>
       </div>
+
+      {needs && (
+        <Link href={needs.href} className="relative z-[1] -my-1.5 justify-self-start inline-flex items-center gap-1.5 min-h-11 text-body font-semibold text-[var(--state-overdue-text)] hover:underline underline-offset-2">
+          {needs.words}<span className="font-medium">· Review</span><ArrowRight aria-hidden className="w-4 h-4" />
+        </Link>
+      )}
 
       <PhaseStrip compact phases={life.names} current={life.current} progress={life.progress} />
 
