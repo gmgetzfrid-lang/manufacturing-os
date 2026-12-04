@@ -14,10 +14,16 @@
 // it is. Pages that aren't one of the forms (extra test charts, photos)
 // are added to the package with a name. The drawings line says whether
 // every drawing in the package is still the current revision.
+//
+// On a computer: each form's blank comes as a PDF (Get the blank), and
+// files filled in there are dropped all at once: each one finds its form
+// by the code printed on it (lib/returnSort), and anything it can't place
+// is asked about before Send. A phone sends the page to a computer (the
+// share sheet, or the link copied), with the short code from the cover.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Camera, CheckCircle2, CircleAlert, Clock, ExternalLink, FilePlus2, LogIn, Search, Send, Upload, X } from "lucide-react";
+import { Camera, CheckCircle2, CircleAlert, Clock, ExternalLink, FileDown, FilePlus2, LogIn, Monitor, Search, Send, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
@@ -29,6 +35,7 @@ import { friendlyError } from "@/lib/friendlyError";
 import { tryUpload } from "@/lib/uploadRetry";
 import { supabase } from "@/lib/supabase";
 import { returnAfterSignin } from "@/lib/afterSignin";
+import { sortFile } from "@/lib/returnSort";
 import type { ReturnsPackage, ReturnsView } from "@/app/api/package-returns/resolve/route";
 
 const RETURN_ACCEPT = "application/pdf,image/jpeg,image/png";
@@ -67,7 +74,12 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   // Files dropped or chosen wait here, each with an X, until Send: once
   // sent, only the project team can turn one down (nothing is deleted).
-  const [tray, setTray] = useState<{ id: string; target: Target; file: File }[]>([]);
+  // A file dropped on the drop-all area that couldn't be placed has no
+  // target yet: it's asked about, and nothing sends until it's answered.
+  const [tray, setTray] = useState<{ id: string; target: Target | null; file: File; how?: string }[]>([]);
+  const [sorting, setSorting] = useState<string | null>(null);
+  const [shared, setShared] = useState<string | null>(null);
+  const [fetching, setFetching] = useState<string | null>(null);
   // Who's sending, and the crew code: asked once, kept on this phone.
   const [who, setWho] = useState<{ name: string; company: string; crew: string }>(() => {
     try { const v = JSON.parse(window.localStorage.getItem("mfgos:returns-sender") ?? "{}") as Partial<{ name: string; company: string; crew: string }>; return { name: v.name ?? "", company: v.company ?? "", crew: v.crew ?? "" }; } catch { return { name: "", company: "", crew: "" }; }
@@ -137,14 +149,34 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     setMsg(null);
     setTray((t) => {
       const add = files.map((file) => ({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, target, file }));
-      return target.itemId === "add" ? [...t, ...add] : [...t.filter((x) => x.target.itemId !== target.itemId), add[0]];
+      return target.itemId === "add" ? [...t, ...add] : [...t.filter((x) => x.target?.itemId !== target.itemId), add[0]];
     });
   };
+  // Files filled in on a computer, dropped together: each sorted to its form.
+  const holdSorted = async (files: File[]) => {
+    if (!pkg) return;
+    setMsg(null);
+    const forms = pkg.forms.map((f) => ({ id: f.id, title: f.title }));
+    const other = new Set<string>();
+    for (const [i, file] of files.entries()) {
+      setSorting(files.length > 1 ? `Reading ${file.name} (${i + 1} of ${files.length})` : `Reading ${file.name}`);
+      const out = await sortFile(file, pkg.key, forms).catch(() => [{ file, formId: null, how: "No form code found" }]);
+      for (const x of out) if ("otherKey" in x && x.otherKey) other.add(x.otherKey);
+      setTray((t) => [...t, ...out.map((x) => {
+        const f = x.formId ? pkg.forms.find((y) => y.id === x.formId) : null;
+        return { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, target: f ? { itemId: f.id, title: f.title } : null, file: x.file, how: x.how };
+      })]);
+    }
+    setSorting(null);
+    if (other.size) setMsg({ tone: "err", text: `Some of it is for another package (WO ${[...other].join(", ")}). Send that from its own package, or take it out below.` });
+  };
+  const unsorted = tray.filter((x) => !x.target).length;
   const sendTray = async () => {
+    if (unsorted) { setMsg({ tone: "err", text: `Say which form ${unsorted === 1 ? "the file" : `the ${unsorted} files`} marked below ${unsorted === 1 ? "is" : "are"}, or take ${unsorted === 1 ? "it" : "them"} out.` }); return; }
     if (!ready) { setAskWho(true); setMsg({ tone: "err", text: view?.crewCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return; }
     let sent = 0;
     for (const x of tray) {
-      if (!(await send(x.target, x.file, true))) break;
+      if (!x.target || !(await send(x.target, x.file, true))) break;
       sent += 1;
       setTray((t) => t.filter((y) => y.id !== x.id));
     }
@@ -244,16 +276,16 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         <form className="mt-2 grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (ready) { setAskWho(false); setMsg(null); } }}>
           <div>
             <label htmlFor="pr-name" className={kitLabel}>Your name</label>
-            <input id="pr-name" value={who.name} onChange={(e) => saveWho({ ...who, name: e.target.value.slice(0, 60) })} autoComplete="name" className={kitField} />
+            <input id="pr-name" value={who.name} onChange={(e) => { setAskWho(true); saveWho({ ...who, name: e.target.value.slice(0, 60) }); }} autoComplete="name" className={kitField} />
           </div>
           <div>
             <label htmlFor="pr-co" className={kitLabel}>Company</label>
-            <input id="pr-co" value={who.company} onChange={(e) => saveWho({ ...who, company: e.target.value.slice(0, 80) })} autoComplete="organization" className={kitField} />
+            <input id="pr-co" value={who.company} onChange={(e) => { setAskWho(true); saveWho({ ...who, company: e.target.value.slice(0, 80) }); }} autoComplete="organization" className={kitField} />
           </div>
           {view.crewCode && (
             <div>
               <label htmlFor="pr-crew" className={kitLabel}>Crew code (from your project contact)</label>
-              <input id="pr-crew" value={who.crew} onChange={(e) => saveWho({ ...who, crew: e.target.value.replace(/\D/g, "").slice(0, 6) })} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" className={`${kitField} tabular-nums tracking-widest`} />
+              <input id="pr-crew" value={who.crew} onChange={(e) => { setAskWho(true); saveWho({ ...who, crew: e.target.value.replace(/\D/g, "").slice(0, 6) }); }} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" className={`${kitField} tabular-nums tracking-widest`} />
             </div>
           )}
           {/* People never see this; a robot fills it. */}
@@ -294,6 +326,43 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         {`Printed for the field${pkg.issuedAt ? ` ${day(pkg.issuedAt)}` : ""}${!pkg.drawings.length ? ". It has no drawings to check." : pkg.drawings.length === 1 ? ", and the drawing in it is the current revision." : `, and all ${pkg.drawings.length} drawings in it are the current revision.`}`}
       </VerdictHead>;
   const status = statusFact(pkg);
+  // Each form's blank as a PDF, with its code, to fill in on a computer.
+  const blankHref = (itemId: string) => `/api/package-returns/blank?${q}&key=${encodeURIComponent(pkg.key)}&item=${encodeURIComponent(itemId)}`;
+  // Fetched first, so a problem says so here instead of saving an error as a file.
+  const getBlank = async (itemId: string, title: string) => {
+    if (fetching) return;
+    setFetching(itemId); setMsg(null);
+    try {
+      const res = await fetch(blankHref(itemId), { cache: "no-store" });
+      if (!res.ok || !/pdf/i.test(res.headers.get("content-type") ?? "")) {
+        const b = (await res.json().catch(() => null)) as { error?: string } | null;
+        setMsg({ tone: "err", text: b?.error ?? `The blank ${title} couldn't be made just now. Try again.` });
+        return;
+      }
+      const named = /filename\*=UTF-8''([^;]+)/i.exec(res.headers.get("content-disposition") ?? "");
+      const name = named ? decodeURIComponent(named[1]) : `${job} ${title}.pdf`;
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url; a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      setMsg({ tone: "err", text: "The blank couldn't be fetched. Check the connection and try again." });
+    } finally { setFetching(null); }
+  };
+  // A phone hands this page to a computer: the share sheet (email, a chat
+  // to yourself, AirDrop), or the link copied.
+  const toComputer = async () => {
+    const url = window.location.href;
+    const nav = navigator as Navigator & { share?: (d: { title?: string; text?: string; url?: string }) => Promise<void> };
+    if (typeof nav.share === "function") {
+      try { await nav.share({ title: `${job} work package`, text: `${job}: fill in the forms on a computer and send them back here.`, url }); setShared(null); return; }
+      catch (e) { if ((e as { name?: string })?.name === "AbortError") return; }
+    }
+    try { await navigator.clipboard.writeText(url); setShared("Link copied. Paste it in an email or a chat to yourself, then open it on the computer."); }
+    catch { setShared(`Open this on the computer: ${url}`); }
+  };
+  const host = typeof window !== "undefined" ? window.location.host : "";
   return (
     <VerdictPage tone={tone}>
       {view.scope === "project" && <button type="button" onClick={() => { setOpen(null); setMsg(null); }} className="mb-4 min-h-11 text-reading font-medium text-[var(--color-ink-fg)] underline underline-offset-2">All work orders</button>}
@@ -345,6 +414,25 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         </div>
         {sendOpen && <Button className="w-full" variant={tray.length ? "secondary" : "primary"} onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning("auto"); }} disabled={busy}><Camera className="w-4 h-4" /> Scan a signed form</Button>}
         {sendOpen && <p className="mt-1 text-body text-[var(--color-text-muted)]">Lay the form flat in good light. The project team checks it before it goes in the package.</p>}
+        {/* Filled in on a computer: every file at once, each to its form by the code printed on it. */}
+        {sendOpen && pkg.forms.length > 0 && <>
+          {/* A computer: a big place to drop them. */}
+          <div className="pointer-coarse:hidden">
+            <DropZone className="mt-3" multiple accept={RETURN_ACCEPT} kinds="PDF, JPEG or PNG" what="the filled-in forms"
+              label="Filled in on a computer? Drop them all here"
+              hint="Each file goes to its form by the code printed on it. You check before anything is sent."
+              chooseLabel="Choose files" busy={sorting ?? false} disabled={busy} inputId="pr-drop-all"
+              letGo={(n) => n === 1 ? "Let go to find its form" : `Let go to sort all ${n} to their forms`}
+              onFiles={(fs) => void holdSorted(fs)} />
+          </div>
+          {/* A phone: scanning comes first, files filled in on it are one line. */}
+          <div className="pointer-fine:hidden">
+            <DropZone className="mt-3" variant="compact" multiple accept={RETURN_ACCEPT} kinds="PDF, JPEG or PNG" what="the filled-in forms"
+              label="Forms filled in on this phone" hint={null}
+              chooseLabel="Choose files" busy={sorting ?? false} disabled={busy} inputId="pr-drop-all-phone"
+              onFiles={(fs) => void holdSorted(fs)} />
+          </div>
+        </>}
         {pkg.waiting > 0 && <p className="mt-1 flex items-center gap-1.5 text-body text-[var(--color-text)]"><Clock aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />{pkg.waiting} sent and waiting for the project team.</p>}
         {msg && (msg.tone === "ok"
           ? <p role="status" className="mt-3 flex items-start gap-1.5 text-body text-[var(--color-text)]"><CheckCircle2 aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-released)]" />{msg.text}</p>
@@ -385,13 +473,22 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
                 disabled={!sendOpen || busy} inputId={`pr-up-${f.id}`}
                 letGo={() => `Let go to send it as ${f.title}`}
                 onFiles={(fs) => hold({ itemId: f.id, title: f.title }, fs.slice(0, 1))}
-                className="flex items-center gap-3 min-h-12 py-1 rounded-lg">
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-12 py-1 rounded-lg">
               <span aria-hidden className={`w-2 h-2 rounded-full shrink-0 ${f.signed ? "bg-[var(--state-released)]" : "bg-[var(--color-text-faint)]"}`} />
-              <span className="min-w-0 flex-1">
-                <span className="block text-reading text-[var(--color-text)] break-words sm:truncate">{f.title}</span>
-                <span className="block text-caption text-[var(--color-text-muted)]">{tray.some((x) => x.target.itemId === f.id) ? "Ready to send, below" : f.waiting ? "Sent, waiting for the project team" : f.signed ? `Signed copy in, ${when(f.signed.at)}` : "Blank"}</span>
+              {/* The title keeps room to read; on a narrow phone the buttons go under it. */}
+              <span className="min-w-0 flex-1 basis-40">
+                <span className="block text-reading text-[var(--color-text)] break-words">{f.title}</span>
+                <span className="flex flex-wrap items-baseline gap-x-2 text-caption text-[var(--color-text-muted)]">
+                  <span>{tray.some((x) => x.target?.itemId === f.id) ? "Ready to send, below" : f.waiting ? "Sent, waiting for the project team" : f.signed ? `Signed copy in, ${when(f.signed.at)}` : "Blank"}</span>
+                  {/* The blank as a PDF, with its code, to fill in on a computer. */}
+                  {sendOpen && <a href={blankHref(f.id)} download onClick={(e) => { e.preventDefault(); void getBlank(f.id, f.title); }}
+                    title={`The blank ${f.title} as a PDF, to fill in on a computer`} aria-label={`Get the blank ${f.title} (PDF)`}
+                    className="inline-flex items-center gap-1 font-medium text-[var(--color-accent-text)] whitespace-nowrap hover:underline">
+                    <FileDown aria-hidden className="w-3.5 h-3.5 self-center" />{fetching === f.id ? "Getting it…" : "Get the blank (PDF)"}
+                  </a>}
+                </span>
               </span>
-              {sendOpen && <>
+              {sendOpen && <span className="ml-auto flex shrink-0 items-center gap-3">
                 <button type="button" disabled={busy} onClick={() => { setMsg(null); if (!ready) { setAskWho(true); return; } setScanning({ itemId: f.id, title: f.title }); }} aria-label={`Scan ${f.title}`}
                   className="shrink-0 inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
                   <Camera aria-hidden className="w-4 h-4" /> {f.signed || f.waiting ? "Rescan" : "Scan"}
@@ -400,7 +497,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
                   className="shrink-0 inline-flex items-center justify-center w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] disabled:opacity-50" title={`Upload ${f.title} as a file`} aria-label={`Upload ${f.title} as a file`}>
                   <Upload aria-hidden className="w-4 h-4" />
                 </button>
-              </>}
+              </span>}
               </DropZone>
             </li>
           ))}
@@ -417,7 +514,25 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
               <FileThumb file={x.file} size={36} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-body font-medium text-[var(--color-text)]" title={x.file.name}>{x.file.name}</span>
-                <span className="block text-caption text-[var(--color-text-muted)]">{x.target.itemId === "add" ? "As new pages" : `As the signed ${x.target.title}`}</span>
+                {x.how === undefined
+                  ? <span className="block text-caption text-[var(--color-text-muted)]">{x.target?.itemId === "add" ? "As new pages" : `As the signed ${x.target?.title}`}</span>
+                  : <>
+                    <span className={`block text-caption ${x.target ? "text-[var(--color-text-muted)]" : "font-medium text-[var(--state-overdue-text)]"}`}>{x.target ? x.how : `${x.how}. Which form is it?`}</span>
+                    <select aria-label={`Which form ${x.file.name} is`} value={x.target?.itemId ?? ""} disabled={busy}
+                      aria-invalid={!x.target || undefined}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        const f = pkg.forms.find((y) => y.id === v);
+                        const next: Target | null = f ? { itemId: f.id, title: f.title } : v === "add" ? { itemId: "add", title: x.file.name.replace(/\.[a-z0-9]+$/i, "") } : null;
+                        setTray((t) => t.map((y) => y.id === x.id ? { ...y, target: next } : y));
+                        setMsg(null);
+                      }}
+                      className={`${kitField} mt-1`}>
+                      {!x.target && <option value="">Pick the form</option>}
+                      {pkg.forms.map((f) => <option key={f.id} value={f.id}>{f.title}</option>)}
+                      <option value="add">New pages, not one of the forms</option>
+                    </select>
+                  </>}
               </span>
               <button type="button" disabled={busy} onClick={() => setTray((t) => t.filter((y) => y.id !== x.id))} aria-label={`Take out ${x.file.name}`} title="Take it out"
                 className="shrink-0 w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:opacity-50">
@@ -427,8 +542,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           ))}
         </ul>
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <Button onClick={() => void sendTray()} loading={busy} disabled={busy}><Send className="w-4 h-4" /> {tray.length === 1 ? "Send it" : `Send all ${tray.length}`}</Button>
+          <Button onClick={() => void sendTray()} loading={busy} disabled={busy || unsorted > 0}><Send className="w-4 h-4" /> {tray.length === 1 ? "Send it" : `Send all ${tray.length}`}</Button>
           {tray.length > 1 && <button type="button" disabled={busy} onClick={() => setTray([])} className="min-h-11 px-2 text-body text-[var(--color-text-muted)] hover:underline disabled:opacity-50">Take them all out</button>}
+          {unsorted > 0 && <span className="basis-full text-body font-medium text-[var(--state-overdue-text)]">Pick the form for {unsorted === 1 ? "the file" : `the ${unsorted} files`} marked above, or take {unsorted === 1 ? "it" : "them"} out.</span>}
         </div>
       </Card>}
 
@@ -450,6 +566,17 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             }} />
           <Button variant="secondary" disabled={busy} onClick={() => { setMsg(null); setPending(null); setScanning({ itemId: "add", title: "" }); }}><FilePlus2 className="w-4 h-4" /> Scan pages to add</Button>
         </div>
+      </Card>}
+
+      {/* A phone hands the page to a computer, to fill the forms in there. */}
+      {sendOpen && pkg.forms.length > 0 && <Card className="pointer-fine:hidden">
+        <h2 className="text-reading font-semibold text-[var(--color-text)]">Filling the forms in on a computer?</h2>
+        <p className="text-body text-[var(--color-text-muted)]">
+          Send this page to yourself. On the computer, get each blank as a PDF, fill it in, and drop the files back on the page.
+          {view.deskCode ? <> Or on the computer go to <b className="font-semibold text-[var(--color-text)]">{host}/r</b> and type <b className="font-semibold text-[var(--color-text)] whitespace-nowrap">{view.deskCode}</b>, printed under the QR.</> : null}
+        </p>
+        <Button variant="secondary" className="w-full" onClick={() => void toComputer()}><Monitor className="w-4 h-4" /> Send to my computer</Button>
+        {shared && <p role="status" className="text-body text-[var(--color-text)] break-words">{shared}</p>}
       </Card>}
 
       {scanning && (

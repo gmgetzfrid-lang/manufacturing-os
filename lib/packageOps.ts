@@ -86,15 +86,20 @@ export async function drawingPages(documentId: string): Promise<number | null> {
   } catch { return null; }
 }
 
-/** The QR codes for packages' covers (the project's printed-packages link). */
-export async function packageCodes(projectId: string, keys: string[]): Promise<Record<string, string>> {
+/** The QR codes for packages' covers (the project's printed-packages link),
+ *  and the short code printed under each for a computer ("301470-K7Q4MD"). */
+export async function packageCodesWithDesk(projectId: string, keys: string[]): Promise<{ codes: Record<string, string>; desk: Record<string, string | null> }> {
   const res = await fetch("/api/package-returns/codes", {
     method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await authToken()}` },
     body: JSON.stringify({ projectId, keys }),
   });
-  const b = (await res.json().catch(() => null)) as { codes?: Record<string, string>; error?: string } | null;
+  const b = (await res.json().catch(() => null)) as { codes?: Record<string, string>; desk?: Record<string, string | null>; error?: string } | null;
   if (!res.ok || !b?.codes) throw new Error(b?.error || "The packages' QR codes couldn't be made.");
-  return b.codes;
+  return { codes: b.codes, desk: b.desk ?? {} };
+}
+/** The QR codes for packages' covers. */
+export async function packageCodes(projectId: string, keys: string[]): Promise<Record<string, string>> {
+  return (await packageCodesWithDesk(projectId, keys)).codes;
 }
 /** Whether the address in a package's QR opens the package page for someone
  *  who scans it (no account, no session): asked of it once a visit
@@ -240,14 +245,18 @@ export async function buildPackagePdf(input: BuildInput): Promise<Built> {
     } catch { /* the workspace name instead */ }
   }
   let landingUrl: string | null = null;
+  let deskCode: string | null = null;
   if (input.withQr) {
-    try { landingUrl = packageUrl((await packageCodes(input.projectId, [pkg.key]))[pkg.key]); }
-    catch (e) { problems.push(`The cover's QR: ${(e as Error).message}`); }
+    try {
+      const c = await packageCodesWithDesk(input.projectId, [pkg.key]);
+      landingUrl = packageUrl(c.codes[pkg.key]);
+      deskCode = c.desk[pkg.key] ?? null;
+    } catch (e) { problems.push(`The cover's QR: ${(e as Error).message}`); }
   }
   const qrStyle = await qrStyleFor(input.orgId);
   const meta = {
     workspace: input.workspace, project: input.projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description,
-    printedAt: new Date(), timeZone: input.tz, logo, landingUrl, qrStyle, projectType: input.projectType ?? null, preparedBy: input.who.email ?? undefined, letterhead, coverPhotos: cover,
+    printedAt: new Date(), timeZone: input.tz, logo, landingUrl, deskCode, qrStyle, projectType: input.projectType ?? null, preparedBy: input.who.email ?? undefined, letterhead, coverPhotos: cover,
     status: input.filing || pkg.status === "filed" ? "Filed" : pkg.status === "draft" ? "Draft" : pkg.status === "approved" ? "Approved" : "Issued",
   };
   const out = await assemblePackage(meta, parts, templates);

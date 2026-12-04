@@ -58,6 +58,9 @@ export interface PackMeta {
   logo?: { bytes: Uint8Array; mime: "image/png" | "image/jpeg" } | null;  // workspace logo for a generated cover
   /** The package's own page (scan to see if drawings are current and to return signed forms). Printed as a QR on the cover with "Scan for this package". */
   landingUrl?: string | null;
+  /** The short code printed under the cover QR ("301470-K7Q4MD"), typed in
+   *  on a computer at <the QR's site>/r. */
+  deskCode?: string | null;
   /** "Draft", "Approved", "Issued", "Filed": a small word in the cover's corner. */
   status?: string;
   /** Who printed it, for a sheet's "Prepared by". */
@@ -505,6 +508,24 @@ function linkTo(page: PDFPage, url: string, x: number, y: number, w: number, h: 
   } catch { /* the QR still works on paper */ }
 }
 
+// ─── A form's code ───────────────────────────────────────────────────────
+
+/** A blank form's code in its bottom corner: the QR a phone reads, and the
+ *  same code as white text under it, so a copy filled in on a computer and
+ *  saved (or printed to PDF) still says which form it is. */
+function stampFormCode(page: PDFPage, fonts: Fonts, f: Frame, q: QrCode | null, code: string | undefined, look: PdfQrLook | null): void {
+  if (!q || !code) return;
+  const qs = 42 * f.k;
+  const x = f.w - Math.min(36 * f.k, f.w * 0.06) - qs;
+  drawQrPdf(page, q, x, 35 * f.k, qs, look, { logo: false });
+  try { page.drawText(code, { x, y: 35 * f.k - 4 * f.k, size: 3 * f.k, font: fonts.reg, color: WHITE }); } catch { /* the QR still says */ }
+}
+
+/** The computer address under the cover QR: "<site>/r", from the QR's own link. */
+function deskAddress(landingUrl: string | null | undefined): string {
+  try { return `${new URL(String(landingUrl)).host}/r`; } catch { return ""; }
+}
+
 // ─── Footer ──────────────────────────────────────────────────────────────
 
 /** 9 pt gray along the seen bottom edge: job left, item centered, page
@@ -849,8 +870,13 @@ function drawCoverWithContents(
     const tx = R - qrSize - 12;
     textRight(P, "Scan for this package", tx, B + qrSize - 11, PT.body, bold, INK);
     let ty = B + qrSize - 25;
-    for (const line of ["Check the drawings are current", "and send the signed forms back."]) {
-      textRight(P, line, tx, ty, PT.small, reg, MUTED);
+    // With a computer code: where to type it, under the why.
+    const at = meta.deskCode ? deskAddress(meta.landingUrl) : "";
+    const lines: Array<[string, PDFFont, Color]> = at
+      ? [["Check the drawings and send forms back.", reg, MUTED], [`On a computer: ${at}`, reg, MUTED], [`Code ${meta.deskCode}`, bold, INK]]
+      : [["Check the drawings are current", reg, MUTED], ["and send the signed forms back.", reg, MUTED]];
+    for (const [line, font, color] of lines) {
+      textRight(P, line, tx, ty, PT.small, font, color);
       ty -= 12;
     }
     const url = String(meta.landingUrl ?? "").trim();
@@ -1343,6 +1369,13 @@ async function addTemplateCover(
       const lw = fonts.bold.widthOfTextAtSize(label, 9 * f.k);
       page.drawRectangle({ x: qx + qs - lw - 2 * f.k, y: qy + qs, width: lw + 2 * f.k, height: 13 * f.k, color: WHITE });
       text(page, label, qx + qs - lw, qy + qs + 3 * f.k, 9 * f.k, fonts.bold, INK);
+      const at = meta.deskCode ? deskAddress(meta.landingUrl) : "";
+      if (at) {
+        const desk = `Computer: ${at} · code ${meta.deskCode}`;
+        const dw = fonts.reg.widthOfTextAtSize(desk, 9 * f.k);
+        page.drawRectangle({ x: qx + qs - dw - 2 * f.k, y: qy - 13 * f.k, width: dw + 2 * f.k, height: 12 * f.k, color: WHITE });
+        text(page, desk, qx + qs - dw, qy - 10 * f.k, 9 * f.k, fonts.reg, INK);
+      }
     }
     f.end();
   }
@@ -1814,6 +1847,38 @@ export async function pageCount(bytes: Uint8Array, mime: PackPart["mime"]): Prom
   return "doc" in read ? read.doc.getPageCount() : 1;
 }
 
+/** One blank form on its own, as it prints in the package: its header
+ *  filled in, the footer, and its code on every page (the QR, and the same
+ *  code as hidden text and in the file's keywords), so a copy filled in on a
+ *  computer sorts itself back to this form. */
+export async function formPdf(meta: PackMeta, part: PackPart): Promise<Uint8Array> {
+  const out = await PDFDocument.create();
+  const fonts: Fonts = {
+    reg: await out.embedFont(StandardFonts.Helvetica),
+    bold: await out.embedFont(StandardFonts.HelveticaBold),
+  };
+  const makeQr = await qrMaker();
+  const when = printedWords(meta.printedAt, meta.timeZone);
+  if (!(await addPart(out, fonts, part, fillValues(fonts.reg, meta, when)))) throw new Error("The blank form couldn't be read.");
+  const look = await pdfQrLook(out, meta.qrStyle);
+  const q = makeQr(part.qr);
+  const pages = out.getPages();
+  const job = jobLine(meta);
+  pages.forEach((page, i) => {
+    ownContents(page);
+    page.setFont(fonts.reg);
+    const f = frameOf(page);
+    f.begin();
+    drawFooter(page, fonts, f, job, itemTitle(part), `Page ${i + 1} of ${pages.length}`, false);
+    stampFormCode(page, fonts, f, q, part.qr, look);
+    f.end();
+  });
+  out.setTitle(`${itemTitle(part)}${job ? ` - ${job}` : ""}`);
+  if (part.qr) out.setKeywords([part.qr]);
+  if (String(meta.project ?? "").trim()) out.setSubject(String(meta.project).trim());
+  return out.save();
+}
+
 /** Cover, contents, then every part in order, footers on every page after
  *  the cover. A part that can't be read becomes one placeholder page and
  *  the package still builds. */
@@ -1932,10 +1997,7 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
     drawFooter(page, fonts, f, job, part ? itemTitle(part) : "Contents", `Page ${i + 1} of ${total}`, !!part?.signed);
     // A signed copy is a scan of the printed blank: it carries its own QR.
     const q = part && part.kind === "form" && !part.signed && !placed[pi].failed ? makeQr(part.qr) : null;
-    if (q) {
-      const qs = 42 * f.k;
-      drawQrPdf(page, q, f.w - Math.min(36 * f.k, f.w * 0.06) - qs, 35 * f.k, qs, look, { logo: false });
-    }
+    if (q) stampFormCode(page, fonts, f, q, part?.qr, look);
     f.end();
   }
 

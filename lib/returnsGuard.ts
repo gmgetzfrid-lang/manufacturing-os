@@ -15,13 +15,15 @@
 //     tells the team;
 //   * a hidden field only a robot fills: dropped quietly.
 // Every file is rebuilt as a clean PDF: the type is read from its bytes,
-// not its name; a PDF loses its scripts, links, form actions, attachments
-// and annotations, keeps only its pages; a photo becomes a one-page PDF.
+// not its name; a PDF loses its scripts, links, form actions and
+// attachments and keeps only its pages, with what was typed or drawn on it
+// (filled-in fields, text boxes, signatures) printed onto the page first;
+// a photo becomes a one-page PDF.
 // With the log table missing (its SQL not run), the counts fall back to
 // this server's memory, so the limits still hold, per server.
 
 import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "crypto";
-import { PDFDocument, PDFName } from "pdf-lib";
+import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFStream, type PDFPage } from "pdf-lib";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 
 export const LIMITS = {
@@ -101,6 +103,68 @@ export function sniff(b: Uint8Array): "pdf" | "jpeg" | "png" | null {
   return null;
 }
 
+// Annotations that are only links, pop-ups, files or media: never printed on.
+const NOT_DRAWN = new Set(["Link", "Popup", "FileAttachment", "Sound", "Movie", "Screen", "RichMedia", "3D", "Redact", "TrapNet", "PrinterMark"]);
+const nums = (a: PDFArray | undefined, n: number): number[] | null => {
+  if (!a || a.size() < n) return null;
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) { const v = a.lookup(i); if (!(v instanceof PDFNumber)) return null; out.push(v.asNumber()); }
+  return out.every(Number.isFinite) ? out : null;
+};
+
+/** What someone typed or drew on a page (filled-in fields, text boxes,
+ *  stamps, a signature drawn in Acrobat or Preview) printed onto the page
+ *  as it shows, so it stays when the annotations go. Returns how many. */
+export function printAnnotations(doc: PDFDocument, page: PDFPage): number {
+  const annots = page.node.lookupMaybe(PDFName.of("Annots"), PDFArray);
+  if (!annots) return 0;
+  const ctx = doc.context;
+  const ops: string[] = [];
+  for (let i = 0; i < annots.size(); i++) {
+    try {
+      const a = annots.lookupMaybe(i, PDFDict);
+      if (!a) continue;
+      const sub = a.lookupMaybe(PDFName.of("Subtype"), PDFName)?.decodeText() ?? "";
+      if (NOT_DRAWN.has(sub)) continue;
+      const flags = a.lookupMaybe(PDFName.of("F"), PDFNumber)?.asNumber() ?? 0;
+      if (flags & 2 || flags & 32) continue; // hidden, or not shown
+      const ap = a.lookupMaybe(PDFName.of("AP"), PDFDict);
+      if (!ap) continue;
+      // The normal look; a checkbox or radio has one per state.
+      let ref = ap.get(PDFName.of("N"));
+      let n = ref ? ctx.lookup(ref) : undefined;
+      if (n instanceof PDFDict && !(n instanceof PDFStream)) {
+        const as = a.lookupMaybe(PDFName.of("AS"), PDFName);
+        ref = as ? n.get(as) : undefined;
+        n = ref ? ctx.lookup(ref) : undefined;
+      }
+      if (!(n instanceof PDFStream)) continue;
+      const rect = nums(a.lookupMaybe(PDFName.of("Rect"), PDFArray), 4);
+      const bbox = nums(n.dict.lookupMaybe(PDFName.of("BBox"), PDFArray), 4);
+      if (!rect || !bbox) continue;
+      const m = nums(n.dict.lookupMaybe(PDFName.of("Matrix"), PDFArray), 6) ?? [1, 0, 0, 1, 0, 0];
+      // The look's box after its own matrix, fitted to the annotation's place.
+      const xs: number[] = [], ys: number[] = [];
+      for (const [x, y] of [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[0], bbox[3]], [bbox[2], bbox[3]]]) {
+        xs.push(m[0] * x + m[2] * y + m[4]); ys.push(m[1] * x + m[3] * y + m[5]);
+      }
+      const [tx0, tx1, ty0, ty1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+      const [rx0, rx1, ry0, ry1] = [Math.min(rect[0], rect[2]), Math.max(rect[0], rect[2]), Math.min(rect[1], rect[3]), Math.max(rect[1], rect[3])];
+      if (tx1 - tx0 <= 0 || ty1 - ty0 <= 0 || rx1 - rx0 <= 0 || ry1 - ry0 <= 0) continue;
+      const sx = (rx1 - rx0) / (tx1 - tx0), sy = (ry1 - ry0) / (ty1 - ty0);
+      n.dict.set(PDFName.of("Type"), PDFName.of("XObject"));
+      n.dict.set(PDFName.of("Subtype"), PDFName.of("Form"));
+      const name = page.node.newXObject("Typed", ref instanceof PDFRef ? ref : ctx.register(n));
+      const f = (v: number) => (Math.round(v * 10000) / 10000).toString();
+      ops.push(`q ${f(sx)} 0 0 ${f(sy)} ${f(rx0 - tx0 * sx)} ${f(ry0 - ty0 * sy)} cm ${name.asString()} Do Q`);
+    } catch { /* that one stays off; the rest still print */ }
+  }
+  if (!ops.length) return 0;
+  // newXObject set the page's own drawing apart (q … Q); these go after it.
+  page.node.addContentStream(ctx.register(ctx.stream(ops.join("\n"))));
+  return ops.length;
+}
+
 /** A sent file rebuilt as a clean PDF: only its pages (a photo: one page),
  *  nothing that runs or links. Or why it can't be taken. */
 export async function cleanToPdf(bytes: Uint8Array): Promise<{ pdf: Uint8Array; pages: number } | { error: string }> {
@@ -115,6 +179,11 @@ export async function cleanToPdf(bytes: Uint8Array): Promise<{ pdf: Uint8Array; 
     catch (e) {
       return { error: /encrypt/i.test(String((e as Error)?.message ?? e)) ? "That PDF has a password. Send it without one." : "That PDF couldn't be read. Scan it again." };
     }
+    // Fields filled in a program that leaves drawing them to the reader: drawn now.
+    try {
+      const af = src.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict);
+      if (af?.lookupMaybe(PDFName.of("NeedAppearances"), PDFBool)?.asBoolean()) src.getForm().updateFieldAppearances();
+    } catch { /* the looks it has */ }
     // A file that only claims to be a PDF can't even be counted.
     let n = 0;
     try { n = src.getPageCount(); } catch { return { error: "That PDF couldn't be read. Scan it again." }; }
@@ -127,7 +196,8 @@ export async function cleanToPdf(bytes: Uint8Array): Promise<{ pdf: Uint8Array; 
       const { width, height } = pg.getSize();
       if (!(width > 0 && height > 0) || width > LIMITS.pagePoints || height > LIMITS.pagePoints) return { error: "A page in that PDF has an impossible size. Scan it again." };
       // Nothing that runs or links: annotations (links, form fields,
-      // attachments) and page actions go.
+      // attachments) and page actions go, what they showed printed on first.
+      printAnnotations(out, pg);
       pg.node.delete(PDFName.of("Annots"));
       pg.node.delete(PDFName.of("AA"));
       out.addPage(pg);

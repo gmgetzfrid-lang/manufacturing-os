@@ -52,7 +52,7 @@ import {
   updatePackage, updatePackages, type PackageKit, type PkgItem, type ProjectPackages, type WoPackage,
 } from "@/lib/woPackages";
 import {
-  buildPackagePdf, canWriteToFolder, checkQrLands, deleteWorkingCopies, download, drawingPages, fetchStored, packageCodes, packageUrl, printPdf, type Built, type QrCheck,
+  buildPackagePdf, canWriteToFolder, checkQrLands, deleteWorkingCopies, download, drawingPages, fetchStored, packageCodesWithDesk, packageUrl, printPdf, type Built, type QrCheck,
   pagesOf, projectFolder, rememberedFolderName, withDrawings, writeToFolder,
 } from "@/lib/packageOps";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -147,6 +147,8 @@ export default function PackageBuilder({
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<number | null>(null);
   const [code, setCode] = useState<string | null>(null);
+  // The short code printed under the cover QR, typed in on a computer at <site>/r.
+  const [desk, setDesk] = useState<string | null>(null);
   // The project's QR security (crew code), opened by the package's QR line.
   const [security, setSecurity] = useState(false);
   const fileIn = useRef<HTMLInputElement>(null);
@@ -187,7 +189,7 @@ export default function PackageBuilder({
   useEffect(() => {
     if (!pkg || (pkg.status !== "issued" && pkg.status !== "approved")) return;
     let on = true;
-    packageCodes(projectId, [key]).then((c) => { if (on) setCode(c[key] ?? null); }, () => undefined);
+    packageCodesWithDesk(projectId, [key]).then((c) => { if (on) { setCode(c.codes[key] ?? null); setDesk(c.desk[key] ?? null); } }, () => undefined);
     return () => { on = false; };
   }, [pkg, projectId, key]);
 
@@ -420,7 +422,7 @@ export default function PackageBuilder({
   const stopQr = async () => {
     if (!(await appConfirm({ title: "Stop the QR on printed copies?", message: "Copies printed before now open the package to look at only; nothing can be sent from them. Print the package again for a working QR.", confirmLabel: "Stop the QR", tone: "danger" }))) return;
     await change("Stopping the QR", (p) => ({ ...p, qrVersion: (p.qrVersion ?? 1) + 1 }));
-    setCode(null);
+    setCode(null); setDesk(null);
     setNote("The QR on copies printed before now is stopped. Print the package again for a working QR.");
   };
 
@@ -713,6 +715,7 @@ export default function PackageBuilder({
           <a href={packageUrl(code)} target="_blank" rel="noreferrer" className="font-medium text-[var(--color-accent-text)] hover:underline" title={packageUrl(code)}>Open the package page</a>
           <span className="basis-full text-caption text-[var(--color-text-muted)]">The QR opens {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r/… : no account needed. It shows this package only: where it stands, whether the copy is out of date, and whether each drawing is still current. Anyone signed in who can see this project also gets Open the latest in the app. Scans sent from it wait here for your review; the sender gives a name and company{(all.returns?.crew ? " and the crew code" : "")}. Once the package is filed it takes nothing more.{(pkg.qrVersion ?? 1) > 1 ? " Copies printed before the QR was last stopped are view-only." : ""}</span>
           <button type="button" onClick={() => void navigator.clipboard?.writeText(packageUrl(code))} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">Copy the link</button>
+          {desk && <span className="basis-full text-caption text-[var(--color-text-muted)]">On a computer: {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r and the code <b className="font-semibold text-[var(--color-text)] whitespace-nowrap">{desk}</b>, printed under the QR. Filled-in PDFs dropped there sort themselves to their forms.</span>}
           {canManage && (
             <span className="inline-flex items-center gap-1.5">
               <span className="text-[var(--color-text-muted)]">Crew code: {all.returns?.crew ? "on" : "off"}</span>

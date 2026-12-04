@@ -1,6 +1,7 @@
 // POST /api/package-returns/codes  { projectId, keys: string[] }
 //
-// The codes printed as each package's cover QR. Signed in, and on the
+// The codes printed as each package's cover QR, and the short code under it
+// for a computer. Signed in, and on the
 // project (owner, member, or Admin / Doc Control). Makes the project's
 // "printed packages" returns link the first time (no expiry, turned off from
 // the Intake tab like any link).
@@ -8,7 +9,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { packageCode, readPackagesAdmin, RETURNS_PURPOSE } from "@/lib/packageReturnsServer";
+import { deskCode, packageCode, readPackagesAdmin, RETURNS_PURPOSE } from "@/lib/packageReturnsServer";
 
 export const runtime = "nodejs";
 
@@ -53,5 +54,9 @@ export async function POST(req: NextRequest) {
   const linkId = String(link.id);
   // Each package's QR version (moved on by "Stop the QR"): new prints carry the current one.
   const { data: all } = await readPackagesAdmin(orgId, projectId);
-  return NextResponse.json({ codes: Object.fromEntries(keys.map((k) => [k, packageCode(linkId, k, all.packages[k]?.qrVersion ?? 1)])) });
+  // With each, the short code printed under the QR, typed in on a computer.
+  return NextResponse.json({
+    codes: Object.fromEntries(keys.map((k) => [k, packageCode(linkId, k, all.packages[k]?.qrVersion ?? 1)])),
+    desk: Object.fromEntries(keys.map((k) => [k, deskCode(linkId, k, all.packages[k]?.qrVersion ?? 1)])),
+  });
 }

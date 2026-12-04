@@ -9,7 +9,11 @@
 //   * a contractor's returns link (/submit/<token>, an intake link with
 //     purpose "package-returns"): the project's packages that are out in the
 //     field.
-// Either way: upload only. Nothing can be deleted, browsed or downloaded.
+//   * on a computer, the short code printed under the cover QR (the work
+//     order and 6 letters and numbers, typed at <site>/r): it stands for the
+//     package's own code, so it opens that one package and nothing else.
+// Either way: sending only, and the package's blank forms to fill in.
+// Nothing can be deleted or browsed, and nothing sent can be downloaded.
 
 import { createHmac, timingSafeEqual } from "crypto";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
@@ -49,6 +53,66 @@ export function readPackageCode(code: string): { linkId: string; key: string; ve
   const all = secrets();
   const ok = (all.length ? all : [keyed("dev-only")]).some((sec) => { const want = Buffer.from(signWith(sec, linkId, key, version)); return want.length === got.length && timingSafeEqual(want, got); });
   return ok ? { linkId, key, version } : null;
+}
+
+// ─── The short code for a computer ───────────────────────────────────────
+// "301470-K7Q4MD": the package's key, then 6 letters and numbers only this
+// server can make for that package's code (its link, key and QR version).
+// Crockford's letters: no I, L, O or U, so it reads back from paper; I and
+// L are read as 1 and O as 0.
+const CROCK = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const deskWith = (s: Buffer, linkId: string, key: string, v: number): string => {
+  const h = createHmac("sha256", s).update(`desk|${linkId}|${key}|v${v}`).digest();
+  let out = "", acc = 0, bits = 0, i = 0;
+  while (out.length < 6) {
+    if (bits < 5) { acc = ((acc << 8) | h[i++]) & 0xffff; bits += 8; }
+    out += CROCK[(acc >> (bits - 5)) & 31];
+    bits -= 5;
+  }
+  return out;
+};
+/** Keys a person can type get a computer code (work order numbers do). */
+export const deskable = (key: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(key);
+
+/** The short code printed under a package's cover QR, or null for a key no one could type. */
+export function deskCode(linkId: string, key: string, version = 1): string | null {
+  return deskable(key) ? `${key}-${deskWith(secret(), linkId, key, Math.max(1, Math.floor(version)))}` : null;
+}
+
+/** A short code as typed: spaces and the dash are optional, any case. */
+export function readDeskCode(input: string): { key: string; check: string } | null {
+  const s = String(input ?? "").replace(/\s+/g, "");
+  if (s.length < 7 || s.length > 60) return null;
+  const check = s.slice(-6).toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1");
+  if (![...check].every((c) => CROCK.includes(c))) return null;
+  const key = s.slice(0, -6).replace(/[-_.]+$/, "");
+  return deskable(key) ? { key, check } : null;
+}
+
+const MAX_QR_VERSION = 20;
+/** The package code a short code stands for: the projects with a package
+ *  by that key, their returns links, every QR version. Null when none. */
+export async function openDeskCode(input: string): Promise<{ code: string } | null> {
+  const d = readDeskCode(input);
+  if (!d) return null;
+  const want = Buffer.from(d.check);
+  const all = secrets();
+  // The key as typed, then in capitals (a work order "A-301470" typed in small letters).
+  for (const key of [...new Set([d.key, d.key.toUpperCase()])]) {
+    const { data: rows } = await supabaseAdmin.from("org_configurations").select("key")
+      .like("key", "wo_packages:%").contains("data", { packages: { [key]: {} } }).limit(20);
+    const projects = [...new Set(((rows ?? []) as Array<{ key: string }>).map((r) => r.key.slice("wo_packages:".length)).filter((id) => /^[0-9a-f-]{36}$/i.test(id)))];
+    if (!projects.length) continue;
+    const { data: links } = await supabaseAdmin.from("project_intake_links").select("id")
+      .in("project_id", projects).eq("purpose", RETURNS_PURPOSE).is("revoked_at", null).limit(50);
+    for (const l of (links ?? []) as Array<{ id: string }>) {
+      for (let v = 1; v <= MAX_QR_VERSION; v++) {
+        const hit = (all.length ? all : [keyed("dev-only")]).some((sec) => timingSafeEqual(Buffer.from(deskWith(sec, l.id, key, v)), want));
+        if (hit) return { code: packageCode(l.id, key, v) };
+      }
+    }
+  }
+  return null;
 }
 
 export interface ReturnsLink { id: string; org_id: string; project_id: string; company_name: string; expires_at: string | null; revoked_at: string | null; purpose?: string | null }

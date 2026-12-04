@@ -9,7 +9,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { logoLinkFor } from "@/lib/brandServer";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { openReturns, readPackagesAdmin, visiblePackages } from "@/lib/packageReturnsServer";
+import { deskCode, openReturns, readPackagesAdmin, visiblePackages } from "@/lib/packageReturnsServer";
 import { clientIp, ipHash, networkBlocked, recordEvent, viewAllowed } from "@/lib/returnsGuard";
 import { sendState, type PackageStatus } from "@/lib/woPackagesCore";
 import { packageChanges, printedCopyChange } from "@/lib/packageSync";
@@ -41,6 +41,9 @@ export interface ReturnsView {
   /** Someone signed in who can see the project: where it opens in the app
    *  (add &package=<key>), with the latest of everything. Null otherwise. */
   inApp: string | null;
+  /** One package's page: the short code printed under its QR, typed in at
+   *  <site>/r on a computer ("Send to my computer" shows it). */
+  deskCode: string | null;
 }
 
 /** The project in the app, when the one scanning is signed in and may see it
@@ -102,6 +105,7 @@ export async function GET(req: NextRequest) {
     scope: only ? "package" : "project",
     crewCode: !!all.returns?.crew,
     inApp,
+    deskCode: only && version !== null && version >= (all.packages[only]?.qrVersion ?? 1) ? deskCode(link.id, only, version) : null,
     packages: pkgs.map((p) => ({
       key: p.key, wos: p.wos, equipment: p.equipment, description: p.description,
       send: sendState(p, all.returns, only ? version : null),
