@@ -22,6 +22,8 @@ import {
   CircleDashed, Flame, Spline, Sparkles, Route, Maximize2, CornerDownLeft, Quote, Link2,
 } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
+import { useTheme } from "@/components/providers/ThemeProvider";
+import { sharedLoad } from "@/lib/warmLoads";
 import ViewTabs, { INTELLIGENCE_VIEWS } from "@/components/navigation/ViewTabs";
 import { PageHero } from "@/components/ui/PageHero";
 import { ErrorNote } from "@/components/ui/ErrorNote";
@@ -66,6 +68,7 @@ interface GraphAsk {
 
 function GraphPageInner() {
   const { activeOrgId, uid, userEmail } = useRole();
+  const { mode } = useTheme();
   const router = useRouter();
   const params = useSearchParams();
   const focusParam = params.get("focus");
@@ -120,7 +123,9 @@ function GraphPageInner() {
       const cached = window.sessionStorage.getItem(snapKey);
       if (cached) setGraph(JSON.parse(cached) as OrgGraph);
     } catch { /* no snapshot */ }
-    buildOrgGraph(activeOrgId)
+    // Shared with Home's site map: opening the full map from Home within a
+    // minute reuses that read instead of running it again.
+    sharedLoad(`site-map:${activeOrgId}`, () => buildOrgGraph(activeOrgId), { maxAgeMs: 60_000 })
       .then((g) => {
         if (!alive) return;
         setGraph(g);
@@ -641,7 +646,7 @@ function GraphPageInner() {
                 highlightIds={highlightIds} flyTo={highlight} onSelect={handleSelect} onOpen={open} />
             ) : settings.mode === "3d" ? (
               <Suspense fallback={
-                <div className="absolute inset-0 flex items-center justify-center bg-[#0b1020]">
+                <div className={`absolute inset-0 flex items-center justify-center ${mode === "dark" ? "bg-[#0b1020]" : ""}`}>
                   <div className="text-body font-medium text-[var(--color-text-faint)]">Loading the 3D engine…</div>
                 </div>
               }>
@@ -662,6 +667,9 @@ function GraphPageInner() {
                   frameAll={globeFrame}
                   pinned={!!layered}
                   info={layered?.info}
+                  tone={mode === "dark" ? "dark" : "light"}
+                  spin={!!layered}
+                  assemble={!!layered}
                 />
               </Suspense>
             ) : (

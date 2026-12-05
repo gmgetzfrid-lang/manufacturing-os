@@ -112,7 +112,12 @@ export function groupDocuments(docs: Array<{ id: string; label: string }>): Arra
 export function estateGlobe(
   nodes: GraphNode[], edges: GraphEdge[],
   opts: { open?: Set<string>; hiddenTypes?: GraphNodeType[] } = {},
-): { nodes: GraphNode[]; edges: GraphEdge[]; pos: Record<string, [number, number, number]>; info: Map<string, GlobeInfo> } {
+): {
+  nodes: GraphNode[]; edges: GraphEdge[]; pos: Record<string, [number, number, number]>; info: Map<string, GlobeInfo>;
+  /** Where each thing sits on the globe: itself when it is drawn, else the
+   *  point it is folded into (a document under its equipment). */
+  place: Map<string, string>;
+} {
   const hidden = new Set(opts.hiddenTypes ?? []);
   const open = opts.open ?? new Set<string>();
   const shown = nodes.filter((n) => !hidden.has(n.type));
@@ -236,5 +241,12 @@ export function estateGlobe(
   }
   byWeight(roots).forEach((r, i) => place(r, hasHub ? HUB : null, [rootDirs[i][0] * R0, rootDirs[i][1] * R0, rootDirs[i][2] * R0], rootDirs[i], 0));
 
-  return { nodes: outNodes, edges: outEdges, pos, info };
+  const where = new Map<string, string>();
+  for (const t of keep) {
+    if (pos[t.id]) { where.set(t.id, t.id); continue; }
+    let up: string | null = parentOf(t);
+    while (up && !pos[up]) up = treeById.get(up) ? parentOf(treeById.get(up)!) : null;
+    if (up) where.set(t.id, up);
+  }
+  return { nodes: outNodes, edges: outEdges, pos, info, place: where };
 }

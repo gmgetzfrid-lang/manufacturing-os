@@ -3,7 +3,9 @@
 // Today (Home): one focal thing and the one next action, the rest a swipe
 // or a tap away.
 //
-// Top to bottom on a phone: the date; what needs you as a ring with the
+// First, under the date: your site as a 3D map that lights what needs you,
+// what changed this week, the gaps and what's in work (SiteShowcase). Then,
+// top to bottom on a phone: what needs you as a ring with the
 // one to do first (the screen's one accent button); the ones after it as
 // a swiped row of cards; Ask; a new workspace's setup steps (admins, only
 // while unfinished); your projects; what the team did; the documents to
@@ -24,6 +26,7 @@ import SetupCard, { useSetupSteps } from "./SetupCard";
 import HomeProjects, { useMyProjects } from "./HomeProjects";
 import TeamActivity, { useTeamActivity } from "./TeamActivity";
 import JumpBackIn from "./JumpBackIn";
+import SiteShowcase from "./SiteShowcase";
 import { jumpKey, loadJumpBackIn, type JumpDoc } from "./homeData";
 import { useKept } from "./useKept";
 
@@ -68,6 +71,10 @@ export default function TodayHome() {
             <LayoutGrid aria-hidden className="w-4 h-4" /><span>Widgets</span>
           </Link>
         </header>
+
+        {/* Front and center: the site map (draws nothing without a workspace,
+            or when it can't be read; Home goes on as before). */}
+        <SiteShowcase needs={needs} className="mb-6 sm:mb-8" />
 
         {/* A phone reads one column in the order below (the two column
             boxes step aside, display: contents, and `order` sets the

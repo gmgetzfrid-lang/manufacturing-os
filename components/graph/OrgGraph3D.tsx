@@ -16,7 +16,7 @@ import React from "react";
 import type { GraphNode, GraphEdge, GraphNodeType, GraphEdgeType } from "@/lib/orgGraph";
 import { GraphSim } from "@/lib/graphSim";
 import { groupColorFor, type GraphSettings } from "@/lib/graphSettings";
-import { NODE_COLORS_ON_DARK as NODE_COLORS, EDGE_RGB, ACCENT, rgbOf } from "@/components/graph/graphTheme";
+import { NODE_COLORS_ON_DARK as NODE_COLORS, NODE_COLORS as NODE_COLORS_LIGHT, EDGE_RGB, ACCENT, rgbOf, themeColor } from "@/components/graph/graphTheme";
 import type { GlobeInfo, GlobeKind } from "@/lib/estate3d";
 
 // three is heavy; keep it out of every other route's bundle.
@@ -43,6 +43,14 @@ export const GLOBE_STYLE: Record<GlobeKind, { color: string; r: number; label: s
   document: { color: "#7f8996", r: 4.5, label: "Document" },
 };
 
+/** The same kinds on a light page: graphite, darkest for the biggest
+ *  things, so the light scene reads like the 2D map and the rest of the
+ *  app (no dark slab on a white page, owner Dec 4). */
+export const GLOBE_LIGHT: Record<GlobeKind, string> = {
+  site: "#1f2733", area: "#2b3644", category: "#5b6675", asset: "#3e4a5a", project: "#4a5565",
+  group: "#66717f", library: "#66717f", docgroup: "#76818f", document: "#8a94a3",
+};
+
 interface Props {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -66,6 +74,22 @@ interface Props {
   onSelect: (n: GraphNode | null) => void;
   onOpen: (n: GraphNode) => void;
   onSettled?: () => void;
+  /** "light" on a light page: graphite nodes on the panel's own soft
+   *  background, no night sky. "dark" (default): the night scene. */
+  tone?: "dark" | "light";
+  /** Home's showcase: its own legend and hints, so the built-in ones step
+   *  aside. */
+  showcase?: boolean;
+  /** Things to light, by node id, in a color: each pulses with a soft ring
+   *  and the rest steps back. */
+  lights?: Map<string, string>;
+  /** Turn slowly while nobody is touching it (never with reduced motion). */
+  spin?: boolean;
+  /** Build in on first show: every point flies from a loose cloud to its
+   *  place, the middle first (never with reduced motion). */
+  assemble?: boolean;
+  /** Extra lines for a node's hover card (status, revision, last change). */
+  meta?: Map<string, string[]>;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -118,12 +142,42 @@ function makeDiscTexture(THREE: Three, maxAniso: number) {
   return tex;
 }
 
+/** A thin ring: the pulse around something lit. */
+function makeRingTexture(THREE: Three, maxAniso: number) {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.beginPath(); ctx.arc(size / 2, size / 2, size / 2 - 8, 0, Math.PI * 2);
+  ctx.lineWidth = 7; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAniso;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** A stable spot in a loose cloud for each id (the build-in's start). */
+function cloudSpot(id: string, r: number): [number, number, number] {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const u = ((h >>> 0) % 10007) / 10007, v = ((Math.imul(h, 48271) >>> 0) % 10009) / 10009;
+  const th = u * Math.PI * 2, ph = Math.acos(2 * v - 1);
+  const k = r * (0.8 + 0.4 * (((h >>> 8) & 255) / 255));
+  return [k * Math.sin(ph) * Math.cos(th), k * Math.sin(ph) * Math.sin(th), k * Math.cos(ph)];
+}
+
+const hexRgb01 = (hex: string): [number, number, number] => {
+  const h = hex.replace("#", "");
+  return [parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255];
+};
+
 /** Label sprites are rendered at device density and sized in world units
  *  from their true pixel dimensions, so text stays crisp instead of being
  *  stretched off a too-small canvas. */
 function makeLabelSprite(
   THREE: Three, text: string, color: string, maxAniso: number,
-  opts?: { worldHeight?: number; weight?: number; halo?: boolean },
+  opts?: { worldHeight?: number; weight?: number; halo?: boolean; haloColor?: string },
 ) {
   const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
   const fontPx = 64;
@@ -145,7 +199,7 @@ function makeLabelSprite(
   if (opts?.halo !== false) {
     ctx.lineWidth = 7;
     ctx.lineJoin = "round";
-    ctx.strokeStyle = "rgba(2,6,20,0.75)";
+    ctx.strokeStyle = opts?.haloColor ?? "rgba(2,6,20,0.75)";
     ctx.strokeText(text, pad, h / 2);
   }
   ctx.fillStyle = color;
@@ -175,6 +229,7 @@ function labelTier(n: GraphNode): 0 | 1 | 2 {
 export default function OrgGraph3D({
   nodes, edges, settings, sim, query, selectedId, highlightIds, pathIds,
   regions, flyTo, onSelect, onOpen, onSettled, frameAll, pinned = false, info,
+  tone = "dark", showcase = false, lights, spin = false, assemble = false, meta,
 }: Props) {
   // What the pointer is over, and a link someone clicked: plain HTML over
   // the canvas, so it reads like the rest of the app.
@@ -189,11 +244,14 @@ export default function OrgGraph3D({
   const live = React.useRef({
     nodes, edges, settings, sim, query, selectedId, highlightIds, pathIds,
     regions, onSelect, onOpen, onSettled, pinned, info, setHover, setLinkCard, gapIds,
+    tone, lights, spin, assemble, meta, showcase,
   });
   live.current = {
     nodes, edges, settings, sim, query, selectedId, highlightIds, pathIds,
     regions, onSelect, onOpen, onSettled, pinned, info, setHover, setLinkCard, gapIds,
+    tone, lights, spin, assemble, meta, showcase,
   };
+  const light = tone === "light";
 
   // Camera commands from React, consumed by the loop.
   const flyRef = React.useRef<{ ids: string[]; nonce: number } | null>(null);
@@ -238,6 +296,12 @@ export default function OrgGraph3D({
 
       const dot = makeDotTexture(THREE, maxAniso);
       const disc = makeDiscTexture(THREE, maxAniso);
+      const ringTex = makeRingTexture(THREE, maxAniso);
+      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+      // Off screen or in a background tab, nothing is drawn.
+      let onScreen = true;
+      const io = new IntersectionObserver((es) => { onScreen = es.some((x) => x.isIntersecting); }, { threshold: 0 });
+      io.observe(mount);
 
       // ── Nodes: instanced billboards, colour per instance ───────────────
       const nodeGeo = new THREE.PlaneGeometry(1, 1);
@@ -256,6 +320,9 @@ export default function OrgGraph3D({
       });
       let mesh: InstanceType<Three["InstancedMesh"]> | null = null;
       let halo: InstanceType<Three["InstancedMesh"]> | null = null;
+      // The pulse around lit things: one ring per lit node.
+      const ringMat = new THREE.MeshBasicMaterial({ map: ringTex, transparent: true, depthWrite: false });
+      let rings: InstanceType<Three["InstancedMesh"]> | null = null;
 
       // ── Links: solid buffer + a dashed buffer for proposals ────────────
       const linkGeo = new THREE.BufferGeometry();
@@ -336,7 +403,8 @@ export default function OrgGraph3D({
         transparent: true, opacity: 0.55, depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      scene.add(new THREE.Points(starGeo, starMat));
+      const stars = new THREE.Points(starGeo, starMat);
+      scene.add(stars);
 
       // ── Sizing. updateStyle MUST stay on: with it off, three sets the
       // backing buffer to width×DPR but never the CSS size, so on any
@@ -392,14 +460,17 @@ export default function OrgGraph3D({
       const describe = (n: GraphNode) => {
         const inf = live.current.info?.get(n.id);
         const title = n.label.replace(/ · \d+ docs?$/, "");
-        if (!inf) return { title, lines: [n.sub ?? n.type, `${n.degree} connection${n.degree === 1 ? "" : "s"}`], hint: "Click for details · double-click to open", color: NODE_COLORS[n.type] };
+        const extra = live.current.meta?.get(n.id) ?? [];
+        const lightNow = live.current.tone === "light";
+        if (!inf) return { title, lines: [n.sub ?? n.type, `${n.degree} connection${n.degree === 1 ? "" : "s"}`, ...extra], hint: "Click for details · double-click to open", color: (lightNow ? NODE_COLORS_LIGHT : NODE_COLORS)[n.type] };
         const lines = [inf.kindLabel + (n.sub && n.sub !== inf.kindLabel ? ` · ${n.sub}` : "")];
         const counts = [inf.equipment && inf.kind !== "asset" ? `${inf.equipment} equipment` : "", inf.docs ? `${inf.docs} document${inf.docs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
         if (counts) lines.push(counts);
         if (inf.kind === "asset" && !inf.docs) lines.push("No documents tied to it yet");
+        lines.push(...extra);
         const hint = inf.openable ? (inf.open ? "Click again to fold its documents" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
           : inf.kind === "document" ? "Double-click to open the document" : "Click to fly to it";
-        return { title, lines, hint, color: GLOBE_STYLE[inf.kind].color };
+        return { title, lines, hint, color: lightNow ? GLOBE_LIGHT[inf.kind] : GLOBE_STYLE[inf.kind].color };
       };
 
       // ── Input ──────────────────────────────────────────────────────────
@@ -583,7 +654,14 @@ export default function OrgGraph3D({
 
         if (mesh) { scene.remove(mesh); mesh.dispose(); }
         if (halo) { scene.remove(halo); halo.dispose(); }
+        if (rings) { scene.remove(rings); rings.dispose(); }
         const count = Math.max(1, ns.length);
+        rings = new THREE.InstancedMesh(nodeGeo, ringMat, count);
+        rings.frustumCulled = false;
+        rings.renderOrder = -2;
+        for (let i = 0; i < count; i++) rings.setColorAt(i, scratchColor.setRGB(1, 1, 1));
+        rings.count = 0;
+        scene.add(rings);
         mesh = new THREE.InstancedMesh(nodeGeo, nodeMat, count);
         halo = new THREE.InstancedMesh(nodeGeo, haloMat, count);
         mesh.frustumCulled = false;
@@ -617,6 +695,7 @@ export default function OrgGraph3D({
       let raf = 0;
       let wasSettled = false;
       let lastFly = 0;
+      let frameRadius = 0;
       let lastFrame: GraphNode[] | null = null;
       let seenRefit = 0;
       let lastGlow = true;
@@ -626,29 +705,59 @@ export default function OrgGraph3D({
       let focusKey = "";
       let focus: Set<string> | null = null;
       let dashTimer = 0;
+      // The build-in: when it began, how far the farthest point sits.
+      let asmStart = 0;
+      let asmDone = false;
+      let asmMax = 1;
+      let lastTone = "";
 
       const frame = () => {
         if (disposed) return;
         raf = requestAnimationFrame(frame);
+        if (!onScreen || document.hidden) return;
         const {
           nodes: ns, edges: es, settings: st, sim: s, selectedId: sel,
           highlightIds: gold, pathIds: onPathSet, query: q, regions: regs,
+          lights: lit, spin: spinNow, assemble: asmWanted,
         } = live.current;
+        const lightNow = live.current.tone === "light";
         rebuild();
-        if (!mesh || !halo) return;
+        if (!mesh || !halo || !rings) return;
+        // The light scene fades toward the panel it sits on; the night
+        // scene toward black.
+        const bg = lightNow ? hexRgb01(themeColor("--color-surface", "#ffffff")) : [0, 0, 0] as [number, number, number];
+        const toneKey = lightNow ? "light" : "dark";
+        if (toneKey !== lastTone) {
+          lastTone = toneKey;
+          stars.visible = !lightNow;
+          ringMat.blending = lightNow ? THREE.NormalBlending : THREE.AdditiveBlending;
+          ringMat.needsUpdate = true;
+          // Labels are drawn for one background: redraw them for the other.
+          for (const c of [labelCache, regionCache]) {
+            for (const sp of c.values()) { labelLayer.remove(sp); sp.material.map?.dispose(); sp.material.dispose(); }
+            c.clear();
+          }
+        }
+        const paint = (i: number, target: { setColorAt: (i: number, c: InstanceType<Three["Color"]>) => void }, r: number, g: number, b: number, k: number) => {
+          if (lightNow) { const kk = Math.min(1, k); target.setColorAt(i, scratchColor.setRGB(bg[0] + (r - bg[0]) * kk, bg[1] + (g - bg[1]) * kk, bg[2] + (b - bg[2]) * kk)); }
+          else target.setColorAt(i, scratchColor.setRGB(r * k, g * k, b * k));
+        };
 
         // Glow is a live setting, not a mount-time one. A fixed layout draws
         // crisp discs instead: things you point at, not a haze.
         const pinnedNow = live.current.pinned;
-        const glowNow = pinnedNow ? false : st.glow;
-        if (glowNow !== lastGlow || pinnedNow !== lastPinned) {
-          lastGlow = glowNow; lastPinned = pinnedNow;
+        // Crisp discs on a fixed layout and on a light page (a glow is
+        // light added to dark: on white it only washes out).
+        const discNow = pinnedNow || lightNow;
+        const glowNow = discNow ? false : st.glow;
+        if (glowNow !== lastGlow || discNow !== lastPinned) {
+          lastGlow = glowNow; lastPinned = discNow;
           nodeMat.blending = glowNow ? THREE.AdditiveBlending : THREE.NormalBlending;
-          nodeMat.map = pinnedNow ? disc : dot;
-          nodeMat.depthWrite = pinnedNow;
-          nodeMat.alphaTest = pinnedNow ? 0.4 : 0;
+          nodeMat.map = discNow ? disc : dot;
+          nodeMat.depthWrite = discNow;
+          nodeMat.alphaTest = discNow ? 0.4 : 0;
           nodeMat.needsUpdate = true;
-          halo.visible = !pinnedNow;
+          halo.visible = !discNow;
         }
 
         // Frame the whole estate from above, once per layout.
@@ -663,7 +772,9 @@ export default function OrgGraph3D({
             desiredTarget.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
             const span = Math.max(200, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
             maxRadius = Math.max(9000, span * 2);
-            desired.radius = span * 0.95;
+            // Home's panel frames a little tighter: the site fills it.
+            desired.radius = span * (live.current.showcase ? 0.78 : 0.95);
+            frameRadius = desired.radius;
             desired.phi = 1.15;
             touched();
           }
@@ -683,10 +794,38 @@ export default function OrgGraph3D({
             }
             desiredTarget.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
             const span = Math.max(120, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
-            desired.radius = Math.min(4000, Math.max(220, span * 2.2));
+            // On Home's panel a flight keeps some of the site around it, so
+            // nothing in front looms and you still know where you are.
+            const floor = live.current.showcase && frameRadius ? frameRadius * 0.5 : 220;
+            desired.radius = Math.min(4000, Math.max(floor, span * 2.2));
             touched();
           }
         }
+
+        // ── Build-in: every point flies from a loose cloud to its place, the
+        // middle first, while the camera comes in. Once, about 1.5 s;
+        // decoration only (the map works while it runs), never with
+        // reduced motion.
+        if (asmWanted && !reduced && !asmDone && !asmStart && ns.length && (!fa || lastFrame === fa)) {
+          asmStart = performance.now();
+          asmMax = 1;
+          for (const n of ns) { const p = s.get(n.id); if (p) asmMax = Math.max(asmMax, Math.hypot(p.x, p.y, p.z)); }
+          spherical.radius = desired.radius * 1.8;
+        }
+        const asmEl = asmStart ? performance.now() - asmStart : 0;
+        const asmOn = !!asmStart && !asmDone;
+        if (asmOn && asmEl > 1600) asmDone = true;
+        const P = (id: string): { x: number; y: number; z: number } | undefined => {
+          const p = s.get(id);
+          if (!p || !asmOn) return p;
+          const d = Math.hypot(p.x, p.y, p.z) / asmMax;
+          const x = Math.max(0, Math.min(1, (asmEl - d * 480) / 1050));
+          if (x >= 1) return p;
+          const e = 1 - Math.pow(1 - x, 3);
+          const c = cloudSpot(id, asmMax * 2.2);
+          return { x: c[0] + (p.x - c[0]) * e, y: c[1] + (p.y - c[1]) * e, z: c[2] + (p.z - c[2]) * e };
+        };
+        labelLayer.visible = !asmOn;
 
         const running = s.tick();
         if (!running && !wasSettled) { wasSettled = true; live.current.onSettled?.(); }
@@ -694,11 +833,14 @@ export default function OrgGraph3D({
 
         // Ease camera; drift when idle so the scene reads as a space rather
         // than a picture.
-        if (!live.current.pinned && performance.now() - lastInteraction > 2500) desired.theta += 0.0009;
-        spherical.theta += (desired.theta - spherical.theta) * 0.12;
-        spherical.phi += (desired.phi - spherical.phi) * 0.12;
-        spherical.radius += (desired.radius - spherical.radius) * 0.12;
-        target.lerp(desiredTarget, 0.12);
+        const idle = performance.now() - lastInteraction;
+        if (!live.current.pinned && idle > 2500 && !reduced) desired.theta += 0.0009;
+        else if (spinNow && !reduced && idle > 3000 && !sel && !hoverId) desired.theta += 0.0011;
+        const ease = asmOn ? 0.045 : 0.12;
+        spherical.theta += (desired.theta - spherical.theta) * ease;
+        spherical.phi += (desired.phi - spherical.phi) * ease;
+        spherical.radius += (desired.radius - spherical.radius) * ease;
+        target.lerp(desiredTarget, ease);
         applyCamera();
 
         const spotId = hoverId ?? sel;
@@ -731,17 +873,21 @@ export default function OrgGraph3D({
 
         // ── Nodes ────────────────────────────────────────────────────────
         const focalPx = renderer.domElement.clientHeight / (2 * Math.tan((camera.fov * Math.PI) / 360));
+        const anyLit = !!lit && lit.size > 0;
+        const now = performance.now();
+        let ri = 0;
         for (let i = 0; i < ns.length; i++) {
           const n = ns[i];
-          const p = s.get(n.id);
+          const p = P(n.id);
           if (!p) continue;
+          const litHex = anyLit ? lit!.get(n.id) : undefined;
           const isSpot = spotId === n.id;
           const inPath = onPathSet.has(n.id);
           const isGold = gold.has(n.id);
           const matches = q.length >= 2 && n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(q);
           const gi = pinnedNow ? inf?.get(n.id) : undefined;
           const isGap = gaps.has(n.id);
-          const emphasis = isGap ? 1.9 : isSpot || inPath || isGold || matches ? (gi ? 1.35 : 1.7) : 1;
+          const emphasis = isGap ? 1.9 : isSpot || inPath || isGold || matches ? (gi ? 1.35 : 1.7) : litHex ? 1.8 : 1;
           const base = gi ? GLOBE_STYLE[gi.kind].r * (gi.kind === "asset" || gi.kind === "area" ? 1 + Math.min(0.8, Math.sqrt(gi.docs) * 0.06) : 1) : BASE_R[n.type] + Math.min(9, Math.sqrt(n.degree) * 1.1);
           let size = base * (gi ? 1.7 : 2.6) * st.nodeScale * emphasis;
           if (gi) {
@@ -751,8 +897,10 @@ export default function OrgGraph3D({
             const dist = camera.position.distanceTo(scratchV);
             const px = (size * focalPx) / dist;
             const maxPx = (gi.kind === "area" || gi.kind === "site" ? 30 : gi.kind === "document" ? 14 : 22) * emphasis;
+            // A lit thing stays big enough to see from the whole-site view.
+            const minPx = litHex ? 10 : 4;
             if (px > maxPx) size = (maxPx * dist) / focalPx;
-            else if (px < 4) size = (4 * dist) / focalPx;
+            else if (px < minPx) size = (minPx * dist) / focalPx;
           }
 
           dummy.position.set(p.x, p.y, p.z);
@@ -761,10 +909,11 @@ export default function OrgGraph3D({
           dummy.updateMatrix();
           mesh.setMatrixAt(i, dummy.matrix);
 
-          const hex = inPath || isSpot ? ACCENT.focusOnDark
+          const hex = inPath || isSpot ? (lightNow ? ACCENT.focus : ACCENT.focusOnDark)
             : isGold || isGap ? ACCENT.found
-            : gi ? GLOBE_STYLE[gi.kind].color
-            : (groupColorFor(n, st.groups) ?? NODE_COLORS[n.type]);
+            : litHex ? litHex
+            : gi ? (lightNow ? GLOBE_LIGHT[gi.kind] : GLOBE_STYLE[gi.kind].color)
+            : (groupColorFor(n, st.groups) ?? (lightNow ? NODE_COLORS_LIGHT : NODE_COLORS)[n.type]);
           const [r, g, b] = hexToRgb(hex);
 
           let dim = 1;
@@ -772,6 +921,8 @@ export default function OrgGraph3D({
           else if (spotId && !isSpot && !neighbours.has(n.id) && !inPath) dim = gi ? 0.5 : 0.22;
           if (gaps.size && !isGap && !focus) dim = Math.min(dim, 0.2);
           if (q.length >= 2 && !matches) dim = Math.min(dim, 0.18);
+          // Lit things lead; the rest steps back.
+          if (anyLit && !litHex && !isSpot && !inPath && !(focus && focus.has(n.id))) dim = Math.min(dim, lightNow ? 0.34 : 0.4);
           if (isGold || inPath) dim = 1;
 
           // Depth cueing: without it every node is equally bright and the
@@ -779,7 +930,7 @@ export default function OrgGraph3D({
           const dz = camera.position.distanceTo(dummy.position);
           const depth = Math.max(0.35, Math.min(1.25, 1.6 - dz / (spherical.radius * 1.9)));
           const k = dim * depth;
-          mesh.setColorAt(i, scratchColor.setRGB(r * k, g * k, b * k));
+          paint(i, mesh, r, g, b, k);
 
           const haloBoost = isSpot || isGold || inPath || matches ? 3.4 : 2.1;
           dummy.scale.set(size * haloBoost, size * haloBoost, 1);
@@ -787,9 +938,25 @@ export default function OrgGraph3D({
           halo.setMatrixAt(i, dummy.matrix);
           const hk = k * (st.glow ? 0.30 : 0.10);
           halo.setColorAt(i, scratchColor.setRGB(r * hk, g * hk, b * hk));
+
+          // A soft ring that grows and fades around each lit thing; still
+          // (a single ring) with reduced motion.
+          if (litHex && dim > 0.3) {
+            const ph = reduced ? 0.35 : (((now / 1800) + (i * 0.618)) % 1);
+            const rs = size * (1.35 + 1.05 * ph);
+            dummy.scale.set(rs, rs, 1);
+            dummy.updateMatrix();
+            rings.setMatrixAt(ri, dummy.matrix);
+            const [lr, lg, lb] = hexRgb01(litHex);
+            paint(ri, rings, lr, lg, lb, (1 - ph) * (lightNow ? 0.9 : 0.8));
+            ri++;
+          }
         }
         mesh.count = ns.length;
         halo.count = ns.length;
+        rings.count = ri;
+        rings.instanceMatrix.needsUpdate = true;
+        if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
         mesh.instanceMatrix.needsUpdate = true;
         halo.instanceMatrix.needsUpdate = true;
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -803,9 +970,9 @@ export default function OrgGraph3D({
         let si = 0, gi = 0;
         drawnEdges = [];
         // The chain you are tracing, in the (lifted) signal color.
-        const pathRgb = rgbOf(ACCENT.focusOnDark).split(",").map((v) => Number(v) / 255) as [number, number, number];
+        const pathRgb = rgbOf(lightNow ? ACCENT.focus : ACCENT.focusOnDark).split(",").map((v) => Number(v) / 255) as [number, number, number];
         for (const e of es) {
-          const na = s.get(e.a), nb = s.get(e.b);
+          const na = P(e.a), nb = P(e.b);
           if (!na || !nb) continue;
           if (e.type === "proposed") {
             gpos.setXYZ(gi * 2, na.x, na.y, na.z);
@@ -817,8 +984,9 @@ export default function OrgGraph3D({
           pos.setXYZ(si * 2 + 1, nb.x, nb.y, nb.z);
           drawnEdges.push(e);
           const rgbStr = EDGE_RGB[e.type as GraphEdgeType] ?? "148,163,184";
-          // Lifted toward white: the palette is set for a light page.
-          const [r0, g0, b0] = rgbStr.split(",").map((v) => (Number(v) + (255 - Number(v)) * 0.5) / 255);
+          // On the night sky, lifted toward white (the palette is set for a
+          // light page); on a light page, as it is.
+          const [r0, g0, b0] = rgbStr.split(",").map((v) => (lightNow ? Number(v) : Number(v) + (255 - Number(v)) * 0.5) / 255);
           const inSpot = !spotId || e.a === spotId || e.b === spotId;
           const onPath = onPathSet.has(e.a) && onPathSet.has(e.b);
           const isHoverEdge = hoverEdge === e;
@@ -828,8 +996,14 @@ export default function OrgGraph3D({
           // along its length, which is most of what sells the third axis.
           const ka = k * fade(Math.hypot(na.x - camera.position.x, na.y - camera.position.y, na.z - camera.position.z));
           const kb = k * fade(Math.hypot(nb.x - camera.position.x, nb.y - camera.position.y, nb.z - camera.position.z));
-          col.setXYZ(si * 2, r * ka, g * ka, b * ka);
-          col.setXYZ(si * 2 + 1, r * kb, g * kb, b * kb);
+          if (lightNow) {
+            const ma = Math.min(1, ka), mb = Math.min(1, kb);
+            col.setXYZ(si * 2, bg[0] + (r - bg[0]) * ma, bg[1] + (g - bg[1]) * ma, bg[2] + (b - bg[2]) * ma);
+            col.setXYZ(si * 2 + 1, bg[0] + (r - bg[0]) * mb, bg[1] + (g - bg[1]) * mb, bg[2] + (b - bg[2]) * mb);
+          } else {
+            col.setXYZ(si * 2, r * ka, g * ka, b * ka);
+            col.setXYZ(si * 2 + 1, r * kb, g * kb, b * kb);
+          }
           si++;
         }
         pos.needsUpdate = true; col.needsUpdate = true;
@@ -867,8 +1041,8 @@ export default function OrgGraph3D({
             let sprite = regionCache.get(region.label);
             if (!sprite) {
               sprite = makeLabelSprite(
-                THREE, region.label.slice(0, 24), "#d5dbe4", maxAniso,
-                { worldHeight: 46, weight: 600 },
+                THREE, region.label.slice(0, 24), lightNow ? "#5b6675" : "#d5dbe4", maxAniso,
+                { worldHeight: 46, weight: 600, haloColor: lightNow ? "rgba(255,255,255,0.85)" : undefined },
               );
               sprite.material.opacity = 0.32;
               regionCache.set(region.label, sprite);
@@ -909,11 +1083,13 @@ export default function OrgGraph3D({
             if (kind === "area" || kind === "site") pri += 400;
             if (inFocus) pri += 200;
             if (neighbours.has(n.id)) pri += 120;
-            const pxH = kind === "area" || kind === "site" ? 17 : kind === "group" || kind === "project" ? 15 : kind === "document" ? 12 : 13;
+            // Box heights: the words are 64/84 of the box, so 16 px is 12 px text
+            // (no text under 12 px, design rules).
+            const pxH = kind === "area" || kind === "site" ? 19 : kind === "group" || kind === "project" ? 17 : 16;
             const size = GLOBE_STYLE[kind].r * 1.7 * st.nodeScale;
             const maxPx = kind === "area" || kind === "site" ? 30 : kind === "document" ? 14 : 22;
             const nodePx = Math.max(4, Math.min(maxPx, (size * f) / d)) / 2;
-            cands.push({ n, pri, px: ((scratchV.x + 1) / 2) * W, py: ((1 - scratchV.y) / 2) * H, pxH, d, nodePx, color: kind === "document" ? "#e2e8f0" : GLOBE_STYLE[kind].color });
+            cands.push({ n, pri, px: ((scratchV.x + 1) / 2) * W, py: ((1 - scratchV.y) / 2) * H, pxH, d, nodePx, color: lightNow ? (kind === "document" ? "#3e4a5a" : GLOBE_LIGHT[kind]) : kind === "document" ? "#e2e8f0" : GLOBE_STYLE[kind].color });
           }
           cands.sort((a, b) => b.pri - a.pri);
           const placedRects: Array<[number, number, number, number]> = [];
@@ -943,7 +1119,7 @@ export default function OrgGraph3D({
               labelLayer.remove(sprite); sprite.material.map?.dispose(); sprite.material.dispose(); labelCache.delete(id); sprite = undefined;
             }
             if (!sprite) {
-              sprite = makeLabelSprite(THREE, text, c.color, maxAniso, { worldHeight: 1 });
+              sprite = makeLabelSprite(THREE, text, c.color, maxAniso, { worldHeight: 1, haloColor: lightNow ? "rgba(255,255,255,0.9)" : undefined });
               Object.assign(sprite.userData as object, { text, color: c.color, aspect: sprite.scale.x / sprite.scale.y });
               sprite.renderOrder = 10;
               sprite.material.depthTest = false;
@@ -1012,7 +1188,7 @@ export default function OrgGraph3D({
           }
           const tier = labelTier(n);
           if (!sprite) {
-            sprite = makeLabelSprite(THREE, text, tier < 2 ? NODE_COLORS[n.type] : "#f1f5f9", maxAniso, { worldHeight: 1 });
+            sprite = makeLabelSprite(THREE, text, lightNow ? (NODE_COLORS_LIGHT[n.type]) : tier < 2 ? NODE_COLORS[n.type] : "#f1f5f9", maxAniso, { worldHeight: 1, haloColor: lightNow ? "rgba(255,255,255,0.9)" : undefined });
             (sprite.userData as { text?: string; aspect?: number }).text = text;
             (sprite.userData as { aspect?: number }).aspect = sprite.scale.x / sprite.scale.y;
             labelCache.set(id, sprite);
@@ -1034,6 +1210,7 @@ export default function OrgGraph3D({
       cleanup = () => {
         cancelAnimationFrame(raf);
         ro.disconnect();
+        io.disconnect();
         el.removeEventListener("pointerdown", onDown);
         el.removeEventListener("pointermove", onMove);
         el.removeEventListener("pointerup", onUp);
@@ -1046,6 +1223,8 @@ export default function OrgGraph3D({
         for (const s of regionCache.values()) { s.material.map?.dispose(); s.material.dispose(); }
         mesh?.dispose();
         halo?.dispose();
+        rings?.dispose();
+        ringMat.dispose(); ringTex.dispose();
         nodeGeo.dispose(); nodeMat.dispose(); haloMat.dispose();
         linkGeo.dispose(); linkMat.dispose();
         ghostGeo.dispose(); ghostMat.dispose();
@@ -1065,45 +1244,48 @@ export default function OrgGraph3D({
       ref={mountRef}
       className="absolute inset-0 overflow-hidden"
       style={{
-        background:
-          "radial-gradient(120% 90% at 50% 35%, #16204a 0%, #0d1330 45%, #05070f 100%)",
+        // On a light page the scene sits on its panel's own soft wash.
+        background: light ? "transparent"
+          : "radial-gradient(120% 90% at 50% 35%, #16204a 0%, #0d1330 45%, #05070f 100%)",
       }}
     >
       {failed && (
         <div className="absolute inset-0 flex items-center justify-center p-6 text-center">
-          <div className="text-body text-amber-300 max-w-xs">{failed}</div>
+          <div className={`text-body max-w-xs ${light ? "text-[var(--color-waiting-text)]" : "text-amber-300"}`}>{failed}</div>
         </div>
       )}
-      {pinned && ready && !failed && (
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full bg-[var(--color-ink)]/40 backdrop-blur px-2 py-1 max-w-[calc(100%-24px)]">
-          <button onClick={() => { refitRef.current++; setGapIds(new Set()); onSelect(null); }} className="shrink-0 rounded-full bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)] text-[var(--color-ink-fg)] text-body font-medium px-2.5 py-0.5 pointer-coarse:min-h-11">Whole site</button>
-          <span className="text-body text-[var(--color-text-faint)] truncate">Drag to turn · scroll toward what you want · click to open · point at a line to see why it exists</span>
+      {pinned && ready && !failed && !showcase && (
+        <div className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full backdrop-blur px-2 py-1 max-w-[calc(100%-24px)] ${light ? "bg-[var(--color-surface)]/85 border border-[var(--color-border)]" : "bg-[var(--color-ink)]/40"}`}>
+          <button onClick={() => { refitRef.current++; setGapIds(new Set()); onSelect(null); }} className={`shrink-0 rounded-full text-body font-medium px-2.5 py-0.5 pointer-coarse:min-h-11 ${light ? "bg-[var(--color-surface-2)] hover:bg-[var(--color-border)] text-[var(--color-text)]" : "bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)] text-[var(--color-ink-fg)]"}`}>Whole site</button>
+          <span className={`text-body truncate ${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-text-faint)]"}`}>Drag to turn · scroll toward what you want · click to open · point at a line to see why it exists</span>
         </div>
       )}
-      {pinned && ready && !failed && info && (
-        <GlobeLegend info={info} nodes={nodes} gapIds={gapIds}
+      {pinned && ready && !failed && info && !showcase && (
+        <GlobeLegend light={light} info={info} nodes={nodes} gapIds={gapIds}
           onGaps={(ids) => { setGapIds(ids); if (ids.size) { onSelect(null); refitRef.current++; } }}
           onPick={(n) => onSelect(n)} />
       )}
       {hover && !linkCard && (
-        <div className="absolute z-20 pointer-events-none max-w-[280px] rounded-lg border border-[var(--color-ink-line)] bg-[var(--color-ink)]/90 px-2.5 py-1.5 text-body text-[var(--color-ink-text)] shadow-xl"
-          style={{ left: Math.min(hover.x + 14, (mountRef.current?.clientWidth ?? 9999) - 290), top: hover.y + 14 }}>
-          <div className="font-medium text-[var(--color-ink-fg)] flex items-center gap-1.5">{hover.color && <span className="w-2 h-2 rounded-full shrink-0" style={{ background: hover.color }} />}<span className="break-words">{hover.title}</span></div>
-          {hover.lines.map((l, i) => <div key={i} className="text-[var(--color-text-faint)] leading-snug">{l}</div>)}
+        <div className={`absolute z-20 pointer-events-none max-w-[280px] rounded-lg border px-2.5 py-1.5 text-body shadow-xl ${light
+          ? "border-[var(--color-border)] bg-[var(--color-surface)]/95 text-[var(--color-text-muted)]"
+          : "border-[var(--color-ink-line)] bg-[var(--color-ink)]/90 text-[var(--color-ink-text)]"}`}
+          style={{ left: Math.max(4, Math.min(hover.x + 14, (mountRef.current?.clientWidth ?? 9999) - 290)), top: Math.min(hover.y + 14, (mountRef.current?.clientHeight ?? 9999) - 120) }}>
+          <div className={`font-medium flex items-center gap-1.5 ${light ? "text-[var(--color-text)]" : "text-[var(--color-ink-fg)]"}`}>{hover.color && <span className="w-2 h-2 rounded-full shrink-0" style={{ background: hover.color }} />}<span className="break-words">{hover.title}</span></div>
+          {hover.lines.map((l, i) => <div key={i} className={`${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-text-faint)]"} leading-snug`}>{l}</div>)}
           {hover.hint && <div className="mt-0.5 text-body text-[var(--color-text-faint)]">{hover.hint}</div>}
         </div>
       )}
       {linkCard && (
-        <div className="absolute z-20 w-72 rounded-lg border border-[var(--color-ink-line)] bg-[var(--color-ink)]/95 p-2.5 text-body text-[var(--color-ink-text)] shadow-2xl"
+        <div className={`absolute z-20 w-72 rounded-lg border p-2.5 text-body shadow-2xl ${light ? "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]" : "border-[var(--color-ink-line)] bg-[var(--color-ink)]/95 text-[var(--color-ink-text)]"}`}
           style={{ left: Math.min(linkCard.x + 10, (mountRef.current?.clientWidth ?? 9999) - 300), top: Math.min(linkCard.y + 10, (mountRef.current?.clientHeight ?? 9999) - 140) }}>
           <div className="flex items-start justify-between gap-2">
-            <div className="text-body font-medium text-amber-300">Why these are linked</div>
-            <button onClick={() => setLinkCard(null)} aria-label="Close" className="ui-hit text-[var(--color-ink-muted)] hover:text-[var(--color-ink-fg)]">✕</button>
+            <div className={`text-body font-medium ${light ? "text-[var(--color-waiting-text)]" : "text-amber-300"}`}>Why these are linked</div>
+            <button onClick={() => setLinkCard(null)} aria-label="Close" className={`ui-hit ${light ? "text-[var(--color-text-muted)] hover:text-[var(--color-text)]" : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink-fg)]"}`}>✕</button>
           </div>
-          <div className="mt-1 leading-snug text-[var(--color-ink-fg)]">{linkCard.why}</div>
+          <div className={`mt-1 leading-snug ${light ? "text-[var(--color-text)]" : "text-[var(--color-ink-fg)]"}`}>{linkCard.why}</div>
           <div className="mt-2 flex flex-wrap gap-1">
             {[linkCard.a, linkCard.b].map((n) => (
-              <button key={n.id} onClick={() => { setLinkCard(null); onSelect(n); }} className="rounded-full bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)] px-2 py-0.5 pointer-coarse:min-h-11 font-medium truncate max-w-full">{n.label.replace(/ · \d+ docs?$/, "")}</button>
+              <button key={n.id} onClick={() => { setLinkCard(null); onSelect(n); }} className={`rounded-full px-2 py-0.5 pointer-coarse:min-h-11 font-medium truncate max-w-full ${light ? "bg-[var(--color-surface-2)] hover:bg-[var(--color-border)]" : "bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)]"}`}>{n.label.replace(/ · \d+ docs?$/, "")}</button>
             ))}
           </div>
         </div>
@@ -1118,8 +1300,8 @@ export default function OrgGraph3D({
 }
 
 /** What each colour is, how many there are, and where the gaps are. */
-function GlobeLegend({ info, nodes, gapIds, onGaps, onPick }: {
-  info: Map<string, GlobeInfo>; nodes: GraphNode[]; gapIds: Set<string>;
+function GlobeLegend({ light, info, nodes, gapIds, onGaps, onPick }: {
+  light: boolean; info: Map<string, GlobeInfo>; nodes: GraphNode[]; gapIds: Set<string>;
   onGaps: (ids: Set<string>) => void; onPick: (n: GraphNode) => void;
 }) {
   const counts = new Map<GlobeKind, number>();
@@ -1133,25 +1315,25 @@ function GlobeLegend({ info, nodes, gapIds, onGaps, onPick }: {
   const unplacedDocs = info.get("__unplaced__")?.docs ?? 0;
   const order: GlobeKind[] = ["area", "category", "asset", "docgroup", "document", "project", "group"];
   return (
-    <div className="absolute top-14 max-sm:top-[6.5rem] left-3 z-10 w-56 max-sm:w-48 rounded-xl border border-[var(--color-ink-2)] bg-[var(--color-ink)]/75 backdrop-blur p-2.5 text-body text-[var(--color-ink-text)] space-y-1.5">
-      {site && <div className="text-[var(--color-text-faint)]">{site.equipment} equipment · {site.docs} documents</div>}
+    <div className={`absolute top-14 max-sm:top-[6.5rem] left-3 z-10 w-56 max-sm:w-48 rounded-xl border backdrop-blur p-2.5 text-body space-y-1.5 ${light ? "border-[var(--color-border)] bg-[var(--color-surface)]/85 text-[var(--color-text)]" : "border-[var(--color-ink-2)] bg-[var(--color-ink)]/75 text-[var(--color-ink-text)]"}`}>
+      {site && <div className={light ? "text-[var(--color-text-muted)]" : "text-[var(--color-text-faint)]"}>{site.equipment} equipment · {site.docs} documents</div>}
       <div className="space-y-0.5">
         {order.filter((k) => counts.get(k)).map((k) => (
           <div key={k} className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-[var(--color-ink)]/40" style={{ background: GLOBE_STYLE[k].color }} />
+            <span className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-[var(--color-ink)]/40" style={{ background: light ? GLOBE_LIGHT[k] : GLOBE_STYLE[k].color }} />
             <span className="flex-1">{GLOBE_STYLE[k].label}</span>
-            <span className="text-[var(--color-text-faint)] tabular-nums">{counts.get(k)}</span>
+            <span className={`tabular-nums ${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-text-faint)]"}`}>{counts.get(k)}</span>
           </div>
         ))}
       </div>
-      <div className="border-t border-[var(--color-ink-2)] pt-1.5 space-y-1">
-        <div className="text-body font-medium text-[var(--color-text-faint)]">Gaps</div>
+      <div className={`border-t pt-1.5 space-y-1 ${light ? "border-[var(--color-border)]" : "border-[var(--color-ink-2)]"}`}>
+        <div className={`text-body font-medium ${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-text-faint)]"}`}>Gaps</div>
         <button disabled={!bare.length} onClick={() => onGaps(gapIds.size ? new Set() : new Set(bare))}
-          className={`w-full text-left rounded-md px-1.5 py-1 ${gapIds.size ? "bg-[var(--state-held)]/20 text-amber-200" : "hover:bg-[var(--color-ink-2)]"} disabled:opacity-40`}>
+          className={`w-full text-left rounded-md px-1.5 py-1 ${gapIds.size ? (light ? "bg-[var(--state-held)]/15 text-[var(--color-waiting-text)]" : "bg-[var(--state-held)]/20 text-amber-200") : light ? "hover:bg-[var(--color-surface-2)]" : "hover:bg-[var(--color-ink-2)]"} disabled:opacity-40`}>
           {gapIds.size ? "Showing" : "Show"} equipment with no documents ({bare.length})
         </button>
         {unplaced && (
-          <button onClick={() => onPick(unplaced)} className="w-full text-left rounded-md px-1.5 py-1 hover:bg-[var(--color-ink-2)]">
+          <button onClick={() => onPick(unplaced)} className={`w-full text-left rounded-md px-1.5 py-1 ${light ? "hover:bg-[var(--color-surface-2)]" : "hover:bg-[var(--color-ink-2)]"}`}>
             Documents not placed in an area, equipment or project ({unplacedDocs})
           </button>
         )}

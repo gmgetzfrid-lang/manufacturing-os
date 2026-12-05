@@ -47,6 +47,17 @@ export interface GraphNode {
   category?: string;
   href: string;          // where clicking through lands
   degree: number;        // filled during assembly
+  /** A document's record facts, for hover cards and the Home map. */
+  meta?: DocMeta;
+}
+
+export interface DocMeta {
+  status?: string;
+  rev?: string;
+  /** ISO time of the last change. */
+  updatedAt?: string;
+  /** Who has it checked out, when someone does. */
+  checkedOutBy?: string;
 }
 
 export interface GraphEdge {
@@ -74,6 +85,8 @@ interface DocRow {
   id: string; document_number: string | null; title: string | null;
   library_id: string; unit_id: string | null;
   sheet_number: number | null; sheet_total: number | null;
+  status?: string | null; rev?: string | null; revision?: string | null;
+  updated_at?: string | null; checked_out_by_name?: string | null; checked_out_by?: string | null;
 }
 interface AssetRowLite {
   id: string; tag: string; code?: string | null; description: string | null;
@@ -127,7 +140,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     // Paged up to DOC_CAP (one read stops at 1,000 rows, silently). Archived
     // documents are out of the library's view, so out of the graph's too.
     asResult(fetchAllRows<DocRow>((from, to) => supabase.from("documents")
-      .select("id, document_number, title, library_id, unit_id, sheet_number, sheet_total")
+      .select("id, document_number, title, library_id, unit_id, sheet_number, sheet_total, status, rev, revision, updated_at, checked_out_by, checked_out_by_name")
       .eq("org_id", orgId).neq("status", "Archived")
       .order("updated_at", { ascending: false, nullsFirst: false }).order("id")
       .range(from, Math.min(to, DOC_CAP - 1)), DOC_CAP)),
@@ -274,6 +287,12 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
       label,
       sub: d.document_number ? (d.title ?? undefined) : undefined,
       href: `/documents/${d.library_id}?doc=${d.id}`, degree: 0,
+      meta: {
+        status: d.status ?? undefined,
+        rev: d.rev ?? d.revision ?? undefined,
+        updatedAt: d.updated_at ?? undefined,
+        checkedOutBy: d.checked_out_by ? (d.checked_out_by_name || "someone") : undefined,
+      },
     });
   }
 

@@ -431,6 +431,42 @@ body {
   border-color: color-mix(in oklab, var(--color-complement) 45%, var(--color-border)) !important;
 }
 
+/* Home's site map: the same soft wash as the focal card, a little more of
+   it at the far corner so the map has a floor to stand on. It opens from a
+   thin line across its middle (clip-path reveal), once. */
+.site-soft {
+  background:
+    radial-gradient(70% 90% at 100% 100%, color-mix(in oklab, var(--color-complement) 16%, transparent), transparent 70%),
+    radial-gradient(80% 110% at 0% 0%, color-mix(in oklab, var(--color-complement) 20%, transparent), transparent 70%),
+    var(--color-surface);
+  border-color: color-mix(in oklab, var(--color-complement) 40%, var(--color-border)) !important;
+}
+@keyframes site-reveal { from { clip-path: inset(48% 0 48% 0 round 12px); opacity: 0.4; } to { clip-path: inset(0 0 0 0 round 0); opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .site-reveal { animation: site-reveal 520ms var(--ease-fluid) backwards; }
+}
+/* The map's place while it draws: its shape, breathing (still under
+   reduced motion). */
+.site-loading {
+  background: color-mix(in srgb, var(--color-border) 45%, transparent);
+  animation: skeleton-pulse 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) { .site-loading { animation: none; } }
+/* A number on the map: a small frosted card that reads on the light wash
+   and on the night scene. */
+.site-chip {
+  display: inline-flex; align-items: center; gap: 0.625rem;
+  min-height: 2.75rem; padding: 0.375rem 0.75rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-surface) 82%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 150ms, transform 150ms;
+}
+.site-chip:hover { border-color: var(--color-border-strong); }
+.site-chip:active { transform: scale(0.98); }
+
 /* The sheet's own colors, kept so anything opened from a dark or tinted
    area (a menu, a help popover) can return to them. */
 :root, .dark {
