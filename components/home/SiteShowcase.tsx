@@ -2,8 +2,16 @@
 
 // Your site (Home): the 3D site map, up front, as a working tool.
 //
-// The estate globe (operating areas, equipment types, equipment, their
-// documents) builds itself in when Home opens, turns slowly while nobody
+// The map is drawn around one thing at a time (View by): operating areas,
+// equipment, documents or projects, each with a few layers that switch on
+// and off in one click (documents, equipment types, closed projects, ...).
+// Switching glides every point to its new place; what's new grows out of
+// what it sits in. Point at anything and its branch lights up to the site
+// with a soft pulse, and a card says what it is and its latest facts. The
+// view's subject is drawn larger and in darker ink: size and weight carry
+// the structure, color is kept for what's picked and what's lit.
+//
+// It builds itself in when Home opens, turns slowly while nobody
 // touches it, and lights what matters in four views:
 //   Needs you   what's on your list, on the equipment and drawings it's about
 //               (red late, amber your turn, soft blue news)
@@ -22,7 +30,8 @@
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints } from "lucide-react";
+import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, type LucideIcon } from "lucide-react";
+import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { useRole } from "@/components/providers/RoleContext";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import { CountUp } from "@/components/ui/CountUp";
@@ -34,7 +43,8 @@ import { GraphSim } from "@/lib/graphSim";
 import { DEFAULT_GRAPH_SETTINGS, type GraphSettings } from "@/lib/graphSettings";
 import { globalGraphHref } from "@/lib/estate/lenses";
 import { themeColor } from "@/components/graph/graphTheme";
-import { siteFacts, lensItems, metaLines, findOnMap, LENSES, type Lens, type LitItem } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, recordLines, findOnMap, LENSES, type Lens, type LitItem } from "@/lib/siteShowcase";
+import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
 import { useKept } from "./useKept";
 import type { TodayNeeds } from "./useTodayNeeds";
 
@@ -45,6 +55,29 @@ const SETTINGS: GraphSettings = { ...DEFAULT_GRAPH_SETTINGS, mode: "3d", layout3
 const EMPTY = new Set<string>();
 // The points fly in once per app open (the first Home), not on every return.
 let builtThisLoad = false;
+
+const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, document: FileText, project: FolderKanban };
+/** The view you left it on (this browser only): focus, layers, names. */
+const VIEW_KEY = "site-map-view";
+type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean };
+function readView(): SavedView {
+  const none: SavedView = { focus: "area", aspects: {}, names: true };
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null") as Partial<SavedView> | null;
+    if (!v || typeof v !== "object") return none;
+    return {
+      focus: FOCI.some((f) => f.key === v.focus) ? (v.focus as Focus) : "area",
+      aspects: v.aspects && typeof v.aspects === "object" ? v.aspects : {},
+      names: v.names !== false,
+    };
+  } catch { return none; }
+}
+/** The one-click way back when a layer filters everything out. */
+const EMPTY_FIX: Partial<Record<Focus, { key: AspectKey; on: boolean; label: string }>> = {
+  project: { key: "closed", on: true, label: "Show closed projects" },
+  equipment: { key: "bareOnly", on: false, label: "Show all equipment" },
+  document: { key: "untiedOnly", on: false, label: "Show all documents" },
+};
 
 export default function SiteShowcase({ needs, className = "" }: { needs: TodayNeeds; className?: string }) {
   const { activeOrgId, activeRole } = useRole();
@@ -66,15 +99,45 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   const [q, setQ] = React.useState("");
   const [full, setFull] = React.useState(false);
   const [showAll, setShowAll] = React.useState(false);
+  // What the map is drawn around, and its layers. Read once, kept as you go.
+  const [saved] = React.useState(() => (typeof window === "undefined" ? { focus: "area" as Focus, aspects: {}, names: true } : readView()));
+  const [focus, setFocus] = React.useState<Focus>(saved.focus);
+  const [aspects, setAspects] = React.useState<Partial<Record<Focus, AspectState>>>(saved.aspects);
+  const [names, setNames] = React.useState(saved.names);
+  React.useEffect(() => {
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names })); } catch { /* a remembered view is a nicety */ }
+  }, [focus, aspects, names]);
   const sim = React.useMemo(() => new GraphSim(), []);
   const [assemble] = React.useState(() => !builtThisLoad);
   React.useEffect(() => { if (graph) builtThisLoad = true; }, [graph]);
 
   const byId = React.useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
-  const globe = React.useMemo(() => (graph ? estateGlobe(graph.nodes, graph.edges, { open }) : null), [graph, open]);
-  // Framed once per estate, not every time something opens.
-  const frame = React.useMemo(() => (graph ? estateGlobe(graph.nodes, graph.edges).nodes : null), [graph]);
+  const asp = aspects[focus];
+  const on = aspectsFor(focus, asp);
+  const tree = React.useMemo(() => (graph ? focusTree(focus, graph.nodes, graph.edges, asp) : null), [graph, focus, asp]);
+  // The Documents view is about documents: their numbered series show
+  // straight away (each holder opens into its groups), not one dot each.
+  const holders = React.useMemo(() => (tree && focus === "document" ? new Set(tree.filter((t) => t.kind === "document" && t.parentId).map((t) => t.parentId as string)) : null), [tree, focus]);
+  const seeded = React.useRef<Set<string> | null>(null);
+  React.useEffect(() => {
+    if (!holders || seeded.current === holders) return;
+    seeded.current = holders;
+    setOpen(new Set(holders));
+  }, [holders]);
+  const globe = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { open, tree }) : null), [graph, tree, open]);
+  // Framed once per view, not every time something opens.
+  const frame = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { tree, open: holders ?? undefined }).nodes : null), [graph, tree, holders]);
   const facts = React.useMemo(() => (graph ? siteFacts(graph.nodes, graph.edges) : null), [graph]);
+  const inView = React.useMemo(() => (tree ? focusSummary(focus, tree) : ""), [focus, tree]);
+  const records = React.useMemo(() => (graph && facts ? recordLines(graph.nodes, graph.edges, facts) : new Map<string, string[]>()), [graph, facts]);
+
+  const switchFocus = (f: Focus) => {
+    if (f === focus) return;
+    setFocus(f); setOpen(new Set()); setSelected(null); setPending(null); setShowAll(false);
+  };
+  const toggleAspect = (k: AspectKey, to?: boolean) => {
+    setAspects((a) => ({ ...a, [focus]: { ...a[focus], [k]: to ?? !aspectsFor(focus, a[focus])[k] } }));
+  };
 
   // Status colors as the canvas needs them (it can't read var()), per mode.
   const colors = React.useMemo(() => ({
@@ -98,18 +161,26 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   const lensNow: Lens = lens ?? (views && views.needs.items.length ? "needs" : "week");
   const view = views?.[lensNow] ?? null;
 
-  // Hover cards: the record's facts, and why a point is lit.
+  // Hover cards, by record: why it's lit first, then its latest facts.
   const meta = React.useMemo(() => {
-    const m = new Map<string, string[]>();
+    const m = new Map(records);
     if (!globe) return m;
-    for (const n of globe.nodes) { const g = byId.get(n.id); const lines = g ? metaLines(g) : []; if (lines.length) m.set(n.id, lines); }
+    const drawnById = new Map(globe.nodes.map((n) => [n.id, n]));
+    const lit = new Map<string, string[]>();
     for (const it of view?.items ?? []) {
-      const lines = m.get(it.at) ?? [];
-      if (lines.length < 6) lines.push(it.at === it.id ? it.detail : `${it.title}: ${it.detail}`);
-      m.set(it.at, lines);
+      const key = drawnById.get(it.at)?.ref ?? it.at;
+      const l = lit.get(key) ?? [];
+      if (l.length < 3) l.push(it.at === it.id ? it.detail : `${it.title}: ${it.detail}`);
+      lit.set(key, l);
     }
+    for (const [k, l] of lit) m.set(k, [...l, ...(records.get(k) ?? [])]);
     return m;
-  }, [globe, byId, view]);
+  }, [globe, records, view]);
+
+  // A pick that isn't on the map any more (another view, a layer off) lets go.
+  React.useEffect(() => {
+    if (selected && globe && !globe.info.has(selected.id)) setSelected(null);
+  }, [globe, selected]);
 
   // Feed the fixed layout to the scene.
   React.useEffect(() => {
@@ -221,7 +292,11 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
 
   const items = view?.items ?? [];
   const shown = showAll ? items : items.slice(0, 6);
-  const selItems = selected ? items.filter((it) => it.at === selected.id || it.id === selected.id) : [];
+  const layers = [
+    ...ASPECTS[focus].map((a) => ({ key: `${focus}:${a.key}`, on: on[a.key], usual: a.on, label: a.label, title: a.title, onClick: () => toggleAspect(a.key) })),
+    { key: "names", on: names, usual: true, label: "Names", title: "Names on the map. Off, only what you pick or point at is named", onClick: () => setNames((v) => !v) },
+  ];
+  const selItems = selected ? items.filter((it) => it.at === selected.id || it.id === (selected.ref ?? selected.id)) : [];
 
   return (
     <section aria-label="Your site"
@@ -248,9 +323,16 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
             {full ? <Minimize2 aria-hidden className="w-4 h-4" /> : <Maximize2 aria-hidden className="w-4 h-4" />}
           </button>
         </div>
-        <div className="w-full">
-          <LensSwitch lens={lensNow} counts={Object.fromEntries(LENSES.map((l) => [l.key, views?.[l.key].items.length ?? 0])) as Record<Lens, number>}
-            onLens={(l) => { setLens(l); setShowAll(false); setSelected(null); }} />
+        {/* What the map is drawn around, and its layers: one click each. */}
+        <div className="w-full flex flex-wrap items-center gap-x-3 gap-y-2">
+          <Segmented label="View the map by" value={focus} onPick={switchFocus} stack
+            className="grid grid-cols-4 w-full @[30rem]/site:inline-flex @[30rem]/site:w-auto"
+            options={FOCI.map((f) => ({ key: f.key, label: f.label, icon: FOCUS_ICON[f.key], short: f.key === "document" ? "Docs" : undefined }))} />
+          <div role="group" aria-label="Show on the map" className="hidden @[30rem]/site:flex flex-wrap items-center gap-1.5">
+            {layers.slice(0, -1).map((l) => <LayerToggle key={l.key} on={l.on} label={l.label} title={l.title} onClick={l.onClick} />)}
+            <span aria-hidden className="w-px h-5 bg-[var(--color-border)] mx-0.5" />
+            <LayerToggle on={names} label="Names" title={layers[layers.length - 1].title} onClick={() => setNames((v) => !v)} />
+          </div>
         </div>
       </header>
 
@@ -264,8 +346,26 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
               flyTo={fly} frameAll={frame} pinned info={globe.info}
               onSelect={onSelect} onOpen={onOpen}
               tone={deep ? "dark" : "light"} showcase spin assemble={assemble} lights={view?.lights} meta={meta}
+              subject={SUBJECT[focus]} labels={names}
             />
           </Suspense>
+          {/* On a phone the layers are one picker on the map's corner, the
+              way map apps do it, not rows of chips above it. */}
+          <div className="absolute right-3 top-3 z-20"><LayersPicker items={layers} /></div>
+          {/* What's in view, said in a few words; read out when it changes. */}
+          <p aria-live="polite" className="absolute left-3 top-3 z-10 max-w-[calc(100%-150px)] @[30rem]/site:max-w-[calc(100%-24px)] rounded-xl leading-snug @[30rem]/site:truncate @[30rem]/site:rounded-full px-2.5 py-1 text-caption font-medium tabular-nums text-[var(--color-text-muted)] bg-[color-mix(in_srgb,var(--color-surface)_78%,transparent)] backdrop-blur-sm pointer-events-none">
+            {inView}
+          </p>
+          {globe.nodes.length === 0 && (
+            <div className="absolute inset-0 z-10 grid place-items-center p-6 text-center">
+              <div className="max-w-xs">
+                <p className="text-body text-[var(--color-text-muted)]">{focusEmpty(focus, asp)}</p>
+                {EMPTY_FIX[focus] && on[EMPTY_FIX[focus]!.key] !== EMPTY_FIX[focus]!.on && (
+                  <button type="button" onClick={() => toggleAspect(EMPTY_FIX[focus]!.key, EMPTY_FIX[focus]!.on)} className={`${heroQuiet} mt-3`}>{EMPTY_FIX[focus]!.label}</button>
+                )}
+              </div>
+            </div>
+          )}
           {/* The two numbers worth watching; each opens its view. */}
           <div className="absolute left-3 bottom-3 z-10 flex flex-wrap gap-2 pointer-events-none">
             {facts.tiedPct !== null && (
@@ -283,12 +383,16 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
               <span className="hidden @[26rem]/site:inline-flex"><Sparkline values={facts.spark} width={64} height={24} color="var(--color-current)" fill ariaLabel={`Changes per day this week: ${facts.spark.join(", ")}`} /></span>
             </button>
           </div>
-          <p aria-hidden className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] max-sm:hidden pointer-events-none">Drag to turn · scroll to zoom · tap a point</p>
+          <p aria-hidden className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] max-sm:hidden pointer-events-none">Point at anything to trace it · drag to turn · scroll to zoom</p>
         </div>
 
         {/* Find, then the view's list or the picked thing's card. */}
         <aside className={`w-full @[56rem]/site:w-[340px] shrink-0 border-t @[56rem]/site:border-t-0 @[56rem]/site:border-l border-[var(--color-border)] flex flex-col min-h-0 ${full ? "max-h-[45dvh] @[56rem]/site:max-h-none" : "@[56rem]/site:h-[460px]"}`}>
-          <div className="p-3 sm:p-4 pb-2">
+          <div className="p-3 sm:p-4 pb-2 space-y-2.5">
+            <Segmented label="What the map lights" value={lensNow}
+              onPick={(l) => { setLens(l); setShowAll(false); setSelected(null); }}
+              className="grid grid-cols-2 @[30rem]/site:grid-cols-4 @[56rem]/site:grid-cols-2 w-full"
+              options={LENSES.map((l) => ({ key: l.key, label: l.label, count: views?.[l.key].items.length ?? 0 }))} />
             <label className="relative block">
               <span className="sr-only">Find a tag or drawing on the map</span>
               <Search aria-hidden className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
@@ -323,7 +427,8 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
                 {!found.length && <li className="px-2.5 py-2 text-body text-[var(--color-text-muted)]">Nothing on the map by that name.</li>}
               </ul>
             ) : selected ? (
-              <PickedCard key={selected.id} node={selected} full={byId.get(selected.id) ?? null} info={globe.info.get(selected.id) ?? null}
+              <PickedCard key={selected.id} node={selected} full={byId.get(selected.ref ?? selected.id) ?? null} info={globe.info.get(selected.id) ?? null}
+                lines={selected.type === "document" ? [] : records.get(selected.ref ?? selected.id) ?? []}
                 items={selItems} onClose={() => setSelected(null)} onNeedOpened={(key) => { const r = needs.rows.find((x) => x.key === key); if (r) needs.opened(r); }}
                 needLink={(key) => needs.rows.find((x) => x.key === key)?.link ?? null} />
             ) : (
@@ -362,41 +467,120 @@ function kindWord(n: GraphNode): string {
 }
 
 function summary(lens: Lens, n: number, off: number): string {
-  const offWords = off ? ` (${off} more not on the map)` : "";
-  if (lens === "needs") return n ? `${n} thing${n === 1 ? "" : "s"} that need you, on the map${offWords}.` : off ? `Nothing that needs you sits on the map (${off} elsewhere).` : "Nothing needs you right now.";
-  if (lens === "week") return n ? `${n} document${n === 1 ? "" : "s"} changed in the last 7 days.` : "No documents changed this week.";
-  if (lens === "gaps") return n ? `${n} gap${n === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment.` : "No gaps: every document is tied to equipment.";
-  return n ? `${n} checked out or in draft.` : "Nothing is checked out or in draft.";
+  // A view shows what it draws; the rest is counted, not hidden.
+  const more = off ? ` (${off} more not in this view)` : "";
+  if (lens === "needs") return n ? `${n} thing${n === 1 ? "" : "s"} that need you, on the map${more}.` : off ? `Nothing that needs you is in this view (${off} elsewhere).` : "Nothing needs you right now.";
+  if (lens === "week") return n ? `${n} document${n === 1 ? "" : "s"} changed in the last 7 days${more}.` : off ? `None in this view (${off} changed elsewhere).` : "No documents changed this week.";
+  if (lens === "gaps") return n ? `${n} gap${n === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment${more}.` : off ? `No gaps in this view (${off} elsewhere).` : "No gaps: every document is tied to equipment.";
+  return n ? `${n} checked out or in draft${more}.` : off ? `None in this view (${off} elsewhere).` : "Nothing is checked out or in draft.";
 }
 
-/** The four views. The marker slides to the one you pick (sliding marker,
- *  from the side menu reel); each says how many it lights. */
-function LensSwitch({ lens, counts, onLens }: { lens: Lens; counts: Record<Lens, number>; onLens: (l: Lens) => void }) {
+/** A row of choices with a marker that slides to the one you pick
+ *  (sliding marker, from the side menu reel): what the map is drawn
+ *  around, and what it lights. Wraps to two rows on a narrow phone. */
+function Segmented<K extends string>({ label, value, options, onPick, className, stack = false }: {
+  label: string; value: K; onPick: (k: K) => void; className: string;
+  options: Array<{ key: K; label: string; icon?: LucideIcon; count?: number; short?: string }>;
+  /** On a phone: icon over a short word, four across in one row. */
+  stack?: boolean;
+}) {
   const wrap = React.useRef<HTMLDivElement | null>(null);
   const [mark, setMark] = React.useState<{ x: number; y: number; w: number; h: number } | null>(null);
   React.useLayoutEffect(() => {
     const place = () => {
-      const el = wrap.current?.querySelector<HTMLButtonElement>(`[data-lens="${lens}"]`);
+      const el = wrap.current?.querySelector<HTMLButtonElement>(`[data-key="${value}"]`);
       if (el) setMark({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
     };
     place();
-    // The four wrap to two rows on a narrow phone: follow the layout.
     const ro = new ResizeObserver(place);
     if (wrap.current) ro.observe(wrap.current);
     return () => ro.disconnect();
-  }, [lens, counts]);
+  }, [value, options.length]);
   return (
-    <div ref={wrap} role="radiogroup" aria-label="What the map lights"
-      className="relative grid grid-cols-2 w-full @[30rem]/site:inline-flex @[30rem]/site:w-auto items-center gap-0.5 p-0.5 rounded-lg border border-[var(--color-border-strong)] bg-[color-mix(in_srgb,var(--color-surface-2)_80%,transparent)]">
+    <div ref={wrap} role="radiogroup" aria-label={label}
+      className={`relative items-center gap-0.5 p-0.5 rounded-lg border border-[var(--color-border-strong)] bg-[color-mix(in_srgb,var(--color-surface-2)_80%,transparent)] ${className}`}>
       {mark && <span aria-hidden className="absolute top-0 left-0 rounded-md bg-[var(--color-surface)] ring-1 ring-[var(--color-border-strong)] shadow-[var(--shadow-xs)] transition-[transform,width,height] duration-200 ease-out motion-reduce:transition-none"
         style={{ transform: `translate(${mark.x}px, ${mark.y}px)`, width: mark.w, height: mark.h }} />}
-      {LENSES.map((l) => (
-        <button key={l.key} type="button" role="radio" aria-checked={lens === l.key} data-lens={l.key} onClick={() => onLens(l.key)}
-          className={`relative shrink-0 whitespace-nowrap inline-flex items-center justify-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-md text-body font-semibold transition-colors ${lens === l.key ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
-          {l.label}
-          {counts[l.key] > 0 && <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{counts[l.key]}</span>}
-        </button>
-      ))}
+      {options.map((o) => {
+        const Icon = o.icon;
+        const now = value === o.key;
+        return (
+          <button key={o.key} type="button" role="radio" aria-checked={now} data-key={o.key} onClick={() => onPick(o.key)}
+            className={`relative min-w-0 whitespace-nowrap inline-flex items-center justify-center rounded-md font-semibold transition-colors ${stack
+              ? "flex-col gap-0.5 h-12 pointer-coarse:h-12 px-1 text-caption @[30rem]/site:flex-row @[30rem]/site:gap-1.5 @[30rem]/site:h-8 @[30rem]/site:pointer-coarse:h-11 @[30rem]/site:px-3 @[30rem]/site:text-body"
+              : "shrink-0 gap-1.5 h-8 pointer-coarse:h-11 px-3 text-body"} ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
+            {Icon && <Icon aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${now ? "scale-110" : ""}`} />}
+            {o.short ? <><span className="@[30rem]/site:hidden">{o.short}</span><span className="hidden @[30rem]/site:inline">{o.label}</span></> : o.label}
+            {!!o.count && <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{o.count}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A layer that switches on and off in one click: a quiet pill with a
+ *  check that draws in when it's on. Ink only, no hue. */
+function LayerToggle({ on, label, title, onClick }: { on: boolean; label: string; title: string; onClick: () => void }) {
+  return (
+    <button type="button" aria-pressed={on} title={title} onClick={onClick}
+      className={`inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-1.5 pr-2.5 rounded-full border text-body font-medium transition-[background-color,border-color,color,box-shadow] duration-150 active:scale-[0.98] ${on
+        ? "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-[var(--shadow-xs)]"
+        : "border-[var(--color-border)] bg-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]"}`}>
+      <span aria-hidden className={`grid place-items-center w-[18px] h-[18px] rounded-full transition-colors duration-150 ${on ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "ring-1 ring-inset ring-[var(--color-border-strong)]"}`}>
+        {on && <Check className="w-3 h-3 ui-check-draw" strokeWidth={3} />}
+      </span>
+      {label}
+    </button>
+  );
+}
+
+/** The layers as one picker (a phone): "Layers", then the same one-click
+ *  switches in a small panel that stays open while you flip them. */
+function LayersPicker({ items }: { items: Array<{ key: string; on: boolean; usual: boolean; label: string; title: string; onClick: () => void }> }) {
+  const [open, setOpen] = React.useState(false);
+  const box = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent | TouchEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("touchstart", away);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("touchstart", away); };
+  }, [open]);
+  useEscapeClose(() => setOpen(false), open);
+  // Changed from how the view starts: the dot says the map isn't showing
+  // its usual layers.
+  const off = items.filter((i) => i.on !== i.usual).length;
+  return (
+    <div ref={box} className="relative @[30rem]/site:hidden">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={heroQuiet}
+        aria-label={off ? `Layers, ${off} changed` : "Layers"} title={off ? `${off} layer${off === 1 ? "" : "s"} changed` : "What the map shows"}>
+        {/* A changed layer shows as a small dot on the icon: the button
+            keeps its width on a 320 px phone. */}
+        <span aria-hidden className="relative inline-flex">
+          <Layers className="w-4 h-4" />
+          {off > 0 && <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[var(--color-text)] ring-2 ring-[var(--color-surface)]" />}
+        </span>
+        Layers
+        <ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div role="group" aria-label="Show on the map"
+          className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-3rem)] origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
+          {items.map((i, n) => (
+            <React.Fragment key={i.key}>
+              {n === items.length - 1 && <div aria-hidden className="my-1 h-px bg-[var(--color-border)]" />}
+              <button type="button" aria-pressed={i.on} title={i.title} onClick={i.onClick}
+                className="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded-lg text-left text-body font-medium text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]">
+                <span aria-hidden className={`grid place-items-center shrink-0 w-[18px] h-[18px] rounded-full transition-colors duration-150 ${i.on ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "ring-1 ring-inset ring-[var(--color-border-strong)]"}`}>
+                  {i.on && <Check className="w-3 h-3 ui-check-draw" strokeWidth={3} />}
+                </span>
+                {i.label}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -414,10 +598,11 @@ function TiedRing({ pct }: { pct: number }) {
 }
 
 /** What you picked: its record, why it's lit, and what to do with it. */
-function PickedCard({ node, full, info, items, onClose, onNeedOpened, needLink }: {
+function PickedCard({ node, full, info, lines, items, onClose, onNeedOpened, needLink }: {
   node: GraphNode; full: GraphNode | null; info: { kindLabel: string; docs: number; equipment: number } | null;
-  items: LitItem[]; onClose: () => void; onNeedOpened: (key: string) => void; needLink: (key: string) => string | null;
+  lines: string[]; items: LitItem[]; onClose: () => void; onNeedOpened: (key: string) => void; needLink: (key: string) => string | null;
 }) {
+  const recId = node.ref ?? node.id;
   const [copied, setCopied] = React.useState(false);
   const title = node.label.replace(/ · \d+ docs?$/, "");
   const rec = full ?? node;
@@ -437,7 +622,8 @@ function PickedCard({ node, full, info, items, onClose, onNeedOpened, needLink }
         <div className="min-w-0 flex-1">
           <p className="text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">{info?.kindLabel ?? kindWord(node)}{rec.category ? ` · ${rec.category}` : ""}</p>
           <h3 className="mt-0.5 font-display text-reading font-semibold leading-snug text-[var(--color-text)] break-words">{title}</h3>
-          {rec.sub && rec.sub !== info?.kindLabel && <p className="text-body text-[var(--color-text-muted)] break-words">{rec.sub}</p>}
+          {rec.sub && rec.sub !== info?.kindLabel && <p className="text-body text-[var(--color-text-muted)] break-words">{rec.type === "project" ? rec.sub.charAt(0).toUpperCase() + rec.sub.slice(1) : rec.sub}</p>}
+          {lines.length > 0 && <p className="mt-1 text-body text-[var(--color-text-muted)] break-words">{lines.join(" · ")}</p>}
         </div>
         <button type="button" onClick={onClose} aria-label="Close" className="shrink-0 w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]">
           <X aria-hidden className="w-4 h-4" />
@@ -472,7 +658,7 @@ function PickedCard({ node, full, info, items, onClose, onNeedOpened, needLink }
             {copied ? <><Check aria-hidden className="w-4 h-4 text-[var(--state-released)]" /> Copied</> : <><Copy aria-hidden className="w-4 h-4" /> Copy {rec.type === "asset" ? "tag" : "number"}</>}
           </button>
         )}
-        {!node.id.startsWith("__") && byGraphId(node.id) && <Link href={globalGraphHref(node.id)} className={heroQuiet}>On the full map</Link>}
+        {!recId.startsWith("__") && byGraphId(recId) && <Link href={globalGraphHref(recId)} className={heroQuiet}>On the full map</Link>}
       </div>
     </div>
   );

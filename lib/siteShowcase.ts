@@ -200,3 +200,74 @@ export function findOnMap(q: string, nodes: GraphNode[], limit = 8): GraphNode[]
   scored.sort((a, b) => b.s - a.s || a.n.label.localeCompare(b.n.label, undefined, { numeric: true }));
   return scored.slice(0, limit).map((x) => x.n);
 }
+
+/** Hover lines for every record, by id: a document's status and the
+ *  equipment it's on, a piece of equipment's area and last change, an
+ *  area's week, a project's documents. Facts only, a few words each. */
+export function recordLines(nodes: GraphNode[], edges: GraphEdge[], facts: SiteFacts, now = Date.now()): Map<string, string[]> {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const week = new Set(facts.week), drafts = new Set(facts.drafts), out = new Set(facts.out);
+  const add = (m: Map<string, Set<string>>, k: string, v: string) => { const s = m.get(k); if (s) s.add(v); else m.set(k, new Set([v])); };
+  const docsOfAsset = new Map<string, Set<string>>(), assetsOfDoc = new Map<string, Set<string>>();
+  const assetsOfArea = new Map<string, Set<string>>(), docsOfArea = new Map<string, Set<string>>();
+  const docsOfProject = new Map<string, Set<string>>();
+  const areaOf = new Map<string, string>();
+  for (const e of edges) {
+    const a = byId.get(e.a), b = byId.get(e.b);
+    if (!a || !b) continue;
+    const pick = (t: string) => (a.type === t ? a : b.type === t ? b : null);
+    const doc = pick("document");
+    if (TIES.has(e.type)) {
+      const eq = pick("asset");
+      if (doc && eq) { add(docsOfAsset, eq.id, doc.id); add(assetsOfDoc, doc.id, eq.id); }
+    } else if (e.type === "unit") {
+      const u = pick("unit"), eq = pick("asset");
+      if (u && eq) { add(assetsOfArea, u.id, eq.id); if (!areaOf.has(eq.id)) areaOf.set(eq.id, u.label); }
+      else if (u && doc) add(docsOfArea, u.id, doc.id);
+    } else if (e.type === "project") {
+      const p = pick("project");
+      if (p && doc) add(docsOfProject, p.id, doc.id);
+    }
+  }
+  /** Last change, drafts, checked out, changed this week, over documents. */
+  const over = (ids: Iterable<string>, withWeek: boolean): string[] => {
+    let last = NaN, nDraft = 0, nOut = 0, nWeek = 0;
+    for (const id of ids) {
+      const at = Date.parse(byId.get(id)?.meta?.updatedAt ?? "");
+      if (Number.isFinite(at) && !(at <= last)) last = at;
+      if (drafts.has(id)) nDraft++;
+      if (out.has(id)) nOut++;
+      if (week.has(id)) nWeek++;
+    }
+    return [
+      withWeek && nWeek ? `${nWeek} changed this week` : Number.isFinite(last) ? `Last change ${agoShort(last, now)}` : "",
+      nDraft ? `${nDraft} in draft` : "",
+      nOut ? `${nOut} checked out` : "",
+    ].filter(Boolean);
+  };
+  const lines = new Map<string, string[]>();
+  for (const n of nodes) {
+    let l: string[] = [];
+    if (n.type === "document") {
+      l = metaLines(n, now);
+      const eq = [...(assetsOfDoc.get(n.id) ?? [])].map((id) => byId.get(id)!.label);
+      if (eq.length) l.push(`On ${eq[0]}${eq.length > 1 ? ` and ${eq.length - 1} more` : ""}`);
+    } else if (n.type === "asset") {
+      const area = areaOf.get(n.id);
+      if (area) l.push(`In ${area}`);
+      l.push(...over(docsOfAsset.get(n.id) ?? [], false));
+    } else if (n.type === "unit") {
+      const eq = assetsOfArea.get(n.id) ?? new Set<string>();
+      const docs = new Set(docsOfArea.get(n.id) ?? []);
+      let bare = 0;
+      for (const a of eq) { const d = docsOfAsset.get(a); if (!d?.size) bare++; for (const x of d ?? []) docs.add(x); }
+      l.push(...over(docs, true));
+      if (bare) l.push(`${bare} equipment with no documents`);
+    } else if (n.type === "project") {
+      l.push(...over(docsOfProject.get(n.id) ?? [], true));
+    }
+    if (l.length) lines.set(n.id, l);
+  }
+  return lines;
+}
+

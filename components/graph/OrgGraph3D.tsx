@@ -17,7 +17,7 @@ import type { GraphNode, GraphEdge, GraphNodeType, GraphEdgeType } from "@/lib/o
 import { GraphSim } from "@/lib/graphSim";
 import { groupColorFor, type GraphSettings } from "@/lib/graphSettings";
 import { NODE_COLORS_ON_DARK as NODE_COLORS, NODE_COLORS as NODE_COLORS_LIGHT, EDGE_RGB, ACCENT, rgbOf, themeColor } from "@/components/graph/graphTheme";
-import type { GlobeInfo, GlobeKind } from "@/lib/estate3d";
+import { HUB, type GlobeInfo, type GlobeKind } from "@/lib/estate3d";
 
 // three is heavy; keep it out of every other route's bundle.
 type Three = typeof import("three");
@@ -88,8 +88,14 @@ interface Props {
   /** Build in on first show: every point flies from a loose cloud to its
    *  place, the middle first (never with reduced motion). */
   assemble?: boolean;
-  /** Extra lines for a node's hover card (status, revision, last change). */
+  /** Extra lines for a node's hover card (status, revision, last change),
+   *  by record id. */
   meta?: Map<string, string[]>;
+  /** The kind of thing the view is about: drawn a little larger, in
+   *  darker ink, and named first. Size and weight, never a new color. */
+  subject?: GlobeKind;
+  /** Names on the map. Off, only what you pick or point at is named. */
+  labels?: boolean;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -218,6 +224,23 @@ function makeLabelSprite(
   return sprite;
 }
 
+/** Width in px of a label at the sprite's 64px font, before padding.
+ *  Cached: the map asks every frame. */
+const labelWidths = new Map<string, number>();
+let labelMeasure: CanvasRenderingContext2D | null = null;
+function labelTextWidth(text: string, weight: number): number {
+  const key = `${weight}|${text}`;
+  const hit = labelWidths.get(key);
+  if (hit !== undefined) return hit;
+  if (!labelMeasure) labelMeasure = document.createElement("canvas").getContext("2d");
+  const family = getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim() || "system-ui, sans-serif";
+  let w = text.length * 38.4;
+  if (labelMeasure) { labelMeasure.font = `${weight} 64px ${family}`; w = Math.ceil(labelMeasure.measureText(text).width); }
+  if (labelWidths.size > 4000) labelWidths.clear();
+  labelWidths.set(key, w);
+  return w;
+}
+
 /** 0: always named (areas, groups, projects, folded hubs); 1: named from
  *  mid range (equipment, equipment types); 2: up close (documents). */
 function labelTier(n: GraphNode): 0 | 1 | 2 {
@@ -230,10 +253,11 @@ export default function OrgGraph3D({
   nodes, edges, settings, sim, query, selectedId, highlightIds, pathIds,
   regions, flyTo, onSelect, onOpen, onSettled, frameAll, pinned = false, info,
   tone = "dark", showcase = false, lights, spin = false, assemble = false, meta,
+  subject, labels = true,
 }: Props) {
   // What the pointer is over, and a link someone clicked: plain HTML over
   // the canvas, so it reads like the rest of the app.
-  const [hover, setHover] = React.useState<{ x: number; y: number; title: string; lines: string[]; hint?: string; color?: string } | null>(null);
+  const [hover, setHover] = React.useState<{ x: number; y: number; title: string; lines: string[]; hint?: string; color?: string; kind?: string; flipX?: boolean; flipY?: boolean } | null>(null);
   const [linkCard, setLinkCard] = React.useState<{ x: number; y: number; a: GraphNode; b: GraphNode; why: string } | null>(null);
   const [gapIds, setGapIds] = React.useState<Set<string>>(new Set());
   const mountRef = React.useRef<HTMLDivElement | null>(null);
@@ -244,12 +268,12 @@ export default function OrgGraph3D({
   const live = React.useRef({
     nodes, edges, settings, sim, query, selectedId, highlightIds, pathIds,
     regions, onSelect, onOpen, onSettled, pinned, info, setHover, setLinkCard, gapIds,
-    tone, lights, spin, assemble, meta, showcase,
+    tone, lights, spin, assemble, meta, showcase, subject, labels,
   });
   live.current = {
     nodes, edges, settings, sim, query, selectedId, highlightIds, pathIds,
     regions, onSelect, onOpen, onSettled, pinned, info, setHover, setLinkCard, gapIds,
-    tone, lights, spin, assemble, meta, showcase,
+    tone, lights, spin, assemble, meta, showcase, subject, labels,
   };
   const light = tone === "light";
 
@@ -323,6 +347,16 @@ export default function OrgGraph3D({
       // The pulse around lit things: one ring per lit node.
       const ringMat = new THREE.MeshBasicMaterial({ map: ringTex, transparent: true, depthWrite: false });
       let rings: InstanceType<Three["InstancedMesh"]> | null = null;
+      // The dot that runs down a traced branch, from the site to what you
+      // point at: one soft point per link it is on, in the main color.
+      const PULSE_MAX = 48;
+      const pulseMat = new THREE.MeshBasicMaterial({ map: dot, transparent: true, depthWrite: false, depthTest: false });
+      const pulses = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), pulseMat, PULSE_MAX);
+      pulses.frustumCulled = false;
+      pulses.renderOrder = 6;
+      for (let i = 0; i < PULSE_MAX; i++) pulses.setColorAt(i, new THREE.Color(1, 1, 1));
+      pulses.count = 0;
+      scene.add(pulses);
 
       // ── Links: solid buffer + a dashed buffer for proposals ────────────
       const linkGeo = new THREE.BufferGeometry();
@@ -356,6 +390,7 @@ export default function OrgGraph3D({
       const camDir = new THREE.Vector3();
       const scratchV = new THREE.Vector3();
       const upVec = new THREE.Vector3();
+      const rightVec = new THREE.Vector3();
       let hoverId: string | null = null;
       let hoverEdge: GraphEdge | null = null;
 
@@ -460,17 +495,22 @@ export default function OrgGraph3D({
       const describe = (n: GraphNode) => {
         const inf = live.current.info?.get(n.id);
         const title = n.label.replace(/ · \d+ docs?$/, "");
-        const extra = live.current.meta?.get(n.id) ?? [];
+        // Record facts follow the record: a copy (equipment drawn on a
+        // second project) says what the equipment itself says.
+        const extra = live.current.meta?.get(n.ref ?? n.id) ?? [];
         const lightNow = live.current.tone === "light";
         if (!inf) return { title, lines: [n.sub ?? n.type, `${n.degree} connection${n.degree === 1 ? "" : "s"}`, ...extra], hint: "Click for details · double-click to open", color: (lightNow ? NODE_COLORS_LIGHT : NODE_COLORS)[n.type] };
-        const lines = [inf.kindLabel + (n.sub && n.sub !== inf.kindLabel ? ` · ${n.sub}` : "")];
+        const lines: string[] = [];
+        const sub = n.type === "project" && n.sub ? n.sub.charAt(0).toUpperCase() + n.sub.slice(1) : n.sub;
+        if (sub && sub !== inf.kindLabel && sub !== title) lines.push(sub);
         const counts = [inf.equipment && inf.kind !== "asset" ? `${inf.equipment} equipment` : "", inf.docs ? `${inf.docs} document${inf.docs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
         if (counts) lines.push(counts);
-        if (inf.kind === "asset" && !inf.docs) lines.push("No documents tied to it yet");
-        lines.push(...extra);
+        if (inf.kind === "asset" && !inf.docs && !n.ref) lines.push("No documents tied to it yet");
+        for (const l of extra) if (!lines.includes(l)) lines.push(l);
         const hint = inf.openable ? (inf.open ? "Click again to fold its documents" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
           : inf.kind === "document" ? "Double-click to open the document" : "Click to fly to it";
-        return { title, lines, hint, color: lightNow ? GLOBE_LIGHT[inf.kind] : GLOBE_STYLE[inf.kind].color };
+        // "Vessels (14)" says its count on the next line: the title is the name.
+        return { title: counts ? title.replace(/ \(\d[\d,]*\)$/, "") : title, lines: lines.slice(0, 6), hint, kind: inf.kindLabel, color: lightNow ? GLOBE_LIGHT[inf.kind] : GLOBE_STYLE[inf.kind].color };
       };
 
       // ── Input ──────────────────────────────────────────────────────────
@@ -537,7 +577,19 @@ export default function OrgGraph3D({
           const rect = el.getBoundingClientRect();
           const x = e.clientX - rect.left, y = e.clientY - rect.top;
           const n = id ? live.current.nodes.find((v) => v.id === id) : null;
-          if (n) { live.current.setHover({ x, y, ...describe(n) }); hoverEdge = null; return; }
+          if (n) {
+            // The card sits on the side away from what it hangs on, so the
+            // branch it traces stays in view.
+            let flipX = false, flipY = false;
+            const par = live.current.info?.get(n.id)?.parentId;
+            const pp = par ? live.current.sim.get(par) : undefined;
+            if (pp) {
+              scratchV.set(pp.x, pp.y, pp.z).project(camera);
+              const sx = ((scratchV.x + 1) / 2) * rect.width, sy = ((1 - scratchV.y) / 2) * rect.height;
+              flipX = sx > x + 8; flipY = sy > y + 8;
+            }
+            live.current.setHover({ x, y, flipX, flipY, ...describe(n) }); hoverEdge = null; return;
+          }
           const edge = pickEdgeAt(e.clientX, e.clientY);
           hoverEdge = edge;
           if (edge?.why) {
@@ -651,6 +703,8 @@ export default function OrgGraph3D({
         const signature = `${ns.length}:${es.length}:${ns[0]?.id ?? ""}:${ns[ns.length - 1]?.id ?? ""}`;
         if (signature === builtFor) return;
         builtFor = signature;
+        // What the pointer was over may not be there any more.
+        hoverId = null; hoverEdge = null; live.current.setHover(null);
 
         if (mesh) { scene.remove(mesh); mesh.dispose(); }
         if (halo) { scene.remove(halo); halo.dispose(); }
@@ -710,6 +764,20 @@ export default function OrgGraph3D({
       let asmDone = false;
       let asmMax = 1;
       let lastTone = "";
+      // Where each point is DRAWN. A fixed layout that changes (another
+      // focus, a layer switched off, documents opened) glides to its new
+      // places instead of jumping: what stays moves across, what is new
+      // grows out of what it sits in. Snaps with reduced motion.
+      const drawn = new Map<string, { x: number; y: number; z: number }>();
+      let lastMorph = 0;
+      // Pointing at something traces its branch: the chain up to the site
+      // and what hangs directly off it, with a soft pulse running down it.
+      let branchKey = "";
+      let branch: Set<string> | null = null;
+      let branchDepth: Map<string, number> | null = null;
+      let branchEnd = 0;
+      let branchStart = 0;
+      const mix3 = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
       const frame = () => {
         if (disposed) return;
@@ -732,6 +800,8 @@ export default function OrgGraph3D({
           stars.visible = !lightNow;
           ringMat.blending = lightNow ? THREE.NormalBlending : THREE.AdditiveBlending;
           ringMat.needsUpdate = true;
+          pulseMat.blending = lightNow ? THREE.NormalBlending : THREE.AdditiveBlending;
+          pulseMat.needsUpdate = true;
           // Labels are drawn for one background: redraw them for the other.
           for (const c of [labelCache, regionCache]) {
             for (const sp of c.values()) { labelLayer.remove(sp); sp.material.map?.dispose(); sp.material.dispose(); }
@@ -772,8 +842,16 @@ export default function OrgGraph3D({
             desiredTarget.set((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
             const span = Math.max(200, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
             maxRadius = Math.max(9000, span * 2);
-            // Home's panel frames a little tighter: the site fills it.
-            desired.radius = span * (live.current.showcase ? 0.78 : 0.95);
+            // Home's panel frames a little tighter: the site fills it. A tall,
+            // narrow view (a phone) backs off until the whole layout fits
+            // across, whichever way it has turned.
+            desired.radius = (span * (live.current.showcase ? 0.78 : 0.95)) / Math.max(0.55, Math.min(1, camera.aspect));
+            if (camera.aspect < 1) {
+              let R = 0;
+              for (const p of pts) R = Math.max(R, Math.hypot(p.x - desiredTarget.x, p.y - desiredTarget.y, p.z - desiredTarget.z));
+              const halfH = Math.atan(Math.tan((camera.fov * Math.PI) / 360) * camera.aspect);
+              desired.radius = Math.max(desired.radius, (R * 0.95) / Math.sin(halfH));
+            }
             frameRadius = desired.radius;
             desired.phi = 1.15;
             touched();
@@ -815,7 +893,36 @@ export default function OrgGraph3D({
         const asmEl = asmStart ? performance.now() - asmStart : 0;
         const asmOn = !!asmStart && !asmDone;
         if (asmOn && asmEl > 1600) asmDone = true;
+        const morphOn = pinnedNow && !reduced && !asmOn;
+        if (morphOn) {
+          const tNow = performance.now();
+          const dt = lastMorph ? Math.min(64, tNow - lastMorph) : 16.7;
+          lastMorph = tNow;
+          // About 0.4 s to arrive, whatever the frame rate.
+          const a = 1 - Math.pow(0.86, dt / 16.7);
+          const fresh = drawn.size === 0;
+          const infM = live.current.info;
+          let alive = 0;
+          for (const n of ns) {
+            const p = s.get(n.id);
+            if (!p) continue;
+            alive++;
+            let d = drawn.get(n.id);
+            if (!d) {
+              const par = infM?.get(n.id)?.parentId;
+              const from = fresh ? p : (par ? drawn.get(par) : undefined) ?? p;
+              d = { x: from.x, y: from.y, z: from.z };
+              drawn.set(n.id, d);
+            }
+            d.x += (p.x - d.x) * a; d.y += (p.y - d.y) * a; d.z += (p.z - d.z) * a;
+          }
+          if (drawn.size > alive) {
+            const ids = new Set(ns.map((n) => n.id));
+            for (const id of drawn.keys()) if (!ids.has(id)) drawn.delete(id);
+          }
+        } else if (drawn.size) drawn.clear();
         const P = (id: string): { x: number; y: number; z: number } | undefined => {
+          if (morphOn) { const d = drawn.get(id); if (d) return d; }
           const p = s.get(id);
           if (!p || !asmOn) return p;
           const d = Math.hypot(p.x, p.y, p.z) / asmMax;
@@ -871,6 +978,23 @@ export default function OrgGraph3D({
           }
         } else focus = null;
 
+        const bKey = pinnedNow && inf && hoverId && !drag ? `${hoverId}|${builtFor}` : "";
+        if (bKey !== branchKey) {
+          branchKey = bKey; branch = null; branchDepth = null;
+          if (bKey && inf && hoverId) {
+            const chain: string[] = [hoverId];
+            let p = inf.get(hoverId)?.parentId ?? null;
+            while (p && !chain.includes(p)) { chain.push(p); p = inf.get(p)?.parentId ?? null; }
+            chain.reverse();
+            branch = new Set(chain);
+            branchDepth = new Map(chain.map((id, i) => [id, i]));
+            branchEnd = chain.length - 1;
+            for (const e of es) if (e.a === hoverId && inf.get(e.b)?.parentId === hoverId) { branch.add(e.b); branchDepth.set(e.b, chain.length); branchEnd = chain.length; }
+            branchStart = performance.now();
+          }
+        }
+        const subj = live.current.subject;
+
         // ── Nodes ────────────────────────────────────────────────────────
         const focalPx = renderer.domElement.clientHeight / (2 * Math.tan((camera.fov * Math.PI) / 360));
         const anyLit = !!lit && lit.size > 0;
@@ -887,8 +1011,16 @@ export default function OrgGraph3D({
           const matches = q.length >= 2 && n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(q);
           const gi = pinnedNow ? inf?.get(n.id) : undefined;
           const isGap = gaps.has(n.id);
-          const emphasis = isGap ? 1.9 : isSpot || inPath || isGold || matches ? (gi ? 1.35 : 1.7) : litHex ? 1.8 : 1;
-          const base = gi ? GLOBE_STYLE[gi.kind].r * (gi.kind === "asset" || gi.kind === "area" ? 1 + Math.min(0.8, Math.sqrt(gi.docs) * 0.06) : 1) : BASE_R[n.type] + Math.min(9, Math.sqrt(n.degree) * 1.1);
+          // The view's subject reads first by size and ink, not by hue.
+          const isSubject = !!gi && subj === gi.kind;
+          // What the view hangs from (areas, equipment types, libraries,
+          // projects) is drawn as a landmark, the size and ink of an area.
+          const isRoot = !!gi && gi.kind !== "site" && gi.kind !== "group" && (gi.parentId === HUB || gi.parentId === null);
+          // A lit group keeps its ink; the ring says it holds something lit.
+          const litFill = !!litHex && (!gi || gi.kind === "asset" || gi.kind === "document");
+          const emphasis = (isGap ? 1.9 : isSpot || inPath || isGold || matches ? (gi ? 1.35 : 1.7) : litHex ? (litFill ? 1.8 : 1.12) : 1) * (isSubject ? 1.15 : 1);
+          const r0 = gi ? (isRoot ? Math.max(GLOBE_STYLE[gi.kind].r, GLOBE_STYLE.area.r) : GLOBE_STYLE[gi.kind].r) : 0;
+          const base = gi ? r0 * (gi.kind === "asset" || gi.kind === "area" || isRoot ? 1 + Math.min(0.8, Math.sqrt(gi.docs) * 0.06) : 1) : BASE_R[n.type] + Math.min(9, Math.sqrt(n.degree) * 1.1);
           let size = base * (gi ? 1.7 : 2.6) * st.nodeScale * emphasis;
           if (gi) {
             // A thing never swells past a readable size when you fly up to
@@ -896,7 +1028,7 @@ export default function OrgGraph3D({
             scratchV.set(p.x, p.y, p.z);
             const dist = camera.position.distanceTo(scratchV);
             const px = (size * focalPx) / dist;
-            const maxPx = (gi.kind === "area" || gi.kind === "site" ? 30 : gi.kind === "document" ? 14 : 22) * emphasis;
+            const maxPx = (gi.kind === "area" || gi.kind === "site" || isRoot ? 30 : gi.kind === "document" ? 14 : 22) * emphasis;
             // A lit thing stays big enough to see from the whole-site view.
             const minPx = litHex ? 10 : 4;
             if (px > maxPx) size = (maxPx * dist) / focalPx;
@@ -911,18 +1043,22 @@ export default function OrgGraph3D({
 
           const hex = inPath || isSpot ? (lightNow ? ACCENT.focus : ACCENT.focusOnDark)
             : isGold || isGap ? ACCENT.found
-            : litHex ? litHex
-            : gi ? (lightNow ? GLOBE_LIGHT[gi.kind] : GLOBE_STYLE[gi.kind].color)
+            : litFill ? litHex!
+            : gi ? (isRoot ? (lightNow ? GLOBE_LIGHT.area : GLOBE_STYLE.area.color) : lightNow ? GLOBE_LIGHT[gi.kind] : GLOBE_STYLE[gi.kind].color)
             : (groupColorFor(n, st.groups) ?? (lightNow ? NODE_COLORS_LIGHT : NODE_COLORS)[n.type]);
-          const [r, g, b] = hexToRgb(hex);
+          let [r, g, b] = hexToRgb(hex);
+          // Subject ink: a step darker on a light page, lighter at night.
+          if (isSubject && !litHex && !isSpot && !inPath && !isGold && !isGap) [r, g, b] = mix3([r, g, b], lightNow ? [0.07, 0.09, 0.13] : [1, 1, 1], 0.42);
+          const inBranch = !!branch && branch.has(n.id);
 
           let dim = 1;
-          if (focus) { if (!focus.has(n.id) && !isGap) dim = 0.13; }
+          if (focus) { if (!focus.has(n.id) && !isGap && !inBranch) dim = 0.13; }
+          else if (branch) { if (!inBranch && !inPath) dim = 0.55; }
           else if (spotId && !isSpot && !neighbours.has(n.id) && !inPath) dim = gi ? 0.5 : 0.22;
           if (gaps.size && !isGap && !focus) dim = Math.min(dim, 0.2);
           if (q.length >= 2 && !matches) dim = Math.min(dim, 0.18);
           // Lit things lead; the rest steps back.
-          if (anyLit && !litHex && !isSpot && !inPath && !(focus && focus.has(n.id))) dim = Math.min(dim, lightNow ? 0.34 : 0.4);
+          if (anyLit && !litHex && !isSpot && !inPath && !inBranch && !(focus && focus.has(n.id))) dim = Math.min(dim, lightNow ? 0.34 : 0.4);
           if (isGold || inPath) dim = 1;
 
           // Depth cueing: without it every node is equally bright and the
@@ -967,10 +1103,16 @@ export default function OrgGraph3D({
         const col = linkGeo.getAttribute("color") as InstanceType<Three["BufferAttribute"]>;
         const gpos = ghostGeo.getAttribute("position") as InstanceType<Three["BufferAttribute"]>;
         const fade = (d: number) => Math.max(0.25, Math.min(1.15, 1.5 - d / (spherical.radius * 2.1)));
-        let si = 0, gi = 0;
+        let si = 0, gi = 0, pi = 0;
         drawnEdges = [];
         // The chain you are tracing, in the (lifted) signal color.
         const pathRgb = rgbOf(lightNow ? ACCENT.focus : ACCENT.focusOnDark).split(",").map((v) => Number(v) / 255) as [number, number, number];
+        // A traced branch is drawn in strong ink; the pulse is a soft crest
+        // that runs from the site down to what you point at, then rests.
+        const inkRgb: [number, number, number] = lightNow ? [0.17, 0.21, 0.27] : [0.9, 0.92, 0.95];
+        const waveT = branch && !reduced ? ((performance.now() - branchStart) % 1900) / 1300 : -1;
+        const wave = waveT < 0 ? -9 : waveT * (branchEnd + 0.8) - 0.4;
+        const crest = (j: number) => (wave < -5 ? 0 : Math.exp(-((j - wave) ** 2) / 0.2));
         for (const e of es) {
           const na = P(e.a), nb = P(e.b);
           if (!na || !nb) continue;
@@ -990,24 +1132,49 @@ export default function OrgGraph3D({
           const inSpot = !spotId || e.a === spotId || e.b === spotId;
           const onPath = onPathSet.has(e.a) && onPathSet.has(e.b);
           const isHoverEdge = hoverEdge === e;
-          const k = (isHoverEdge ? 2.2 : onPath ? 1.6 : focus ? (focus.has(e.a) && focus.has(e.b) ? 1.1 : 0.05) : inSpot ? 0.9 : 0.16) * st.linkOpacity;
-          const [r, g, b] = isHoverEdge || onPath ? pathRgb : [r0, g0, b0];
+          const inBranch = !!branch && branch.has(e.a) && branch.has(e.b);
+          const k = (isHoverEdge ? 2.2 : onPath ? 1.6 : inBranch ? 1.5 : focus ? (focus.has(e.a) && focus.has(e.b) ? 1.1 : 0.05) : branch ? 0.3 : inSpot ? 0.9 : 0.16) * st.linkOpacity;
+          let ca: [number, number, number] = isHoverEdge || onPath ? pathRgb : inBranch ? inkRgb : [r0, g0, b0];
+          let cb = ca;
           // Per-END depth cueing: a link running away from the camera fades
           // along its length, which is most of what sells the third axis.
-          const ka = k * fade(Math.hypot(na.x - camera.position.x, na.y - camera.position.y, na.z - camera.position.z));
-          const kb = k * fade(Math.hypot(nb.x - camera.position.x, nb.y - camera.position.y, nb.z - camera.position.z));
+          let ka = k * fade(Math.hypot(na.x - camera.position.x, na.y - camera.position.y, na.z - camera.position.z));
+          let kb = k * fade(Math.hypot(nb.x - camera.position.x, nb.y - camera.position.y, nb.z - camera.position.z));
+          if (inBranch && branchDepth && !isHoverEdge && !onPath) {
+            const ja = branchDepth.get(e.a) ?? 0, jb = branchDepth.get(e.b) ?? 0;
+            const xa = crest(ja), xb = crest(jb);
+            ca = mix3(inkRgb, pathRgb, 0.6 * xa); cb = mix3(inkRgb, pathRgb, 0.6 * xb);
+            ka *= 1 + 0.7 * xa; kb *= 1 + 0.7 * xb;
+            // The running dot: on this link while the wave is between its ends.
+            const [lo, hi, from, to] = ja <= jb ? [ja, jb, na, nb] : [jb, ja, nb, na];
+            const u = (wave - lo) / Math.max(1, hi - lo);
+            if (wave > -5 && u >= 0 && u <= 1 && pi < PULSE_MAX) {
+              dummy.position.set(from.x + (to.x - from.x) * u, from.y + (to.y - from.y) * u, from.z + (to.z - from.z) * u);
+              dummy.quaternion.copy(camera.quaternion);
+              const dd = camera.position.distanceTo(dummy.position);
+              const ps = (9 * dd) / focalPx;
+              dummy.scale.set(ps, ps, 1);
+              dummy.updateMatrix();
+              pulses.setMatrixAt(pi, dummy.matrix);
+              const fadeEnds = Math.min(1, Math.sin(Math.PI * u) * 1.6 + 0.35);
+              paint(pi, pulses, pathRgb[0], pathRgb[1], pathRgb[2], (lightNow ? 1 : 1.2) * fadeEnds);
+              pi++;
+            }
+          }
           if (lightNow) {
             const ma = Math.min(1, ka), mb = Math.min(1, kb);
-            col.setXYZ(si * 2, bg[0] + (r - bg[0]) * ma, bg[1] + (g - bg[1]) * ma, bg[2] + (b - bg[2]) * ma);
-            col.setXYZ(si * 2 + 1, bg[0] + (r - bg[0]) * mb, bg[1] + (g - bg[1]) * mb, bg[2] + (b - bg[2]) * mb);
+            col.setXYZ(si * 2, bg[0] + (ca[0] - bg[0]) * ma, bg[1] + (ca[1] - bg[1]) * ma, bg[2] + (ca[2] - bg[2]) * ma);
+            col.setXYZ(si * 2 + 1, bg[0] + (cb[0] - bg[0]) * mb, bg[1] + (cb[1] - bg[1]) * mb, bg[2] + (cb[2] - bg[2]) * mb);
           } else {
-            col.setXYZ(si * 2, r * ka, g * ka, b * ka);
-            col.setXYZ(si * 2 + 1, r * kb, g * kb, b * kb);
+            col.setXYZ(si * 2, ca[0] * ka, ca[1] * ka, ca[2] * ka);
+            col.setXYZ(si * 2 + 1, cb[0] * kb, cb[1] * kb, cb[2] * kb);
           }
           si++;
         }
         pos.needsUpdate = true; col.needsUpdate = true;
         linkGeo.setDrawRange(0, si * 2);
+        pulses.count = pi;
+        if (pi) { pulses.instanceMatrix.needsUpdate = true; if (pulses.instanceColor) pulses.instanceColor.needsUpdate = true; }
         linkMat.opacity = Math.min(1, 0.35 + st.linkThickness * 0.35);
 
         gpos.needsUpdate = true;
@@ -1061,14 +1228,21 @@ export default function OrgGraph3D({
           const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight;
           const f = H / (2 * Math.tan((camera.fov * Math.PI) / 360));
           upVec.setFromMatrixColumn(camera.matrixWorld, 1);
-          type Cand = { n: GraphNode; pri: number; px: number; py: number; pxH: number; d: number; nodePx: number; color: string };
+          rightVec.setFromMatrixColumn(camera.matrixWorld, 0);
+          type Cand = { n: GraphNode; pri: number; px: number; py: number; pxH: number; d: number; nodePx: number; color: string; weight: number; sx?: number; text?: string };
           const cands: Cand[] = [];
+          const namesOn = live.current.labels !== false;
           for (const n of ns) {
-            const p = s.get(n.id); if (!p) continue;
+            const p = P(n.id); if (!p) continue;
             const g2 = inf?.get(n.id);
             const kind: GlobeKind = g2?.kind ?? "document";
             const inFocus = focus ? focus.has(n.id) : false;
-            if (focus && !inFocus && kind !== "area" && kind !== "site") continue;
+            const inBranch = !!branch && branch.has(n.id);
+            // Names off: only what you pick or point at (and its chain).
+            if (!namesOn && n.id !== sel && n.id !== hoverId && !inBranch) continue;
+            const isRoot = kind !== "site" && kind !== "group" && !!g2 && (g2.parentId === HUB || g2.parentId === null);
+            if (focus && !inFocus && !inBranch && kind !== "area" && kind !== "site" && !isRoot) continue;
+            const isSubject = subj === kind;
             scratchV.set(p.x, p.y, p.z);
             const d = camera.position.distanceTo(scratchV);
             scratchV.project(camera);
@@ -1079,26 +1253,38 @@ export default function OrgGraph3D({
             if (n.id === hoverId) pri += 900;
             if (matches) pri += 600;
             if (gaps.has(n.id)) pri += 300;
-            // Area names are the landmarks: few, and always worth keeping.
-            if (kind === "area" || kind === "site") pri += 400;
+            // Area names (and whatever else the view hangs from) are the
+            // landmarks: few, and always worth keeping.
+            if (kind === "area" || kind === "site" || isRoot) pri += 400;
             if (inFocus) pri += 200;
+            if (inBranch) pri += 250;
+            if (isSubject) pri += 150;
             if (neighbours.has(n.id)) pri += 120;
             // Box heights: the words are 64/84 of the box, so 16 px is 12 px text
             // (no text under 12 px, design rules).
-            const pxH = kind === "area" || kind === "site" ? 19 : kind === "group" || kind === "project" ? 17 : 16;
+            const pxH = kind === "area" || kind === "site" || isRoot ? 19 : kind === "group" || kind === "project" ? 17 : 16;
             const size = GLOBE_STYLE[kind].r * 1.7 * st.nodeScale;
             const maxPx = kind === "area" || kind === "site" ? 30 : kind === "document" ? 14 : 22;
             const nodePx = Math.max(4, Math.min(maxPx, (size * f) / d)) / 2;
-            cands.push({ n, pri, px: ((scratchV.x + 1) / 2) * W, py: ((1 - scratchV.y) / 2) * H, pxH, d, nodePx, color: lightNow ? (kind === "document" ? "#3e4a5a" : GLOBE_LIGHT[kind]) : kind === "document" ? "#e2e8f0" : GLOBE_STYLE[kind].color });
+            const color = isSubject || isRoot ? (lightNow ? "#161d28" : "#ffffff") : lightNow ? (kind === "document" ? "#3e4a5a" : GLOBE_LIGHT[kind]) : kind === "document" ? "#e2e8f0" : GLOBE_STYLE[kind].color;
+            cands.push({ n, pri, px: ((scratchV.x + 1) / 2) * W, py: ((1 - scratchV.y) / 2) * H, pxH, d, nodePx: nodePx * (isSubject ? 1.15 : 1), color, weight: isSubject || isRoot ? 700 : 600 });
           }
           cands.sort((a, b) => b.pri - a.pri);
           const placedRects: Array<[number, number, number, number]> = [];
           const want = new Map<string, Cand>();
           for (const c of cands) {
             if (want.size >= 110) break;
-            const text = c.n.label.slice(0, 34);
-            const wpx = ((text.length * 38.4 + 20) / 84) * c.pxH;
-            const x0 = c.px - wpx / 2, y1 = c.py - c.nodePx - 3, y0 = y1 - c.pxH, x1 = c.px + wpx / 2;
+            // Never cut off at the edge: a name wider than the map is
+            // shortened, and one near the edge slides inward.
+            let text = c.n.label.slice(0, 34);
+            const pxOf = (t: string) => ((labelTextWidth(t, c.weight) + 20) / 84) * c.pxH;
+            let wpx = pxOf(text);
+            while (wpx > W - 8 && text.length > 8) { text = `${text.slice(0, -2).trimEnd()}…`; wpx = pxOf(text); }
+            let sx = 0;
+            if (c.px - wpx / 2 < 4) sx = 4 - (c.px - wpx / 2);
+            else if (c.px + wpx / 2 > W - 4) sx = W - 4 - (c.px + wpx / 2);
+            c.sx = sx; c.text = text;
+            const x0 = c.px + sx - wpx / 2, y1 = c.py - c.nodePx - 3, y0 = y1 - c.pxH, x1 = c.px + sx + wpx / 2;
             if (placedRects.some((r) => x0 < r[2] && x1 > r[0] && y0 < r[3] && y1 > r[1])) continue;
             placedRects.push([x0 - 3, y0 - 2, x1 + 3, y1 + 2]);
             want.set(c.n.id, c);
@@ -1112,14 +1298,14 @@ export default function OrgGraph3D({
             }
           }
           for (const [id, c] of want) {
-            const p = s.get(id)!;
-            const text = c.n.label.slice(0, 34);
+            const p = P(id)!;
+            const text = c.text ?? c.n.label.slice(0, 34);
             let sprite = labelCache.get(id);
             if (sprite && ((sprite.userData as { text?: string }).text !== text || (sprite.userData as { color?: string }).color !== c.color)) {
               labelLayer.remove(sprite); sprite.material.map?.dispose(); sprite.material.dispose(); labelCache.delete(id); sprite = undefined;
             }
             if (!sprite) {
-              sprite = makeLabelSprite(THREE, text, c.color, maxAniso, { worldHeight: 1, haloColor: lightNow ? "rgba(255,255,255,0.9)" : undefined });
+              sprite = makeLabelSprite(THREE, text, c.color, maxAniso, { worldHeight: 1, weight: c.weight, haloColor: lightNow ? "rgba(255,255,255,0.9)" : undefined });
               Object.assign(sprite.userData as object, { text, color: c.color, aspect: sprite.scale.x / sprite.scale.y });
               sprite.renderOrder = 10;
               sprite.material.depthTest = false;
@@ -1130,7 +1316,8 @@ export default function OrgGraph3D({
             const aspect = (sprite.userData as { aspect?: number }).aspect ?? 4;
             sprite.scale.set(aspect * worldH, worldH, 1);
             const lift = ((c.nodePx + 3 + c.pxH / 2) * c.d) / f;
-            sprite.position.set(p.x + upVec.x * lift, p.y + upVec.y * lift, p.z + upVec.z * lift);
+            const side = ((c.sx ?? 0) * c.d) / f;
+            sprite.position.set(p.x + upVec.x * lift + rightVec.x * side, p.y + upVec.y * lift + rightVec.y * side, p.z + upVec.z * lift + rightVec.z * side);
           }
           renderer.render(scene, camera);
           return;
@@ -1225,6 +1412,7 @@ export default function OrgGraph3D({
         halo?.dispose();
         rings?.dispose();
         ringMat.dispose(); ringTex.dispose();
+        pulses.geometry.dispose(); pulses.dispose(); pulseMat.dispose();
         nodeGeo.dispose(); nodeMat.dispose(); haloMat.dispose();
         linkGeo.dispose(); linkMat.dispose();
         ghostGeo.dispose(); ghostMat.dispose();
@@ -1266,11 +1454,12 @@ export default function OrgGraph3D({
           onPick={(n) => onSelect(n)} />
       )}
       {hover && !linkCard && (
-        <div className={`absolute z-20 pointer-events-none max-w-[280px] rounded-lg border px-2.5 py-1.5 text-body shadow-xl ${light
+        <div key={hover.title} className={`ui-float-in absolute z-20 pointer-events-none max-w-[280px] rounded-lg border px-2.5 py-1.5 text-body shadow-xl ${light
           ? "border-[var(--color-border)] bg-[var(--color-surface)]/95 text-[var(--color-text-muted)]"
           : "border-[var(--color-ink-line)] bg-[var(--color-ink)]/90 text-[var(--color-ink-text)]"}`}
-          style={{ left: Math.max(4, Math.min(hover.x + 14, (mountRef.current?.clientWidth ?? 9999) - 290)), top: Math.min(hover.y + 14, (mountRef.current?.clientHeight ?? 9999) - 120) }}>
-          <div className={`font-medium flex items-center gap-1.5 ${light ? "text-[var(--color-text)]" : "text-[var(--color-ink-fg)]"}`}>{hover.color && <span className="w-2 h-2 rounded-full shrink-0" style={{ background: hover.color }} />}<span className="break-words">{hover.title}</span></div>
+          style={cardSpot(hover, mountRef.current)}>
+          {hover.kind && <div className={`text-caption font-medium uppercase tracking-wide flex items-center gap-1.5 ${light ? "text-[var(--color-text-faint)]" : "text-[var(--color-ink-muted)]"}`}>{hover.color && <span className="w-2 h-2 rounded-full shrink-0" style={{ background: hover.color }} />}{hover.kind}</div>}
+          <div className={`font-medium flex items-center gap-1.5 ${light ? "text-[var(--color-text)]" : "text-[var(--color-ink-fg)]"}`}>{hover.color && !hover.kind && <span className="w-2 h-2 rounded-full shrink-0" style={{ background: hover.color }} />}<span className="break-words">{hover.title}</span></div>
           {hover.lines.map((l, i) => <div key={i} className={`${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-text-faint)]"} leading-snug`}>{l}</div>)}
           {hover.hint && <div className="mt-0.5 text-body text-[var(--color-text-faint)]">{hover.hint}</div>}
         </div>
@@ -1297,6 +1486,18 @@ export default function OrgGraph3D({
       )}
     </div>
   );
+}
+
+/** Where the hover card goes: beside the pointer, on the side away from
+ *  what the thing hangs on, never off the edge. */
+function cardSpot(h: { x: number; y: number; flipX?: boolean; flipY?: boolean }, el: HTMLElement | null): React.CSSProperties {
+  const W = el?.clientWidth ?? 9999, H = el?.clientHeight ?? 9999;
+  const out: React.CSSProperties = {};
+  if (h.flipX && h.x > 300) out.right = Math.max(4, W - h.x + 14);
+  else out.left = Math.max(4, Math.min(h.x + 14, W - 290));
+  if (h.flipY && h.y > 140) out.bottom = Math.max(4, H - h.y + 14);
+  else out.top = Math.max(4, Math.min(h.y + 14, H - 140));
+  return out;
 }
 
 /** What each colour is, how many there are, and where the gaps are. */

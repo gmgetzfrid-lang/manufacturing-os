@@ -15,6 +15,10 @@
 // shown or not. Every link carries why it exists. Pure.
 
 import { buildEstateTree, type TreeNode } from "@/lib/estateTree";
+
+/** A tree point, with an optional word for what it is and why it sits
+ *  where it does (lib/estateFocus builds these). */
+type GlobeTreeNode = TreeNode & { kindLabel?: string; why?: string };
 import type { GraphNode, GraphEdge, GraphNodeType } from "@/lib/orgGraph";
 
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
@@ -111,7 +115,7 @@ export function groupDocuments(docs: Array<{ id: string; label: string }>): Arra
 
 export function estateGlobe(
   nodes: GraphNode[], edges: GraphEdge[],
-  opts: { open?: Set<string>; hiddenTypes?: GraphNodeType[] } = {},
+  opts: { open?: Set<string>; hiddenTypes?: GraphNodeType[]; tree?: GlobeTreeNode[] } = {},
 ): {
   nodes: GraphNode[]; edges: GraphEdge[]; pos: Record<string, [number, number, number]>; info: Map<string, GlobeInfo>;
   /** Where each thing sits on the globe: itself when it is drawn, else the
@@ -122,7 +126,8 @@ export function estateGlobe(
   const open = opts.open ?? new Set<string>();
   const shown = nodes.filter((n) => !hidden.has(n.type));
   const shownIds = new Set(shown.map((n) => n.id));
-  const tree = buildEstateTree(shown, edges.filter((e) => shownIds.has(e.a) && shownIds.has(e.b)));
+  // A focus brings its own tree; otherwise the estate tree (areas first).
+  const tree: GlobeTreeNode[] = opts.tree ?? buildEstateTree(shown, edges.filter((e) => shownIds.has(e.a) && shownIds.has(e.b)));
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const treeById = new Map(tree.map((t) => [t.id, t]));
 
@@ -163,17 +168,19 @@ export function estateGlobe(
   const typeOf = (k: GlobeKind): GraphNodeType => (k === "area" ? "unit" : k === "category" ? "plant" : k === "asset" ? "asset" : k === "project" ? "project" : k === "document" ? "document" : "library");
   const docsLabel = (n: number) => (n ? ` · ${n} doc${n === 1 ? "" : "s"}` : "");
 
-  const emit = (id: string, kind: GlobeKind, label: string, parentId: string | null, at: V3, extra: Partial<GlobeInfo> = {}, sub?: string) => {
-    const g = byId.get(id);
+  const emit = (id: string, kind: GlobeKind, label: string, parentId: string | null, at: V3, extra: Partial<GlobeInfo> = {}, sub?: string, t?: GlobeTreeNode) => {
+    // The record this point stands for: itself, or the one it is a copy of
+    // (the same equipment on two projects).
+    const g = byId.get(t?.graphId ?? id);
     const own = docsOf.get(id)?.length ?? 0;
-    const i: GlobeInfo = { kind, kindLabel: KIND_LABEL[kind], docs: docTotal.get(id) ?? 0, equipment: eqTotal.get(id) ?? 0, openable: own > 0, open: open.has(id), parentId, ...extra };
+    const i: GlobeInfo = { kind, kindLabel: t?.kindLabel ?? KIND_LABEL[kind], docs: docTotal.get(id) ?? 0, equipment: eqTotal.get(id) ?? 0, openable: own > 0, open: open.has(id), parentId, ...extra };
     info.set(id, i);
     const shownLabel = kind === "asset" || kind === "area" || kind === "project" ? `${label}${!i.open ? docsLabel(own) : ""}` : label;
-    outNodes.push(g ? { ...g, label: shownLabel } : { id, type: typeOf(kind), label: shownLabel, href: "#", degree: (kidsOf.get(id)?.length ?? 0) + own, sub: sub ?? KIND_LABEL[kind] });
+    outNodes.push(g ? { ...g, id, label: shownLabel, ...(g.id !== id ? { ref: g.id } : {}) } : { id, type: typeOf(kind), label: shownLabel, href: "#", degree: (kidsOf.get(id)?.length ?? 0) + own, sub: sub ?? i.kindLabel });
     pos[id] = at;
     if (parentId) {
       const pa = byId.get(parentId)?.label ?? treeById.get(parentId)?.label ?? "";
-      const reason = why.get(`${parentId}|${id}`)
+      const reason = why.get(`${parentId}|${t?.graphId ?? id}`) ?? t?.why
         ?? (kind === "area" ? `${label} is an operating area of the site`
           : kind === "category" ? `Equipment in ${pa.replace(/ · .*$/, "")} grouped by type`
           : kind === "asset" && treeById.get(parentId)?.kind === "category" ? `${label} is ${pa.replace(/ \(\d+\)$/, "").toLowerCase()} equipment`
@@ -201,13 +208,13 @@ export function estateGlobe(
     const dirs = capDirections(dir, docs.length, Math.min(1.1, 0.25 + 0.12 * Math.sqrt(docs.length)));
     docs.forEach((d, i) => {
       const len = 45 + 3 * Math.sqrt(docs.length);
-      emit(d.id, "document", d.label, ownerId, [at[0] + dirs[i][0] * len, at[1] + dirs[i][1] * len, at[2] + dirs[i][2] * len]);
+      emit(d.id, "document", d.label, ownerId, [at[0] + dirs[i][0] * len, at[1] + dirs[i][1] * len, at[2] + dirs[i][2] * len], {}, undefined, d);
     });
   };
 
   const byWeight = (l: TreeNode[]) => [...l].sort((p, q) => weight.get(q.id)! - weight.get(p.id)! || p.label.localeCompare(q.label));
   const place = (t: TreeNode, parentId: string | null, at: V3, dir: V3, depth: number) => {
-    emit(t.id, kindOf(t), t.label, parentId, at);
+    emit(t.id, kindOf(t), t.label, parentId, at, {}, undefined, t);
     const kids = byWeight(kidsOf.get(t.id) ?? []);
     const docs = docsOf.get(t.id) ?? [];
     // One slot is always kept for the documents, so opening them moves
@@ -242,11 +249,17 @@ export function estateGlobe(
   byWeight(roots).forEach((r, i) => place(r, hasHub ? HUB : null, [rootDirs[i][0] * R0, rootDirs[i][1] * R0, rootDirs[i][2] * R0], rootDirs[i], 0));
 
   const where = new Map<string, string>();
+  // Keyed by the record: a point drawn as itself (or a drawn copy of it)
+  // beats the point it is folded into.
+  const self = new Set<string>();
   for (const t of keep) {
-    if (pos[t.id]) { where.set(t.id, t.id); continue; }
+    const key = t.graphId ?? t.id;
+    if (self.has(key)) continue;
+    if (pos[t.id]) { where.set(key, t.id); self.add(key); continue; }
+    if (where.has(key)) continue;
     let up: string | null = parentOf(t);
     while (up && !pos[up]) up = treeById.get(up) ? parentOf(treeById.get(up)!) : null;
-    if (up) where.set(t.id, up);
+    if (up) where.set(key, up);
   }
   return { nodes: outNodes, edges: outEdges, pos, info, place: where };
 }

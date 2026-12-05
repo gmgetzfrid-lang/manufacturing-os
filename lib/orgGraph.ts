@@ -49,6 +49,9 @@ export interface GraphNode {
   degree: number;        // filled during assembly
   /** A document's record facts, for hover cards and the Home map. */
   meta?: DocMeta;
+  /** On the site map, a point that is a copy of a record drawn in a second
+   *  place (equipment on two projects): the record's id. */
+  ref?: string;
 }
 
 export interface DocMeta {
