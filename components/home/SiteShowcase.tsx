@@ -47,7 +47,7 @@ import { globalGraphHref } from "@/lib/estate/lenses";
 import { themeColor, TYPE_ROLE, type MapRole } from "@/components/graph/graphTheme";
 import { KindMark } from "@/components/graph/KindMark";
 import type { LitSev } from "@/components/graph/siteMapTypes";
-import { siteFacts, lensItems, lensSummary, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, lensSummary, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
 import MapCrumbs, { type Crumb } from "./MapCrumbs";
 import { useKept } from "./useKept";
@@ -62,7 +62,7 @@ let builtThisLoad = false;
 const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, document: FileText, project: FolderKanban };
 /** The view you left it on (this browser only): focus, layers, names,
  *  and whether motion is paused. */
-const VIEW_KEY = "site-map-view";
+const VIEW_KEY = SITE_VIEW_KEY;
 type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean };
 const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false };
 function readView(): SavedView {
@@ -453,7 +453,14 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   }, [hits, globe, drawn]);
   const findRows = findAll ? placed.list : placed.list.slice(0, FIND_ROWS);
   const clearFind = () => { setQ(""); setQd(""); setActive(-1); setFindAll(false); setTraceId(null); };
-  const pickHit = (h: FindHit) => { goTo(h.id); clearFind(); };
+  // A phone stacks the list under the map: picking from the list brings the
+  // map back on screen, or the pick and its flight happen out of sight.
+  const showMap = () => {
+    if (!narrow || !mapEl) return;
+    const r = mapEl.getBoundingClientRect();
+    if (r.top < 0 || r.bottom > window.innerHeight) mapEl.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
+  };
+  const pickHit = (h: FindHit) => { goTo(h.id); clearFind(); showMap(); };
   /** Enter with no row picked: fly to every match. A few folded ones are
    *  opened first so they show as themselves. */
   const flyToAll = () => {
@@ -507,6 +514,14 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
     return () => ro.disconnect();
   }, [mapEl, layoutKey]);
   const avoid = React.useMemo(() => (sheetOn && sheetH ? [...overlays, { x: 0, y: mapBox.h - sheetH, w: mapBox.w, h: sheetH }] : overlays), [overlays, sheetOn, sheetH, mapBox]);
+  // How much of the map's width the crumbs leave clear: both 12 px edges,
+  // or, with something on the top-right corner (the phone's Layers), up to
+  // 8 px short of it.
+  const crumbClear = React.useMemo(() => {
+    let left = Infinity;
+    for (const r of overlays) if (r.y < 56 && r.x > mapBox.w / 2) left = Math.min(left, r.x);
+    return left === Infinity ? 24 : mapBox.w - left + 20;
+  }, [overlays, mapBox.w]);
 
   // ── States before the map ─────────────────────────────────────────────
   if (!activeOrgId) return null;
@@ -621,7 +636,7 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
 
       <div className={`mt-3 flex flex-col @[56rem]/site:flex-row min-h-0 ${full ? "flex-1" : ""}`}>
         {/* The map. */}
-        <div ref={setMapEl} className={`@container/map relative min-w-0 ${full ? "flex-1 min-h-[45dvh]" : "h-[340px] sm:h-[400px] @[56rem]/site:h-[460px] @[56rem]/site:flex-1"}`}>
+        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[340px] sm:h-[400px] @[56rem]/site:h-[460px] @[56rem]/site:flex-1"}`}>
           <Suspense fallback={<span aria-hidden className="site-loading absolute inset-4 rounded-xl" />}>
             <SiteMap3D
               globe={globe} frame={frame} refit={refit} flyTo={fly} tone={deep ? "dark" : "light"}
@@ -637,7 +652,7 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
           {/* Where you are: the pick's chain, Back; or the way back to the
               whole site once the view has moved off it. */}
           <MapCrumbs chain={chain} back={backTo ? { id: backTo.id, label: backTo.label } : null} onBack={goBack}
-            onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} />
+            onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} clear={crumbClear} />
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
           <div data-avoid className="absolute right-3 top-3 z-20"><LayersPicker items={layers} /></div>
@@ -752,7 +767,7 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
                 <ul className="space-y-0.5">
                   {shown.map((it) => (
                     <li key={`${it.id}:${it.needKey ?? ""}`}>
-                      <button type="button" onClick={() => goTo(it.id)} data-at={it.at}
+                      <button type="button" onClick={() => { goTo(it.id); showMap(); }} data-at={it.at}
                         onPointerEnter={(e) => { if (fine(e)) setTraceId(it.at); }} onPointerLeave={() => setTraceId(null)}
                         onFocus={() => setTraceId(it.at)} onBlur={() => setTraceId(null)}
                         className={`group w-full flex items-start gap-2.5 text-left rounded-lg px-2.5 py-2 min-h-11 ${hoverAt === it.at ? tint : hoverTint}`}>
@@ -1016,11 +1031,12 @@ function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, redu
             <X aria-hidden className="w-4 h-4" />
           </button>
         </div>
-        <button type="button" onClick={toggle} {...swipe} aria-expanded={all}
-          className={`block w-full px-4 pt-1 text-left font-display text-reading font-semibold leading-snug text-[var(--color-text)] touch-none ${all ? "break-words" : "truncate"}`}>
-          {title}
-        </button>
-        <p className="px-4 pb-2 text-caption text-[var(--color-text-muted)] truncate">{kindLine}</p>
+        {/* The name and kind line swipe and tap like the grab bar (one
+            area over 44 px tall; the grab bar is the button for keys). */}
+        <div onClick={toggle} {...swipe} className="min-h-11 px-4 pt-1 pb-2 touch-none cursor-grab active:cursor-grabbing">
+          <p className={`font-display text-reading font-semibold leading-snug text-[var(--color-text)] ${all ? "break-words" : "truncate"}`}>{title}</p>
+          <p className="text-caption text-[var(--color-text-muted)] truncate">{kindLine}</p>
+        </div>
       </div>
       {all && <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 pt-1">{children}</div>}
     </section>

@@ -29,7 +29,7 @@ const fade = "transition-[opacity,translate] duration-[160ms] ease-[var(--ease-o
 const enterX = `${fade} starting:-translate-x-2`;
 const enterY = `${fade} starting:-translate-y-2`;
 
-export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole, onWhole, narrow }: {
+export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole, onWhole, narrow, clear = 24 }: {
   /** The pick's chain, top first, without the site; [] when the site
    *  itself is picked; null when nothing is. */
   chain: Crumb[] | null;
@@ -45,6 +45,9 @@ export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole,
   onWhole: () => void;
   /** The site panel is phone-narrow (under 30rem). */
   narrow: boolean;
+  /** How much of the map's width to leave clear (its two 12 px edges,
+   *  plus whatever sits on the top-right corner). */
+  clear?: number;
 }) {
   const all = React.useMemo(() => (chain ? [SITE, ...chain] : []), [chain]);
   const key = all.map((c) => c.id).join("|");
@@ -55,20 +58,20 @@ export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole,
   const outer = React.useRef<HTMLDivElement | null>(null);
   const copy = React.useRef<HTMLDivElement | null>(null);
   const [natural, setNatural] = React.useState(0);
-  const [room, setRoom] = React.useState(Infinity);
+  const [boxW, setBoxW] = React.useState(Infinity);
   const shown = chain !== null;
   React.useEffect(() => {
     const box = outer.current?.parentElement, c = copy.current;
     if (!shown || !box || !c) return;
     const ro = new ResizeObserver(() => {
       setNatural(c.offsetWidth);
-      setRoom(box.clientWidth - 24);
+      setBoxW(box.clientWidth);
     });
     ro.observe(box);
     ro.observe(c);
     return () => ro.disconnect();
   }, [shown]);
-  const fold = natural > room;
+  const fold = natural > boxW - clear;
 
   // The "…" menu belongs to the chain it opened on: a new pick closes it.
   const [menuFor, setMenuFor] = React.useState<string | null>(null);
@@ -100,7 +103,7 @@ export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole,
     <>
       <p className="sr-only" aria-live="polite">{said}</p>
       {chain ? (
-        <div ref={outer} className={`absolute left-3 top-3 z-20 ${narrow ? "max-w-[calc(100%-136px)]" : "max-w-[calc(100%-24px)]"}`}>
+        <div ref={outer} className="absolute left-3 top-3 z-20" style={{ maxWidth: `calc(100% - ${clear}px)` }}>
           <nav data-avoid aria-label="Where you are on the map" className={`${pill} ${enterY} flex items-center min-w-0 max-w-full overflow-hidden whitespace-nowrap p-0.5`}>
             {back && (
               <button type="button" onClick={onBack} aria-label={`Back to ${back.label}`} title={`Back to ${back.label} (Alt+←)`}

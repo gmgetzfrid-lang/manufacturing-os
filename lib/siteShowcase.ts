@@ -13,6 +13,14 @@ import { categoryOf } from "@/lib/estateTree";
 
 export type { LitSev };
 
+/** Where Home's map keeps its view (focus, layers, names, Pause). /graph
+ *  reads Pause from it, so one Pause stops motion on both maps. */
+export const SITE_VIEW_KEY = "site-map-view";
+export function motionPaused(): boolean {
+  try { return (JSON.parse(localStorage.getItem(SITE_VIEW_KEY) ?? "null") as { still?: unknown } | null)?.still === true; }
+  catch { return false; }
+}
+
 export type Lens = "needs" | "week" | "gaps" | "work";
 
 export const LENSES: Array<{ key: Lens; label: string }> = [

@@ -1218,6 +1218,11 @@ export default function SiteMap3D(props: SiteMapProps) {
         syncFound();
         syncFocus();
         syncCamera(now);
+        // The slow turn starts by itself: wake for it once it's due.
+        if (now > wakeUntil && !flight && !anyAnimating && now > buildEnd && idleTurned < Math.PI * 2 && now - lastInput > T.IDLE_START) {
+          const P0 = live.current;
+          if (P0.motion !== false && !reduced && !P0.selectedId && hoverId === null && !P0.traceId) wakeUp(300);
+        }
         if (now > wakeUntil) return;
         if (!nodeMesh) return;
         const P = live.current;

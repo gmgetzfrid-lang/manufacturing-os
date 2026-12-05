@@ -48,6 +48,7 @@ import OrgGraph2D from "@/components/graph/OrgGraph2D";
 import EstateMap from "@/components/graph/EstateMap";
 import { foldLeaves } from "@/lib/graphFold";
 import { estateGlobe } from "@/lib/estate3d";
+import { motionPaused } from "@/lib/siteShowcase";
 import { badgeText } from "@/lib/badge";
 
 // three.js only downloads when 3D is switched on.
@@ -80,6 +81,9 @@ function GraphPageInner() {
   const [error, setError] = React.useState<string | null>(null);
   const [settings, setSettings] = React.useState<GraphSettings>(DEFAULT_GRAPH_SETTINGS);
   const [rawQuery, setRawQuery] = React.useState("");
+  // Home's Pause motion holds here too (read once on open).
+  const [still, setStill] = React.useState(false);
+  React.useEffect(() => { setStill(motionPaused()); }, []);
   const [selected, setSelected] = React.useState<GraphNode | null>(null);
   const [insightsOpen, setInsightsOpen] = React.useState(false);
   const [insightTab, setInsightTab] = React.useState<"orphans" | "hubs" | "bridges">("orphans");
@@ -669,7 +673,7 @@ function GraphPageInner() {
                     selectedId={selected?.id ?? null}
                     found={globeFound}
                     ties={graph?.edges}
-                    motion
+                    motion={!still}
                     entrance
                     onSelect={handleSelect}
                     onOpen={open}
