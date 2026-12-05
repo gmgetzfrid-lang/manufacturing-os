@@ -338,7 +338,7 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
 
       <div className={`mt-3 flex flex-col @[56rem]/site:flex-row min-h-0 ${full ? "flex-1" : ""}`}>
         {/* The map. */}
-        <div className={`relative min-w-0 ${full ? "flex-1 min-h-[45dvh]" : "h-[340px] sm:h-[400px] @[56rem]/site:h-[460px] @[56rem]/site:flex-1"}`}>
+        <div className={`@container/map relative min-w-0 ${full ? "flex-1 min-h-[45dvh]" : "h-[340px] sm:h-[400px] @[56rem]/site:h-[460px] @[56rem]/site:flex-1"}`}>
           <Suspense fallback={<span aria-hidden className="site-loading absolute inset-4 rounded-xl" />}>
             <OrgGraph3D
               nodes={globe.nodes} edges={globe.edges} sim={sim} settings={SETTINGS}
@@ -352,8 +352,10 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
           <div className="absolute right-3 top-3 z-20"><LayersPicker items={layers} /></div>
-          {/* What's in view, said in a few words; read out when it changes. */}
-          <p aria-live="polite" className="absolute left-3 top-3 z-10 max-w-[calc(100%-150px)] @[30rem]/site:max-w-[calc(100%-24px)] rounded-xl leading-snug @[30rem]/site:truncate @[30rem]/site:rounded-full px-2.5 py-1 text-caption font-medium tabular-nums text-[var(--color-text-muted)] bg-[color-mix(in_srgb,var(--color-surface)_78%,transparent)] backdrop-blur-sm pointer-events-none">
+          {/* What's in view, said in a few words; read out when it changes.
+              Hidden while it would only repeat the counts under the title
+              (by area, every usual layer on). */}
+          <p aria-live="polite" className={`${focus === "area" && layers.every((l) => l.on === l.usual) ? "invisible" : ""} absolute left-3 top-3 z-10 max-w-[calc(100%-150px)] @[30rem]/site:max-w-[calc(100%-24px)] rounded-xl leading-snug @[30rem]/site:truncate @[30rem]/site:rounded-full px-2.5 py-1 text-caption font-medium tabular-nums text-[var(--color-text-muted)] bg-[color-mix(in_srgb,var(--color-surface)_78%,transparent)] backdrop-blur-sm pointer-events-none`}>
             {inView}
           </p>
           {globe.nodes.length === 0 && (
@@ -383,7 +385,7 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
               <span className="hidden @[26rem]/site:inline-flex"><Sparkline values={facts.spark} width={64} height={24} color="var(--color-current)" fill ariaLabel={`Changes per day this week: ${facts.spark.join(", ")}`} /></span>
             </button>
           </div>
-          <p aria-hidden className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] max-sm:hidden pointer-events-none">Point at anything to trace it · drag to turn · scroll to zoom</p>
+          <p aria-hidden className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden @[46rem]/map:block pointer-events-none">Point at anything to trace it · drag to turn · scroll to zoom</p>
         </div>
 
         {/* Find, then the view's list or the picked thing's card. */}

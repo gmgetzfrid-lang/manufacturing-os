@@ -3,15 +3,16 @@
 // Today (Home): one focal thing and the one next action, the rest a swipe
 // or a tap away.
 //
-// First, under the date: your site as a 3D map that lights what needs you,
-// what changed this week, the gaps and what's in work (SiteShowcase). Then,
-// top to bottom on a phone: what needs you as a ring with the
-// one to do first (the screen's one accent button); the ones after it as
-// a swiped row of cards; Ask; a new workspace's setup steps (admins, only
+// Top to bottom on a phone: what needs you as a ring with the one to do
+// first (the screen's one accent button, always first: he wants it on
+// top); the ones after it as a swiped row of cards; your site as a 3D map
+// that lights what needs you, what changed this week, the gaps and what's
+// in work (SiteShowcase); Ask; a new workspace's setup steps (admins, only
 // while unfinished); your projects; what the team did; the documents to
-// jump back into. On a wide screen the ring and the cards sit beside Ask
-// and setup, and the projects beside the team. A section with nothing in
-// it isn't drawn. The customizable widgets are one tap away (Widgets).
+// jump back into. On a wide screen the ring, the cards and the map sit
+// beside Ask and setup, and the projects beside the team. A section with
+// nothing in it isn't drawn. The customizable widgets are one tap away
+// (Widgets).
 
 import React, { useSyncExternalStore } from "react";
 import Link from "next/link";
@@ -72,10 +73,6 @@ export default function TodayHome() {
           </Link>
         </header>
 
-        {/* Front and center: the site map (draws nothing without a workspace,
-            or when it can't be read; Home goes on as before). */}
-        <SiteShowcase needs={needs} className="mb-6 sm:mb-8" />
-
         {/* A phone reads one column in the order below (the two column
             boxes step aside, display: contents, and `order` sets the
             sequence). A wide screen has two columns, each in that order:
@@ -86,14 +83,18 @@ export default function TodayHome() {
           <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-8 @min-[60rem]/today:min-w-0">
             <div className={`${arrive} order-1`}><NeedsHero needs={needs} /></div>
             {hasDeck && <div className={`${arrive} order-2`}><NeedsDeck needs={needs} /></div>}
-            {proj && <div className={`${arrive} order-5`}><HomeProjects orgId={activeOrgId} projects={proj} /></div>}
-            {docs.length > 0 && <div className={`${arrive} order-7`}><JumpBackIn docs={docs} /></div>}
+            {/* Your site, right after what needs you (draws nothing without
+                a workspace or when it can't be read; the box then folds
+                away so no gap is left). */}
+            <div className="min-w-0 order-3 empty:hidden"><SiteShowcase needs={needs} /></div>
+            {proj && <div className={`${arrive} order-6`}><HomeProjects orgId={activeOrgId} projects={proj} /></div>}
+            {docs.length > 0 && <div className={`${arrive} order-8`}><JumpBackIn docs={docs} /></div>}
           </div>
           {hasSide && (
             <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-6 @min-[60rem]/today:min-w-0">
-              {!limited && <div className={`${arrive} order-3`}><AskCard /></div>}
-              {setup.show && <div className={`${arrive} order-4`}><SetupCard setup={setup} /></div>}
-              {teamRows && <div className={`${arrive} order-6`}><TeamActivity entries={teamRows} /></div>}
+              {!limited && <div className={`${arrive} order-4`}><AskCard /></div>}
+              {setup.show && <div className={`${arrive} order-5`}><SetupCard setup={setup} /></div>}
+              {teamRows && <div className={`${arrive} order-7`}><TeamActivity entries={teamRows} /></div>}
             </div>
           )}
         </div>
