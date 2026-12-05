@@ -184,8 +184,8 @@ export default function ExecutionReportView({ milestones, shiftTimes, critical: 
         <Health print={print} icon={<CheckCircle2 className="w-4 h-4" />} tone="emerald" label="Done" value={r.done} />
         <Health print={print} icon={<Clock className="w-4 h-4" />} tone="slate" label="In progress" value={r.inProgress} />
         <Health print={print} icon={<PauseCircle className="w-4 h-4" />} tone="amber" label="On hold" value={r.onHold} />
-        <Health print={print} icon={<AlertTriangle className="w-4 h-4" />} tone="rose" label="Blocked" value={r.blocked} />
-        <Health print={print} icon={<AlertTriangle className="w-4 h-4" />} tone="rose" label="Overdue" value={r.overdue} />
+        <Health print={print} icon={<AlertTriangle className="w-4 h-4" />} tone="bad" label="Blocked" value={r.blocked} />
+        <Health print={print} icon={<AlertTriangle className="w-4 h-4" />} tone="bad" label="Overdue" value={r.overdue} />
         <span className="ml-auto inline-flex items-center gap-2 print:hidden">
           <button onClick={() => window.print()} className="inline-flex items-center gap-1.5 h-10 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
             <Printer className="w-3.5 h-3.5" /> Print / export
@@ -325,7 +325,7 @@ function Bar({ pct, done }: { pct: number; done?: boolean }) {
     </div>
   );
 }
-function Health({ icon, tone, label, value, print }: { icon: React.ReactNode; tone: "emerald" | "slate" | "amber" | "rose"; label: string; value: number; print?: boolean }) {
+function Health({ icon, tone, label, value, print }: { icon: React.ReactNode; tone: "emerald" | "slate" | "amber" | "bad"; label: string; value: number; print?: boolean }) {
   const c = tone === "emerald" ? "text-[var(--state-released-text)]" : tone === "slate" ? "text-[var(--color-text-muted)]" : tone === "amber" ? "text-[var(--state-held-text)]" : "text-[var(--state-overdue-text)]";
   return (
     <span className="inline-flex items-center gap-1.5">

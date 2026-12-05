@@ -9,13 +9,13 @@
 import React from "react";
 import { scoreBand } from "@/lib/companyScore";
 
-const DOT: Record<string, string> = { green: "is-good", lime: "is-good", amber: "is-warn", rose: "is-bad", slate: "is-muted" };
+const DOT: Record<string, string> = { green: "is-good", lime: "is-good", amber: "is-warn", bad: "is-bad", slate: "is-muted" };
 /** Text color for a figure: only bands that need attention are colored. */
 const FIGURE: Record<string, string> = {
   green: "text-[var(--color-text)]",
   lime: "text-[var(--color-text)]",
   amber: "text-[var(--state-held-text)]",
-  rose: "text-[var(--state-overdue-text)]",
+  bad: "text-[var(--state-overdue-text)]",
   slate: "text-[var(--color-text-muted)]",
 };
 
@@ -28,7 +28,7 @@ export function ScoreBadge({ score, label = true, size = "md" }: { score: number
       {score != null && (
         <span className={`font-display font-semibold tabular-nums ${num} ${FIGURE[band.tone]}`}>{Math.round(score)}</span>
       )}
-      {label && <span className={`ui-pill ${DOT[band.tone]} ${band.tone === "amber" || band.tone === "rose" ? "" : "!font-normal !text-[var(--color-text-muted)]"}`}>{band.label}</span>}
+      {label && <span className={`ui-pill ${DOT[band.tone]} ${band.tone === "amber" || band.tone === "bad" ? "" : "!font-normal !text-[var(--color-text-muted)]"}`}>{band.label}</span>}
     </span>
   );
 }

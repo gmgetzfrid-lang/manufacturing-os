@@ -148,9 +148,29 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 **C7. Color is never the only signal.** Status has a word or icon; color swatches and color-coded items carry a word. (Dd8tUtdhVYZ, Dd-o8qwRHYh, Ddg450QpmE2)
 
-**C8. The colors come from the golden-ratio formula.** From the main color, on the hue wheel: accent = hue turned back 137.5° (360 ÷ 1.618 = 222.5; 360 − 222.5 = 137.5); complementary = saturation × 0.382 at brightness 81%; contrast = brightness × 0.382. Main: links, tabs, focus, current item. Accent: the main button's fill only (never a line, ring, tint or text: a light accent can't be seen as one). Complementary: soft marks and words on the deep shade. Contrast: the side menu in dark mode and the words on a light accent; in light mode never a card or the side menu (C9). No hue is picked around the wheel; when the turn lands on the late red, the same angle the other way. Status keeps red / amber / green; no pink or rose anywhere. Check: `lib/brandColors` `golden()`, and grep for pink, rose and fuchsia. (DgSvcZOxMfO)
+**C8. The colors come from the golden-ratio formula.** From the main color, on the hue wheel: accent = hue turned back 137.5° (360 ÷ 1.618 = 222.5; 360 − 222.5 = 137.5); complementary = saturation × 0.382 at brightness 81%; contrast = brightness × 0.382. Main: links, tabs, focus, current item. Accent: the main button's fill only (never a line, ring, tint or text: a light accent can't be seen as one). Complementary: soft marks and words on the deep shade. Contrast: the side menu in dark mode and the words on a light accent; in light mode never a card or the side menu (C9). No hue is picked around the wheel; when the turn lands on the late red, the same angle the other way. Status keeps red / amber / green; no pink or rose anywhere. The site map's kind colors are not made from the brand either: like status, they are one fixed, tested table (C10), because the brand can't give five colors that stay apart. Check: `lib/brandColors` `golden()`, and grep for pink, rose and fuchsia. (DgSvcZOxMfO; owner, Dec 5)
 
 **C9. No hard jump from light to dark inside a page.** A dark card on a white page reads as a sticker. A card that must stand out uses a soft wash of the complementary color fading into the surface and a slightly warmer edge (`.hero-soft`). The side menu follows the same rule: in light mode a tinted menu is the page with a soft wash of the menu's own color (`menuTint`) and dark words, never the deep shade beside a white page; deep only in dark mode. Color changes are gradual and blend with what's around them. The sign-in stage and public header keep the deep shade (`.surface-door`, `--door-*`); viewers keep their dark frame around a drawing. Check: in light mode, nothing in the app shell or content area is dark except viewers: no `surface-side` card, no `--color-ink`, a side menu with dark words. (Owner, Dec 4, twice)
+
+**C10. Map palette: every kind on the site map has its own fixed color and shape,** one table for light and dark (`components/graph/graphTheme` `KIND`), the same on the 3D map, the 2D web, the tree map, the layer switches, the legends, the cards and the charts' categories 3 to 7. Fixed like status, never made from the brand. By role (light / dark, shape):
+
+| Role | Light | Dark | Shape |
+|---|---|---|---|
+| Site | #1f2a38 | #edf2f9 | ball (dark ink) |
+| Operating area | #116384 | #71c3ec | ball (petrol) |
+| Equipment type | #004546 | #9defef | ring |
+| Equipment | #04999b | #279ea4 | ball (teal) |
+| Equipment group | #004546 | #9defef | ring |
+| Project | #6f60c0 | #8b79e3 | diamond (violet) |
+| Projects group | #463983 | #c2bbfb | ring |
+| Library | #4a3a25 | #f2e3c7 | ring |
+| Status group | #7d684b | #c2ae8e | ring |
+| Group of documents | #968368 | #a59277 | ring |
+| Not placed yet | #7d684b | #c2ae8e | dashed ring |
+| Document | #b2a28d | #887764 | sheet (stone, with a #806e58 1 px edge on light) |
+| Any other group | #64748b | #94a3b8 | ring |
+
+A group is a ring in the color of what it holds, one lightness step away (at least 0.11 in OKLCH lightness and 12 apart), so the levels read apart, not just the kinds. The five leaf kinds (site, area, equipment, project, document) are at least 13.5 apart (OKLab × 100) and at least 6 for color-blind eyes; every fill is at least 11 from red, amber and green, and 3:1 on the map's background (a light document 2.3:1, carried by its 3:1 edge). Banned bands: hue 300 round to 15 above chroma 0.03 (pink, rose, magenta); hue 15 to 110 above chroma 0.06 (reads as late or your turn; stone is allowed); hue 135 to 165 above chroma 0.04 (reads as done). A new kind takes a family and a lighter or darker step, never a new hue. What you pick is a ring in the main color (C1), never a repaint. Check: `lib/__tests__/graphPalette.test.ts`. (Owner, Dec 5: "everything is the same color so i cant tell whats going on")
 
 ## 8. Status, counts and badges
 
@@ -260,7 +280,7 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 ## 14. Motion
 
-**M1. Taps answer within 100 ms; interface motion ends within 300 ms.** Decoration (the sign-in drawing) may run longer, but nothing waits on it. (DdxddtWBsl_, Dd8tUtdhVYZ, DeefFnvTwrm)
+**M1. Taps answer within 100 ms; interface motion ends within 300 ms.** Decoration (the sign-in drawing) may run longer, but nothing waits on it. Motion of data on the site map (a view change, a fly-to) follows M6. (DdxddtWBsl_, Dd8tUtdhVYZ, DeefFnvTwrm)
 
 **M2. No entrance animation or splash delays the first usable field.** (DauPSfKIycn, Ddg450QpmE2, DfFL1glpnYi, DfaHwqVu06h)
 
@@ -269,6 +289,22 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 **M4. View-transition names are unique on a page;** a duplicate cancels the whole transition. (Dd8tUtdhVYZ)
 
 **M5. Sheets and dialogs grow from the button that opened them and shrink back into it;** with reduced motion, a fade. (DfaHwqVu06h, Dd8tUtdhVYZ)
+
+**M6. Map motion is timed, calm and never in the way.** Feedback to the pointer (hover, press, pick) ends within 250 ms. Data transitions (a view change, things folding in or growing out, the camera flying) take 600 to 1,000 ms, slow in and slow out, never block input and can always be interrupted. Data motion that starts by itself ends within 4.5 s; idle motion (a slow turn) can be paused (Pause motion); a turn that starts by itself never goes faster than 6° a second. Never spring, overshoot, scale from 0, twinkle, trails, bloom or camera roll. With reduced motion, an instant swap (M3). (Owner, Dec 5)
+
+**M7. Every map motion means something,** and only that:
+
+- glide: the same thing, in a new place;
+- shrink into the parent: it lives in that, or its layer is off;
+- grow out: it comes from there;
+- build by level: how the site is put together;
+- the rest steps back: what you are looking at;
+- lift and ring: what you picked;
+- pulse down: where it lives;
+- ripple in order: what needs you;
+- slow turn: it is 3D.
+
+A motion with none of these meanings is not added. (Owner, Dec 5)
 
 ## 15. Spacing and shape
 

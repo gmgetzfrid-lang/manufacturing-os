@@ -165,10 +165,10 @@ export function computeCompanyScorecard(e: CompanyEvidence): CompanyScorecard {
 }
 
 /** Grade band for the profile card's dial. */
-export function scoreBand(score: number | null): { label: string; tone: "green" | "lime" | "amber" | "rose" | "slate" } {
+export function scoreBand(score: number | null): { label: string; tone: "green" | "lime" | "amber" | "bad" | "slate" } {
   if (score == null) return { label: "Unrated", tone: "slate" };
   if (score >= 85) return { label: "Excellent", tone: "green" };
   if (score >= 70) return { label: "Good", tone: "lime" };
   if (score >= 50) return { label: "Watch", tone: "amber" };
-  return { label: "Concern", tone: "rose" };
+  return { label: "Concern", tone: "bad" };
 }

@@ -1,9 +1,12 @@
-// lib/estate3d.ts — the estate tree as a globe in 3D.
+// lib/estate3d.ts — the estate tree as a 3D site map.
 //
 // The same tree as the Map (operating area → equipment type → equipment →
-// documents). The site sits at the centre; operating areas spread evenly
-// around it; each area's equipment types fan outward in a cone, equipment
-// beyond them. Every position is fixed — no physics — so the view is a
+// documents), drawn as FLOORS: the site on top, each level one floor
+// lower (areas, then types, then equipment), every floor a ring. Each
+// root owns a wedge of the ring all the way down (its territory on the
+// ground), and its children split that wedge by how much they hold. So a
+// level is literally a level you can see, and an area's things stay in
+// its slice. Every position is fixed — no physics — so the view is a
 // place you can learn.
 //
 // Documents are FOLDED by default: a piece of equipment says "V-14 · 12
@@ -15,6 +18,7 @@
 // shown or not. Every link carries why it exists. Pure.
 
 import { buildEstateTree, type TreeNode } from "@/lib/estateTree";
+import { ROLE, type MapRole, type MapFamily, type MapShape } from "@/components/graph/graphTheme";
 
 /** A tree point, with an optional word for what it is and why it sits
  *  where it does (lib/estateFocus builds these). */
@@ -64,6 +68,44 @@ export interface GlobeInfo {
   openable: boolean;
   open: boolean;
   parentId: string | null;
+  /** What it is on the map: its color family and shape follow. */
+  role: MapRole;
+  family: MapFamily;
+  shape: MapShape;
+  /** Its floor: 0 the site (or a lone root), 1 the roots, … Documents
+   *  hang below the floor of what they belong to. */
+  level: number;
+}
+
+/** One floor of the map: a ring at a height, with what's on it. */
+export interface GlobeFloor { level: number; y: number; r: number; count: number; role: MapRole; label: string }
+/** A root's wedge on the ground: angles (radians) and radii. */
+export interface GlobeSector { a0: number; a1: number; r0: number; r1: number; role: MapRole }
+
+/** Where a tree point opens, when it isn't a record with its own page. */
+export function hrefFor(t: { id: string; kind: string; label: string; parentId: string | null; graphId: string | null; kindLabel?: string }, parent?: { id: string; kind: string; graphId: string | null; label: string } | null): string | null {
+  const clean = (l: string) => l.replace(/ \([\d,]+\)$/, "").replace(/ · .*$/, "");
+  const unitCode = (id: string | null | undefined) => (id && /^cbunit:/.test(id) ? id.slice(7) : id && /^unit:/.test(id) ? null : null);
+  if (t.graphId && t.kind !== "group" && t.kind !== "category") return null;   // a record: its own href
+  if (t.kind === "category") {
+    const cat = clean(t.label);
+    // Under "Equipment with no operating area": that category, unplaced only.
+    const code = t.parentId === "__loose_equipment__" ? "__unassigned" : unitCode(t.parentId);
+    return `/admin/assets?${code ? `unit=${encodeURIComponent(code)}&` : ""}cat=${encodeURIComponent(cat)}`;
+  }
+  if (t.id === "__loose_equipment__") return "/admin/assets?unit=__unassigned";
+  if (t.id === "__projects__") return "/projects";
+  if (t.id.startsWith("peq:")) return `/projects/${encodeURIComponent(t.id.slice(4).replace(/^proj:/, ""))}`;
+  if (t.kindLabel === "Operating area" && t.id.startsWith("etype:")) {
+    // "Exchangers in Crude": that type in that area.
+    const code = unitCode(t.id.slice(t.id.indexOf(":", 6) + 1));
+    const cat = parent ? clean(parent.label) : "";
+    return `/admin/assets?${code ? `unit=${encodeURIComponent(code)}&` : ""}${cat ? `cat=${encodeURIComponent(cat)}` : ""}`;
+  }
+  if (t.kindLabel === "Status" && parent?.graphId && /^lib:/.test(parent.graphId)) return `/documents/${encodeURIComponent(parent.graphId.slice(4))}`;
+  if (t.kind === "library" && t.id.startsWith("orphanlib:")) return `/documents/${encodeURIComponent(t.id.slice(10))}`;
+  if (t.id.startsWith("plant:")) return null;
+  return null;
 }
 
 const KIND_LABEL: Record<GlobeKind, string> = {
@@ -121,6 +163,12 @@ export function estateGlobe(
   /** Where each thing sits on the globe: itself when it is drawn, else the
    *  point it is folded into (a document under its equipment). */
   place: Map<string, string>;
+  /** One floor per level, top down. */
+  floors: GlobeFloor[];
+  /** The ground under everything. */
+  ground: { y: number; R: number };
+  /** Each first-ring point's wedge: its territory on the ground. */
+  sectors: Map<string, GlobeSector>;
 } {
   const hidden = new Set(opts.hiddenTypes ?? []);
   const open = opts.open ?? new Set<string>();
@@ -150,34 +198,94 @@ export function estateGlobe(
   const kidsOf = new Map<string | null, TreeNode[]>();
   for (const t of structural) kidsOf.set(t.parentId, [...(kidsOf.get(t.parentId) ?? []), t]);
 
-  // Totals under each node (for labels, cards and room on the globe).
+  // Totals under each node (for labels, cards and room on the map).
   const docTotal = new Map<string, number>(), eqTotal = new Map<string, number>(), weight = new Map<string, number>();
   const tally = (t: TreeNode): void => {
-    let d = docsOf.get(t.id)?.length ?? 0, q = t.kind === "asset" ? 1 : 0, w = 1 + Math.sqrt(d) * 2;
+    let d = docsOf.get(t.id)?.length ?? 0, q = t.kind === "asset" ? 1 : 0, w = 1 + Math.sqrt(d) * 0.6;
     for (const k of kidsOf.get(t.id) ?? []) { tally(k); d += docTotal.get(k.id)!; q += eqTotal.get(k.id)!; w += weight.get(k.id)!; }
     docTotal.set(t.id, d); eqTotal.set(t.id, q); weight.set(t.id, w);
   };
   const roots = kidsOf.get(null) ?? [];
   for (const r of roots) tally(r);
 
+  // ── What each point is: its role gives its color family and shape. A
+  // group wears the family of what it holds.
+  const roleOf = (t: GlobeTreeNode): MapRole => {
+    switch (t.kind) {
+      case "area": return "area";
+      case "category": return "type";
+      case "asset": return "asset";
+      case "project": return "project";
+      case "library": return "library";
+      case "document": return "document";
+      default: break;
+    }
+    if (t.id === "__projects__") return "projects";
+    if (t.id === "__unplaced__") return "unplaced";
+    if (t.id === "__loose_equipment__" || t.id.startsWith("peq:")) return "eqGroup";
+    if (t.kindLabel === "Operating area" || t.id.startsWith("plant:")) return "areaGroup";
+    if (t.kindLabel === "Status") return "status";
+    const first = (kidsOf.get(t.id) ?? [])[0];
+    if (first) {
+      const fam = ROLE[roleOf(first)].family;
+      return fam === "equipment" ? "eqGroup" : fam === "area" ? "areaGroup" : fam === "project" ? "projects" : fam === "document" ? "status" : "container";
+    }
+    return docsOf.get(t.id)?.length ? "status" : "container";
+  };
+
+  // ── Floors. The site is level 0; the roots level 1; each child one
+  // level below its parent. Equipment always shares one floor, so the
+  // equipment floor is the equipment, whatever it sits in.
+  const hasHub = roots.length > 1;
+  const level = new Map<string, number>();
+  const setLevel = (t: TreeNode, l: number): void => { level.set(t.id, l); for (const k of kidsOf.get(t.id) ?? []) setLevel(k, l + 1); };
+  for (const r of roots) setLevel(r, hasHub ? 1 : 0);
+  let eqLevel = 0;
+  for (const t of structural) if (t.kind === "asset") eqLevel = Math.max(eqLevel, level.get(t.id) ?? 0);
+  for (const t of structural) if (t.kind === "asset") level.set(t.id, eqLevel);
+  // Ring radius per level, as a share of R0: the rings grow slowly, so a
+  // lower floor's back edge stays below the floor above it.
+  const RK = (l: number) => (l <= 0 ? 0 : l === 1 ? 1 : l === 2 ? 1.25 : l === 3 ? 1.45 : l === 4 ? 1.6 : 1.6 + 0.12 * (l - 4));
+  const perLevel = new Map<number, number>();
+  for (const t of structural) { const l = level.get(t.id)!; perLevel.set(l, (perLevel.get(l) ?? 0) + 1); }
+  // Room for the busiest floor: about 34 units of ring per point.
+  let R0 = 160 + 40 * Math.sqrt(Math.max(1, roots.length));
+  for (const [l, c] of perLevel) if (l > 0) R0 = Math.max(R0, (c * 34) / (2 * Math.PI * RK(l)));
+  /** Height between floors. */
+  const S = Math.max(160, Math.min(420, 0.55 * R0));
+
   const outNodes: GraphNode[] = [];
   const outEdges: GraphEdge[] = [];
   const info = new Map<string, GlobeInfo>();
   const pos: Record<string, V3> = {};
+  const hrefOf = new Map<string, string>();
   const kindOf = (t: TreeNode): GlobeKind => (t.kind === "area" ? "area" : t.kind === "category" ? "category" : t.kind === "asset" ? "asset" : t.kind === "project" ? "project" : t.kind === "library" ? "library" : t.kind === "document" ? "document" : "group");
   const typeOf = (k: GlobeKind): GraphNodeType => (k === "area" ? "unit" : k === "category" ? "plant" : k === "asset" ? "asset" : k === "project" ? "project" : k === "document" ? "document" : "library");
   const docsLabel = (n: number) => (n ? ` · ${n} doc${n === 1 ? "" : "s"}` : "");
+  let maxR = 0, minY = 0;
 
-  const emit = (id: string, kind: GlobeKind, label: string, parentId: string | null, at: V3, extra: Partial<GlobeInfo> = {}, sub?: string, t?: GlobeTreeNode) => {
+  const emit = (id: string, kind: GlobeKind, role: MapRole, lvl: number, label: string, parentId: string | null, at: V3, extra: Partial<GlobeInfo> = {}, sub?: string, t?: GlobeTreeNode) => {
     // The record this point stands for: itself, or the one it is a copy of
     // (the same equipment on two projects).
     const g = byId.get(t?.graphId ?? id);
     const own = docsOf.get(id)?.length ?? 0;
-    const i: GlobeInfo = { kind, kindLabel: t?.kindLabel ?? KIND_LABEL[kind], docs: docTotal.get(id) ?? 0, equipment: eqTotal.get(id) ?? 0, openable: own > 0, open: open.has(id), parentId, ...extra };
+    const i: GlobeInfo = {
+      kind, kindLabel: t?.kindLabel ?? KIND_LABEL[kind], docs: docTotal.get(id) ?? 0, equipment: eqTotal.get(id) ?? 0, openable: own > 0, open: open.has(id), parentId,
+      role, family: ROLE[role].family, shape: ROLE[role].shape, level: lvl, ...extra,
+    };
     info.set(id, i);
     const shownLabel = kind === "asset" || kind === "area" || kind === "project" ? `${label}${!i.open ? docsLabel(own) : ""}` : label;
-    outNodes.push(g ? { ...g, id, label: shownLabel, ...(g.id !== id ? { ref: g.id } : {}) } : { id, type: typeOf(kind), label: shownLabel, href: "#", degree: (kidsOf.get(id)?.length ?? 0) + own, sub: sub ?? i.kindLabel });
+    // A group opens where its things are: an equipment type in Operating
+    // areas, a status in its library, a project's equipment on the project.
+    const parentTree = parentId ? treeById.get(parentId) : null;
+    const href = g ? g.href
+      : (id.startsWith("peq:") || id.startsWith("dg:") || role === "status") && parentId ? (hrefOf.get(parentId) ?? "#")
+      : (t ? hrefFor(t, parentTree) : null) ?? "#";
+    hrefOf.set(id, href);
+    outNodes.push(g ? { ...g, id, label: shownLabel, ...(g.id !== id ? { ref: g.id } : {}) } : { id, type: typeOf(kind), label: shownLabel, href, degree: (kidsOf.get(id)?.length ?? 0) + own, sub: sub ?? i.kindLabel });
     pos[id] = at;
+    maxR = Math.max(maxR, Math.hypot(at[0], at[2]));
+    minY = Math.min(minY, at[1]);
     if (parentId) {
       const pa = byId.get(parentId)?.label ?? treeById.get(parentId)?.label ?? "";
       const reason = why.get(`${parentId}|${t?.graphId ?? id}`) ?? t?.why
@@ -190,63 +298,127 @@ export function estateGlobe(
     }
   };
 
-  // Documents of a node, around one reserved direction.
-  const placeDocs = (ownerId: string, docs: TreeNode[], at: V3, dir: V3, depth: number, groupId: string) => {
+  // Documents hang in a small ring under what they belong to, a little
+  // outward, so opening them moves nothing else.
+  const placeDocs = (ownerId: string, docs: TreeNode[], at: V3, lvl: number, groupId: string) => {
+    const out = Math.hypot(at[0], at[2]) > 1 ? [at[0] / Math.hypot(at[0], at[2]), at[2] / Math.hypot(at[0], at[2])] : [1, 0];
+    const a0 = Math.atan2(out[1], out[0]);
     if (docs.length > GROUP_AT) {
       const groups = groupDocuments(docs.map((d) => ({ id: d.id, label: d.label })));
-      const dirs = capDirections(dir, groups.length, Math.min(1.2, 0.3 + 0.12 * Math.sqrt(groups.length)));
+      const rr = 22 + 9 * Math.sqrt(groups.length);
+      const c: V3 = [at[0] + out[0] * (rr + 14), at[1] - 0.55 * S, at[2] + out[1] * (rr + 14)];
       groups.forEach((g, i) => {
         const gid = `${groupId}:${g.key}`;
-        const len = 60 + 10 * Math.sqrt(g.ids.length);
-        const p: V3 = [at[0] + dirs[i][0] * len, at[1] + dirs[i][1] * len, at[2] + dirs[i][2] * len];
+        const a = a0 + Math.PI + (i / groups.length) * Math.PI * 2;
+        const p: V3 = [c[0] + Math.cos(a) * rr, c[1], c[2] + Math.sin(a) * rr];
         const isOpen = open.has(gid);
-        emit(gid, "docgroup", g.label, ownerId, p, { docs: g.ids.length, equipment: 0, openable: true, open: isOpen });
-        if (isOpen) placeDocs(gid, g.ids.map((d) => treeById.get(d)!).filter(Boolean), p, dirs[i], depth + 1, gid);
+        emit(gid, "docgroup", "docgroup", lvl + 1, g.label, ownerId, p, { docs: g.ids.length, equipment: 0, openable: true, open: isOpen });
+        if (isOpen) placeDocs(gid, g.ids.map((d) => treeById.get(d)!).filter(Boolean), p, lvl + 1, gid);
       });
       return;
     }
-    const dirs = capDirections(dir, docs.length, Math.min(1.1, 0.25 + 0.12 * Math.sqrt(docs.length)));
+    const rr = 14 + 6 * Math.sqrt(docs.length);
+    // A group's documents sit a little lower again than the group.
+    const lift = info.get(ownerId)?.kind === "docgroup" ? 0.4 : 0.55;
+    const c: V3 = [at[0] + out[0] * (rr + 12), at[1] - lift * S, at[2] + out[1] * (rr + 12)];
     docs.forEach((d, i) => {
-      const len = 45 + 3 * Math.sqrt(docs.length);
-      emit(d.id, "document", d.label, ownerId, [at[0] + dirs[i][0] * len, at[1] + dirs[i][1] * len, at[2] + dirs[i][2] * len], {}, undefined, d);
+      const a = a0 + Math.PI + (i / docs.length) * Math.PI * 2;
+      emit(d.id, "document", "document", lvl + 1, d.label, ownerId, docs.length === 1 ? c : [c[0] + Math.cos(a) * rr, c[1], c[2] + Math.sin(a) * rr], {}, undefined, d);
     });
   };
 
   const byWeight = (l: TreeNode[]) => [...l].sort((p, q) => weight.get(q.id)! - weight.get(p.id)! || p.label.localeCompare(q.label));
-  const place = (t: TreeNode, parentId: string | null, at: V3, dir: V3, depth: number) => {
-    emit(t.id, kindOf(t), t.label, parentId, at, {}, undefined, t);
+  /** Split a wedge between children by how much each holds. */
+  const split = (list: TreeNode[], a0: number, a1: number, minA: number): Array<[number, number]> => {
+    const span = a1 - a0;
+    const w = list.map((k) => Math.pow(weight.get(k.id)!, 0.8));
+    const sum = w.reduce((x, y) => x + y, 0) || 1;
+    const raw = w.map((x) => Math.max(minA, (x / sum) * span));
+    const tot = raw.reduce((x, y) => x + y, 0) || 1;
+    let a = a0;
+    return raw.map((x) => { const s0 = a; a += (x * span) / tot; return [s0, a]; });
+  };
+  const sectors = new Map<string, GlobeSector>();
+  const reach = new Map<string, number>();
+  const place = (t: GlobeTreeNode, parentId: string | null, a0: number, a1: number, dr = 0) => {
+    const l = level.get(t.id)!;
+    const mid = (a0 + a1) / 2;
+    const r = RK(l) * R0 + dr;
+    const at: V3 = l === 0 ? [0, 0, 0] : [r * Math.cos(mid), -S * l, r * Math.sin(mid)];
+    const role = roleOf(t);
+    emit(t.id, kindOf(t), role, l, t.label, parentId, at, {}, undefined, t);
     const kids = byWeight(kidsOf.get(t.id) ?? []);
-    const docs = docsOf.get(t.id) ?? [];
-    // One slot is always kept for the documents, so opening them moves
-    // nothing else.
-    const slots = kids.length + (docs.length ? 1 : 0);
-    if (!slots) return;
-    const angle = Math.min(1.3, (0.32 + 0.15 * Math.sqrt(slots)) * Math.pow(0.78, depth));
-    const dirs = capDirections(dir, slots, angle);
-    kids.forEach((k, i) => {
-      const len = 70 + 22 * Math.sqrt(weight.get(k.id)!) + (slots > 12 ? 40 : 0);
-      place(k, t.id, [at[0] + dirs[i][0] * len, at[1] + dirs[i][1] * len, at[2] + dirs[i][2] * len], dirs[i], depth + 1);
-    });
-    if (docs.length && open.has(t.id)) {
-      const d = dirs[slots - 1];
-      // Out past the node, on the reserved direction.
-      const hubLen = 30;
-      placeDocs(t.id, docs, [at[0] + d[0] * hubLen, at[1] + d[1] * hubLen, at[2] + d[2] * hubLen], d, depth + 1, `dg:${t.id}`);
+    if (kids.length) {
+      // A little gap between neighbouring groups, so where one area's
+      // things end and the next begin shows.
+      const pad = l === 0 ? 0 : 0.03 * (a1 - a0);
+      const parts = split(kids, a0 + pad, a1 - pad, 0);
+      // Leaves too close on their ring step in and out, so none overlap.
+      const leaves = kids.every((k) => !(kidsOf.get(k.id) ?? []).length);
+      const tight = leaves && kids.length > 1 && RK(level.get(kids[0].id)!) * R0 * ((a1 - a0) / kids.length) < 24;
+      kids.forEach((k, i) => place(k, t.id, parts[i][0], parts[i][1], tight ? (i % 2 ? 0.07 : -0.07) * R0 : 0));
     }
+    const docs = docsOf.get(t.id) ?? [];
+    if (docs.length && open.has(t.id)) placeDocs(t.id, docs, at, l, `dg:${t.id}`);
   };
 
-  const total = roots.reduce((s2, r) => s2 + weight.get(r.id)!, 0);
-  const R0 = 110 + 12 * Math.sqrt(total) + 30 * Math.sqrt(roots.length);
-  const rootDirs = capDirections([0, 1, 0], roots.length, Math.PI);
-  const hasHub = roots.length > 1;
+  // Real areas first, biggest first; the containers (Projects, equipment
+  // with no area, Not placed yet) together at the end.
+  const ordered = [...byWeight(roots.filter((r) => !r.id.startsWith("__"))), ...byWeight(roots.filter((r) => r.id.startsWith("__")))];
   if (hasHub) {
     const docs = roots.reduce((s2, r) => s2 + docTotal.get(r.id)!, 0);
     const eq = roots.reduce((s2, r) => s2 + eqTotal.get(r.id)!, 0);
-    info.set(HUB, { kind: "site", kindLabel: KIND_LABEL.site, docs, equipment: eq, openable: false, open: false, parentId: null });
+    info.set(HUB, { kind: "site", kindLabel: KIND_LABEL.site, docs, equipment: eq, openable: false, open: false, parentId: null, role: "site", family: "site", shape: 0, level: 0 });
     outNodes.push({ id: HUB, type: "plant", label: "Site", href: "#", degree: roots.length, sub: `${roots.length} areas and groups · ${eq} equipment · ${docs} documents` });
     pos[HUB] = [0, 0, 0];
+    hrefOf.set(HUB, "#");
+    // The biggest root faces the camera's starting side.
+    const parts = split(ordered, 0, Math.PI * 2, Math.min(0.3, Math.PI / ordered.length));
+    const turn = Math.PI / 2 - 0.7 - (parts[0][0] + parts[0][1]) / 2;
+    ordered.forEach((r, i) => place(r, HUB, parts[i][0] + turn, parts[i][1] + turn));
+  } else if (ordered[0]) place(ordered[0], null, Math.PI / 2 - 0.7 - Math.PI, Math.PI / 2 - 0.7 + Math.PI);
+
+  // Territories: each first-ring point's wedge, out to its farthest point.
+  const firstRing = hasHub ? ordered : kidsOf.get(ordered[0]?.id ?? "") ?? [];
+  const under = new Map<string, string>();
+  for (const id of Object.keys(pos)) {
+    let up: string | null | undefined = id;
+    while (up && info.get(up) && info.get(up)!.parentId !== (hasHub ? HUB : ordered[0]?.id ?? null)) up = info.get(up)!.parentId;
+    if (up) under.set(id, up);
   }
-  byWeight(roots).forEach((r, i) => place(r, hasHub ? HUB : null, [rootDirs[i][0] * R0, rootDirs[i][1] * R0, rootDirs[i][2] * R0], rootDirs[i], 0));
+  for (const [id, top] of under) reach.set(top, Math.max(reach.get(top) ?? 0, Math.hypot(pos[id][0], pos[id][2])));
+  for (const f of firstRing) {
+    const p = pos[f.id];
+    if (!p) continue;
+    // Recover the wedge from the children's spread around the point.
+    const a = Math.atan2(p[2], p[0]);
+    let lo = 0, hi = 0;
+    for (const [id, top] of under) {
+      if (top !== f.id) continue;
+      let d = Math.atan2(pos[id][2], pos[id][0]) - a;
+      while (d > Math.PI) d -= Math.PI * 2;
+      while (d < -Math.PI) d += Math.PI * 2;
+      lo = Math.min(lo, d); hi = Math.max(hi, d);
+    }
+    const half = Math.max(0.12, Math.max(-lo, hi) + 0.04);
+    sectors.set(f.id, { a0: a - half, a1: a + half, r0: R0 * 0.9, r1: (reach.get(f.id) ?? R0) + 40, role: roleOf(f) });
+  }
+
+  // The floors, top down: a ring per occupied level, named for what most
+  // of it holds ("Operating areas · 7").
+  const floors: GlobeFloor[] = [];
+  const byLevel = new Map<number, Map<MapRole, number>>();
+  for (const [id, i] of info) {
+    if (i.kind === "document" || i.kind === "docgroup" || i.level < 1 || !treeById.has(id)) continue;
+    const m = byLevel.get(i.level) ?? new Map<MapRole, number>();
+    m.set(i.role, (m.get(i.role) ?? 0) + 1);
+    byLevel.set(i.level, m);
+  }
+  for (const [l, m] of [...byLevel.entries()].sort((a, b) => a[0] - b[0])) {
+    const [role, count] = [...m.entries()].sort((a, b) => b[1] - a[1])[0];
+    const word = ROLE[role].plural;
+    floors.push({ level: l, y: -S * l, r: RK(l) * R0, count, role, label: `${word.charAt(0).toUpperCase()}${word.slice(1)} · ${count.toLocaleString("en-US")}` });
+  }
 
   const where = new Map<string, string>();
   // Keyed by the record: a point drawn as itself (or a drawn copy of it)
@@ -261,5 +433,8 @@ export function estateGlobe(
     while (up && !pos[up]) up = treeById.get(up) ? parentOf(treeById.get(up)!) : null;
     if (up) where.set(key, up);
   }
-  return { nodes: outNodes, edges: outEdges, pos, info, place: where };
+  return {
+    nodes: outNodes, edges: outEdges, pos, info, place: where, floors, sectors,
+    ground: { y: minY - 0.35 * S, R: Math.max(200, maxR * 1.12) },
+  };
 }

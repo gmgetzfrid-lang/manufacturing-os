@@ -189,7 +189,7 @@ export function PullAheadPicker({ items, onLists, next, shiftHours, picked, coun
                     <div className="flex-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-body font-medium text-[var(--color-text)] break-words">{r.leaf.name}</span>
-                        {r.critical && <Tag tone="rose">critical</Tag>}
+                        {r.critical && <Tag tone="bad">critical</Tag>}
                         <Ready x={x} kind={kind} />
                         {scope && <Tag tone="amber">{scope}&apos;s scope: coordinate</Tag>}
                       </div>
@@ -246,8 +246,8 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
   );
 }
 
-function Tag({ tone, children }: { tone: "rose" | "amber" | "emerald" | "slate"; children: React.ReactNode }) {
-  const cls = tone === "rose" ? "bg-transparent text-[var(--state-overdue-text)] border-[var(--color-border)]"
+function Tag({ tone, children }: { tone: "bad" | "amber" | "emerald" | "slate"; children: React.ReactNode }) {
+  const cls = tone === "bad" ? "bg-transparent text-[var(--state-overdue-text)] border-[var(--color-border)]"
     : tone === "amber" ? "bg-transparent text-[var(--state-held-text)] border-[var(--color-border)]"
       : tone === "emerald" ? "bg-transparent text-[var(--state-released-text)] border-[var(--color-border)]"
         : "bg-[var(--color-surface-2)] text-[var(--color-text)] border-[var(--color-border-strong)]";
@@ -257,8 +257,8 @@ function Tag({ tone, children }: { tone: "rose" | "amber" | "emerald" | "slate";
 function Ready({ x, kind }: { x: LookAheadItem; kind: string }) {
   const w = x.waits.length ? `${x.waits[0]}${x.waits.length > 1 ? ` +${x.waits.length - 1}` : ""}` : "";
   if (x.readiness === "ready") return <Tag tone="emerald">ready</Tag>;
-  if (x.blockedBy) return <Tag tone="rose">can&apos;t start: {x.blockedBy} is blocked</Tag>;
+  if (x.blockedBy) return <Tag tone="bad">can&apos;t start: {x.blockedBy} is blocked</Tag>;
   if (x.readiness === "after-tonight") return <Tag tone="amber">after {w}, planned to finish on the {kind} shift</Tag>;
-  if (x.readiness === "held") return <Tag tone="rose">{x.row.status === "blocked" ? "blocked" : "on hold"}{x.row.reason ? `: ${x.row.reason}` : ""}</Tag>;
+  if (x.readiness === "held") return <Tag tone="bad">{x.row.status === "blocked" ? "blocked" : "on hold"}{x.row.reason ? `: ${x.row.reason}` : ""}</Tag>;
   return <Tag tone="slate">waits on {w}</Tag>;
 }

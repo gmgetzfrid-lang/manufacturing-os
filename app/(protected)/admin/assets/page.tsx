@@ -71,6 +71,8 @@ import { loadTree } from "@/lib/equipmentLibraryPush";
 import type { EquipmentTree } from "@/lib/equipmentLibrary";
 import { useEquipmentFilesSync } from "@/components/assets/useEquipmentFilesSync";
 import { assetHref } from "@/lib/equipmentIdentity";
+import { categoryOf } from "@/lib/estateTree";
+import { KindMark } from "@/components/graph/KindMark";
 
 /** Full-screen overlays live on <body>, above the top bar (the page is its
  *  own stacking layer while it animates between views). */
@@ -120,6 +122,21 @@ function AssetsPageInner() {
   const setUnitFilter = useCallback((code: string | null) => {
     router.push(code ? `/admin/assets?unit=${encodeURIComponent(code)}` : "/admin/assets");
   }, [router]);
+  // An equipment type picked on the site map: ?cat= is the map's own
+  // category name ("Exchangers", "Vessels / Drums"), worked out the way the
+  // map does it (lib/estateTree categoryOf), so the list holds exactly the
+  // equipment in that point. An older ?type= link is read the same way, or
+  // as an equipment type's id or name.
+  const catParam = (searchParams.get("cat") ?? "").trim();
+  const oldTypeParam = catParam ? "" : (searchParams.get("type") ?? "").trim();
+  const catFilter = catParam || oldTypeParam;
+  const clearCat = useCallback(() => {
+    const next = new URLSearchParams(searchParams.toString());
+    next.delete("cat");
+    next.delete("type");
+    const q = next.toString();
+    router.replace(q ? `/admin/assets?${q}` : "/admin/assets", { scroll: false });
+  }, [router, searchParams]);
   const [book, setBook] = useState<Codebook>(EMPTY_CODEBOOK);
 
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
@@ -186,11 +203,31 @@ function AssetsPageInner() {
   });
 
   // ── Filters ────────────────────────────────────────────────
+  // The map's category of a piece of equipment: its type's name only when a
+  // person set it, else read from its name and tag (as lib/orgGraph feeds
+  // lib/estateTree).
+  const mapCategoryOf = useCallback((a: Asset) => {
+    const personSet = a.type_id && (a.metadata as { typeSetBy?: unknown } | null)?.typeSetBy === "person";
+    const setType = personSet ? types.find((t) => t.id === a.type_id)?.name ?? null : null;
+    return categoryOf(a.tag, a.description, setType);
+  }, [types]);
+  const inCat = useCallback((a: Asset) => {
+    if (!catFilter) return true;
+    const want = catFilter.toLowerCase();
+    if (mapCategoryOf(a).toLowerCase() === want) return true;
+    // An older ?type= link: the type's id or its name.
+    if (oldTypeParam && a.type_id) {
+      if (a.type_id === oldTypeParam) return true;
+      if ((types.find((t) => t.id === a.type_id)?.name ?? "").trim().toLowerCase() === want) return true;
+    }
+    return false;
+  }, [catFilter, oldTypeParam, mapCategoryOf, types]);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return assets.filter((a) => {
       if (unitFilter === "__unassigned" && a.unit_code) return false;
       if (unitFilter && unitFilter !== "__unassigned" && a.unit_code !== unitFilter) return false;
+      if (!inCat(a)) return false;
       if (typeFilter && a.type_id !== typeFilter) return false;
       const count = photoCounts.get(a.id) || 0;
       if (filterMode === "with_photos" && count === 0) return false;
@@ -209,7 +246,7 @@ function AssetsPageInner() {
       }
       return true;
     });
-  }, [assets, photoCounts, typeFilter, filterMode, search, unitFilter]);
+  }, [assets, photoCounts, typeFilter, filterMode, search, unitFilter, inCat]);
 
   // Per-unit counts for the picker cards.
   const unitCounts = useMemo(() => {
@@ -242,10 +279,11 @@ function AssetsPageInner() {
         name: typeId === "__none" ? "Uncategorized" : (types.find((t) => t.id === typeId)?.name ?? "Uncategorized"),
         list: list.sort((x, y) => x.tag.localeCompare(y.tag, undefined, { numeric: true })),
       }))
-      .filter((g) => g.list.length > 0 || g.typeId !== "__none")
+      // A category picked on the map shows only where its equipment is.
+      .filter((g) => g.list.length > 0 || (g.typeId !== "__none" && !catFilter))
       // A-Z, with the "sort these" bucket last.
       .sort((x, y) => (x.typeId === "__none" ? 1 : 0) - (y.typeId === "__none" ? 1 : 0) || x.name.localeCompare(y.name));
-  }, [unitFilter, filtered, types]);
+  }, [unitFilter, filtered, types, catFilter]);
   // Inside a unit every equipment type starts open; on the landing tree
   // every unit starts closed. A branch that was just opened builds its rows
   // a moment later (deferred), with skeleton rows in its place meanwhile.
@@ -326,7 +364,7 @@ function AssetsPageInner() {
     [unitFilter, assets],
   );
 
-  const searchActive = search.trim().length > 0 || typeFilter !== "" || filterMode !== "all";
+  const searchActive = search.trim().length > 0 || typeFilter !== "" || filterMode !== "all" || catFilter !== "";
 
   if (!activeOrgId) return <PageShell><PageHero kicker="Operating areas" title="Operating areas" overlap={false} /><SkeletonRows rows={6} what="operating areas" className="mt-6" /></PageShell>;
 
@@ -358,6 +396,8 @@ function AssetsPageInner() {
     ? assets.filter((a) => unitFilter === "__unassigned" ? !a.unit_code : a.unit_code === unitFilter)
     : assets;
   const scopeNoPhotos = scope.reduce((n, a) => n + ((photoCounts.get(a.id) || 0) === 0 ? 1 : 0), 0);
+  // The map's point, counted the way the map counts it ("Exchangers (40)").
+  const catCount = catFilter ? scope.filter(inCat).length : 0;
   const scopeUncat = scope.reduce((n, a) => n + (a.type_id ? 0 : 1), 0);
   const unitName = currentUnit?.label || (unitFilter === "__unassigned" ? "No operating area" : `Unit ${unitFilter}`);
   const answer = loading
@@ -652,6 +692,21 @@ function AssetsPageInner() {
             ))}
           </div>
         </div>
+        {/* The equipment type picked on the site map, with the way back. */}
+        {catFilter && !loading && !error && (
+          <div className="mt-3 flex">
+            <span className="inline-flex items-center gap-2 max-w-full min-h-9 pointer-coarse:min-h-11 pl-3 pr-1 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body text-[var(--color-text)]">
+              <KindMark role="type" size={10} />
+              <span className="min-w-0 py-1">
+                <b className="font-semibold">{catFilter}</b> · {catCount.toLocaleString()} of {plural(scope.length, "piece")} of equipment
+              </span>
+              <button type="button" onClick={clearCat} aria-label={`Clear the ${catFilter} filter`}
+                className="shrink-0 inline-flex items-center gap-1 h-7 pointer-coarse:h-11 px-2 rounded-full font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+                <X aria-hidden className="w-3.5 h-3.5" /> Clear
+              </button>
+            </span>
+          </div>
+        )}
       </PageHero>
 
       <PageBody>
@@ -697,7 +752,7 @@ function AssetsPageInner() {
                   </button></div>
                 </div>
               ) : (
-                <EmptyState onCreate={canEditEquipment ? () => openCreate({ unitCode: unitFilter }) : undefined} hasAny={assets.length > 0} onClear={searchActive ? () => { setSearch(""); setTypeFilter(""); setFilterMode("all"); } : undefined} />
+                <EmptyState onCreate={canEditEquipment ? () => openCreate({ unitCode: unitFilter }) : undefined} hasAny={assets.length > 0} onClear={searchActive ? () => { setSearch(""); setTypeFilter(""); setFilterMode("all"); if (catFilter) clearCat(); } : undefined} />
               )
             ) : (
               <Section label="Equipment" count={filtered.length}
@@ -769,7 +824,7 @@ function AssetsPageInner() {
             })}
             head={cells(COLS_LAND, "Operating area", ["Equipment", "Without photos", "Last change", null])} />
         ) : filtered.length === 0 ? (
-          <EmptyState onCreate={canEditEquipment ? () => openCreate() : undefined} hasAny={assets.length > 0} onClear={searchActive ? () => { setSearch(""); setTypeFilter(""); setFilterMode("all"); } : undefined} />
+          <EmptyState onCreate={canEditEquipment ? () => openCreate() : undefined} hasAny={assets.length > 0} onClear={searchActive ? () => { setSearch(""); setTypeFilter(""); setFilterMode("all"); if (catFilter) clearCat(); } : undefined} />
         ) : (
           // Search results (across every unit) or a no-codebook org's flat registry.
           <Section label={searchActive ? "Matches" : "All equipment"} count={filtered.length}>

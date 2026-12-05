@@ -1,0 +1,1909 @@
+"use client";
+
+// SiteMap3D: the site map in 3D (Home's "Your site", /graph's estate).
+//
+// What you see (owner, Dec 5: "everything is the same color so i cant tell
+// whats going on", "i dont feel good 3d experience", "animation arent
+// really there"):
+//   Color and shape say what a thing is: operating areas are petrol balls,
+//   equipment teal balls, documents stone sheets, projects violet diamonds,
+//   and a group is a ring in the color of what it holds (graphTheme KIND).
+//   Each point is a lit ball (or sheet, ring, diamond) drawn by one shader:
+//   shaded, with a crisp edge, flat when it is too small to shade.
+//   One floor per level with the site on top, each floor a faint ring and
+//   named at its left end; a ground under it all with each area's patch and
+//   a soft shadow under every structural point; far things fade into the
+//   page (or the night sky in dark mode).
+// How it moves (lib/graphMotion, design rules M6 and M7):
+//   The site grows out level by level on first show. A view change: what
+//   leaves folds into its parent, what stays glides level by level, what's
+//   new grows out of what it sits in. The camera flies (ease in and out,
+//   rising on a far jump). A pulse runs once down the branch you point at
+//   or tap, then the branch stays inked. What needs you ripples once in
+//   the list's order, then holds still. A slow turn after 6 s untouched.
+//   Pause motion stops whatever starts by itself; reduced motion swaps
+//   instantly.
+// How you use it:
+//   Fingertip picking (the nearest point within reach), a card on hover
+//   with the point's path, counts (badges) on what holds lit things, Find
+//   rings every match, a pick draws its other ties across the tree.
+
+import React from "react";
+import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
+import type { SiteMapProps, LitSev } from "@/components/graph/siteMapTypes";
+import { KIND, MAP_BG, ROLE, SHEET_EDGE_LIGHT, ACCENT, themeColor, brandNeedsGuard, type MapRole } from "@/components/graph/graphTheme";
+import { HUB, type GlobeInfo } from "@/lib/estate3d";
+import { T, ease, chase, motionScale, rippleStarts, buildLength, flightLength, flightLift, traceLength } from "@/lib/graphMotion";
+import { KindMark } from "@/components/graph/KindMark";
+
+type Three = typeof import("three");
+
+// ── Small color helpers (the scene works in linear sRGB) ────────────────
+const s2l = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+const hexLin = (hex: string): [number, number, number] => {
+  const h = hex.replace("#", "");
+  return [s2l(parseInt(h.slice(0, 2), 16) / 255), s2l(parseInt(h.slice(2, 4), 16) / 255), s2l(parseInt(h.slice(4, 6), 16) / 255)];
+};
+/** Mix two linear colors as the eye sees it (in gamma). */
+const mixLin = (a: [number, number, number], b: [number, number, number], t: number): [number, number, number] => {
+  const g = (x: number) => Math.pow(Math.max(0, x), 1 / 2.2), l = (x: number) => Math.pow(x, 2.2);
+  return [l(g(a[0]) + (g(b[0]) - g(a[0])) * t), l(g(a[1]) + (g(b[1]) - g(a[1])) * t), l(g(a[2]) + (g(b[2]) - g(a[2])) * t)];
+};
+
+/** How strongly a structural kind is named: landmarks, then the view's
+ *  kinds, then the rest (design rule TY2: 16 / 14 / 12 px). */
+const TIER = {
+  land: { text: 16, weight: 600 },
+  mid: { text: 14, weight: 600 },
+  base: { text: 12, weight: 500 },
+} as const;
+type Tier = keyof typeof TIER;
+
+/** Which kinds a fingertip prefers when two are equally near. */
+const PICK_RANK: Record<MapRole, number> = {
+  site: 6, area: 6, areaGroup: 5, type: 5, eqGroup: 5, project: 5, projects: 5, library: 5, status: 4, unplaced: 4, container: 4,
+  asset: 3, docgroup: 2, document: 1,
+};
+/** Name priority by kind. */
+const NAME_RANK: Record<MapRole, number> = {
+  site: 60, area: 95, areaGroup: 70, type: 55, eqGroup: 70, project: 80, projects: 75, library: 70, status: 60, unplaced: 70, container: 60,
+  asset: 45, docgroup: 42, document: 20,
+};
+const STRUCTURAL = new Set<MapRole>(["site", "area", "areaGroup", "type", "eqGroup", "project", "projects", "library", "status", "unplaced", "container"]);
+
+/** One shader draws every point: ball, ring, sheet, diamond, dashed or
+ *  hollow ring, with the pick ring, the hover ring, Find's ring and the
+ *  small "changed" dot, and fades it toward what's behind it. */
+function shapeShader(THREE: Three, mat: InstanceType<Three["MeshBasicMaterial"]>, uniforms: Record<string, { value: unknown }>) {
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, uniforms);
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", `#include <common>
+attribute float aKind; attribute vec2 aSel; attribute vec2 aPadK; attribute vec3 aPip;
+uniform float uFocal;
+varying vec2 vQ; varying float vPx; varying float vKind; varying vec2 vSel; varying vec2 vPadK; varying vec3 vPip;`)
+      .replace("#include <project_vertex>", `#include <project_vertex>
+vQ = position.xy * 2.0;
+vPx = length(instanceMatrix[0].xyz) * uFocal / max(1.0, -mvPosition.z);
+vKind = aKind; vSel = aSel; vPadK = aPadK; vPip = aPip;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", `#include <common>
+uniform vec3 uBgLight; uniform float uDark; uniform vec2 uRes; uniform vec3 uSel; uniform vec3 uInk; uniform vec3 uHover; uniform vec3 uFind;
+uniform vec3 uSurface; uniform vec3 uLightDir; uniform float uDpr; uniform vec3 uSheetEdge; uniform float uGuard;
+varying vec2 vQ; varying float vPx; varying float vKind; varying vec2 vSel; varying vec2 vPadK; varying vec3 vPip;
+vec3 bgAt() {
+  if (uDark < 0.5) return uBgLight;
+  // The night sky behind the map (the panel's CSS gradient, in linear).
+  vec2 f = gl_FragCoord.xy / uRes;
+  float t = clamp(length(vec2((f.x - 0.5) / 1.2, ((1.0 - f.y) - 0.35) / 0.9)), 0.0, 1.0);
+  vec3 c0 = vec3(0.00802, 0.01444, 0.06848), c1 = vec3(0.00402, 0.00651, 0.03071), c2 = vec3(0.00152, 0.00212, 0.00518);
+  return t < 0.45 ? mix(c0, c1, t / 0.45) : mix(c1, c2, (t - 0.45) / 0.55);
+}
+vec4 over(vec4 dst, vec4 src) {
+  float a = src.a + dst.a * (1.0 - src.a);
+  if (a < 1e-4) return vec4(0.0);
+  return vec4((src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / a, a);
+}
+float band(float r, float a, float b, float aa) { return smoothstep(a - aa, a + aa, r) * (1.0 - smoothstep(b - aa, b + aa, r)); }
+// Fades toward the page are mixed as the eye sees them (gamma), not in
+// linear light, where 18% toward white already looks like half.
+vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0 / 2.2)), pow(max(b, 0.0), vec3(1.0 / 2.2)), t), vec3(2.2)); }`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+{
+  float D = uDpr;
+  float aa = 0.65;
+  vec2 p = vQ * vPx * 0.5;
+  float rr = length(p);
+  float R = max(0.8, (vPx - vPadK.x * D) * 0.5);
+  vec3 c = diffuseColor.rgb;
+  vec3 bg = bgAt();
+  float kind = vKind;
+  float lit = floor(kind / 10.0 + 0.01);
+  float shp = kind - lit * 10.0;
+  int sh = int(shp + 0.5);
+  float shade = smoothstep(6.0 * D, 11.0 * D, 2.0 * R);
+  float sd;
+  vec3 col = c;
+  float bandMask = 1.0;
+  if (sh == 2) {
+    vec2 b = vec2(0.70, 0.92) * R; float cr = 0.16 * R;
+    vec2 d = abs(p) - b + cr;
+    sd = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - cr;
+    col = c * mix(1.0, 0.90 + 0.14 * (p.y / R * 0.5 + 0.5), shade);
+    if (uDark < 0.5) col = mix(col, uSheetEdge, smoothstep(-1.6 * D, -0.7 * D, sd));
+  } else if (sh == 3) {
+    sd = (abs(p.x) + abs(p.y) - 0.98 * R) * 0.7071;
+    col = c * mix(1.0, p.y > 0.0 ? 1.06 : 0.9, shade);
+    if (uDark < 0.5) col = mix(col, c * 0.7, smoothstep(-1.5 * D, -0.6 * D, sd));
+  } else if (sh == 1 || sh == 4 || sh == 5) {
+    sd = rr - R;
+    float bw = max(0.30 * R, 1.6 * D);
+    bandMask = smoothstep(R - bw - aa, R - bw + aa, rr);
+    if (sh == 4) { float ang = atan(p.y, p.x) / 6.28318 + 0.5; bandMask *= step(0.4, fract(ang * 14.0)); }
+    vec3 ringCol = c * mix(1.0, 0.92 + 0.12 * (p.y / R), shade);
+    vec3 fillIn = mixSeen(c, bg, 0.62);
+    col = mix(fillIn, ringCol, bandMask);
+  } else {
+    sd = rr - R;
+    vec2 n2 = p / R;
+    float z = sqrt(max(0.0, 1.0 - dot(n2, n2)));
+    vec3 N = vec3(n2, z);
+    float lam = max(dot(N, uLightDir), 0.0);
+    vec3 H = normalize(uLightDir + vec3(0.0, 0.0, 1.0));
+    float spec = pow(max(dot(N, H), 0.0), 24.0) * (uDark > 0.5 ? 0.12 : 0.07);
+    vec3 shaded = c * (0.64 + 0.46 * lam) + spec;
+    if (uDark > 0.5) shaded += 0.12 * pow(1.0 - z, 2.2) * mix(c, vec3(1.0), 0.4);
+    else shaded = mix(shaded, c * 0.62, smoothstep(R - 1.7 * D, R - 0.3 * D, rr));
+    col = mix(c, shaded, shade);
+  }
+  float alpha = 1.0 - smoothstep(-aa, aa, sd);
+  // A gap is a hollow ring: only its band is drawn.
+  if (sh == 5) alpha *= bandMask;
+  vec4 o = vec4(col, alpha);
+  // Changed, in work, a draft: a small dot on the north-east edge.
+  if (lit > 0.5) {
+    vec2 pc = vec2(0.7071, 0.7071) * R;
+    float pr = 3.0 * D;
+    float dd = length(p - pc);
+    float rim = 1.0 - smoothstep(pr + 1.5 * D - aa, pr + 1.5 * D + aa, dd);
+    float dotM = 1.0 - smoothstep(pr - aa, pr + aa, dd);
+    if (lit > 1.5) dotM *= smoothstep(pr - 1.6 * D - aa, pr - 1.6 * D + aa, dd);
+    o = over(o, vec4(uSurface, rim));
+    o = over(o, vec4(vPip, dotM));
+  }
+  float mode = vSel.x;
+  float st = vSel.y;
+  if (mode > 0.5 && mode < 1.5) {
+    // The pick: a thin gap, then a 2 px ring in the main color, drawn in
+    // from further out.
+    float off = (1.0 - st) * 0.6 * R;
+    float g0 = R, g1 = R + 1.5 * D + off, r1 = g1 + 2.0 * D;
+    o = over(o, vec4(bg, band(rr, g0, g1, aa) * st));
+    vec3 rc = uSel;
+    if (uGuard > 0.5) rc = rr < g1 + 1.0 * D ? uSel : uInk;
+    o = over(o, vec4(rc, band(rr, g1, r1, aa) * st));
+  } else if (mode > 1.5 && mode < 2.5) {
+    o = over(o, vec4(uHover, band(rr, R + 1.0 * D, R + 2.5 * D, aa) * 0.9));
+  } else if (mode > 2.5) {
+    o = over(o, vec4(uFind, band(rr, R + 3.0 * D, R + 4.5 * D, aa) * 0.88));
+  }
+  if (o.a < 0.02) discard;
+  vec3 fin = mixSeen(o.rgb, bg, 1.0 - vPadK.y);
+  #ifdef USE_FOG
+    fin = mixSeen(fin, bg, smoothstep(fogNear, fogFar, vFogDepth));
+  #endif
+  diffuseColor = vec4(fin, o.a * opacity);
+}`)
+      .replace("#include <fog_fragment>", "");
+  };
+  mat.needsUpdate = true;
+}
+
+/** Per-instance alpha on a basic material (ripples, pulses, shadows). */
+function withInstanceAlpha(mat: InstanceType<Three["MeshBasicMaterial"]>) {
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float aAlpha; varying float vAlpha;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvAlpha = aAlpha;");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vAlpha;")
+      .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.a *= vAlpha;");
+  };
+  mat.needsUpdate = true;
+}
+
+function canvasTexture(THREE: Three, size: number, draw: (ctx: CanvasRenderingContext2D) => void) {
+  const canvas = document.createElement("canvas");
+  canvas.width = size; canvas.height = size;
+  draw(canvas.getContext("2d")!);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+const dotTexture = (THREE: Three) => canvasTexture(THREE, 128, (ctx) => {
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.45, "rgba(255,255,255,0.55)"); g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+});
+const ringTexture = (THREE: Three) => canvasTexture(THREE, 128, (ctx) => {
+  ctx.beginPath(); ctx.arc(64, 64, 56, 0, Math.PI * 2); ctx.lineWidth = 5; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+});
+const groundTexture = (THREE: Three) => canvasTexture(THREE, 256, (ctx) => {
+  const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.6, "rgba(255,255,255,0.7)"); g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
+});
+
+/** A name on the map: ink text on a soft halo, with its kind's small mark
+ *  in front, drawn at the size it's shown. */
+function makeLabel(THREE: Three, text: string, tier: Tier, dark: boolean, mark: { color: string; shape: number } | null, muted = false) {
+  const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+  const { text: px, weight } = TIER[tier];
+  const box = Math.round(px / 0.76);
+  const family = getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim() || "system-ui, sans-serif";
+  const font = `${weight} ${px}px ${family}`;
+  const m = document.createElement("canvas").getContext("2d")!;
+  m.font = font;
+  const tw = Math.ceil(m.measureText(text).width);
+  const glyph = mark ? Math.round(box * 0.5) : 0;
+  const pad = 4;
+  const w = pad * 2 + (glyph ? glyph + 4 : 0) + tw, h = box;
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(w * dpr); canvas.height = Math.ceil(h * dpr);
+  const ctx = canvas.getContext("2d")!;
+  ctx.scale(dpr, dpr);
+  ctx.font = font;
+  ctx.textBaseline = "middle";
+  const tx = pad + (glyph ? glyph + 4 : 0);
+  ctx.lineWidth = 4; ctx.lineJoin = "round";
+  ctx.strokeStyle = dark ? "rgba(14,20,48,0.85)" : "rgba(255,255,255,0.92)";
+  ctx.strokeText(text, tx, h / 2 + 0.5);
+  ctx.fillStyle = muted ? (dark ? "#c3cad4" : "#4a5565") : dark ? "#f1f4f8" : "#161d28";
+  ctx.fillText(text, tx, h / 2 + 0.5);
+  if (mark && glyph) {
+    const cx = pad + glyph / 2, cy = h / 2, r = glyph / 2;
+    ctx.fillStyle = mark.color; ctx.strokeStyle = mark.color; ctx.lineWidth = Math.max(1.5, glyph * 0.18);
+    ctx.beginPath();
+    if (mark.shape === 2) { const ww = glyph * 0.74, hh = glyph; ctx.roundRect(cx - ww / 2, cy - hh / 2, ww, hh, glyph * 0.16); ctx.fill(); }
+    else if (mark.shape === 3) { ctx.moveTo(cx, cy - r); ctx.lineTo(cx + r, cy); ctx.lineTo(cx, cy + r); ctx.lineTo(cx - r, cy); ctx.closePath(); ctx.fill(); }
+    else if (mark.shape === 1 || mark.shape === 4) { if (mark.shape === 4) ctx.setLineDash([glyph * 0.26, glyph * 0.18]); ctx.arc(cx, cy, r - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
+    else { ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, fog: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.renderOrder = 10;
+  Object.assign(sprite.userData, { w, h, glyph, pad });
+  return sprite;
+}
+
+/** Per point, everything the frame needs that survives a rebuild. */
+interface PointState {
+  x: number; y: number; z: number;
+  fx: number; fy: number; fz: number;
+  tx: number; ty: number; tz: number;
+  t0: number; delay: number; dur: number;
+  mode: "rest" | "stay" | "enter" | "exit" | "build";
+  scale0: number; fade0: number; fadeDur: number;
+  /** Eased now: presence 0..1, brightness 0..1, size emphasis, pick ring. */
+  fade: number; k: number; em: number; selT: number;
+  kSince: number;
+  // A point on its way out keeps how it looked.
+  role: MapRole; level: number; px: number; color: [number, number, number];
+}
+
+export default function SiteMap3D(props: SiteMapProps) {
+  const { tone } = props;
+  const light = tone === "light";
+  const [hover, setHover] = React.useState<null | { x: number; y: number; title: string; kind?: string; role?: MapRole; lines: string[]; hint?: string; flipX?: boolean; flipY?: boolean }>(null);
+  const [linkCard, setLinkCard] = React.useState<{ x: number; y: number; a: GraphNode; b: GraphNode; why: string } | null>(null);
+  const [ready, setReady] = React.useState(false);
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const mountRef = React.useRef<HTMLDivElement | null>(null);
+  const badgeEls = React.useRef(new Map<string, HTMLSpanElement>());
+  const live = React.useRef(props);
+  live.current = props;
+  const extra = React.useRef({ setHover, setLinkCard });
+  extra.current = { setHover, setLinkCard };
+  /** Something changed: draw for a while. */
+  const wake = React.useRef<() => void>(() => {});
+  React.useEffect(() => { wake.current(); });
+
+  React.useEffect(() => {
+    const mount = mountRef.current;
+    if (!mount) return;
+    let disposed = false;
+    let cleanup: (() => void) | null = null;
+
+    (async () => {
+      let THREE: Three;
+      try { THREE = await import("three"); } catch { if (!disposed) setFailed("The 3D map couldn't load. The full map has everything except depth."); return; }
+      if (disposed) return;
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(50, 1, 1, 60000);
+      let renderer: InstanceType<Three["WebGLRenderer"]>;
+      try { renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" }); }
+      catch { if (!disposed) setFailed("This device doesn't support 3D drawing (WebGL). The full map works everywhere."); return; }
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.setClearColor(0x000000, 0);
+      mount.appendChild(renderer.domElement);
+      const el = renderer.domElement;
+      el.style.touchAction = "none";
+      el.style.display = "block";
+      el.style.outline = "none";
+
+      const reducedQ = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+      let reduced = reducedQ?.matches ?? false;
+      const onReduced = () => { reduced = reducedQ?.matches ?? false; wakeUp(); };
+      reducedQ?.addEventListener?.("change", onReduced);
+      const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+      const TS = motionScale(window.location.search);
+      let onScreen = true;
+      const io = new IntersectionObserver((es) => { onScreen = es.some((x) => x.isIntersecting); if (onScreen) wakeUp(); }, { threshold: 0 });
+      io.observe(mount);
+
+      let wakeUntil = 0;
+      const wakeUp = (ms = 600) => { wakeUntil = Math.max(wakeUntil, performance.now() + ms); };
+      wake.current = () => wakeUp();
+
+      // ── Uniforms shared by the point shader ────────────────────────────
+      const U = {
+        uFocal: { value: 600 }, uBgLight: { value: new THREE.Vector3(1, 1, 1) }, uDark: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
+        uSel: { value: new THREE.Vector3() }, uInk: { value: new THREE.Vector3() }, uHover: { value: new THREE.Vector3() }, uFind: { value: new THREE.Vector3() },
+        uSurface: { value: new THREE.Vector3(1, 1, 1) }, uLightDir: { value: new THREE.Vector3(0, 0, 1) }, uDpr: { value: 1 },
+        uSheetEdge: { value: new THREE.Vector3() }, uGuard: { value: 0 },
+      };
+      const setV3 = (v: InstanceType<Three["Vector3"]>, c: [number, number, number]) => v.set(c[0], c[1], c[2]);
+
+      // ── Points ──────────────────────────────────────────────────────────
+      const nodeMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: true, fog: true });
+      shapeShader(THREE, nodeMat, U);
+      let nodeMesh: InstanceType<Three["InstancedMesh"]> | null = null;
+      let cap = 0;
+      let aKind: Float32Array = new Float32Array(0), aSel: Float32Array = new Float32Array(0), aPadK: Float32Array = new Float32Array(0), aPip: Float32Array = new Float32Array(0), aColor: Float32Array = new Float32Array(0);
+      const ensureCap = (n: number) => {
+        if (n <= cap && nodeMesh) return;
+        cap = Math.max(64, Math.ceil(n * 1.3));
+        if (nodeMesh) { scene.remove(nodeMesh); nodeMesh.geometry.dispose(); nodeMesh.dispose(); }
+        const geo = new THREE.PlaneGeometry(1, 1);
+        aKind = new Float32Array(cap); aSel = new Float32Array(cap * 2); aPadK = new Float32Array(cap * 2); aPip = new Float32Array(cap * 3); aColor = new Float32Array(cap * 3);
+        geo.setAttribute("aKind", new THREE.InstancedBufferAttribute(aKind, 1));
+        geo.setAttribute("aSel", new THREE.InstancedBufferAttribute(aSel, 2));
+        geo.setAttribute("aPadK", new THREE.InstancedBufferAttribute(aPadK, 2));
+        geo.setAttribute("aPip", new THREE.InstancedBufferAttribute(aPip, 3));
+        nodeMesh = new THREE.InstancedMesh(geo, nodeMat, cap);
+        nodeMesh.instanceColor = new THREE.InstancedBufferAttribute(aColor, 3);
+        nodeMesh.frustumCulled = false;
+        nodeMesh.renderOrder = 1;
+        nodeMesh.count = 0;
+        scene.add(nodeMesh);
+      };
+
+      // ── Links (tree), ties across the tree, floors ─────────────────────
+      const lineMat = () => new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, fog: true });
+      const linkGeo = new THREE.BufferGeometry();
+      const links = new THREE.LineSegments(linkGeo, lineMat());
+      links.frustumCulled = false; links.renderOrder = 0;
+      scene.add(links);
+      let linkPos = new Float32Array(0), linkCol = new Float32Array(0);
+      let drawnEdges: GraphEdge[] = [];
+      const arcGeo = new THREE.BufferGeometry();
+      const arcs = new THREE.LineSegments(arcGeo, lineMat());
+      arcs.frustumCulled = false; arcs.renderOrder = 0;
+      scene.add(arcs);
+      const floorGeo = new THREE.BufferGeometry();
+      const floorLines = new THREE.LineSegments(floorGeo, lineMat());
+      floorLines.frustumCulled = false; floorLines.renderOrder = -2;
+      scene.add(floorLines);
+
+      // ── Ground, territories, contact shadows ───────────────────────────
+      const groundTex = groundTexture(THREE);
+      const groundMat = new THREE.MeshBasicMaterial({ map: groundTex, transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide });
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(1, 96), groundMat);
+      ground.rotation.x = -Math.PI / 2; ground.renderOrder = -5;
+      scene.add(ground);
+      const terrGeo = new THREE.BufferGeometry();
+      const terrMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide });
+      const terr = new THREE.Mesh(terrGeo, terrMat);
+      terr.renderOrder = -4; terr.frustumCulled = false;
+      scene.add(terr);
+      const terrLineGeo = new THREE.BufferGeometry();
+      const terrLines = new THREE.LineSegments(terrLineGeo, lineMat());
+      terrLines.renderOrder = -4; terrLines.frustumCulled = false;
+      scene.add(terrLines);
+      const dot = dotTexture(THREE);
+      const SHADOW_MAX = 96;
+      const shadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+      const shadowAlpha = new Float32Array(SHADOW_MAX);
+      shadowGeo.setAttribute("aAlpha", new THREE.InstancedBufferAttribute(shadowAlpha, 1));
+      const shadowMat = new THREE.MeshBasicMaterial({ map: dot, transparent: true, depthWrite: false, fog: true });
+      withInstanceAlpha(shadowMat);
+      const shadows = new THREE.InstancedMesh(shadowGeo, shadowMat, SHADOW_MAX);
+      shadows.frustumCulled = false; shadows.renderOrder = -3; shadows.count = 0;
+      scene.add(shadows);
+
+      // ── Ripples and the trace pulse ────────────────────────────────────
+      const ringTex = ringTexture(THREE);
+      const RIP_MAX = 24;
+      const ripGeo = new THREE.PlaneGeometry(1, 1);
+      const ripAlpha = new Float32Array(RIP_MAX);
+      ripGeo.setAttribute("aAlpha", new THREE.InstancedBufferAttribute(ripAlpha, 1));
+      const ripMat = new THREE.MeshBasicMaterial({ map: ringTex, transparent: true, depthWrite: false, fog: false });
+      withInstanceAlpha(ripMat);
+      const ripples = new THREE.InstancedMesh(ripGeo, ripMat, RIP_MAX);
+      ripples.frustumCulled = false; ripples.renderOrder = 2; ripples.count = 0;
+      ripples.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(RIP_MAX * 3), 3);
+      scene.add(ripples);
+      const pulseGeo = new THREE.PlaneGeometry(1, 1);
+      const pulseAlpha = new Float32Array(2);
+      pulseGeo.setAttribute("aAlpha", new THREE.InstancedBufferAttribute(pulseAlpha, 1));
+      const pulseMat = new THREE.MeshBasicMaterial({ map: dot, transparent: true, depthWrite: false, depthTest: false, fog: false });
+      withInstanceAlpha(pulseMat);
+      const pulse = new THREE.InstancedMesh(pulseGeo, pulseMat, 2);
+      pulse.frustumCulled = false; pulse.renderOrder = 3; pulse.count = 0;
+      pulse.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(6), 3);
+      scene.add(pulse);
+
+      // ── Labels ──────────────────────────────────────────────────────────
+      const labelLayer = new THREE.Group();
+      scene.add(labelLayer);
+      type LabelEntry = { sprite: InstanceType<Three["Sprite"]>; key: string; alpha: number; used: number; shownAt: number };
+      const labels = new Map<string, LabelEntry>();
+      const LABEL_LRU = coarse ? 120 : 240;
+      const dropLabel = (id: string) => { const e = labels.get(id); if (!e) return; labelLayer.remove(e.sprite); e.sprite.material.map?.dispose(); e.sprite.material.dispose(); labels.delete(id); };
+
+      // ── Scratch ─────────────────────────────────────────────────────────
+      const m4 = new THREE.Matrix4();
+      const qId = new THREE.Quaternion();
+      const vPos = new THREE.Vector3(), vScale = new THREE.Vector3(), vTmp = new THREE.Vector3(), upVec = new THREE.Vector3(), rightVec = new THREE.Vector3();
+      const raycaster = new THREE.Raycaster();
+      const ndc = new THREE.Vector2();
+      const plane = new THREE.Plane();
+      const hit = new THREE.Vector3();
+      const camDir = new THREE.Vector3();
+
+      // ── Camera rig ─────────────────────────────────────────────────────
+      const target = new THREE.Vector3();
+      const sph = { radius: 2400, theta: 0.7, phi: 1.15 };
+      const want = { radius: 2400, theta: 0.7, phi: 1.15, tx: 0, ty: 0, tz: 0 };
+      const PHI_MIN = 0.85, PHI_MAX = 1.42;
+      let fit = { radius: 2400, tx: 0, ty: 0, tz: 0 };
+      let flight: null | { t0: number; dur: number; ez: (t: number) => number; lift: number; a: { r: number; th: number; ph: number; x: number; y: number; z: number }; b: { r: number; th: number; ph: number; x: number; y: number; z: number } } = null;
+      let lastInput = performance.now();
+      let dragging = false;
+      let idleTurned = 0;
+      let lastAway = false, awayCheck = 0;
+      const applyCamera = () => {
+        camera.position.set(
+          target.x + sph.radius * Math.sin(sph.phi) * Math.sin(sph.theta),
+          target.y + sph.radius * Math.cos(sph.phi),
+          target.z + sph.radius * Math.sin(sph.phi) * Math.cos(sph.theta),
+        );
+        camera.lookAt(target);
+        camera.updateMatrixWorld();
+      };
+      const startFlight = (b: { r: number; th: number; ph: number; x: number; y: number; z: number }, dur?: number, ez = ease.inOut) => {
+        const a = { r: sph.radius, th: sph.theta, ph: sph.phi, x: target.x, y: target.y, z: target.z };
+        // The shorter way round.
+        let th = b.th;
+        while (th - a.th > Math.PI) th -= Math.PI * 2;
+        while (th - a.th < -Math.PI) th += Math.PI * 2;
+        const to = { ...b, th };
+        const viewW = 2 * Math.max(a.r, to.r) * Math.tan((camera.fov * Math.PI) / 360) * Math.max(0.5, camera.aspect);
+        const pan = Math.hypot(to.x - a.x, to.y - a.y, to.z - a.z) / Math.max(1, viewW);
+        if (reduced) { Object.assign(want, { radius: to.r, theta: to.th, phi: to.ph, tx: to.x, ty: to.y, tz: to.z }); sph.radius = to.r; sph.theta = to.th; sph.phi = to.ph; target.set(to.x, to.y, to.z); flight = null; return; }
+        flight = { t0: performance.now(), dur: (dur ?? flightLength(a.r, to.r, pan)) * TS, ez, lift: flightLift(pan), a, b: to };
+        wakeUp();
+      };
+      const cancelFlight = () => {
+        if (!flight) return;
+        flight = null;
+        Object.assign(want, { radius: sph.radius, theta: sph.theta, phi: sph.phi, tx: target.x, ty: target.y, tz: target.z });
+      };
+
+      // ── Sizing ─────────────────────────────────────────────────────────
+      let W = 1, H = 1, dpr = 1;
+      const resize = () => {
+        const r = mount.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return;
+        W = r.width; H = r.height;
+        dpr = Math.min(2, window.devicePixelRatio || 1);
+        renderer.setPixelRatio(dpr);
+        renderer.setSize(W, H);
+        camera.aspect = W / H;
+        camera.updateProjectionMatrix();
+        U.uRes.value.set(W * dpr, H * dpr);
+        U.uDpr.value = dpr;
+        wakeUp();
+      };
+      // Controls drawn over the map (marked data-map-overlay by the page):
+      // names keep clear of them and the frame leaves room under them.
+      let overlayRects: Array<[number, number, number, number]> = [];
+      let overlaysAt = 0;
+      const readOverlays = () => {
+        overlaysAt = performance.now();
+        const host = mount.parentElement;
+        if (!host) return;
+        const mr = mount.getBoundingClientRect();
+        overlayRects = [...host.querySelectorAll<HTMLElement>("[data-map-overlay]")]
+          .map((e) => { const r = e.getBoundingClientRect(); return [r.left - mr.left, r.top - mr.top, r.right - mr.left, r.bottom - mr.top] as [number, number, number, number]; })
+          .filter((r) => r[2] - r[0] > 1 && r[3] - r[1] > 1);
+      };
+      resize();
+      readOverlays();
+      const ro = new ResizeObserver(() => { resize(); readOverlays(); });
+      ro.observe(mount);
+      const focalCss = () => H / (2 * Math.tan((camera.fov * Math.PI) / 360));
+
+      // ── The current layout, by index ───────────────────────────────────
+      let ids: string[] = [];
+      let idx = new Map<string, number>();
+      let infoArr: Array<GlobeInfo | undefined> = [];
+      let nodeArr: GraphNode[] = [];
+      let parentIdx: Int32Array = new Int32Array(0);
+      let builtGlobe: unknown = null;
+      const st = new Map<string, PointState>();
+      let exits: PointState[] = [];
+      let exitIds: string[] = [];
+      let builtOnce = false;
+      let buildEnd = 0;
+      let groundFade = 1, groundFade0 = 0;
+      let maxLevel = 0;
+      // Screen positions of what's drawn, for picking, labels and badges.
+      let sx = new Float32Array(0), sy = new Float32Array(0), sr = new Float32Array(0), sd = new Float32Array(0), sk = new Float32Array(0);
+
+      const dark = () => live.current.tone !== "light";
+      const roleRgb = { light: new Map<MapRole, [number, number, number]>(), dark: new Map<MapRole, [number, number, number]>() };
+      for (const r of Object.keys(ROLE) as MapRole[]) { roleRgb.light.set(r, hexLin(KIND.light[r])); roleRgb.dark.set(r, hexLin(KIND.dark[r])); }
+
+      const rebuild = () => {
+        const g = live.current.globe;
+        if (g === builtGlobe) return;
+        builtGlobe = g;
+        const now = performance.now();
+        const oldInfo = new Map<string, GlobeInfo | undefined>(ids.map((id, i) => [id, infoArr[i]]));
+        const prev = new Set(ids);
+        ids = g.nodes.map((n) => n.id);
+        nodeArr = g.nodes;
+        idx = new Map(ids.map((id, i) => [id, i]));
+        infoArr = ids.map((id) => g.info.get(id));
+        parentIdx = new Int32Array(ids.length);
+        maxLevel = 0;
+        ids.forEach((id, i) => { const p = infoArr[i]?.parentId; parentIdx[i] = p ? idx.get(p) ?? -1 : -1; maxLevel = Math.max(maxLevel, infoArr[i]?.level ?? 0); });
+        ensureCap(ids.length + 64);
+        sx = new Float32Array(ids.length); sy = new Float32Array(ids.length); sr = new Float32Array(ids.length); sd = new Float32Array(ids.length); sk = new Float32Array(ids.length);
+        hoverId = null; hoverSince = 0;
+        extra.current.setHover(null);
+
+        const first = !builtOnce && ids.length > 0;
+        const animate = !reduced;
+        const build = first && !!live.current.entrance && live.current.motion !== false && animate;
+        if (first) builtOnce = true;
+        // What moves, what's new, what leaves.
+        let moves = 0;
+        const gone: string[] = [];
+        for (const id of prev) if (!idx.has(id)) gone.push(id);
+        for (let i = 0; i < ids.length; i++) {
+          const id = ids[i];
+          const p = g.pos[id];
+          const s = st.get(id);
+          if (s && prev.has(id) && s.mode !== "exit" && (Math.abs(s.tx - p[0]) + Math.abs(s.ty - p[1]) + Math.abs(s.tz - p[2])) > 0.5) moves++;
+        }
+        const enterAt = gone.length || moves ? T.ENTER_AT : 0;
+        const drawnOf = (id: string): [number, number, number] | null => { const s = st.get(id); return s ? [s.x, s.y, s.z] : null; };
+        // Opened documents fan in by angle around their owner.
+        const openStagger = new Map<string, number>();
+        for (let i = 0; i < ids.length; i++) {
+          if (prev.has(ids[i])) continue;
+          const pi = parentIdx[i];
+          if (pi < 0) continue;
+          const k = openStagger.get(ids[pi]) ?? 0;
+          openStagger.set(ids[pi], k + 1);
+        }
+        const kidCount = new Map<string, number>();
+        for (let i = 0; i < ids.length; i++) {
+          const id = ids[i];
+          const p = g.pos[id];
+          const inf = infoArr[i];
+          const lvl = inf?.level ?? 0;
+          let s = st.get(id);
+          const role = inf?.role ?? "document";
+          if (build) {
+            // Grow out of the parent, a level at a time, in one sweep round.
+            const pi = parentIdx[i];
+            const from = pi >= 0 ? g.pos[ids[pi]] : p;
+            const ang = (Math.atan2(p[2], p[0]) + Math.PI * 2) % (Math.PI * 2);
+            s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (lvl * T.BUILD_LEVEL + (ang / (Math.PI * 2)) * T.BUILD_SWEEP) * TS, dur: T.BUILD_NODE * TS, mode: "build", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: 0, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1] };
+            st.set(id, s);
+            continue;
+          }
+          if (s && prev.has(id) && s.mode !== "exit") {
+            s.role = role; s.level = lvl;
+            const far = (Math.abs(s.tx - p[0]) + Math.abs(s.ty - p[1]) + Math.abs(s.tz - p[2])) > 0.5;
+            if (far) {
+              if (!animate) { s.x = s.tx = p[0]; s.y = s.ty = p[1]; s.z = s.tz = p[2]; s.mode = "rest"; continue; }
+              Object.assign(s, { fx: s.x, fy: s.y, fz: s.z, tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (T.STAY_DELAY + lvl * T.LEVEL_STAGGER) * TS, dur: T.STAY * TS, mode: "stay", scale0: 1, fade0: s.fade, fadeDur: T.ENTER_FADE * TS });
+            }
+            continue;
+          }
+          // New: from what it sits in, as drawn right now.
+          let from: [number, number, number] | null = null;
+          let up = inf?.parentId ?? null;
+          while (up && !from) { from = drawnOf(up) ?? (g.pos[up] ? [g.pos[up][0], g.pos[up][1], g.pos[up][2]] : null); up = g.info.get(up)?.parentId ?? null; }
+          from ??= [p[0], p[1], p[2]];
+          const pid = inf?.parentId ?? "";
+          const nth = kidCount.get(pid) ?? 0;
+          kidCount.set(pid, nth + 1);
+          const opened = (role === "document" || role === "docgroup") && !gone.length && !moves;
+          const delay = opened ? Math.min(T.OPEN_STAGGER_CAP, nth * T.OPEN_STAGGER) : enterAt + lvl * T.LEVEL_STAGGER;
+          s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: delay * TS, dur: T.ENTER * TS, mode: animate ? "enter" : "rest", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: animate ? 0 : 1, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1] };
+          if (!animate) { s.x = p[0]; s.y = p[1]; s.z = p[2]; }
+          st.set(id, s);
+        }
+        // Leaving: fold into the nearest thing that stays.
+        const keepExits: PointState[] = [], keepExitIds: string[] = [];
+        for (const id of gone) {
+          const s = st.get(id);
+          st.delete(id);
+          if (!s || !animate) continue;
+          let up = oldInfo.get(id)?.parentId ?? null;
+          let to: [number, number, number] = [0, 0, 0];
+          while (up) {
+            if (idx.has(up)) { const q = g.pos[up]; to = [q[0], q[1], q[2]]; break; }
+            up = oldInfo.get(up)?.parentId ?? null;
+          }
+          Object.assign(s, { fx: s.x, fy: s.y, fz: s.z, tx: to[0], ty: to[1], tz: to[2], t0: now, delay: 0, dur: T.EXIT * TS, mode: "exit", scale0: 1, fade0: s.fade, fadeDur: T.EXIT * TS });
+          keepExits.push(s); keepExitIds.push(id);
+        }
+        exits = [...exits.filter((e) => now - e.t0 < e.dur + e.delay), ...keepExits].slice(-1500);
+        exitIds = [...exitIds.slice(-(exits.length - keepExits.length)), ...keepExitIds].slice(-1500);
+        if (exits.length !== exitIds.length) { exits = keepExits; exitIds = keepExitIds; }
+        ensureCap(ids.length + exits.length + 8);
+
+        if (build) {
+          buildEnd = now + buildLength(maxLevel) * TS;
+          groundFade = 0; groundFade0 = now;
+        } else if (first) { buildEnd = now; groundFade = 1; }
+
+        buildGround(g);
+        buildFloors(g);
+        labelsDirty = true;
+        litKey = ""; // the lights refer to new indices
+        foundRef = null;
+        wakeUp(1500);
+      };
+
+      // ── Ground: disc, territories, floors ──────────────────────────────
+      const buildGround = (g: SiteMapProps["globe"]) => {
+        const dk = dark();
+        ground.position.set(0, g.ground.y, 0);
+        ground.scale.setScalar(g.ground.R);
+        groundMat.color.setRGB(...hexLin(dk ? "#9fb0d6" : "#1f2a38"));
+        groundMat.opacity = dk ? 0.1 : 0.045;
+        const tri: number[] = [], col: number[] = [], ln: number[] = [], lc: number[] = [];
+        let n = 0;
+        const y = g.ground.y + 0.4;
+        for (const [, s] of g.sectors) {
+          const base = hexLin(KIND[dk ? "dark" : "light"][s.role]);
+          const fam = ROLE[s.role].family;
+          const stone = fam === "document";
+          // Light washes stay at 11% or less (rule C9), stone included.
+          const a = (n++ % 2 ? (dk ? (stone ? 0.1 : 0.16) : stone ? 0.1 : 0.11) : (dk ? (stone ? 0.075 : 0.12) : stone ? 0.075 : 0.08));
+          const dashed = s.role === "unplaced";
+          const gap = (s.a1 - s.a0) * 0.015;
+          const a0 = s.a0 + gap, a1 = s.a1 - gap;
+          const seg = 32;
+          for (let i = 0; i < seg; i++) {
+            const u0 = a0 + ((a1 - a0) * i) / seg, u1 = a0 + ((a1 - a0) * (i + 1)) / seg;
+            const p00 = [s.r0 * Math.cos(u0), y, s.r0 * Math.sin(u0)], p01 = [s.r1 * Math.cos(u0), y, s.r1 * Math.sin(u0)];
+            const p10 = [s.r0 * Math.cos(u1), y, s.r0 * Math.sin(u1)], p11 = [s.r1 * Math.cos(u1), y, s.r1 * Math.sin(u1)];
+            if (!dashed) {
+              tri.push(...p00, ...p01, ...p11, ...p00, ...p11, ...p10);
+              for (let k = 0; k < 6; k++) col.push(base[0], base[1], base[2], a);
+            }
+            // Outline: the outer and inner arcs (dashed for Not placed yet).
+            if (!dashed || i % 2 === 0) {
+              ln.push(...p01, ...p11, ...p00, ...p10);
+              for (let k = 0; k < 4; k++) lc.push(base[0], base[1], base[2], dashed ? 0.4 : 0.22);
+            }
+          }
+          for (const u of [a0, a1]) {
+            ln.push(s.r0 * Math.cos(u), y, s.r0 * Math.sin(u), s.r1 * Math.cos(u), y, s.r1 * Math.sin(u));
+            lc.push(base[0], base[1], base[2], dashed ? 0.4 : 0.22, base[0], base[1], base[2], dashed ? 0.4 : 0.22);
+          }
+        }
+        terrGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tri.length ? tri : [0, 0, 0, 0, 0, 0, 0, 0, 0]), 3));
+        terrGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col.length ? col : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 4));
+        terrLineGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(ln.length ? ln : [0, 0, 0, 0, 0, 0]), 3));
+        terrLineGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(lc.length ? lc : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
+        terrGeo.computeBoundingSphere(); terrLineGeo.computeBoundingSphere();
+      };
+      const buildFloors = (g: SiteMapProps["globe"]) => {
+        const dk = dark();
+        const c = hexLin(dk ? "#9fb0d6" : "#1f2a38");
+        const a = dk ? 0.16 : 0.1;
+        const pos: number[] = [], col: number[] = [];
+        for (const f of g.floors) {
+          const seg = 120;
+          for (let i = 0; i < seg; i++) {
+            const u0 = (i / seg) * Math.PI * 2, u1 = ((i + 1) / seg) * Math.PI * 2;
+            pos.push(f.r * Math.cos(u0), f.y, f.r * Math.sin(u0), f.r * Math.cos(u1), f.y, f.r * Math.sin(u1));
+            col.push(c[0], c[1], c[2], a, c[0], c[1], c[2], a);
+          }
+        }
+        floorGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos.length ? pos : [0, 0, 0, 0, 0, 0]), 3));
+        floorGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col.length ? col : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
+        floorGeo.computeBoundingSphere();
+      };
+
+      // ── Lights, finds and badges, by index ─────────────────────────────
+      let litKey = "";
+      let litSev = new Int8Array(0);          // 0 none, 1 late, 2 turn, 3 gap, 4 changed, 5 out, 6 draft
+      let litCol = new Float32Array(0);
+      let anyLit = false;
+      const SEV_CODE: Record<LitSev, number> = { late: 1, turn: 2, gap: 3, changed: 4, out: 5, draft: 6 };
+      type Ripple = { i: number; t0: number; dur: number; c: [number, number, number]; a: number };
+      let rippleList: Ripple[] = [];
+      const lastRipple = new Map<string, number>();
+      let rippledFor = new Set<string>();
+      let rippleLens = "";
+      const syncLights = (now: number) => {
+        const lt = live.current.lights, sev = live.current.lightSev;
+        const key = lt ? [...lt.entries()].map(([k, v]) => `${k}:${v}:${sev?.get(k) ?? ""}`).sort().join("|") : "";
+        if (key === litKey) return;
+        litKey = key;
+        litSev = new Int8Array(ids.length);
+        litCol = new Float32Array(ids.length * 3);
+        anyLit = false;
+        if (!lt) return;
+        for (const [id, hex] of lt) {
+          const i = idx.get(id);
+          if (i === undefined) continue;
+          const s = sev?.get(id);
+          litSev[i] = s ? SEV_CODE[s] : 1;
+          const c = hexLin(hex);
+          litCol[i * 3] = c[0]; litCol[i * 3 + 1] = c[1]; litCol[i * 3 + 2] = c[2];
+          anyLit = true;
+        }
+        // One ripple per newly lit point, in the list's order, once the map
+        // has landed. A lens switch is new; a refresh of the same lens isn't.
+        const lens = [...new Set([...(sev?.values() ?? [])])].sort().join(",");
+        if (lens !== rippleLens) { rippleLens = lens; rippledFor = new Set(); }
+        if (live.current.motion === false || reduced) { for (const id of lt.keys()) rippledFor.add(id); return; }
+        const order = (live.current.rippleOrder ?? [...lt.keys()]).filter((id) => lt.has(id) && idx.has(id) && !rippledFor.has(id));
+        for (const id of lt.keys()) rippledFor.add(id);
+        const starts = rippleStarts(order.length);
+        const at = Math.max(now, buildEnd);
+        starts.forEach((t, k) => {
+          const i = idx.get(order[k])!;
+          const sv = litSev[i];
+          if (sv === 3) return;   // gaps hold still; their counts carry them
+          rippleList.push({ i, t0: at + t * TS, dur: T.RIPPLE * TS, c: sv <= 2 ? [litCol[i * 3], litCol[i * 3 + 1], litCol[i * 3 + 2]] : hexLin(dark() ? "#ffffff" : "#1f2a38"), a: sv <= 2 ? (dark() ? 0.6 : 0.55) : dark() ? 0.4 : 0.35 });
+        });
+        wakeUp(5000);
+      };
+      const replayRipple = (i: number, now: number) => {
+        const id = ids[i];
+        if (!id || !litSev[i] || litSev[i] === 3) return;
+        if (now - (lastRipple.get(id) ?? -1e9) < T.RIPPLE_REPLAY) return;
+        lastRipple.set(id, now);
+        const sv = litSev[i];
+        rippleList.push({ i, t0: now, dur: T.RIPPLE * TS, c: sv <= 2 ? [litCol[i * 3], litCol[i * 3 + 1], litCol[i * 3 + 2]] : hexLin(dark() ? "#ffffff" : "#1f2a38"), a: sv <= 2 ? (dark() ? 0.6 : 0.55) : dark() ? 0.4 : 0.35 });
+        wakeUp(1200);
+      };
+      let foundRef: Set<string> | null | undefined = null;
+      let foundArr = new Uint8Array(0);
+      let anyFound = false;
+      const syncFound = () => {
+        const f = live.current.found;
+        if (f === foundRef && foundArr.length === ids.length) return;
+        foundRef = f;
+        foundArr = new Uint8Array(ids.length);
+        anyFound = false;
+        if (f) for (const id of f) { const i = idx.get(id); if (i !== undefined) { foundArr[i] = 1; anyFound = true; } }
+      };
+
+      // ── The pick's family, the traced branch, ties across the tree ────
+      let focusFor = "";
+      let focus: Uint8Array | null = null;
+      let tieEnds: number[] = [];
+      const syncFocus = () => {
+        const sel = live.current.selectedId;
+        const key = `${sel ?? ""}|${ids.length}|${String(builtGlobe === live.current.globe)}`;
+        if (key === focusFor) return;
+        focusFor = key;
+        focus = null; tieEnds = [];
+        const si = sel ? idx.get(sel) : undefined;
+        if (si === undefined) return;
+        focus = new Uint8Array(ids.length);
+        focus[si] = 1;
+        let p = parentIdx[si];
+        while (p >= 0 && !focus[p]) { focus[p] = 1; p = parentIdx[p]; }
+        const kids = new Map<number, number[]>();
+        for (let i = 0; i < ids.length; i++) if (parentIdx[i] >= 0) kids.set(parentIdx[i], [...(kids.get(parentIdx[i]) ?? []), i]);
+        const walk = (i: number) => { for (const k of kids.get(i) ?? []) if (!focus![k]) { focus![k] = 1; walk(k); } };
+        walk(si);
+        // The record's other ties (a document's other equipment, a piece
+        // of equipment on a project): lifted arcs to where they sit.
+        const rec = nodeArr[si]?.ref ?? sel!;
+        const place = live.current.globe.place;
+        const ties = live.current.ties;
+        if (ties && place) {
+          const seen = new Set<number>();
+          for (const e of ties) {
+            if (e.type !== "tag" && e.type !== "mention" && e.type !== "finding" && e.type !== "plot" && e.type !== "project") continue;
+            const other = e.a === rec ? e.b : e.b === rec ? e.a : null;
+            if (!other) continue;
+            const at = place.get(other);
+            const oi = at ? idx.get(at) : undefined;
+            if (oi === undefined || oi === si || parentIdx[si] === oi || parentIdx[oi] === si || seen.has(oi)) continue;
+            seen.add(oi);
+            tieEnds.push(oi);
+            focus[oi] = 1;
+            if (tieEnds.length >= 30) break;
+          }
+        }
+      };
+      // Trace: the branch from the site down to what you point at.
+      let traceKey = "";
+      let chain: number[] = [];
+      let chainSet = new Uint8Array(0);
+      let traceT0 = 0, traceDur = 0;
+      let selLanded = "";
+
+      // ── Picking: the nearest drawn point within reach ──────────────────
+      const local = (cx: number, cy: number) => { const r = el.getBoundingClientRect(); return { x: cx - r.left, y: cy - r.top }; };
+      const pickAt = (cx: number, cy: number): number => {
+        const { x, y } = local(cx, cy);
+        const reach = coarse ? 22 : 6;
+        let best = -1, bestD = Infinity, bestDepth = Infinity, bestRank = 0;
+        let fallback = -1, fallbackD = Infinity;
+        for (let i = 0; i < ids.length; i++) {
+          const r = sr[i];
+          if (r <= 0) continue;
+          const d = Math.hypot(sx[i] - x, sy[i] - y) - r;
+          if (d > reach) continue;
+          const rank = PICK_RANK[infoArr[i]?.role ?? "document"];
+          if (sk[i] < 0.3) { if (d < fallbackD) { fallbackD = d; fallback = i; } continue; }
+          const dd = Math.max(0, d);
+          if (dd < bestD - 4 || (Math.abs(dd - bestD) <= 4 && (sd[i] < bestDepth - 1 || (Math.abs(sd[i] - bestDepth) <= 1 && rank > bestRank)))) {
+            best = i; bestD = dd; bestDepth = sd[i]; bestRank = rank;
+          }
+        }
+        return best >= 0 ? best : fallback;
+      };
+      const pickEdgeAt = (cx: number, cy: number): GraphEdge | null => {
+        if (!drawnEdges.length) return null;
+        const r = el.getBoundingClientRect();
+        ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+        raycaster.setFromCamera(ndc, camera);
+        raycaster.params.Line = { threshold: Math.max(2, sph.radius * 0.004) };
+        linkGeo.computeBoundingSphere();
+        // Only a line you can see well: not one stepped back behind a pick,
+        // Find or a lens.
+        for (const h of raycaster.intersectObject(links, false)) {
+          if (h.index === undefined) continue;
+          const e = drawnEdges[Math.floor(h.index / 2)];
+          const ia = e ? idx.get(e.a) : undefined, ib = e ? idx.get(e.b) : undefined;
+          if (ia === undefined || ib === undefined) continue;
+          if (sk[ia] < 0.6 || sk[ib] < 0.6) continue;
+          return e;
+        }
+        return null;
+      };
+
+      /** What the hover card says. */
+      const describe = (i: number) => {
+        const n = nodeArr[i];
+        const inf = infoArr[i];
+        const title = n.label.replace(/ · \d+ docs?$/, "");
+        const extraLines = live.current.meta?.get(n.ref ?? n.id) ?? [];
+        const lines: string[] = [];
+        // Where it sits: its path, short.
+        const path: string[] = [];
+        let p = parentIdx[i];
+        while (p >= 0 && path.length < 4) { if (ids[p] !== HUB) path.unshift(nodeArr[p].label.replace(/ · \d+ docs?$/, "")); p = parentIdx[p]; }
+        if (path.length) lines.push(`In ${path.join(" › ")}`);
+        if (inf) {
+          const counts = [inf.equipment && inf.kind !== "asset" ? `${inf.equipment.toLocaleString("en-US")} equipment` : "", inf.docs ? `${inf.docs.toLocaleString("en-US")} document${inf.docs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+          if (counts) lines.push(counts);
+          if (inf.kind === "asset" && !inf.docs && !n.ref) lines.push("No documents tied to it yet");
+        }
+        const b = live.current.badges?.get(n.id);
+        if (b) lines.push(badgeWords(b.n, b.sev));
+        for (const l of extraLines) if (!lines.includes(l)) lines.push(l);
+        const hint = inf?.openable ? (inf.open ? "Click again to fold its documents" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
+          : inf?.kind === "document" ? "Double-click to open the document" : "Click to go there";
+        return { title: /\(\d[\d,]*\)$/.test(title) && inf && (inf.docs || inf.equipment) ? title.replace(/ \(\d[\d,]*\)$/, "") : title, kind: inf?.kindLabel, role: inf?.role, lines: lines.slice(0, 6), hint };
+      };
+
+      // ── Input ──────────────────────────────────────────────────────────
+      let hoverId: number | null = null;
+      let hoverSince = 0;
+      let hoverEdge: GraphEdge | null = null;
+      let press: { i: number; t0: number } | null = null;
+      const pointers = new Map<number, { x: number; y: number }>();
+      let drag: { x: number; y: number; moved: number; mode: "orbit" | "pan" } | null = null;
+      let pinch = 0;
+      let lastTap = { t: 0, x: 0, y: 0 };
+      const input = () => {
+        lastInput = performance.now();
+        idleTurned = 0;
+        cancelFlight();
+        // Pressing ends the entrance at once: the map is yours.
+        if (performance.now() < buildEnd) endBuild();
+        wakeUp();
+      };
+      const endBuild = () => {
+        buildEnd = 0;
+        for (const s of st.values()) if (s.mode === "build") { s.mode = "rest"; s.x = s.tx; s.y = s.ty; s.z = s.tz; s.fade = 1; }
+        groundFade = 1;
+        for (const r of rippleList) r.t0 = Math.min(r.t0, performance.now() + 250);
+      };
+      const onDown = (e: PointerEvent) => {
+        input();
+        el.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(b.x - a.x, b.y - a.y); drag = null; return; }
+        drag = { x: e.clientX, y: e.clientY, moved: 0, mode: e.button === 2 || e.shiftKey ? "pan" : "orbit" };
+        dragging = true;
+        const i = pickAt(e.clientX, e.clientY);
+        press = i >= 0 ? { i, t0: performance.now() } : null;
+      };
+      const onMove = (e: PointerEvent) => {
+        if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 2) {
+          const [a, b] = [...pointers.values()];
+          const d = Math.hypot(b.x - a.x, b.y - a.y);
+          if (pinch > 0) {
+            const before = want.radius;
+            want.radius = Math.min(fit.radius * 3, Math.max(60, want.radius * (pinch / Math.max(1, d))));
+            // Toward the middle of the two fingers.
+            zoomToward((a.x + b.x) / 2, (a.y + b.y) / 2, 1 - want.radius / before);
+          }
+          pinch = d;
+          input();
+          return;
+        }
+        if (!drag) {
+          const i = pickAt(e.clientX, e.clientY);
+          const id = i >= 0 ? i : null;
+          if (id !== hoverId) {
+            hoverId = id; hoverSince = performance.now();
+            el.style.cursor = id !== null ? "pointer" : "grab";
+            live.current.onHoverChange?.(id !== null ? ids[id] : null);
+            if (id !== null) replayRipple(id, performance.now());
+            wakeUp();
+          }
+          const { x, y } = local(e.clientX, e.clientY);
+          if (id !== null) {
+            const par = parentIdx[id];
+            extra.current.setHover({ x, y, flipX: par >= 0 && sx[par] > x + 8, flipY: par >= 0 && sy[par] > y + 8, ...describe(id) });
+            hoverEdge = null;
+            return;
+          }
+          const edge = pickEdgeAt(e.clientX, e.clientY);
+          hoverEdge = edge;
+          if (edge?.why) {
+            const la = nodeArr[idx.get(edge.a) ?? -1]?.label ?? "", lb = nodeArr[idx.get(edge.b) ?? -1]?.label ?? "";
+            el.style.cursor = "help";
+            extra.current.setHover({ x, y, title: `${la.replace(/ · \d+ docs?$/, "")} - ${lb.replace(/ · \d+ docs?$/, "")}`, lines: [edge.why], hint: "Click the line to keep this" });
+          } else extra.current.setHover(null);
+          return;
+        }
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        drag.x = e.clientX; drag.y = e.clientY;
+        drag.moved += Math.abs(dx) + Math.abs(dy);
+        if (drag.moved > 6) press = null;
+        lastInput = performance.now();
+        wakeUp();
+        if (drag.mode === "orbit") {
+          want.theta -= dx * 0.005;
+          want.phi = Math.min(PHI_MAX, Math.max(PHI_MIN, want.phi - dy * 0.004));
+        } else {
+          const scale = sph.radius * 0.0016;
+          rightVec.setFromMatrixColumn(camera.matrix, 0); upVec.setFromMatrixColumn(camera.matrix, 1);
+          want.tx += -dx * scale * rightVec.x + dy * scale * upVec.x;
+          want.ty += -dx * scale * rightVec.y + dy * scale * upVec.y;
+          want.tz += -dx * scale * rightVec.z + dy * scale * upVec.z;
+        }
+      };
+      const onUp = (e: PointerEvent) => {
+        pointers.delete(e.pointerId);
+        if (pointers.size < 2) pinch = 0;
+        const d = drag;
+        drag = null; dragging = false; press = null;
+        wakeUp();
+        if (!d || d.moved >= 6) return;
+        const i = pickAt(e.clientX, e.clientY);
+        const now = performance.now();
+        const { x, y } = local(e.clientX, e.clientY);
+        // A double tap on empty map: the whole site.
+        if (i < 0 && now - lastTap.t < 300 && Math.hypot(x - lastTap.x, y - lastTap.y) < 24) { flyToFit(800); lastTap = { t: 0, x: 0, y: 0 }; return; }
+        lastTap = { t: now, x, y };
+        if (i < 0) {
+          const edge = pickEdgeAt(e.clientX, e.clientY);
+          if (edge?.why) {
+            const a = nodeArr[idx.get(edge.a) ?? -1], b = nodeArr[idx.get(edge.b) ?? -1];
+            if (a && b) { extra.current.setLinkCard({ x, y, a, b, why: edge.why }); return; }
+          }
+        }
+        extra.current.setLinkCard(null);
+        extra.current.setHover(null);
+        live.current.onSelect(i >= 0 ? nodeArr[i] : null);
+      };
+      const zoomToward = (cx: number, cy: number, k: number) => {
+        if (k <= 0) return;
+        const r = el.getBoundingClientRect();
+        ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+        raycaster.setFromCamera(ndc, camera);
+        camera.getWorldDirection(camDir);
+        vTmp.set(want.tx, want.ty, want.tz);
+        plane.setFromNormalAndCoplanarPoint(camDir, vTmp);
+        if (raycaster.ray.intersectPlane(plane, hit)) { want.tx += (hit.x - want.tx) * k; want.ty += (hit.y - want.ty) * k; want.tz += (hit.z - want.tz) * k; }
+      };
+      const onWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        input();
+        const before = want.radius;
+        want.radius = Math.min(fit.radius * 3, Math.max(60, want.radius * Math.exp(e.deltaY * 0.0012)));
+        zoomToward(e.clientX, e.clientY, 1 - want.radius / before);
+      };
+      const onDouble = (e: MouseEvent) => {
+        const i = pickAt(e.clientX, e.clientY);
+        if (i >= 0) live.current.onOpen(nodeArr[i]);
+      };
+      const onLeave = () => {
+        hoverId = null; hoverEdge = null; extra.current.setHover(null);
+        live.current.onHoverChange?.(null);
+        if (!dragging) el.style.cursor = "grab";
+        wakeUp();
+      };
+      const onKey = () => input();
+      const onContext = (ev: Event) => ev.preventDefault();
+      el.addEventListener("pointerdown", onDown);
+      el.addEventListener("pointermove", onMove);
+      el.addEventListener("pointerup", onUp);
+      el.addEventListener("pointercancel", onUp);
+      el.addEventListener("pointerleave", onLeave);
+      el.addEventListener("wheel", onWheel, { passive: false });
+      el.addEventListener("dblclick", onDouble);
+      el.addEventListener("contextmenu", onContext);
+      window.addEventListener("keydown", onKey);
+      const onVis = () => { if (!document.hidden) wakeUp(); };
+      document.addEventListener("visibilitychange", onVis);
+
+      // ── Framing ────────────────────────────────────────────────────────
+      const boundsOf = (list: number[] | string[]) => {
+        const g = live.current.globe;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity, n = 0;
+        for (const k of list) {
+          const id = typeof k === "number" ? ids[k] : k;
+          const p = g.pos[id];
+          if (!p) continue;
+          n++;
+          minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]); minZ = Math.min(minZ, p[2]); maxZ = Math.max(maxZ, p[2]);
+        }
+        if (!n) return null;
+        const c = { x: (minX + maxX) / 2, y: (minY + maxY) / 2, z: (minZ + maxZ) / 2 };
+        let R = 0;
+        for (const k of list) { const p = g.pos[typeof k === "number" ? ids[k] : k]; if (p) R = Math.max(R, Math.hypot(p[0] - c.x, p[1] - c.y, p[2] - c.z)); }
+        return { c, R: Math.max(40, R), span: Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) };
+      };
+      /** The camera distance that fits a sphere of radius R in view. */
+      const fitDistance = (R: number) => {
+        const halfV = (camera.fov * Math.PI) / 360;
+        const halfH = Math.atan(Math.tan(halfV) * camera.aspect);
+        // The floors are wide and flat: a little less room than a sphere.
+        return (R * (live.current.showcase ? 0.86 : 0.95)) / Math.sin(Math.min(halfV, halfH));
+      };
+      /** Frame these points as they'll look from (th, ph): measured on
+       *  screen, not by a sphere, so the wide lower floors don't push the
+       *  map off the bottom. Room is left above for names. */
+      const fitCam = new THREE.PerspectiveCamera();
+      const fitView = (list: string[], th: number, ph: number, fill = 1) => {
+        const b = boundsOf(list);
+        if (!b) return null;
+        const g = live.current.globe;
+        const pts = list.map((id) => g.pos[id]).filter(Boolean);
+        fitCam.fov = camera.fov; fitCam.aspect = camera.aspect; fitCam.near = camera.near; fitCam.far = camera.far;
+        fitCam.updateProjectionMatrix();
+        const small = W < 480;
+        let mT = small ? 30 : 40;
+        const mB = small ? 16 : 28, mS = small ? 14 : 28;
+        readOverlays();
+        // Room under the controls along the top edge (not an open panel).
+        for (const r of overlayRects) if (r[1] < 24 && r[3] - r[1] < 0.4 * H) mT = Math.max(mT, r[3] + 8);
+        const availW = Math.max(60, (W - 2 * mS) * fill), availH = Math.max(60, (H - mT - mB) * fill);
+        let r = fitDistance(b.R), tx = b.c.x, ty = b.c.y, tz = b.c.z;
+        for (let it = 0; it < 6; it++) {
+          fitCam.position.set(tx + r * Math.sin(ph) * Math.sin(th), ty + r * Math.cos(ph), tz + r * Math.sin(ph) * Math.cos(th));
+          fitCam.lookAt(tx, ty, tz);
+          fitCam.updateMatrixWorld();
+          let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+          for (const p of pts) {
+            vTmp.set(p[0], p[1], p[2]).project(fitCam);
+            const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
+            x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+          }
+          const perPx = (2 * r * Math.tan((fitCam.fov * Math.PI) / 360)) / H;
+          const dx = (x0 + x1) / 2 - W / 2, dy = (y0 + y1) / 2 - (mT + (H - mB)) / 2;
+          rightVec.setFromMatrixColumn(fitCam.matrixWorld, 0); upVec.setFromMatrixColumn(fitCam.matrixWorld, 1);
+          tx += (rightVec.x * dx - upVec.x * dy) * perPx; ty += (rightVec.y * dx - upVec.y * dy) * perPx; tz += (rightVec.z * dx - upVec.z * dy) * perPx;
+          const f = Math.max((x1 - x0) / availW, (y1 - y0) / availH);
+          r *= Math.max(0.6, Math.min(1.6, f || 1));
+        }
+        return { r: Math.max(60, r), x: tx, y: ty, z: tz };
+      };
+      let lastFrame: GraphNode[] | null = null;
+      let seenRefit = live.current.refit ?? 0;
+      let lastFly = 0;
+      const flyToFit = (dur?: number, ez = ease.inOut) => {
+        const v = fitView((lastFrame?.map((n) => n.id) ?? ids).filter((id) => idx.has(id)), sph.theta, 1.15, live.current.showcase ? 1 : 0.96);
+        if (!v) return;
+        fit = { radius: v.r, tx: v.x, ty: v.y, tz: v.z };
+        refDist = v.r;
+        startFlight({ r: v.r, th: sph.theta, ph: 1.15, x: v.x, y: v.y, z: v.z }, dur, ez);
+      };
+      let refDist = 2400;
+      const syncCamera = (now: number) => {
+        const fa = live.current.frame;
+        const refit = live.current.refit ?? 0;
+        if (refit !== seenRefit) { seenRefit = refit; flyToFit(800); }
+        if (fa && fa !== lastFrame && ids.length) {
+          const firstFit = !lastFrame;
+          lastFrame = fa;
+          const v = fitView(fa.map((n) => n.id).filter((id) => idx.has(id)), firstFit ? 0.7 : sph.theta, 1.15, live.current.showcase ? 1 : 0.96);
+          if (v) {
+            const radius = v.r;
+            fit = { radius, tx: v.x, ty: v.y, tz: v.z };
+            refDist = radius;
+            if (firstFit) {
+              const building = now < buildEnd;
+              // The entrance: from a little further out and round, landing
+              // as the last level grows in.
+              sph.radius = radius * (building ? 1.25 : 1); sph.theta = 0.7 + (building ? 0.21 : 0); sph.phi = 1.15 - (building ? 0.1 : 0);
+              target.set(v.x, v.y, v.z);
+              Object.assign(want, { radius, theta: 0.7, phi: 1.15, tx: v.x, ty: v.y, tz: v.z });
+              if (building) { flight = { t0: now, dur: T.BUILD_CAMERA * TS, ez: ease.fluid, lift: 0, a: { r: sph.radius, th: sph.theta, ph: sph.phi, x: v.x, y: v.y, z: v.z }, b: { r: radius, th: 0.7, ph: 1.15, x: v.x, y: v.y, z: v.z } }; }
+            } else startFlight({ r: radius, th: sph.theta, ph: 1.15, x: v.x, y: v.y, z: v.z }, 800);
+          }
+        }
+        const fly = live.current.flyTo;
+        if (fly && fly.nonce !== lastFly && fly.ids.length && ids.length) {
+          const known = fly.ids.filter((id) => idx.has(id));
+          const b = boundsOf(known);
+          if (b) {
+            lastFly = fly.nonce;
+            // Turn toward it when it sits behind the middle, a little.
+            let th = sph.theta;
+            if (Math.hypot(b.c.x, b.c.z) > 20) {
+              const at = Math.atan2(b.c.x, b.c.z);
+              let d = at - th;
+              while (d > Math.PI) d -= Math.PI * 2;
+              while (d < -Math.PI) d += Math.PI * 2;
+              if (Math.abs(d) > Math.PI / 2) th += Math.sign(d) * Math.min(0.8, Math.abs(d) - Math.PI / 2 + 0.3);
+            }
+            const ph = Math.min(PHI_MAX, Math.max(PHI_MIN, sph.phi));
+            const v = fitView(known, th, ph, 0.8) ?? { r: fitDistance(b.R), x: b.c.x, y: b.c.y, z: b.c.z };
+            const radius = Math.min(fit.radius * 1.05, Math.max(fit.radius * 0.35, v.r));
+            startFlight({ r: radius, th, ph, x: v.x, y: v.y, z: v.z });
+          }
+        }
+      };
+
+      // ── Frame ──────────────────────────────────────────────────────────
+      let raf = 0;
+      let lastT = performance.now();
+      let lastTone = "";
+      let labelsDirty = true;
+      let lastLabelPass = 0;
+      type Cand = { i: number; floor?: number; pri: number; x: number; y: number; d: number; tier: Tier; text: string; nodePx: number; key: string; muted?: boolean; markRole?: MapRole | null };
+      let placed = new Map<string, Cand>();
+      const debugFrames: Array<[number, number]> | null = /[?&]mapdebug/.test(window.location.search) ? [] : null;
+      const frame = () => {
+        if (disposed) return;
+        raf = requestAnimationFrame(frame);
+        const now = performance.now();
+        const dt = Math.min(64, now - lastT);
+        lastT = now;
+        if (!onScreen || document.hidden) return;
+        rebuild();
+        syncLights(now);
+        syncFound();
+        syncFocus();
+        syncCamera(now);
+        if (now > wakeUntil) return;
+        if (!nodeMesh) return;
+        const P = live.current;
+        const dk = P.tone !== "light";
+        const mode = dk ? "dark" : "light";
+        const toneKey = `${mode}`;
+        if (toneKey !== lastTone) {
+          lastTone = toneKey;
+          for (const id of [...labels.keys()]) dropLabel(id);
+          const g = P.globe;
+          buildGround(g); buildFloors(g);
+          ripMat.blending = dk ? THREE.AdditiveBlending : THREE.NormalBlending; ripMat.needsUpdate = true;
+          pulseMat.blending = dk ? THREE.AdditiveBlending : THREE.NormalBlending; pulseMat.needsUpdate = true;
+          shadowMat.color.setRGB(...hexLin(dk ? "#000000" : "#1f2a38"));
+          labelsDirty = true;
+        }
+        const bgHex = dk ? MAP_BG.dark : themeColor("--color-surface", MAP_BG.light);
+        const bg = hexLin(bgHex);
+        // Haze: the light page or the night sky behind it.
+        if (!scene.fog) scene.fog = new THREE.Fog(new THREE.Color(), 1, 2);
+        (scene.fog as InstanceType<Three["Fog"]>).color.setRGB(bg[0], bg[1], bg[2]);
+        U.uBgLight.value.set(bg[0], bg[1], bg[2]);
+        U.uDark.value = dk ? 1 : 0;
+        U.uSurface.value.set(...hexLin(dk ? "#1b1e24" : themeColor("--color-surface", "#ffffff")));
+        U.uSheetEdge.value.set(...hexLin(SHEET_EDGE_LIGHT));
+        const brand = dk ? ACCENT.focusOnDark : ACCENT.focus;
+        setV3(U.uSel.value, hexLin(brand));
+        setV3(U.uInk.value, hexLin(dk ? "#ffffff" : "#1f2a38"));
+        setV3(U.uHover.value, hexLin(dk ? "#ffffff" : "#414a56"));
+        setV3(U.uFind.value, hexLin(dk ? "#f1f4f8" : "#1f2733"));
+        const curHex = themeColor("--color-current", dk ? "#73a3fd" : "#2262e6");
+        const draftHex = themeColor("--color-complement", "#8ca1cf");
+
+        // ── Camera ───────────────────────────────────────────────────────
+        let moving = false;
+        if (flight) {
+          const t = Math.min(1, (now - flight.t0) / flight.dur);
+          const e = flight.ez(t);
+          const a = flight.a, b = flight.b;
+          sph.radius = (a.r + (b.r - a.r) * e) * (1 + flight.lift * Math.sin(Math.PI * t));
+          sph.theta = a.th + (b.th - a.th) * e;
+          sph.phi = a.ph + (b.ph - a.ph) * e;
+          target.set(a.x + (b.x - a.x) * e, a.y + (b.y - a.y) * e, a.z + (b.z - a.z) * e);
+          moving = true;
+          if (t >= 1) { flight = null; Object.assign(want, { radius: b.r, theta: b.th, phi: b.ph, tx: b.x, ty: b.y, tz: b.z }); }
+        } else {
+          // A slow turn when nobody has touched it for a while: once round.
+          const idle = now - lastInput;
+          const sel = P.selectedId;
+          const canTurn = P.motion !== false && !reduced && !sel && hoverId === null && !P.traceId && now > buildEnd && idleTurned < Math.PI * 2 && !anyAnimating;
+          if (canTurn && idle > T.IDLE_START) {
+            const ramp = Math.min(1, (idle - T.IDLE_START) / T.IDLE_RAMP);
+            const step = (T.IDLE_SPEED / 1000) * dt * ramp;
+            want.theta += step; idleTurned += step;
+            moving = true;
+          }
+          const k = chase(dt, dragging ? T.CAM_TAU_DRAG : T.CAM_TAU);
+          const dr = want.radius - sph.radius, dth = want.theta - sph.theta, dph = want.phi - sph.phi;
+          sph.radius += dr * k; sph.theta += dth * k; sph.phi += dph * k;
+          target.x += (want.tx - target.x) * k; target.y += (want.ty - target.y) * k; target.z += (want.tz - target.z) * k;
+          if (Math.abs(dr) > 0.05 || Math.abs(dth) > 1e-4 || Math.abs(dph) > 1e-4 || Math.abs(want.tx - target.x) + Math.abs(want.ty - target.y) + Math.abs(want.tz - target.z) > 0.05) moving = true;
+        }
+        // A phone sheet covers the bottom: keep the subject above it.
+        const inset = P.viewInset ?? 0;
+        if (inset > 0) camera.setViewOffset(W, H, 0, Math.min(H * 0.4, inset * 0.5), W, H); else if (camera.view) camera.clearViewOffset();
+        applyCamera();
+        camera.updateProjectionMatrix();
+        if (now - awayCheck > 250) {
+          awayCheck = now;
+          const away = Math.abs(sph.radius / Math.max(1, fit.radius) - 1) > 0.2 || Math.hypot(target.x - fit.tx, target.y - fit.ty, target.z - fit.tz) > 0.15 * fit.radius;
+          if (away !== lastAway) { lastAway = away; P.onAway?.(away); }
+        }
+        // Light from the upper left, fixed to the world: highlights slide as
+        // the map turns.
+        vTmp.set(-0.45, 0.8, 0.4).normalize().transformDirection(camera.matrixWorldInverse);
+        U.uLightDir.value.copy(vTmp);
+        const fc = focalCss();
+        U.uFocal.value = fc * dpr;
+        const layoutR = Math.max(200, P.globe.ground.R);
+        const dCam = sph.radius;
+        const Rv = Math.max(60, Math.min(layoutR, 0.55 * dCam));
+        // Depth haze, gentle: nothing in front, about a quarter at the back
+        // edge, so far things still read in their own color.
+        const fogNear = Math.max(1, dCam - 0.2 * Rv), fogFar = fogNear + 4.3 * Rv;
+        (scene.fog as InstanceType<Three["Fog"]>).near = fogNear;
+        (scene.fog as InstanceType<Three["Fog"]>).far = fogFar;
+        const fogAt = (d: number) => Math.max(0, Math.min(1, (d - fogNear) / (fogFar - fogNear)));
+
+        // ── Trace source ─────────────────────────────────────────────────
+        const hoverEff = hoverId !== null && now - hoverSince >= T.HOVER_INTENT ? hoverId : null;
+        const traceIdx = P.traceId ? idx.get(P.traceId) ?? null : null;
+        const selIdx = P.selectedId ? idx.get(P.selectedId) ?? null : null;
+        if (selIdx !== null && !flight && selLanded !== P.selectedId) selLanded = P.selectedId!;
+        if (selIdx === null) selLanded = "";
+        const src = hoverEff ?? traceIdx ?? (selIdx !== null && selLanded === P.selectedId ? selIdx : null);
+        const tKey = src !== null ? `${ids[src]}|${ids.length}` : "";
+        if (tKey !== traceKey) {
+          traceKey = tKey;
+          chain = [];
+          chainSet = new Uint8Array(ids.length);
+          if (src !== null) {
+            let c = src;
+            while (c >= 0 && !chainSet[c]) { chain.unshift(c); chainSet[c] = 1; c = parentIdx[c]; }
+            traceT0 = now; traceDur = (reduced ? 0 : traceLength(Math.max(1, chain.length - 1))) * TS;
+          }
+        }
+
+        // ── Points ───────────────────────────────────────────────────────
+        const phoneK = Math.max(0.85, Math.min(1, Math.min(W, H) / 400));
+        const subj = P.subject ?? [];
+        const preview = P.preview ?? null;
+        const pickedRole = selIdx !== null ? infoArr[selIdx]?.role : undefined;
+        const guard = brandNeedsGuard(brand, dk, pickedRole ? KIND[mode][pickedRole] : undefined);
+        U.uGuard.value = guard ? 1 : 0;
+        const kRecede = chase(dt, T.RECEDE_TAU), kRestore = chase(dt, T.RESTORE_TAU), kScale = chase(dt, T.SCALE_TAU);
+        const order: number[] = [];
+        let anim = false;
+        const n = ids.length;
+        // Positions first (links and labels read them).
+        const ptOf = (s: PointState, isExit: boolean) => {
+          if (s.mode === "rest") return;
+          const t = (now - s.t0 - s.delay) / s.dur;
+          if (t < 0) { anim = true; return; }
+          const u = Math.min(1, t);
+          const e = s.mode === "exit" ? ease.accel(u) : s.mode === "stay" ? ease.inOut(u) : ease.fluid(u);
+          s.x = s.fx + (s.tx - s.fx) * e; s.y = s.fy + (s.ty - s.fy) * e; s.z = s.fz + (s.tz - s.fz) * e;
+          const tf = Math.min(1, Math.max(0, (now - s.t0 - s.delay) / s.fadeDur));
+          s.fade = s.mode === "exit" ? s.fade0 * (1 - tf) : s.mode === "stay" ? Math.max(s.fade0, 1) : s.fade0 + (1 - s.fade0) * tf;
+          if (u >= 1 && !isExit) { s.mode = "rest"; s.x = s.tx; s.y = s.ty; s.z = s.tz; s.fade = 1; }
+          anim = true;
+        };
+        for (let i = 0; i < n; i++) { const s = st.get(ids[i]); if (s) ptOf(s, false); }
+        for (const s of exits) ptOf(s, true);
+        exits = exits.filter((s, j) => { const keep = now - s.t0 - s.delay < s.dur; if (!keep) exitIds[j] = ""; return keep; });
+        exitIds = exitIds.filter(Boolean);
+        anyAnimating = anim;
+
+        // Depth order, far first, so soft edges blend over what's behind.
+        const depthOf = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          const s = st.get(ids[i]);
+          if (!s) { depthOf[i] = -1; continue; }
+          depthOf[i] = Math.hypot(camera.position.x - s.x, camera.position.y - s.y, camera.position.z - s.z);
+          order.push(i);
+        }
+        order.sort((a, b) => depthOf[b] - depthOf[a]);
+        const curRgb = hexLin(curHex), draftRgb = hexLin(draftHex);
+        let slot = 0;
+        const writePoint = (s: PointState, px: number, pad: number, k: number, col: [number, number, number], kind: number, selMode: number, selT: number, pip: [number, number, number]) => {
+          const dist = Math.max(1, Math.hypot(camera.position.x - s.x, camera.position.y - s.y, camera.position.z - s.z));
+          const world = ((px + pad) * dist) / fc;
+          vPos.set(s.x, s.y, s.z);
+          vScale.set(world, world, 1);
+          m4.compose(vPos, camera.quaternion, vScale);
+          nodeMesh!.setMatrixAt(slot, m4);
+          aColor[slot * 3] = col[0]; aColor[slot * 3 + 1] = col[1]; aColor[slot * 3 + 2] = col[2];
+          aKind[slot] = kind;
+          aSel[slot * 2] = selMode; aSel[slot * 2 + 1] = selT;
+          aPadK[slot * 2] = pad; aPadK[slot * 2 + 1] = k;
+          aPip[slot * 3] = pip[0]; aPip[slot * 3 + 1] = pip[1]; aPip[slot * 3 + 2] = pip[2];
+          slot++;
+        };
+        const NONE: [number, number, number] = [0, 0, 0];
+        const sel = selIdx;
+        const branchOn = chain.length > 0;
+        for (const i of order) {
+          const s = st.get(ids[i])!;
+          const inf = infoArr[i];
+          const role: MapRole = inf?.role ?? "document";
+          const isRoot = !!inf && (inf.parentId === HUB || (inf.parentId === null && role !== "site"));
+          const sev = litSev[i] ?? 0;
+          const isSel = sel === i;
+          const isHover = hoverId === i;
+          const isFound = anyFound && foundArr[i] === 1;
+          const inChain = branchOn && chainSet[i] === 1;
+          // Size: by kind, a little bigger near, smaller far, never dust.
+          let base = ROLE[role].px;
+          if (role === "asset") base *= 1 + Math.min(0.5, Math.sqrt(inf?.docs ?? 0) * 0.09);
+          if (isRoot) base = Math.max(base * 1.2, 15);
+          const dist = Math.max(1, depthOf[i]);
+          let px = base * Math.max(0.65, Math.min(1.8, refDist / dist)) * phoneK;
+          // Emphasis, after the size.
+          let emT = 1;
+          if (subj.includes(role)) emT *= 1.12;
+          if (sev === 1 || sev === 2) emT *= 1.25;
+          if (sev === 3) emT *= 1.35;
+          if (isFound) emT *= 1.2;
+          if (isHover) emT *= 1.18;
+          if (isSel) emT *= 1.3;
+          if (preview && role === preview) emT *= 1.15;
+          if (press && press.i === i) emT *= 0.92;
+          s.em += (emT - s.em) * kScale;
+          px *= s.em;
+          const minPx = role === "document" ? 4 : role === "asset" ? 5 : 6;
+          px = Math.max(minPx, Math.min(44, px));
+          // Presence (entering, leaving) and the entrance's growth.
+          const grow = s.mode === "rest" ? 1 : s.scale0 + (1 - s.scale0) * Math.min(1, Math.max(0, (now - s.t0 - s.delay) / s.dur));
+          px *= grow;
+          // How far it steps back.
+          let kT = 1;
+          if (focus) { if (!focus[i] && !inChain) kT = dk ? 0.3 : 0.28; }
+          else if (hoverEff !== null && branchOn) { if (!inChain) kT = 0.55; }
+          // A list (Needs you, This week...) lights its own points by size,
+          // fill, ripple and counts; the rest stays in its color, a step
+          // quieter, so the kinds still read (owner, Dec 5: "everything is
+          // the same color").
+          if (anyLit && !sev && !(focus && focus[i]) && !inChain) kT = Math.min(kT, STRUCTURAL.has(role) ? (dk ? 0.78 : 0.82) : dk ? 0.6 : 0.66);
+          if (anyFound && !isFound && !(focus && focus[i])) kT = Math.min(kT, 0.3);
+          if (preview && role !== preview) kT = Math.min(kT, dk ? 0.3 : 0.25);
+          if (isSel || isHover) kT = 1;
+          // Recede fast, come back a beat later.
+          if (kT < s.k) { s.k += (kT - s.k) * kRecede; s.kSince = now; }
+          else if (now - s.kSince > T.RESTORE_GRACE) s.k += (kT - s.k) * kRestore;
+          if (Math.abs(kT - s.k) > 0.004) anim = true;
+          const kOut = s.k * s.fade;
+          // Fill: its kind; late and your turn take the status color; a gap
+          // is a hollow amber ring; the pick a step deeper.
+          let col = (dk ? roleRgb.dark : roleRgb.light).get(role)!;
+          let shape: number = ROLE[role].shape;
+          if (sev === 1 || sev === 2) col = [litCol[i * 3], litCol[i * 3 + 1], litCol[i * 3 + 2]];
+          else if (sev === 3) { col = [litCol[i * 3], litCol[i * 3 + 1], litCol[i * 3 + 2]]; shape = 5; }
+          if (isSel) col = mixLin(col, dk ? [1, 1, 1] : [0, 0, 0], 0.18);
+          s.color = col; s.px = px; s.role = role;
+          const lit = sev >= 4 ? (sev === 6 ? 2 : 1) : 0;
+          const pip = sev === 4 || sev === 5 ? curRgb : sev === 6 ? draftRgb : NONE;
+          // The pick ring draws in.
+          const selTarget = isSel ? 1 : 0;
+          s.selT += (selTarget - s.selT) * chase(dt, reduced ? 1 : selTarget ? T.PICK / 3 : T.UNPICK / 3);
+          if (Math.abs(selTarget - s.selT) > 0.01) anim = true;
+          const selMode = s.selT > 0.02 ? 1 : isHover ? 2 : isFound ? 3 : 0;
+          const pad = selMode === 1 ? 10 + (1 - s.selT) * 0.6 * px : selMode === 3 ? 12 : selMode === 2 ? 7 : lit ? 10 : 2;
+          writePoint(s, px, pad, kOut, col, shape + lit * 10, selMode, selMode === 1 ? ease.quick(Math.max(0, Math.min(1, s.selT))) : 1, pip);
+          // Where it is on screen.
+          vTmp.set(s.x, s.y, s.z).project(camera);
+          const on = vTmp.z < 1 && Math.abs(vTmp.x) < 1.2 && Math.abs(vTmp.y) < 1.2;
+          sx[i] = ((vTmp.x + 1) / 2) * W; sy[i] = ((1 - vTmp.y) / 2) * H;
+          sr[i] = on && s.fade > 0.5 && s.mode !== "exit" ? px / 2 : 0;
+          sd[i] = dist; sk[i] = kOut;
+        }
+        for (const s of exits) {
+          const grow = 1 - 0.4 * Math.min(1, Math.max(0, (now - s.t0) / s.dur));
+          writePoint(s, s.px * grow, 2, s.fade, s.color, ROLE[s.role].shape, 0, 1, NONE);
+        }
+        nodeMesh.count = slot;
+        nodeMesh.instanceMatrix.needsUpdate = true;
+        nodeMesh.instanceColor!.needsUpdate = true;
+        for (const a of ["aKind", "aSel", "aPadK", "aPip"]) (nodeMesh.geometry.getAttribute(a) as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true;
+
+        // ── Links ────────────────────────────────────────────────────────
+        const es = P.globe.edges;
+        if (linkPos.length < es.length * 6) { linkPos = new Float32Array(es.length * 6 + 6); linkCol = new Float32Array(es.length * 8 + 8); linkGeo.setAttribute("position", new THREE.BufferAttribute(linkPos, 3)); linkGeo.setAttribute("color", new THREE.BufferAttribute(linkCol, 4)); }
+        let li = 0;
+        drawnEdges = [];
+        const traceRgb = hexLin(dk ? "#e6ebf2" : "#2b3644");
+        const traced = traceDur <= 0 ? 1 : Math.min(1, (now - traceT0) / traceDur);
+        for (const e of es) {
+          const ia = idx.get(e.a), ib = idx.get(e.b);
+          if (ia === undefined || ib === undefined) continue;
+          const sa = st.get(e.a), sb = st.get(e.b);
+          if (!sa || !sb) continue;
+          const child = parentIdx[ib] === ia ? ib : ia;
+          const role = infoArr[child]?.role ?? "document";
+          const inChain = branchOn && chainSet[ia] === 1 && chainSet[ib] === 1;
+          let c = (dk ? roleRgb.dark : roleRgb.light).get(role)!;
+          let a = (dk ? 0.42 : 0.34) * Math.min(sa.fade, sb.fade);
+          if (role === "document" || role === "docgroup") a *= 0.8;
+          if (focus && !(focus[ia] && focus[ib])) a *= 0.15;
+          else if (branchOn && !inChain) a *= hoverEff !== null ? 0.4 : 1;
+          if (anyFound && !(foundArr[ia] || foundArr[ib])) a *= 0.5;
+          if (inChain) {
+            // Inked once the pulse has passed it.
+            const ja = chain.indexOf(Math.min(ia, ib) === ia ? ia : ib);
+            const reached = traced * (chain.length - 1) >= Math.max(chain.indexOf(ia), chain.indexOf(ib)) - 0.001 || ja < 0;
+            if (reached) { c = traceRgb; a = 0.9; }
+          }
+          if (hoverEdge === e) { c = hexLin(brand); a = 1; }
+          linkPos[li * 6] = sa.x; linkPos[li * 6 + 1] = sa.y; linkPos[li * 6 + 2] = sa.z;
+          linkPos[li * 6 + 3] = sb.x; linkPos[li * 6 + 4] = sb.y; linkPos[li * 6 + 5] = sb.z;
+          linkCol.set([c[0], c[1], c[2], a, c[0], c[1], c[2], a], li * 8);
+          drawnEdges.push(e);
+          li++;
+        }
+        (linkGeo.getAttribute("position") as InstanceType<Three["BufferAttribute"]>).needsUpdate = true;
+        (linkGeo.getAttribute("color") as InstanceType<Three["BufferAttribute"]>).needsUpdate = true;
+        linkGeo.setDrawRange(0, li * 2);
+
+        // Ties across the tree from the pick: lifted arcs in ink.
+        if (sel !== null && tieEnds.length) {
+          const ss = st.get(ids[sel]);
+          const ap: number[] = [], ac: number[] = [];
+          const ink = hexLin(dk ? "#ffffff" : "#1f2a38");
+          if (ss) for (const oi of tieEnds) {
+            const so = st.get(ids[oi]);
+            if (!so) continue;
+            const mx = (ss.x + so.x) / 2, mz = (ss.z + so.z) / 2;
+            const len = Math.hypot(so.x - ss.x, so.y - ss.y, so.z - ss.z);
+            const my = Math.max(ss.y, so.y) + Math.min(400, len * 0.35);
+            let px0 = ss.x, py0 = ss.y, pz0 = ss.z;
+            for (let k = 1; k <= 16; k++) {
+              const t = k / 16, u = 1 - t;
+              const x = u * u * ss.x + 2 * u * t * mx + t * t * so.x;
+              const y = u * u * ss.y + 2 * u * t * my + t * t * so.y;
+              const z = u * u * ss.z + 2 * u * t * mz + t * t * so.z;
+              ap.push(px0, py0, pz0, x, y, z);
+              ac.push(ink[0], ink[1], ink[2], dk ? 0.5 : 0.45, ink[0], ink[1], ink[2], dk ? 0.5 : 0.45);
+              px0 = x; py0 = y; pz0 = z;
+            }
+          }
+          arcGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(ap.length ? ap : [0, 0, 0, 0, 0, 0]), 3));
+          arcGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(ac.length ? ac : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
+          arcs.visible = ap.length > 0;
+        } else arcs.visible = false;
+
+        // ── The pulse down the branch ────────────────────────────────────
+        pulse.count = 0;
+        if (branchOn && chain.length > 1 && traceDur > 0 && now - traceT0 < traceDur) {
+          const u = ease.sine((now - traceT0) / traceDur) * (chain.length - 1);
+          const j = Math.min(chain.length - 2, Math.floor(u));
+          const f = u - j;
+          const a = st.get(ids[chain[j]]), b = st.get(ids[chain[j + 1]]);
+          if (a && b) {
+            vPos.set(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f);
+            const d = camera.position.distanceTo(vPos);
+            const w = (7 * 1.8 * d) / fc;
+            vScale.set(w, w, 1);
+            m4.compose(vPos, camera.quaternion, vScale);
+            pulse.setMatrixAt(0, m4);
+            pulse.instanceColor!.setXYZ(0, ...hexLin(brand));
+            pulseAlpha[0] = 1;
+            pulse.count = 1;
+            pulse.instanceMatrix.needsUpdate = true; pulse.instanceColor!.needsUpdate = true;
+            (pulseGeo.getAttribute("aAlpha") as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true;
+            anim = true;
+          }
+        } else if (branchOn && traceDur > 0 && now - traceT0 < traceDur + 50) anim = true;
+
+        // ── Ripples ──────────────────────────────────────────────────────
+        let rc = 0;
+        rippleList = rippleList.filter((r) => now - r.t0 < r.dur);
+        for (const r of rippleList) {
+          if (now < r.t0 || rc >= RIP_MAX) { anim = true; continue; }
+          const s = st.get(ids[r.i]);
+          if (!s) continue;
+          const t = (now - r.t0) / r.dur;
+          const e = ease.fluid(t);
+          const d = Math.max(1, camera.position.distanceTo(vPos.set(s.x, s.y, s.z)));
+          const w = ((s.px * (1 + 1.4 * e) * 1.15) * d) / fc;
+          vScale.set(w, w, 1);
+          m4.compose(vPos, camera.quaternion, vScale);
+          ripples.setMatrixAt(rc, m4);
+          ripples.instanceColor!.setXYZ(rc, r.c[0], r.c[1], r.c[2]);
+          ripAlpha[rc] = r.a * (1 - e);
+          rc++;
+          anim = true;
+        }
+        ripples.count = rc;
+        if (rc) { ripples.instanceMatrix.needsUpdate = true; ripples.instanceColor!.needsUpdate = true; (ripGeo.getAttribute("aAlpha") as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true; }
+
+        // ── Ground and shadows ───────────────────────────────────────────
+        if (groundFade < 1) {
+          groundFade = Math.min(1, Math.max(0, (now - groundFade0) / (T.BUILD_GROUND * TS)));
+          anim = true;
+        }
+        const gy = P.globe.ground.y;
+        groundMat.opacity = (dk ? 0.1 : 0.045) * groundFade;
+        terrMat.opacity = groundFade;
+        (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
+        (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
+        let shc = 0;
+        const S = Math.max(1, P.globe.floors[0] ? -P.globe.floors[0].y : 200);
+        const shadowRoles = (i: number) => { const r = infoArr[i]?.role; return !!r && r !== "document" && r !== "docgroup" && (STRUCTURAL.has(r) || i === hoverId || i === sel || r === "asset"); };
+        // Structural points first, then equipment near the pick or hover.
+        const shadowList: number[] = [];
+        for (const i of order) if (shadowRoles(i) && STRUCTURAL.has(infoArr[i]!.role)) shadowList.push(i);
+        if (hoverId !== null && !shadowList.includes(hoverId)) shadowList.push(hoverId);
+        if (sel !== null && !shadowList.includes(sel)) shadowList.push(sel);
+        for (const i of shadowList) {
+          if (shc >= SHADOW_MAX) break;
+          const s = st.get(ids[i]);
+          if (!s) continue;
+          const h = s.y - gy;
+          const d = Math.max(1, camera.position.distanceTo(vPos.set(s.x, gy + 0.6, s.z)));
+          const world = (s.px * d) / fc;
+          const w = world * (1.3 + h / (4 * S)) * (i === sel ? 1.35 : 1);
+          vScale.set(w * 1.6, 1, w * 1.6);
+          m4.compose(vPos, qId, vScale);
+          shadows.setMatrixAt(shc, m4);
+          shadowAlpha[shc] = (dk ? 0.32 : 0.16) * (1 - Math.min(0.75, h / (4 * S))) * groundFade * s.fade * Math.max(0.35, s.k) * (i === sel ? 0.6 : 1);
+          shc++;
+        }
+        shadows.count = shc;
+        if (shc) { shadows.instanceMatrix.needsUpdate = true; (shadowGeo.getAttribute("aAlpha") as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true; }
+
+        // ── Labels: placed on screen, most important first, never over each
+        // other, the overlays or a nearer ball; they fade, never blink.
+        const namesOn = P.labels !== false;
+        if (labelsDirty || now - lastLabelPass > 90 || moving || anim) {
+          labelsDirty = false;
+          lastLabelPass = now;
+          const cands: Cand[] = [];
+          for (let i = 0; i < n; i++) {
+            if (sr[i] <= 0) continue;
+            const inf = infoArr[i];
+            const role: MapRole = inf?.role ?? "document";
+            const s = st.get(ids[i])!;
+            const isSel = sel === i, isHover = hoverId === i, inChain = branchOn && chainSet[i] === 1, isFound = anyFound && foundArr[i] === 1;
+            if (!namesOn && !isSel && !isHover && !inChain && !isFound) continue;
+            if (focus && !focus[i] && !inChain && role !== "area" && role !== "site" && inf?.parentId !== HUB) continue;
+            if (s.k < 0.5 && !isSel && !isHover && !inChain && !isFound && role !== "area") continue;
+            if (s.mode !== "rest" && s.mode !== "stay" && !isSel) continue;
+            // Moving fast: names wait until it lands.
+            if (s.mode === "stay" && now - s.t0 - s.delay < s.dur && now - s.t0 - s.delay > 0) continue;
+            const isRoot = !!inf && (inf.parentId === HUB || (inf.parentId === null && role !== "site"));
+            let pri = NAME_RANK[role] - sd[i] / 600;
+            if (isSel) pri += 1000;
+            if (isHover) pri += 900;
+            if (isFound) pri += 600;
+            if (role === "area" || role === "site" || isRoot) pri += 400;
+            if (inChain) pri += 250;
+            if (focus && focus[i]) pri += 200;
+            if (subj.includes(role)) pri += 150;
+            if (litSev[i]) pri += 120;
+            if (placed.has(ids[i])) pri += 60;
+            const tier: Tier = role === "site" || role === "area" || isRoot ? "land" : subj.includes(role) || role === "type" || role === "project" ? "mid" : "base";
+            const text = nodeArr[i].label.slice(0, 40);
+            cands.push({ i, pri, x: sx[i], y: sy[i], d: sd[i], tier, text, nodePx: sr[i], key: `${text}|${tier}|${mode}` });
+          }
+          // Floor names, at the left end of each floor ring, carry the
+          // floor's kind mark: the map's own legend.
+          if (namesOn) {
+            rightVec.setFromMatrixColumn(camera.matrixWorld, 0);
+            const lx = -rightVec.x, lz = -rightVec.z;
+            const ll = Math.hypot(lx, lz) || 1;
+            P.globe.floors.forEach((f, k) => {
+              vTmp.set((lx / ll) * f.r, f.y, (lz / ll) * f.r).project(camera);
+              if (vTmp.z > 1) return;
+              const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
+              cands.push({ i: -1, floor: k, pri: 470 - k, x: Math.max(70, x), y: y + 14, d: 0, tier: "base", text: f.label, nodePx: 0, key: `${f.label}|floor|${mode}`, muted: true, markRole: f.role });
+            });
+          }
+          cands.sort((a, b) => b.pri - a.pri);
+          const max = W < 480 ? 40 : 110;
+          const rects: Array<[number, number, number, number]> = [];
+          for (const r of P.avoid ?? []) rects.push([r.x, r.y, r.x + r.w, r.y + r.h]);
+          if (now - overlaysAt > 500) readOverlays();
+          for (const r of overlayRects) rects.push([r[0] - 4, r[1] - 4, r[2] + 4, r[3] + 4]);
+          // Badges keep their spot.
+          for (const [id] of P.badges ?? []) { const i = idx.get(id); if (i !== undefined && sr[i] >= 4) { const bx = sx[i] + sr[i] * 1.24, by = sy[i] - sr[i] * 1.24; rects.push([bx - 12, by - 10, bx + 24, by + 10]); } }
+          const next = new Map<string, Cand>();
+          for (const c of cands) {
+            if (next.size >= max) break;
+            const box = Math.round(TIER[c.tier].text / 0.76);
+            const glyph = c.i >= 0 || c.markRole ? Math.round(box * 0.5) + 4 : 0;
+            let text = c.text;
+            const widthOf = (t: string) => measure(t, c.tier) + 8 + glyph;
+            let w = widthOf(text);
+            while (w > W - 8 && text.length > 8) { text = `${text.slice(0, -2).trimEnd()}…`; w = widthOf(text); }
+            let x0 = c.x - w / 2;
+            if (x0 < 4) x0 = 4; else if (x0 + w > W - 4) x0 = W - 4 - w;
+            const y1 = c.i >= 0 ? c.y - c.nodePx - 3 : c.y + box / 2, y0 = y1 - box;
+            if (y0 < 2 || y1 > H - 2) continue;
+            if (rects.some((r) => x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y1 > r[1])) continue;
+            // Not over a nearer ball (it would flatten the depth).
+            if (c.i >= 0) {
+              let hidden = false;
+              for (const j of order) {
+                if (sd[j] >= c.d - 1 || sr[j] < 4 || j === c.i) continue;
+                if (Math.abs(sx[j] - c.x) < sr[j] && Math.abs(sy[j] - (y0 + y1) / 2) < sr[j] + box / 2 - 2 && sx[j] > x0 && sx[j] < x0 + w) { hidden = true; break; }
+              }
+              if (hidden) continue;
+            }
+            rects.push([x0 - 3, y0 - 2, x0 + w + 3, y1 + 2]);
+            c.text = text; c.x = x0 + w / 2; c.y = (y0 + y1) / 2; c.key = `${text}|${c.tier}|${mode}|${c.muted ? 1 : 0}`;
+            next.set(c.i >= 0 ? ids[c.i] : `__floor:${c.floor}`, c);
+          }
+          placed = next;
+        }
+        // Draw them: each fades toward shown or gone.
+        const fcNow = fc;
+        for (const [id, c] of placed) {
+          let e = labels.get(id);
+          if (e && e.key !== c.key) { dropLabel(id); e = undefined; }
+          if (!e) {
+            const role = c.i >= 0 ? infoArr[c.i]?.role ?? "document" : c.markRole ?? null;
+            const mark = role ? { color: KIND[mode][role], shape: ROLE[role].shape } : null;
+            const sprite = makeLabel(THREE, c.text, c.tier, dk, mark, c.muted);
+            labelLayer.add(sprite);
+            e = { sprite, key: c.key, alpha: 0, used: now, shownAt: now };
+            labels.set(id, e);
+          }
+          e.used = now;
+        }
+        rightVec.setFromMatrixColumn(camera.matrixWorld, 0);
+        upVec.setFromMatrixColumn(camera.matrixWorld, 1);
+        for (const [id, e] of labels) {
+          const c = placed.get(id);
+          const shown = !!c;
+          const goal = shown ? 1 : 0;
+          const tau = goal > e.alpha ? T.LABEL_IN / 2.5 : T.LABEL_OUT / 2.5;
+          e.alpha += (goal - e.alpha) * (reduced ? 1 : chase(dt, tau));
+          if (Math.abs(goal - e.alpha) > 0.01) anim = true;
+          if (!shown && e.alpha < 0.02) { e.sprite.visible = false; continue; }
+          e.sprite.visible = true;
+          // Where: over its point (or at the floor's end), the size it reads.
+          const cc = c ?? null;
+          if (cc) {
+            let wx: number, wy: number, wz: number, d: number;
+            if (cc.i >= 0) {
+              const s = st.get(ids[cc.i]);
+              if (!s) { e.sprite.visible = false; continue; }
+              d = sd[cc.i];
+              wx = s.x; wy = s.y; wz = s.z;
+              const lift = ((cc.nodePx + 3 + (e.sprite.userData.h as number) / 2) * d) / fcNow;
+              const side = ((cc.x - sx[cc.i]) * d) / fcNow;
+              wx += upVec.x * lift + rightVec.x * side; wy += upVec.y * lift + rightVec.y * side; wz += upVec.z * lift + rightVec.z * side;
+            } else {
+              // A floor name sits at a screen point: unproject at the floor's depth.
+              const f = P.globe.floors[cc.floor!];
+              const lx = -rightVec.x, lz = -rightVec.z, ll = Math.hypot(lx, lz) || 1;
+              vTmp.set((lx / ll) * f.r, f.y, (lz / ll) * f.r);
+              d = camera.position.distanceTo(vTmp);
+              vTmp.project(camera);
+              vTmp.set((cc.x / W) * 2 - 1, -(cc.y / H) * 2 + 1, vTmp.z).unproject(camera);
+              wx = vTmp.x; wy = vTmp.y; wz = vTmp.z;
+            }
+            e.sprite.position.set(wx, wy, wz);
+            const worldH = ((e.sprite.userData.h as number) * d) / fcNow;
+            e.sprite.scale.set(((e.sprite.userData.w as number) / (e.sprite.userData.h as number)) * worldH, worldH, 1);
+            // Haze, but never under 0.72 (text stays 4.5:1 or better).
+            const haze = cc.i >= 0 ? Math.max(0.72, 1 - 0.28 * fogAt(d)) : 1;
+            e.sprite.material.opacity = e.alpha * haze;
+          } else e.sprite.material.opacity = e.alpha * e.sprite.material.opacity;
+        }
+        // Forget the least recently used names past the cap.
+        if (labels.size > LABEL_LRU) {
+          const old = [...labels.entries()].filter(([id]) => !placed.has(id)).sort((a, b) => a[1].used - b[1].used);
+          for (const [id] of old.slice(0, labels.size - LABEL_LRU)) dropLabel(id);
+        }
+
+        // ── Badges (DOM, so they're the app's own badge) ─────────────────
+        for (const [id, span] of badgeEls.current) {
+          const i = idx.get(id);
+          const ok = i !== undefined && sr[i] >= 4 && sk[i] > 0.3;
+          if (!ok) { span.style.opacity = "0"; continue; }
+          span.style.opacity = "1";
+          span.style.transform = `translate3d(${Math.round(sx[i!] + sr[i!] * 0.88)}px, ${Math.round(sy[i!] - sr[i!] * 0.88 - 18)}px, 0)`;
+        }
+
+        const jsEnd = performance.now();
+        renderer.render(scene, camera);
+        if (debugFrames) { debugFrames.push([jsEnd - now, performance.now() - jsEnd]); if (debugFrames.length > 600) debugFrames.shift(); }
+        if (moving || anim || flight || dragging) wakeUp(250);
+      };
+      let anyAnimating = false;
+      const measureCache = new Map<string, number>();
+      const mctx = document.createElement("canvas").getContext("2d");
+      const measure = (t: string, tier: Tier) => {
+        const k = `${tier}|${t}`;
+        const hit = measureCache.get(k);
+        if (hit !== undefined) return hit;
+        const family = getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim() || "system-ui, sans-serif";
+        let w = t.length * TIER[tier].text * 0.58;
+        if (mctx) { mctx.font = `${TIER[tier].weight} ${TIER[tier].text}px ${family}`; w = Math.ceil(mctx.measureText(t).width); }
+        if (measureCache.size > 5000) measureCache.clear();
+        measureCache.set(k, w);
+        return w;
+      };
+      raf = requestAnimationFrame(frame);
+      setReady(true);
+      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMap = () => {
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (let i = 0; i < ids.length; i++) if (sr[i] > 0) { x0 = Math.min(x0, sx[i]); x1 = Math.max(x1, sx[i]); y0 = Math.min(y0, sy[i]); y1 = Math.max(y1, sy[i]); }
+        const js = (debugFrames ?? []).map((f) => f[0]).sort((a, b) => a - b), gl = (debugFrames ?? []).map((f) => f[1]).sort((a, b) => a - b);
+        const med = (a: number[]) => a[Math.floor(a.length / 2)] ?? 0, p90 = (a: number[]) => a[Math.floor(a.length * 0.9)] ?? 0;
+        const probe = ids.slice(0, 12).map((id, i) => { const s = st.get(id); return { id: id.slice(0, 24), role: infoArr[i]?.role, k: s && +s.k.toFixed(2), fade: s && +s.fade.toFixed(2), sk: +sk[i].toFixed(2), sev: litSev[i] ?? 0, mode: s?.mode }; });
+        return { probe, anyLit, anyFound, focus: !!focus, hover: hoverId, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, f.r]), ground: live.current.globe.ground };
+      };
+      wakeUp(2000);
+
+      cleanup = () => {
+        cancelAnimationFrame(raf);
+        ro.disconnect(); io.disconnect();
+        reducedQ?.removeEventListener?.("change", onReduced);
+        el.removeEventListener("pointerdown", onDown);
+        el.removeEventListener("pointermove", onMove);
+        el.removeEventListener("pointerup", onUp);
+        el.removeEventListener("pointercancel", onUp);
+        el.removeEventListener("pointerleave", onLeave);
+        el.removeEventListener("wheel", onWheel);
+        el.removeEventListener("dblclick", onDouble);
+        el.removeEventListener("contextmenu", onContext);
+        window.removeEventListener("keydown", onKey);
+        document.removeEventListener("visibilitychange", onVis);
+        for (const id of [...labels.keys()]) dropLabel(id);
+        nodeMesh?.geometry.dispose(); nodeMesh?.dispose(); nodeMat.dispose();
+        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
+        (links.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (arcs.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
+        (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
+        ground.geometry.dispose(); groundMat.dispose(); groundTex.dispose(); terrMat.dispose();
+        shadowGeo.dispose(); shadowMat.dispose(); shadows.dispose(); dot.dispose();
+        ripGeo.dispose(); ripMat.dispose(); ripples.dispose(); ringTex.dispose();
+        pulseGeo.dispose(); pulseMat.dispose(); pulse.dispose();
+        renderer.dispose();
+        if (el.parentNode === mount) mount.removeChild(el);
+      };
+    })();
+    return () => { disposed = true; cleanup?.(); };
+  }, []);
+
+  const badges = props.badges;
+  return (
+    <div ref={mountRef} className="absolute inset-0 overflow-hidden"
+      style={{ background: light ? "transparent" : "radial-gradient(120% 90% at 50% 35%, #16204a 0%, #0d1330 45%, #05070f 100%)" }}>
+      {failed && (
+        <div className="absolute inset-0 flex items-center justify-center p-6 text-center">
+          <p className="text-body max-w-xs text-[var(--color-text-muted)]">{failed}</p>
+        </div>
+      )}
+      {/* Counts on what holds lit things: the app's own badge. */}
+      <div aria-hidden className="absolute inset-0 pointer-events-none overflow-hidden">
+        {badges && [...badges.entries()].slice(0, 30).map(([id, b]) => (
+          <span key={id} ref={(el) => { if (el) badgeEls.current.set(id, el); else badgeEls.current.delete(id); }}
+            className={`ui-badge absolute left-0 top-0 opacity-0 transition-opacity duration-150 motion-reduce:transition-none ring-[1.5px] ring-[var(--color-surface)] ${b.sev === "late" ? "" : b.sev === "turn" || b.sev === "gap" ? "is-warn" : "is-info"}`}
+            style={{ willChange: "transform" }}>
+            {b.n > 99 ? "99+" : b.n}
+          </span>
+        ))}
+      </div>
+      {hover && !linkCard && (
+        <div className={`absolute z-20 pointer-events-none max-w-[280px] rounded-lg border px-2.5 py-1.5 text-body shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] transition-[left,top,right,bottom] duration-[90ms] ease-out motion-reduce:transition-none animate-[float-in_.14s_var(--ease-out-quick)_backwards] motion-reduce:animate-none ${light
+          ? "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]"
+          : "border-[var(--color-ink-line)] bg-[var(--color-ink)] text-[var(--color-ink-text)]"}`}
+          style={cardSpot(hover, mountRef.current)}>
+          {hover.kind && (
+            <div className={`text-caption font-medium uppercase tracking-wide flex items-center gap-1.5 ${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-ink-muted)]"}`}>
+              {hover.role && <KindMark role={hover.role} size={10} />}{hover.kind}
+            </div>
+          )}
+          <div className={`font-medium break-words ${light ? "text-[var(--color-text)]" : "text-[var(--color-ink-fg)]"}`}>{hover.title}</div>
+          {hover.lines.map((l, i) => <div key={i} className={`${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-ink-muted)]"} leading-snug`}>{l}</div>)}
+          {hover.hint && <div className={`mt-0.5 ${light ? "text-[var(--color-text-faint)]" : "text-[var(--color-ink-muted)]"}`}>{hover.hint}</div>}
+        </div>
+      )}
+      {linkCard && (
+        <div className={`absolute z-20 w-72 max-w-[calc(100%-16px)] rounded-lg border p-2.5 text-body shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] ${light ? "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)]" : "border-[var(--color-ink-line)] bg-[var(--color-ink)] text-[var(--color-ink-text)]"}`}
+          style={{ left: Math.max(8, Math.min(linkCard.x + 10, (mountRef.current?.clientWidth ?? 9999) - 300)), top: Math.max(8, Math.min(linkCard.y + 10, (mountRef.current?.clientHeight ?? 9999) - 150)) }}>
+          <div className="flex items-start justify-between gap-2">
+            <div className={`font-medium ${light ? "text-[var(--color-text)]" : "text-[var(--color-ink-fg)]"}`}>Why these are linked</div>
+            <button type="button" onClick={() => setLinkCard(null)} aria-label="Close" className={`ui-hit ${light ? "text-[var(--color-text-muted)] hover:text-[var(--color-text)]" : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink-fg)]"}`}>✕</button>
+          </div>
+          <div className={`mt-1 leading-snug ${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-ink-text)]"}`}>{linkCard.why}</div>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {[linkCard.a, linkCard.b].map((n) => (
+              <button key={n.id} type="button" onClick={() => { setLinkCard(null); props.onSelect(n); }}
+                className={`rounded-full px-2.5 min-h-8 pointer-coarse:min-h-11 font-medium truncate max-w-full ${light ? "bg-[var(--color-surface-2)] hover:bg-[var(--color-border)]" : "bg-[var(--color-ink-2)] hover:bg-[var(--color-ink-line)]"}`}>
+                {n.label.replace(/ · \d+ docs?$/, "")}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {!ready && !failed && (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <p className="text-body font-medium text-[var(--color-text-faint)]">Drawing your site</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A badge's count in words, for the hover card. */
+function badgeWords(n: number, sev: LitSev): string {
+  if (sev === "late" || sev === "turn") return `${n} need${n === 1 ? "s" : ""} you here`;
+  if (sev === "gap") return `${n} gap${n === 1 ? "" : "s"} here`;
+  if (sev === "changed") return `${n} changed this week`;
+  return `${n} in work`;
+}
+
+/** Where the hover card goes: beside the pointer, on the side away from
+ *  what the thing hangs on, never off the edge. */
+function cardSpot(h: { x: number; y: number; flipX?: boolean; flipY?: boolean }, el: HTMLElement | null): React.CSSProperties {
+  const W = el?.clientWidth ?? 9999, H = el?.clientHeight ?? 9999;
+  const out: React.CSSProperties = {};
+  if (h.flipX && h.x > 300) out.right = Math.max(4, W - h.x + 14);
+  else out.left = Math.max(4, Math.min(h.x + 14, W - 290));
+  if (h.flipY && h.y > 140) out.bottom = Math.max(4, H - h.y + 14);
+  else out.top = Math.max(4, Math.min(h.y + 14, H - 150));
+  return out;
+}

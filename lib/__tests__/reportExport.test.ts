@@ -3,10 +3,10 @@ import { toPlainText, toEmailHtml, type ExportDoc } from "@/lib/reportExport";
 
 const doc: ExportDoc = {
   kind: "Shift turnover", project: "Unit 6 Turnaround", when: "Day shift Wed Oct 22 5:30–17:30 → Night shift Wed Oct 22 17:30–5:30 (Thu Oct 23)",
-  asOf: "Wed Oct 22 17:30 CDT", status: { label: "BEHIND", tone: "rose", detail: "42% vs 48% plan" },
+  asOf: "Wed Oct 22 17:30 CDT", status: { label: "BEHIND", tone: "bad", detail: "42% vs 48% plan" },
   sections: [
-    { title: "Where we stand", sub: "Day 3 of 12", blocks: [{ k: "stats", items: [{ label: "Actual", value: "42%", tone: "rose" }, { label: "Gap", value: "−36 h", tone: "rose" }] }] },
-    { title: "Needs a decision", flag: "rose", blocks: [{ k: "steps", whenHead: "Done", rightHead: "Due", rows: [
+    { title: "Where we stand", sub: "Day 3 of 12", blocks: [{ k: "stats", items: [{ label: "Actual", value: "42%", tone: "bad" }, { label: "Gap", value: "−36 h", tone: "bad" }] }] },
+    { title: "Needs a decision", flag: "bad", blocks: [{ k: "steps", whenHead: "Done", rightHead: "Due", rows: [
       { group: { title: "E-606 Reboiler", meta: "3/5 steps · 60%" }, when: "90%", name: "Pull blinds", tags: [{ t: "on hold", tone: "amber" }], who: "Acme <Mech>", wo: "123456", right: "Oct 23 7:00", note: "Reason: waiting on Ops" },
     ] }] },
     { title: "Last shift", blocks: [{ k: "list", items: [{ text: "E-607 › Pull blinds", note: "on time" }] }] },
@@ -48,7 +48,7 @@ describe("steps keep their equipment together, as on screen", () => {
 describe("the turnover as management reads it", () => {
   it("one status sentence leads, its key number big, and no verdict box beside the name", async () => {
     const { toEmailHtml: html, toPlainText: text } = await import("@/lib/reportExport");
-    const late: ExportDoc = { ...doc, status: { label: "FINISHED LATE", tone: "rose", key: "43.5 h", detail: "Phase 1 finished Sat, Nov 21 1:30 AM, 43.5 h late (1.8 days)." }, headcount: "38 on site: Schultz 12, Ancon 20, Brand 6" };
+    const late: ExportDoc = { ...doc, status: { label: "FINISHED LATE", tone: "bad", key: "43.5 h", detail: "Phase 1 finished Sat, Nov 21 1:30 AM, 43.5 h late (1.8 days)." }, headcount: "38 on site: Schultz 12, Ancon 20, Brand 6" };
     const h = html(late);
     expect(h).toContain("43.5&nbsp;h");
     expect(h).toContain("Phase 1 finished Sat, Nov 21 1:30 AM, 43.5 h late (1.8 days).");
@@ -73,7 +73,7 @@ describe("the turnover as management reads it", () => {
   it("done, next shift, problems and follow-ups, safety, people last; short titles with the times beside them", async () => {
     const { forManagement } = await import("@/lib/reportExport");
     const sec = (id: string, title: string, sub?: string) => ({ id, title, sub, blocks: [] });
-    const d: ExportDoc = { ...doc, status: { label: "BEHIND", tone: "rose", key: "36 h", detail: "x" }, sections: [
+    const d: ExportDoc = { ...doc, status: { label: "BEHIND", tone: "bad", key: "36 h", detail: "x" }, sections: [
       sec("stand", "Where we stand"), sec("done", "Done - Day shift Thu, Nov 19", "3 finished"), sec("meetings", "Shift meetings - Day shift Thu, Nov 19", "who attended"),
       sec("incidents", "Safety incidents - Day shift Thu, Nov 19"), sec("next", "Next - Night shift Thu, Nov 19 6:00 PM-6:00 AM", "4 steps"), sec("notes", "Notes & actions"),
       sec("waiting", "Waiting and ready - Day shift Thu, Nov 19"),
@@ -125,7 +125,7 @@ describe("a table's notes are never squeezed or dropped", () => {
 describe("the card at the top of the update", () => {
   const stand = { id: "stand", title: "Where we stand", sub: "Phase 2 only · Day 10 of 10 · planned finish Mon, Nov 16 · forecast finish Tue, Nov 17 8:30 PM - 43.5 h late",
     blocks: [{ k: "overview" as const, title: "", lines: [], stats: [{ label: "Complete", value: "100%", tone: "slate" as const }, { label: "Steps done", value: "122 / 122", tone: "slate" as const }] }] };
-  const d: ExportDoc = { kind: "Shift turnover", project: "P", when: "w", asOf: "a", status: { label: "FINISHED LATE", tone: "rose", key: "43.5 h", detail: "Phase 2 finished Tue, Nov 17 8:30 PM, 43.5 h late (1.8 days)." },
+  const d: ExportDoc = { kind: "Shift turnover", project: "P", when: "w", asOf: "a", status: { label: "FINISHED LATE", tone: "bad", key: "43.5 h", detail: "Phase 2 finished Tue, Nov 17 8:30 PM, 43.5 h late (1.8 days)." },
     headcount: "24 on site: Schultz 20, Safety (KE) 4", sections: [stand, { id: "done", title: "Done", blocks: [{ k: "note", text: "x" }] }] };
 
   it("says each fact once: the phase line drops what the verdict already says", async () => {

@@ -6,7 +6,12 @@
 // view: what needs you, what changed, the gaps, what's in work. Nothing
 // is invented: every count is a list of real ids you can open.
 
-import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
+import type { GraphNode, GraphEdge, GraphNodeType } from "@/lib/orgGraph";
+import type { MapRole } from "@/components/graph/graphTheme";
+import type { LitSev } from "@/components/graph/siteMapTypes";
+import { categoryOf } from "@/lib/estateTree";
+
+export type { LitSev };
 
 export type Lens = "needs" | "week" | "gaps" | "work";
 
@@ -110,6 +115,8 @@ export interface LitItem {
   title: string;
   detail: string;
   color: string;
+  /** How serious: late, your turn, a gap, changed, checked out, draft. */
+  sev: LitSev;
   href: string;
   /** The Today item behind it, for "Needs you". */
   needKey?: string;
@@ -119,47 +126,152 @@ export interface NeedLike {
   key: string; name: string; todo: string; link: string; overdue: boolean; yourTurn: boolean;
 }
 
-export interface LensColors { late: string; turn: string; news: string; changed: string; gap: string; out: string; draft: string }
+export interface LensColors { late: string; turn: string; changed: string; gap: string; out: string; draft: string }
+
+/** Worst first: late, then your turn or a gap, then the news (changed,
+ *  checked out, draft). */
+export const SEV_RANK: Record<LitSev, number> = { late: 0, turn: 1, gap: 1, changed: 2, out: 2, draft: 2 };
 
 /** What a view lights, in its order: the lights by globe point (the
- *  strongest color wins where two share one), the list, and how many
- *  items aren't on the map. */
+ *  strongest color wins where two share one) and how serious each is,
+ *  the lit points in list order (they ripple once in that order), the
+ *  list, how many items aren't on the map, and the site-wide total
+ *  (the same in every view: items + offMap).
+ *
+ *  "Needs you" is what's late or waiting on you, the same set the Today
+ *  card counts (needsYouNow): news is not on it. */
 export function lensItems(lens: Lens, args: {
   nodes: Map<string, GraphNode>; facts: SiteFacts; place: Map<string, string>;
   needs: NeedLike[]; colors: LensColors; now?: number;
-}): { lights: Map<string, string>; items: LitItem[]; offMap: number } {
+}): { lights: Map<string, string>; lightSev: Map<string, LitSev>; ripple: string[]; items: LitItem[]; offMap: number; total: number } {
   const { nodes, facts, place, needs, colors } = args;
   const items: LitItem[] = [];
   let offMap = 0;
-  const add = (id: string, color: string, detail: string, needKey?: string, title?: string) => {
+  const add = (id: string, sev: LitSev, detail: string, needKey?: string, title?: string) => {
     const n = nodes.get(id);
     const at = place.get(id);
     if (!n || !at) { offMap++; return; }
-    items.push({ id, at, title: title ?? n.label, detail, color, href: n.href, needKey });
+    items.push({ id, at, title: title ?? n.label, detail, color: colors[sev], sev, href: n.href, needKey });
   };
   if (lens === "needs") {
     for (const r of needs) {
+      if (!r.overdue && !r.yourTurn) continue;
       const id = nodeForLink(r.link, nodes);
       if (!id) { offMap++; continue; }
-      add(id, r.overdue ? colors.late : r.yourTurn ? colors.turn : colors.news, r.todo, r.key, r.name);
+      add(id, r.overdue ? "late" : "turn", r.todo, r.key, r.name);
     }
   } else if (lens === "week") {
     const now = args.now ?? Date.now();
     for (const id of facts.week) {
       const at = nodes.get(id)?.meta?.updatedAt;
-      add(id, colors.changed, at ? `Changed ${agoShort(Date.parse(at), now)}` : "Changed this week");
+      add(id, "changed", at ? `Changed ${agoShort(Date.parse(at), now)}` : "Changed this week");
     }
   } else if (lens === "gaps") {
-    for (const id of facts.bare) add(id, colors.gap, "No documents tied to it");
-    for (const id of facts.untied) add(id, colors.gap, "Not tied to any equipment");
+    for (const id of facts.bare) add(id, "gap", "No documents tied to it");
+    for (const id of facts.untied) add(id, "gap", "Not tied to any equipment");
   } else {
-    for (const id of facts.out) add(id, colors.out, `Checked out to ${nodes.get(id)?.meta?.checkedOutBy ?? "someone"}`);
-    for (const id of facts.drafts) if (!facts.out.includes(id)) add(id, colors.draft, "Draft");
+    const out = new Set(facts.out);
+    for (const id of facts.out) add(id, "out", `Checked out to ${nodes.get(id)?.meta?.checkedOutBy ?? "someone"}`);
+    for (const id of facts.drafts) if (!out.has(id)) add(id, "draft", "Draft");
   }
-  // One light per globe point: the first (most urgent) item's color.
+  // One light per globe point: the worst item there (the first of equals,
+  // which is the list's order).
   const lights = new Map<string, string>();
-  for (const it of items) if (!lights.has(it.at)) lights.set(it.at, it.color);
-  return { lights, items, offMap };
+  const lightSev = new Map<string, LitSev>();
+  const ripple: string[] = [];
+  for (const it of items) {
+    const was = lightSev.get(it.at);
+    if (!was) ripple.push(it.at);
+    if (!was || SEV_RANK[it.sev] < SEV_RANK[was]) { lights.set(it.at, it.color); lightSev.set(it.at, it.sev); }
+  }
+  return { lights, lightSev, ripple, items, offMap, total: items.length + offMap };
+}
+
+/** What a view's list says above its rows: the site-wide number, then
+ *  how many of them this view draws. "10 need you. 7 are on the map in
+ *  this view, 3 elsewhere." */
+export function lensSummary(lens: Lens, total: number, onMap: number): string {
+  const n = (x: number) => x.toLocaleString("en-US");
+  const head = lens === "needs" ? (total ? `${n(total)} need${total === 1 ? "s" : ""} you` : "Nothing needs you right now")
+    : lens === "week" ? (total ? `${n(total)} document${total === 1 ? "" : "s"} changed in the last 7 days` : "No documents changed this week")
+    : lens === "gaps" ? (total ? `${n(total)} gap${total === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment` : "No gaps: every document is tied to equipment")
+    : total ? `${n(total)} checked out or in draft` : "Nothing is checked out or in draft";
+  if (!total) return `${head}.`;
+  const off = total - onMap;
+  if (!off) return total === 1 ? `${head}. It's on the map.` : `${head}. All ${n(total)} are on the map.`;
+  if (!onMap) return `${head}. None ${total === 1 ? "is" : "are"} in this view.`;
+  return `${head}. ${n(onMap)} ${onMap === 1 ? "is" : "are"} on the map in this view, ${n(off)} elsewhere.`;
+}
+
+/** What a point on the map is a group of (it gets a count badge and a
+ *  sentence for what's lit under it). Records and leaves don't. */
+export const STRUCTURAL: ReadonlySet<MapRole> = new Set<MapRole>(["area", "areaGroup", "type", "eqGroup", "project", "projects", "library", "status", "unplaced", "container"]);
+
+export type SevTally = Record<LitSev, number> & { total: number };
+
+/** Every lit item counted on the point it sits on and on each point
+ *  above it, up to the top (the site itself is left out): an area says
+ *  how much is lit anywhere inside it. */
+export function rollUp(items: Array<Pick<LitItem, "at" | "sev">>, info: Map<string, { parentId: string | null }>): Map<string, SevTally> {
+  const out = new Map<string, SevTally>();
+  for (const it of items) {
+    let id: string | null = it.at, guard = 0;
+    while (id && guard++ < 64) {
+      if (id !== "__estate__") {
+        const t = out.get(id) ?? { late: 0, turn: 0, gap: 0, changed: 0, out: 0, draft: 0, total: 0 };
+        t[it.sev]++; t.total++;
+        out.set(id, t);
+      }
+      id = info.get(id)?.parentId ?? null;
+    }
+  }
+  return out;
+}
+
+/** The worst thing in a tally. */
+export function worstSev(t: Record<LitSev, number>): LitSev {
+  return t.late ? "late" : t.turn ? "turn" : t.gap ? "gap" : t.changed ? "changed" : t.out ? "out" : "draft";
+}
+
+/** A tally in words, for the cards of a group: "Needs you here: 1 late ·
+ *  2 your turn", "9 gaps", "12 changed this week", "5 in work". */
+export function rollWords(t: Record<LitSev, number>): string {
+  const n = (x: number) => x.toLocaleString("en-US");
+  const parts: string[] = [];
+  if (t.late || t.turn) parts.push(`Needs you here: ${[t.late ? `${n(t.late)} late` : "", t.turn ? `${n(t.turn)} your turn` : ""].filter(Boolean).join(" · ")}`);
+  if (t.gap) parts.push(`${n(t.gap)} gap${t.gap === 1 ? "" : "s"}`);
+  if (t.changed) parts.push(`${n(t.changed)} changed this week`);
+  if (t.out + t.draft) parts.push(`${n(t.out + t.draft)} in work`);
+  return parts.join(" · ");
+}
+
+/** What an Open button says: where it goes (design rule A7). */
+export function openWord(href: string): string {
+  if (href.startsWith("/admin/assets")) return "Open in Operating areas";
+  if (href.startsWith("/documents/")) return "Open in the library";
+  if (href.startsWith("/projects/")) return "Open the project";
+  if (href.startsWith("/assets/")) return "Open the equipment page";
+  if (href.startsWith("/plot-plans/")) return "Open the plot plan";
+  return "Open";
+}
+
+/** Links that tie a record to others across the tree. */
+const ALSO = new Set(["tag", "mention", "finding", "plot", "project"]);
+
+/** A record's other ties (equipment on a document, a document's
+ *  projects), leaving out what it hangs under on the map. Each once, in
+ *  the graph's order. */
+export function tiesOf(id: string, edges: GraphEdge[], skip: ReadonlySet<string> = new Set()): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([id, ...skip]);
+  for (const e of edges) {
+    if (!ALSO.has(e.type)) continue;
+    const other = e.a === id ? e.b : e.b === id ? e.a : null;
+    if (!other || seen.has(other)) continue;
+    seen.add(other);
+    out.push(other);
+  }
+  return out;
 }
 
 /** "today", "yesterday", "3 days ago". */
@@ -184,21 +296,71 @@ export function metaLines(n: GraphNode, now = Date.now()): string[] {
   return out;
 }
 
-/** Find on the map: documents and equipment whose number, tag or title
- *  holds what was typed, best first (starts-with before contains). */
-export function findOnMap(q: string, nodes: GraphNode[], limit = 8): GraphNode[] {
-  const k = q.toLowerCase().replace(/[^a-z0-9]+/g, "");
-  if (k.length < 2) return [];
-  const scored: Array<{ n: GraphNode; s: number }> = [];
-  for (const n of nodes) {
-    if (n.type !== "document" && n.type !== "asset" && n.type !== "unit" && n.type !== "project") continue;
-    const label = n.label.toLowerCase().replace(/[^a-z0-9]+/g, "");
-    const sub = (n.sub ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-    const s = label.startsWith(k) ? 3 : label.includes(k) ? 2 : sub.includes(k) ? 1 : 0;
-    if (s) scored.push({ n, s });
+/** One thing Find found: how well it matched (3 the name starts with
+ *  it, 2 the name holds it, 1 something about it does) and why, in a few
+ *  words ("Equipment · type Exchangers"). */
+export interface FindHit { id: string; label: string; type: GraphNodeType; score: number; why: string }
+
+const FIND_TYPES = new Set<GraphNodeType>(["document", "asset", "unit", "project", "library"]);
+const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+/** "Heaters / Furnaces" holds "furn"; "P&IDs" holds "pid". */
+const wordStarts = (s: string, k: string) => squash(s).startsWith(k) || s.split(/[\s/,&()-]+/).some((w) => w && squash(w).startsWith(k));
+const KIND_WORD: Partial<Record<GraphNodeType, string>> = { document: "Document", asset: "Equipment", unit: "Operating area", project: "Project", library: "Library" };
+
+/** Each document's library and each piece's area, by name (kept per
+ *  edges list, so typing doesn't walk every link again). */
+const memberCache = new WeakMap<GraphEdge[], { lib: Map<string, string>; area: Map<string, string> }>();
+function memberships(nodes: GraphNode[], edges: GraphEdge[]) {
+  const hit = memberCache.get(edges);
+  if (hit) return hit;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const lib = new Map<string, string>(), area = new Map<string, string>();
+  for (const e of edges) {
+    const a = byId.get(e.a), b = byId.get(e.b);
+    if (!a || !b) continue;
+    if (e.type === "library") {
+      const [d, l] = a.type === "document" ? [a, b] : [b, a];
+      if (d.type === "document" && l.type === "library" && !lib.has(d.id)) lib.set(d.id, l.label);
+    } else if (e.type === "unit") {
+      const [q, u] = a.type === "asset" ? [a, b] : [b, a];
+      if (q.type === "asset" && u.type === "unit" && !area.has(q.id)) area.set(q.id, u.label);
+    }
   }
-  scored.sort((a, b) => b.s - a.s || a.n.label.localeCompare(b.n.label, undefined, { numeric: true }));
-  return scored.slice(0, limit).map((x) => x.n);
+  const out = { lib, area };
+  memberCache.set(edges, out);
+  return out;
+}
+
+/** Find on the map: every document, piece of equipment, area, project and
+ *  library whose name holds what was typed, and the ones something about
+ *  them does: equipment by its type or area, documents by status ("draft"),
+ *  who has them checked out, or their library. Best first. */
+export function findOnMap(q: string, nodes: GraphNode[], edges: GraphEdge[] = []): FindHit[] {
+  const k = squash(q);
+  if (k.length < 2) return [];
+  const { lib, area } = memberships(nodes, edges);
+  const hits: FindHit[] = [];
+  for (const n of nodes) {
+    if (!FIND_TYPES.has(n.type)) continue;
+    const kind = KIND_WORD[n.type]!;
+    const label = squash(n.label);
+    const type = n.type === "asset" ? categoryOf(n.label, n.sub, n.category) : "";
+    // What the name match says about it: its type, status or state.
+    const plain = n.type === "asset" ? `${kind} · ${type}` : n.type === "document" && n.meta?.status ? `${kind} · ${n.meta.status}`
+      : n.type === "project" && n.sub ? `${kind} · ${n.sub.charAt(0).toUpperCase()}${n.sub.slice(1)}` : kind;
+    let score = 0, why = plain;
+    if (label.startsWith(k)) score = 3;
+    else if (label.includes(k)) score = 2;
+    else if (n.type === "asset" && wordStarts(type, k)) { score = 1; why = `${kind} · type ${type}`; }
+    else if (n.type === "asset" && area.has(n.id) && wordStarts(area.get(n.id)!, k)) { score = 1; why = `${kind} · in ${area.get(n.id)}`; }
+    else if (n.type === "document" && n.meta?.status && wordStarts(n.meta.status, k)) { score = 1; why = `${kind} · ${n.meta.status}`; }
+    else if (n.type === "document" && n.meta?.checkedOutBy && wordStarts(n.meta.checkedOutBy, k)) { score = 1; why = `${kind} · checked out to ${n.meta.checkedOutBy}`; }
+    else if (n.type === "document" && lib.has(n.id) && wordStarts(lib.get(n.id)!, k)) { score = 1; why = `${kind} · in ${lib.get(n.id)}`; }
+    else if (n.sub && squash(n.sub).includes(k)) { score = 1; why = `${kind} · ${n.sub}`; }
+    if (score) hits.push({ id: n.id, label: n.label, type: n.type, score, why });
+  }
+  hits.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label, undefined, { numeric: true }));
+  return hits;
 }
 
 /** Hover lines for every record, by id: a document's status and the

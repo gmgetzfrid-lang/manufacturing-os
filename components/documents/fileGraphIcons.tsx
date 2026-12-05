@@ -24,20 +24,20 @@ export function FileTypeIcon({ type, className = "w-4 h-4" }: { type: FileTypeIn
 }
 
 /** Renders every icon once, off-screen (mount `<IconHost ref={hostRef} />`),
- *  and hands back rasterisable images for the canvas. White strokes: they
- *  sit on coloured discs. */
-export function useIconImages(): { images: Map<FileIconKey, HTMLImageElement>; hostRef: React.RefObject<HTMLDivElement | null> } {
+ *  and hands back rasterisable images for the canvas: white strokes for
+ *  deep discs, dark ink ("ink:<key>") for pale ones. Pick with iconOn(). */
+export function useIconImages(): { images: Map<string, HTMLImageElement>; hostRef: React.RefObject<HTMLDivElement | null> } {
   const host = useRef<HTMLDivElement | null>(null);
-  const [images, setImages] = useState<Map<FileIconKey, HTMLImageElement>>(new Map());
+  const [images, setImages] = useState<Map<string, HTMLImageElement>>(new Map());
 
   useEffect(() => {
     const el = host.current;
     if (!el) return;
     const svgs = Array.from(el.querySelectorAll<SVGSVGElement>("svg[data-icon]"));
-    const next = new Map<FileIconKey, HTMLImageElement>();
+    const next = new Map<string, HTMLImageElement>();
     let pending = svgs.length;
     for (const svg of svgs) {
-      const key = svg.dataset.icon as FileIconKey;
+      const key = svg.dataset.icon as string;
       const clone = svg.cloneNode(true) as SVGSVGElement;
       clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(clone))}`;
@@ -57,8 +57,27 @@ export const IconHost = React.forwardRef<HTMLDivElement>(function IconHost(_, re
     <div ref={ref} aria-hidden style={{ position: "absolute", width: 0, height: 0, overflow: "hidden", opacity: 0 }}>
       {(Object.keys(ICONS) as FileIconKey[]).map((k) => {
         const Icon = ICONS[k];
-        return <Icon key={k} data-icon={k} width={48} height={48} strokeWidth={1.9} color="#ffffff" />;
+        return (
+          <React.Fragment key={k}>
+            <Icon data-icon={k} width={48} height={48} strokeWidth={1.9} color="#ffffff" />
+            <Icon data-icon={`ink:${k}`} width={48} height={48} strokeWidth={1.9} color="#0f1420" />
+          </React.Fragment>
+        );
       })}
     </div>
   );
 });
+
+/** The icon that reads on a disc of this fill: dark ink on a pale disc
+ *  (the map's dark-mode colors), white on a deep one. */
+export function iconOn(images: Map<string, HTMLImageElement>, key: string, fill: string): HTMLImageElement | undefined {
+  const m = /^#?([0-9a-f]{6})$/i.exec(fill.trim());
+  if (m) {
+    const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    const v = parseInt(m[1], 16);
+    const L = 0.2126 * lin(((v >> 16) & 255) / 255) + 0.7152 * lin(((v >> 8) & 255) / 255) + 0.0722 * lin((v & 255) / 255);
+    // White wins only when it clears 3:1 against the fill.
+    if ((1.05) / (L + 0.05) < 3) return images.get(`ink:${key}`) ?? images.get(key);
+  }
+  return images.get(key);
+}

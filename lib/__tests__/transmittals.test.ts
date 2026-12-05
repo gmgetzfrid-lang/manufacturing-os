@@ -37,7 +37,7 @@ describe("transmittalStatusMeta", () => {
     expect(transmittalStatusMeta("draft")).toEqual({ label: "Draft", tone: "slate" });
     expect(transmittalStatusMeta("issued")).toEqual({ label: "Issued", tone: "blue" });
     expect(transmittalStatusMeta("acknowledged")).toEqual({ label: "Acknowledged", tone: "emerald" });
-    expect(transmittalStatusMeta("voided")).toEqual({ label: "Voided", tone: "rose" });
+    expect(transmittalStatusMeta("voided")).toEqual({ label: "Voided", tone: "bad" });
   });
 });
 

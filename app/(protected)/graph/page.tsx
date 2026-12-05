@@ -41,8 +41,9 @@ import {
 import {
   loadSettings, saveSettings, DEFAULT_GRAPH_SETTINGS, type GraphSettings,
 } from "@/lib/graphSettings";
-import { NODE_COLORS, EDGE_LABELS } from "@/components/graph/graphTheme";
-import GraphControls from "@/components/graph/GraphControls";
+import { EDGE_LABELS, nodeColorFor } from "@/components/graph/graphTheme";
+import { KindMark } from "@/components/graph/KindMark";
+import GraphControls, { TypeMark } from "@/components/graph/GraphControls";
 import OrgGraph2D from "@/components/graph/OrgGraph2D";
 import EstateMap from "@/components/graph/EstateMap";
 import { foldLeaves } from "@/lib/graphFold";
@@ -51,6 +52,7 @@ import { badgeText } from "@/lib/badge";
 
 // three.js only downloads when 3D is switched on.
 const OrgGraph3D = React.lazy(() => import("@/components/graph/OrgGraph3D"));
+const SiteMap3D = React.lazy(() => import("@/components/graph/SiteMap3D"));
 
 const TYPE_LABELS: Record<GraphNodeType, string> = {
   document: "Documents", asset: "Equipment", unit: "Units",
@@ -234,6 +236,13 @@ function GraphPageInner() {
   const layered = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { open: globeOpen, hiddenTypes: settings.hiddenTypes }) : null), [globeOn, graph, globeOpen, settings.hiddenTypes]);
   // Framed once per estate and lens, not every time something opens.
   const globeFrame = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { hiddenTypes: settings.hiddenTypes }).nodes : null), [globeOn, graph, settings.hiddenTypes]);
+  // Find on the estate: what matches the search box, ringed on the map.
+  const globeFound = React.useMemo(() => {
+    if (!layered || query.length < 2) return null;
+    const hits = new Set<string>();
+    for (const n of layered.nodes) if (n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(query)) hits.add(n.id);
+    return hits.size ? hits : null;
+  }, [layered, query]);
 
   // ── Feed the simulation ───────────────────────────────────────────────
   React.useEffect(() => {
@@ -650,9 +659,25 @@ function GraphPageInner() {
                   <div className="text-body font-medium text-[var(--color-text-faint)]">Loading the 3D engine…</div>
                 </div>
               }>
+                {layered ? (
+                  // The estate: the site map renderer (floors, color by kind).
+                  <SiteMap3D
+                    globe={layered}
+                    frame={globeFrame}
+                    flyTo={highlight}
+                    tone={mode === "dark" ? "dark" : "light"}
+                    selectedId={selected?.id ?? null}
+                    found={globeFound}
+                    ties={graph?.edges}
+                    motion
+                    entrance
+                    onSelect={handleSelect}
+                    onOpen={open}
+                  />
+                ) : (
                 <OrgGraph3D
-                  nodes={layered?.nodes ?? view.nodes}
-                  edges={layered?.edges ?? [...view.edges, ...view.ghosts]}
+                  nodes={view.nodes}
+                  edges={[...view.edges, ...view.ghosts]}
                   sim={sim}
                   settings={settings}
                   query={query}
@@ -663,14 +688,10 @@ function GraphPageInner() {
                   flyTo={highlight}
                   onSelect={handleSelect}
                   onOpen={open}
-                  onSettled={layered ? undefined : persistPositions}
-                  frameAll={globeFrame}
-                  pinned={!!layered}
-                  info={layered?.info}
+                  onSettled={persistPositions}
                   tone={mode === "dark" ? "dark" : "light"}
-                  spin={!!layered}
-                  assemble={!!layered}
                 />
+                )}
               </Suspense>
             ) : (
               <OrgGraph2D
@@ -698,7 +719,7 @@ function GraphPageInner() {
             />
 
             {/* Insights */}
-            <div className="absolute top-2 left-3 flex flex-col items-start gap-2 max-h-[calc(100%-1rem)] z-10">
+            <div data-map-overlay className="absolute top-2 left-3 flex flex-col items-start gap-2 max-h-[calc(100%-1rem)] z-10">
               <button onClick={() => setInsightsOpen((v) => !v)}
                 aria-expanded={insightsOpen}
                 className={`inline-flex items-center gap-1.5 h-9 pointer-coarse:h-11 px-3 rounded-lg border text-body font-semibold bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)] ${
@@ -745,7 +766,7 @@ function GraphPageInner() {
                           {insights.orphans.slice(0, 100).map((n) => (
                             <button key={n.id} onClick={() => spotlight([n.id], n)}
                               className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-lg hover:bg-[var(--color-surface-2)] text-left">
-                              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: NODE_COLORS[n.type] }} />
+                              <TypeMark type={n.type} />
                               <span className="flex-1 min-w-0 text-body font-medium text-[var(--color-text)] truncate">{n.label}</span>
                               <ArrowUpRight className="w-3 h-3 text-[var(--color-text-faint)] shrink-0" />
                             </button>
@@ -768,7 +789,7 @@ function GraphPageInner() {
                           {insights.hubs.map((h) => (
                             <button key={h.node.id} onClick={() => spotlight([h.node.id], h.node)}
                               className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-lg hover:bg-[var(--color-surface-2)] text-left">
-                              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: NODE_COLORS[h.node.type] }} />
+                              <TypeMark type={h.node.type} />
                               <span className="flex-1 min-w-0 text-body font-medium text-[var(--color-text)] truncate">{h.node.label}</span>
                               <span className="shrink-0 ui-count !h-5 !text-caption">{h.degree}</span>
                             </button>
@@ -791,10 +812,10 @@ function GraphPageInner() {
                             <button key={`${b.a.id}|${b.b.id}`} onClick={() => { spotlight([b.a.id, b.b.id]); setSelected(null); }}
                               className="w-full px-1.5 py-1.5 rounded-lg hover:bg-[var(--color-surface-2)] text-left">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: NODE_COLORS[b.a.type] }} />
+                                <TypeMark type={b.a.type} />
                                 <span className="text-body font-medium text-[var(--color-text)] truncate">{b.a.label}</span>
                                 <span className="text-body text-[var(--color-text-muted)] font-medium shrink-0">↔</span>
-                                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: NODE_COLORS[b.b.type] }} />
+                                <TypeMark type={b.b.type} />
                                 <span className="text-body font-medium text-[var(--color-text)] truncate">{b.b.label}</span>
                               </div>
                               <div className="text-body text-[var(--color-text-faint)] mt-0.5">
@@ -839,7 +860,7 @@ function GraphPageInner() {
                     </div>
                     {path?.hops.map((h, i) => (
                       <div key={h.node.id} className="flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: NODE_COLORS[h.node.type] }} />
+                        <TypeMark type={h.node.type} />
                         <span className="flex-1 min-w-0 text-body font-medium text-[var(--color-text)] truncate">{h.node.label}</span>
                         {i > 0 && <span className="shrink-0 text-body text-[var(--color-text-muted)]">{h.via}</span>}
                       </div>
@@ -915,7 +936,7 @@ function GraphPageInner() {
                             if (n) { handleSelect(n); setHighlight({ ids: [n.id], nonce: Date.now() }); }
                           }}
                           className="pointer-coarse:min-h-11 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
-                          <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: NODE_COLORS.asset }} />
+                          <KindMark role="asset" size={8} />
                           {a.tag}
                           <span className="text-[var(--color-text-faint)]">{a.count}</span>
                         </button>
@@ -991,7 +1012,7 @@ function GraphPageInner() {
                 reasons={reasons}
                 focused={!!focusId}
                 historyDepth={trail.length}
-                colorFor={(t) => NODE_COLORS[t]}
+                colorFor={(t) => nodeColorFor(t, mode === "dark")}
                 labelFor={(t) => TYPE_LABELS[t].replace(/s$/, "")}
                 onSelect={handleSelect}
                 onBack={peekBack}

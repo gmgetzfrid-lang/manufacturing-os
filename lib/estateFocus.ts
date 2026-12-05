@@ -16,6 +16,7 @@
 
 import { buildEstateTree, categoryOf, type TreeNode } from "@/lib/estateTree";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
+import type { MapRole } from "@/components/graph/graphTheme";
 
 export type Focus = "area" | "equipment" | "document" | "project";
 
@@ -32,30 +33,41 @@ export type AspectKey =
   | "byStatus" | "retired" | "untiedOnly"              // documents
   | "equipment" | "closed";                            // projects
 
-export interface Aspect { key: AspectKey; label: string; title: string; on: boolean }
+/** A layer you can switch, and the kind of mark it puts on the map (its
+ *  switch shows that mark when it's on, so the switches, the count line
+ *  and the map speak one vocabulary). */
+export interface Aspect {
+  key: AspectKey; label: string; title: string; on: boolean;
+  role: MapRole;
+  /** The mark drawn as an outline only (equipment with no documents,
+   *  documents no longer current). */
+  hollow?: boolean;
+  /** The mark at part strength (closed projects). */
+  faded?: boolean;
+}
 
 /** What each focus lets you switch on and off, and how it starts. */
 export const ASPECTS: Record<Focus, Aspect[]> = {
   area: [
-    { key: "types", label: "Equipment types", title: "Group each area's equipment by type", on: true },
-    { key: "docs", label: "Documents", title: "Documents on their equipment and areas", on: true },
-    { key: "projects", label: "Projects", title: "Projects and their documents", on: true },
-    { key: "unplaced", label: "Not placed", title: "Documents not tied to an area, equipment or project yet", on: true },
+    { key: "types", label: "Equipment types", title: "Group each area's equipment by type", on: true, role: "type" },
+    { key: "docs", label: "Documents", title: "Documents on their equipment and areas", on: true, role: "document" },
+    { key: "projects", label: "Projects", title: "Projects and their documents", on: true, role: "project" },
+    { key: "unplaced", label: "Not placed", title: "Documents not tied to an area, equipment or project yet", on: true, role: "unplaced" },
   ],
   equipment: [
-    { key: "byArea", label: "By area", title: "Split each type by operating area", on: false },
-    { key: "docs", label: "Documents", title: "Each piece's documents", on: true },
-    { key: "bareOnly", label: "Only with no documents", title: "Just the equipment nothing is tied to yet", on: false },
+    { key: "byArea", label: "By area", title: "Split each type by operating area", on: false, role: "areaGroup" },
+    { key: "docs", label: "Documents", title: "Each piece's documents", on: true, role: "document" },
+    { key: "bareOnly", label: "Only with no documents", title: "Just the equipment nothing is tied to yet", on: false, role: "asset", hollow: true },
   ],
   document: [
-    { key: "byStatus", label: "By status", title: "Split each library by status: Issued, Draft, ...", on: true },
-    { key: "retired", label: "Superseded and void", title: "Documents no longer current", on: false },
-    { key: "untiedOnly", label: "Only not tied to equipment", title: "Just the documents tied to no equipment yet", on: false },
+    { key: "byStatus", label: "By status", title: "Split each library by status: Issued, Draft, ...", on: true, role: "status" },
+    { key: "retired", label: "Superseded and void", title: "Documents no longer current", on: false, role: "document", hollow: true },
+    { key: "untiedOnly", label: "Only not tied to equipment", title: "Just the documents tied to no equipment yet", on: false, role: "document" },
   ],
   project: [
-    { key: "docs", label: "Documents", title: "Each project's documents", on: true },
-    { key: "equipment", label: "Equipment", title: "The equipment on each project's documents", on: true },
-    { key: "closed", label: "Closed projects", title: "Projects that are complete, closed or cancelled", on: false },
+    { key: "docs", label: "Documents", title: "Each project's documents", on: true, role: "document" },
+    { key: "equipment", label: "Equipment", title: "The equipment on each project's documents", on: true, role: "asset" },
+    { key: "closed", label: "Closed projects", title: "Projects that are complete, closed or cancelled", on: false, role: "project", faded: true },
   ],
 };
 
@@ -67,9 +79,9 @@ export function aspectsFor(focus: Focus, state: AspectState = {}): Record<Aspect
   return out;
 }
 
-/** The kind of thing each focus is about (drawn a little stronger). */
-export const SUBJECT: Record<Focus, "area" | "asset" | "document" | "project"> = {
-  area: "area", equipment: "asset", document: "document", project: "project",
+/** The kinds each focus is about (drawn a little larger, named first). */
+export const SUBJECT: Record<Focus, MapRole[]> = {
+  area: ["area"], equipment: ["asset"], document: ["document"], project: ["project"],
 };
 
 /** A tree point: the estate tree's, with room for a copy of a record that
@@ -252,6 +264,53 @@ export function focusSummary(focus: Focus, tree: FocusNode[]): string {
   if (focus === "equipment") return `${n(roots, "type")} · ${n(count("asset"), "equipment", "equipment")}`;
   if (focus === "document") return `${n(roots, "library", "libraries")} · ${n(count("document"), "document")}`;
   return `${n(count("project"), "project")} · ${n(count("document"), "document")} · ${n(count("asset"), "equipment", "equipment")}`;
+}
+
+/** One part of the count line: a kind on the map, how many, and its name. */
+export interface FocusPart { role: MapRole; count: number; noun: string }
+
+const NOUN: Partial<Record<MapRole, [string, string]>> = {
+  area: ["operating area", "operating areas"], areaGroup: ["operating area", "operating areas"],
+  type: ["equipment type", "equipment types"], asset: ["equipment", "equipment"],
+  document: ["document", "documents"], project: ["project", "projects"],
+  library: ["library", "libraries"], status: ["status", "statuses"], unplaced: ["not placed", "not placed"],
+};
+
+/** What's in view, kind by kind, for the count line under the title:
+ *  "7 operating areas · 240 equipment · 1,001 documents". Records are
+ *  counted once (a piece drawn on two projects is one piece); groups are
+ *  counted by name (Exchangers in two areas is one equipment type). The
+ *  view's own kinds come first, so a phone that shows three shows those.
+ *  Kinds with none in view are left out. */
+export function focusParts(focus: Focus, tree: FocusNode[]): FocusPart[] {
+  const records = (kind: string) => new Set(tree.filter((t) => t.kind === kind).map((t) => t.graphId ?? t.id)).size;
+  const names = (list: FocusNode[]) => new Set(list.map((t) => t.label.replace(/ \([\d,]+\)$/, ""))).size;
+  const roots = tree.filter((t) => !t.parentId);
+  const part = (role: MapRole, count: number): FocusPart => ({ role, count, noun: NOUN[role]![count === 1 ? 0 : 1] });
+  let out: FocusPart[];
+  if (focus === "area") {
+    // Documents under "Not placed yet", however deep.
+    const byId = new Map(tree.map((t) => [t.id, t]));
+    const unplaced = (t: FocusNode) => { let up = t.parentId, n = 0; while (up && n++ < 64) { if (up === "__unplaced__") return true; up = byId.get(up)?.parentId ?? null; } return false; };
+    out = [
+      part("area", records("area")),
+      part("asset", records("asset")),
+      part("document", records("document")),
+      part("type", names(tree.filter((t) => t.kind === "category"))),
+      part("project", records("project")),
+      part("unplaced", new Set(tree.filter((t) => t.kind === "document" && unplaced(t)).map((t) => t.graphId ?? t.id)).size),
+    ];
+  } else if (focus === "equipment") {
+    // Each type split by area ("Crude (3)" under Pumps): counted by area.
+    const areas = tree.filter((t) => t.kind === "group" && t.kindLabel === "Operating area");
+    out = [part("type", roots.length), part("asset", records("asset")), part("document", records("document")), part("areaGroup", names(areas))];
+  } else if (focus === "document") {
+    const statuses = tree.filter((t) => t.kind === "group" && t.kindLabel === "Status");
+    out = [part("library", roots.length), part("document", records("document")), part("status", names(statuses))];
+  } else {
+    out = [part("project", records("project")), part("document", records("document")), part("asset", records("asset"))];
+  }
+  return out.filter((p) => p.count > 0);
 }
 
 /** When a focus shows nothing: why, in plain words. */

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { estateGlobe, capDirections, groupDocuments, HUB } from "@/lib/estate3d";
+import { estateGlobe, capDirections, groupDocuments, HUB, hrefFor } from "@/lib/estate3d";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
 const N = (id: string, type: GraphNode["type"], label: string): GraphNode => ({ id, type, label, href: "#", degree: 0 });
@@ -64,5 +64,12 @@ describe("the estate as a globe in 3D", () => {
     const d = capDirections([0, 1, 0], 12, 0.6);
     expect(d).toHaveLength(12);
     for (const v of d) { expect(Math.abs(dist(v) - 1)).toBeLessThan(1e-9); expect(Math.acos(v[1])).toBeLessThanOrEqual(0.6 + 1e-9); }
+  });
+
+  it("sends a group to the list it stands for", () => {
+    const cat = (parentId: string) => hrefFor({ id: `cat:${parentId}:Pumps`, kind: "category", label: "Pumps (12)", parentId, graphId: null });
+    expect(cat("cbunit:20")).toBe("/admin/assets?unit=20&cat=Pumps");
+    expect(cat("__loose_equipment__")).toBe("/admin/assets?unit=__unassigned&cat=Pumps");
+    expect(hrefFor({ id: "__projects__", kind: "group", label: "Projects", parentId: null, graphId: null })).toBe("/projects");
   });
 });

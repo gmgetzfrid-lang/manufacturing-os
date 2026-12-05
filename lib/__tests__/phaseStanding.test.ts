@@ -45,7 +45,7 @@ describe("phaseStandings", () => {
     const w = standingWords(p1, when);
     expect(w.head).toContain("Finished");
     expect(w.head).toContain("33.5 h late");
-    expect(w.tone).toBe("rose");
+    expect(w.tone).toBe("bad");
   });
 
   it("a running phase keeps both sides of its verdict", () => {

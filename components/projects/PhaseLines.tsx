@@ -29,10 +29,10 @@ export function usePhaseStandings(projectId: string | undefined, nowMs: number):
 }
 
 const TONE = {
-  rose: "text-[var(--state-overdue-text)]", emerald: "text-[var(--state-released-text)]",
+  bad: "text-[var(--state-overdue-text)]", emerald: "text-[var(--state-released-text)]",
   amber: "text-[var(--state-held-text)]", slate: "text-[var(--color-text)]",
 } as const;
-const BAR = { rose: "bg-[var(--state-overdue)]", emerald: "bg-[var(--color-main)]", amber: "bg-[var(--state-held)]", slate: "bg-[var(--color-main)]" } as const;
+const BAR = { bad: "bg-[var(--state-overdue)]", emerald: "bg-[var(--color-main)]", amber: "bg-[var(--state-held)]", slate: "bg-[var(--color-main)]" } as const;
 
 export default function PhaseLines({ rows, print }: { rows: PhaseStanding[]; print?: boolean }) {
   const ph = usePhases();

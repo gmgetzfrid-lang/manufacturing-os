@@ -5,12 +5,29 @@
 // that finds one more overdue item ticks, it doesn't jump). About half a
 // second, easing out. Only whole numbers ("8", "1,204"); anything else
 // ("4 h", "62%", a link) is shown as given. Reduced motion: the value,
-// at once. Screen readers get the real value, never the running one.
+// at once, and it follows the setting live (switched on mid-count, the
+// count stops at the value). Screen readers get the real value, never
+// the running one.
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+const REDUCE = "(prefers-reduced-motion: reduce)";
 
 const prefersReduced = () =>
-  typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  typeof window !== "undefined" && !!window.matchMedia?.(REDUCE).matches;
+
+function subscribeReduced(onChange: () => void): () => void {
+  if (typeof window === "undefined" || !window.matchMedia) return () => {};
+  const m = window.matchMedia(REDUCE);
+  m.addEventListener?.("change", onChange);
+  return () => m.removeEventListener?.("change", onChange);
+}
+
+/** True while the person asks for less motion; follows the setting live
+ *  (false on the server and before the page has a window). */
+export function useReducedMotion(): boolean {
+  return useSyncExternalStore(subscribeReduced, prefersReduced, () => false);
+}
 
 const parse = (v: React.ReactNode): number | null => {
   if (typeof v === "number") return Number.isInteger(v) ? v : null;
@@ -20,6 +37,7 @@ const parse = (v: React.ReactNode): number | null => {
 
 export function CountUp({ value }: { value: React.ReactNode }) {
   const target = parse(value);
+  const reduced = useReducedMotion();
   // The running value while it counts; null when it shows the value
   // itself. A first paint starts at 0 so nothing flashes the end value.
   const [running, setRunning] = useState<number | null>(() =>
@@ -28,12 +46,18 @@ export function CountUp({ value }: { value: React.ReactNode }) {
 
   useEffect(() => {
     if (target === null) return;
+    if (reduced) {
+      // No count: the value, now (and a count cut short lets go of its
+      // running number, so turning motion back on doesn't show it).
+      from.current = target;
+      const raf = requestAnimationFrame(() => setRunning(null));
+      return () => cancelAnimationFrame(raf);
+    }
     // `from` moves only when a run finishes, so a run that's cut short
     // (React re-running the effect, a new value mid-count) starts again
     // from the last value that was fully shown.
     const start = from.current;
     if (start === target) return;
-    if (prefersReduced()) { from.current = target; return; }
     const t0 = performance.now();
     const dur = Math.min(700, 380 + Math.abs(target - start) * 12);
     let raf = 0;
@@ -46,12 +70,13 @@ export function CountUp({ value }: { value: React.ReactNode }) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [target]);
+  }, [target, reduced]);
 
   if (target === null) return <>{value}</>;
+  const shown = reduced ? target : running ?? target;
   return (
     <>
-      <span aria-hidden>{(running ?? target).toLocaleString()}</span>
+      <span aria-hidden>{shown.toLocaleString()}</span>
       <span className="sr-only">{target.toLocaleString()}</span>
     </>
   );

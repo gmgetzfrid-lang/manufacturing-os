@@ -1,0 +1,84 @@
+// components/graph/siteMapTypes.ts: what the 3D site map (SiteMap3D) takes.
+//
+// Home's "Your site" panel and /graph's estate view both draw through
+// SiteMap3D. This file is the contract between them, kept apart so the
+// panel can be built against it without loading three.js.
+
+import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
+import type { GlobeInfo, GlobeFloor, GlobeSector } from "@/lib/estate3d";
+import type { MapRole } from "@/components/graph/graphTheme";
+
+/** How serious a lit thing is, worst first. */
+export type LitSev = "late" | "turn" | "gap" | "changed" | "out" | "draft";
+
+/** The laid-out site: estateGlobe()'s result. */
+export interface SiteMapGlobe {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  pos: Record<string, [number, number, number]>;
+  info: Map<string, GlobeInfo>;
+  /** One floor per level: the site on top, each level below the last. */
+  floors: GlobeFloor[];
+  /** The ground under everything. */
+  ground: { y: number; R: number };
+  /** Each root's wedge on the ground (its territory). */
+  sectors: Map<string, GlobeSector>;
+  /** Where each record sits on the map (itself, or what it's folded
+   *  into): ties across the tree land here. */
+  place?: Map<string, string>;
+}
+
+export interface SiteMapProps {
+  globe: SiteMapGlobe;
+  /** The view's folded layout: a new array frames the whole site again
+   *  (once per view, not every time something opens). */
+  frame: GraphNode[] | null;
+  /** Bump to frame the whole site again ("Site" crumb, Whole site chip). */
+  refit?: number;
+  /** Fly to these points (a pick and what's around it, Find's matches). */
+  flyTo: { ids: string[]; nonce: number } | null;
+  tone: "light" | "dark";
+  selectedId: string | null;
+  /** Lit things: id on the map → status color, and how serious. */
+  lights?: Map<string, string>;
+  lightSev?: Map<string, LitSev>;
+  /** Lit ids in the side list's order: they ripple once in this order. */
+  rippleOrder?: string[];
+  /** Find's matches on the map (ringed in ink, the rest steps back). */
+  found?: Set<string> | null;
+  /** Trace this point's branch (a list row pointed at), no camera move. */
+  traceId?: string | null;
+  /** Extra hover-card lines by record id. */
+  meta?: Map<string, string[]>;
+  /** Names on the map. Off, only what you pick or point at is named. */
+  labels?: boolean;
+  /** false = Pause motion: no idle turn, no ripples that start by
+   *  themselves, no entrance. What you start yourself still moves. */
+  motion?: boolean;
+  /** Build the site in, level by level (once per app open). */
+  entrance?: boolean;
+  /** The kind the view is about: a little larger, named first. */
+  subject?: MapRole[];
+  /** Every link in the graph: on a pick, the record's other ties
+   *  (equipment on a document, a document on a project) are drawn as
+   *  lifted arcs across the tree. */
+  ties?: GraphEdge[];
+  /** Counts on structural points (areas, types, projects, libraries). */
+  badges?: Map<string, { n: number; sev: LitSev }>;
+  /** Rectangles over the map (px, map box) that names must stay clear of. */
+  avoid?: Array<{ x: number; y: number; w: number; h: number }>;
+  /** Pointing at a part of the count line: that kind at full strength. */
+  preview?: MapRole | null;
+  /** A phone sheet covers this many px at the bottom: flights keep their
+   *  target above it. */
+  viewInset?: number;
+  /** Home's panel: its own legend and hints. */
+  showcase?: boolean;
+  onSelect: (n: GraphNode | null) => void;
+  /** Double-click: open the record's page. */
+  onOpen: (n: GraphNode) => void;
+  /** The point under the pointer (for the side list to mark its row). */
+  onHoverChange?: (id: string | null) => void;
+  /** True once the view has moved well off its frame (show Whole site). */
+  onAway?: (away: boolean) => void;
+}

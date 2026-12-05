@@ -30,7 +30,7 @@ export function inOrder<T>(list: T[], keyOf: (x: T) => string, order?: string[])
   const known = list.filter((x) => at.has(keyOf(x))).sort((a, b) => at.get(keyOf(a))! - at.get(keyOf(b))!);
   return [...known, ...list.filter((x) => !at.has(keyOf(x)))];
 }
-export type NextTone = "rose" | "amber" | "emerald" | "muted";
+export type NextTone = "bad" | "amber" | "emerald" | "muted";
 
 export interface TurnoverPlan {
   /** Finished this shift. */
@@ -118,7 +118,7 @@ export function nextOf(report: ShiftReport, r: ShiftRow, kind: NextKind, t: { T:
   const span = (a: number, b: number) => `${t.T(Math.max(a, next.start))}–${b <= next.end ? t.T(b) : "…"}`;
   switch (kind) {
     case "held":
-      return { label: r.status === "blocked" ? "Blocked" : "On hold", detail: r.reason ?? "no reason recorded", tone: r.status === "blocked" ? "rose" : "amber" };
+      return { label: r.status === "blocked" ? "Blocked" : "On hold", detail: r.reason ?? "no reason recorded", tone: r.status === "blocked" ? "bad" : "amber" };
     case "try":
       return {
         label: `Could try${o.crew ? ` (${o.crew})` : ""}`,
@@ -127,7 +127,7 @@ export function nextOf(report: ShiftReport, r: ShiftRow, kind: NextKind, t: { T:
         tone: "amber",
       };
     case "carry":
-      if (r.carryOver) return { label: `Waits for ${other} crew`, detail: late, tone: r.dueAt < shift.start ? "rose" : "amber" };
+      if (r.carryOver) return { label: `Waits for ${other} crew`, detail: late, tone: r.dueAt < shift.start ? "bad" : "amber" };
       // Under way, continues on its crew's next shift.
       if (r.start < next.start) {
         return r.pace === "behind"
@@ -196,11 +196,11 @@ export function doneOf(report: ShiftReport, r: ShiftRow, t: Fmt): { label: strin
 
 /** A step's hours ahead (+) or behind (−) the plan, for its row: "+4 h",
  *  "−4.8 h", or "" when it's on plan. */
-export function vsPlan(report: ShiftReport, r: ShiftRow, hrs: (h: number) => string): { text: string; tone?: "emerald" | "rose" } {
+export function vsPlan(report: ShiftReport, r: ShiftRow, hrs: (h: number) => string): { text: string; tone?: "emerald" | "bad" } {
   const sh = shareOf(report, r.leaf.id);
   if (!sh) return { text: "" };
   const h = hrs(Math.round(sh.hours * 10) / 10);
-  return sh.side === "ahead" ? { text: `+${h}`, tone: "emerald" } : { text: `−${h}`, tone: "rose" };
+  return sh.side === "ahead" ? { text: `+${h}`, tone: "emerald" } : { text: `−${h}`, tone: "bad" };
 }
 
 /** Ahead or behind steps that aren't on the turnover's lists (done early
@@ -352,7 +352,7 @@ export function doneByTask(report: ShiftReport, plan: TurnoverPlan, t: Fmt, note
   /** The WO cell as shown: the number (or two); a task over several work
    *  orders says how many ("11 WOs"), each step's line has its own. */
   woShown: string;
-  steps: string; who: string; result: { text: string; tone: NextTone }; vs: { text: string; tone?: "emerald" | "rose" }; ids: string[];
+  steps: string; who: string; result: { text: string; tone: NextTone }; vs: { text: string; tone?: "emerald" | "bad" }; ids: string[];
   /** "3 done", "2 done, 1 in progress" — then a line per step. */
   head: string; lines: DoneLine[];
   /** The step done last on the shift, and how many more were done. */
@@ -454,7 +454,7 @@ export function doneByTask(report: ShiftReport, plan: TurnoverPlan, t: Fmt, note
       steps: [lastDone ? `Last done: ${lastDone.name}${lastDone.note ? ` “${lastDone.note}”` : ""}` : "", going ? `In progress: ${going.name}${going.note ? ` “${going.note}”` : ""}` : ""].filter(Boolean).join("; "),
       who,
       result: { text: verdict, tone: late.length || behind.length ? "amber" : "emerald" },
-      vs: Math.abs(net) < 0.1 ? { text: "" } : net > 0 ? { text: `+${h}`, tone: "emerald" } : { text: `−${h}`, tone: "rose" },
+      vs: Math.abs(net) < 0.1 ? { text: "" } : net > 0 ? { text: `+${h}`, tone: "emerald" } : { text: `−${h}`, tone: "bad" },
       ids: rows.map((r) => r.leaf.id ?? r.leaf.name),
       /** The task's place in the table — what a dragged order keeps. */
       key,
@@ -468,8 +468,8 @@ export const SEVERE_BEHIND_H = 8;
 /** The next shift's list in a few lines, for the five-second read: what's
  *  badly behind (and what waits on it), what's carried over from earlier
  *  shifts (and what it waits on), how much is critical. */
-export function watchLines(rows: ShiftRow[], report: ShiftReport, t: { hrs: (h: number) => string }, numOf: (id: string | null | undefined) => number | undefined): Array<{ tone: "rose" | "amber" | "slate"; strong: string; rest?: string }> {
-  const out: Array<{ tone: "rose" | "amber" | "slate"; strong: string; rest?: string }> = [];
+export function watchLines(rows: ShiftRow[], report: ShiftReport, t: { hrs: (h: number) => string }, numOf: (id: string | null | undefined) => number | undefined): Array<{ tone: "bad" | "amber" | "slate"; strong: string; rest?: string }> {
+  const out: Array<{ tone: "bad" | "amber" | "slate"; strong: string; rest?: string }> = [];
   const label = (r: ShiftRow) => { const tag = equipmentTag(r.parentName, r.leaf.name); return tag && !r.leaf.name.startsWith(tag) ? `${tag} ${r.leaf.name}` : r.leaf.name; };
   const listed = new Set(rows.map((r) => r.leaf.id));
   const h = (x: number) => t.hrs(Math.round(x * 10) / 10);
@@ -483,7 +483,7 @@ export function watchLines(rows: ShiftRow[], report: ShiftReport, t: { hrs: (h: 
     // Hours of its work, not hours late — and what it's waiting on, if anything.
     const of = r.hours > 0 ? ` of ${h(r.hours)}` : "";
     const waits = r.waitingOn.length ? ` (waiting on ${r.waitingOn[0].name}${r.waitingOn.length > 1 ? ` +${r.waitingOn.length - 1}` : ""})` : "";
-    out.push({ tone: "rose", strong: `${label(r)} is ${h(s!.hours)}${of} behind${waits}`, rest: after.length ? ` - ${and(after.map((x) => x.leaf.name))} can't start until it's done${crit}.` : "." });
+    out.push({ tone: "bad", strong: `${label(r)} is ${h(s!.hours)}${of} behind${waits}`, rest: after.length ? ` - ${and(after.map((x) => x.leaf.name))} can't start until it's done${crit}.` : "." });
   }
   // Carried over from earlier shifts — and what they wait on that isn't on this list.
   const carried = rows.filter((r) => r.carryOver);

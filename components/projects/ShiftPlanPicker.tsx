@@ -93,9 +93,9 @@ export function ShiftPlanPicker({ next, groups, pool, byId, plan, locked, fmt, b
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-1.5">
               <span className="text-body font-medium text-[var(--color-text)] break-words">{r.leaf.name}</span>
-              {r.critical && <Tag tone="rose">critical</Tag>}
+              {r.critical && <Tag tone="bad">critical</Tag>}
               {r.carryOver && <Tag tone="amber">late</Tag>}
-              {isHeld && <Tag tone="rose">{r.status === "blocked" ? "blocked" : "on hold"}</Tag>}
+              {isHeld && <Tag tone="bad">{r.status === "blocked" ? "blocked" : "on hold"}</Tag>}
             </span>
             <span className="mt-0.5 block text-caption text-[var(--color-text-muted)] break-words">
               {[r.leaf.responsibleParty?.trim() || "no crew named", when, `${r.percent}% done`, left > 0 ? `${left} h left` : null].filter(Boolean).join(" · ")}
@@ -202,7 +202,7 @@ export function ShiftPlanPicker({ next, groups, pool, byId, plan, locked, fmt, b
   );
 }
 
-function Tag({ tone, children }: { tone: "rose" | "amber"; children: React.ReactNode }) {
-  const c = tone === "rose" ? "border-[var(--color-border)] text-[var(--state-overdue-text)]" : "border-[var(--color-border)] text-[var(--state-held-text)]";
+function Tag({ tone, children }: { tone: "bad" | "amber"; children: React.ReactNode }) {
+  const c = tone === "bad" ? "border-[var(--color-border)] text-[var(--state-overdue-text)]" : "border-[var(--color-border)] text-[var(--state-held-text)]";
   return <span className={`inline-flex items-center rounded-full border px-1.5 py-px text-caption font-medium ${c}`}>{children}</span>;
 }

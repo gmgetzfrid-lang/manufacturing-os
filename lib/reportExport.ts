@@ -13,7 +13,7 @@
 import { noEmDash } from "@/lib/noEmDash";
 import type { FormLine, FormRow, FormRowId, ShiftForm } from "@/lib/shiftForm";
 
-export type Tone = "rose" | "amber" | "emerald" | "slate" | "muted";
+export type Tone = "bad" | "amber" | "emerald" | "slate" | "muted";
 
 export interface ExportTag { t: string; tone: Tone }
 export interface ExportStepRow {
@@ -114,7 +114,7 @@ export interface ExportLine {
 export interface ExportSection {
   /** Stable key ("stand", "last") — which sections a person leaves out is remembered by it. */
   id?: string;
-  title: string; sub?: string; flag?: "rose" | "amber" | null; blocks: ExportBlock[];
+  title: string; sub?: string; flag?: "bad" | "amber" | null; blocks: ExportBlock[];
   /** Left out of a copy unless the person ticks it (the safety focus). */
   offByDefault?: boolean;
 }
@@ -365,13 +365,13 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const FONT = "font-family:Arial,Helvetica,sans-serif;";
 const INK = "#0f172a", MUTED = "#64748b", LINE = "#cbd5e1";
 const TONE: Record<Tone, { fg: string; bg: string; bd: string }> = {
-  rose: { fg: "#c42323", bg: "#fef3f1", bd: "#f3b4a8" },
+  bad: { fg: "#c42323", bg: "#fef3f1", bd: "#f3b4a8" },
   amber: { fg: "#92400e", bg: "#fffbeb", bd: "#fcd34d" },
   emerald: { fg: "#065f46", bg: "#ecfdf5", bd: "#6ee7b7" },
   slate: { fg: INK, bg: "#f1f5f9", bd: LINE },
   muted: { fg: "#475569", bg: "#f1f5f9", bd: LINE },
 };
-const SOLID: Record<Tone, string> = { rose: "#dc2626", amber: "#d97706", emerald: "#059669", slate: "#334155", muted: "#64748b" };
+const SOLID: Record<Tone, string> = { bad: "#dc2626", amber: "#d97706", emerald: "#059669", slate: "#334155", muted: "#64748b" };
 
 const tagHtml = (t: ExportTag) =>
   `<span style="${FONT}font-size:12px;font-weight:600;color:${TONE[t.tone].fg};background-color:${TONE[t.tone].bg};border:1px solid ${TONE[t.tone].bd};padding:0 3px;">${esc(t.t)}</span>`;
@@ -466,7 +466,7 @@ function blockHtml(b: ExportBlock): string {
       // Under the status sentence (which has the key number), the rest is
       // one line of facts, never a row of equal tiles (rule N6).
       if (b.small) return `<p style="${FONT}font-size:14px;line-height:1.5;margin:2px 0 4px;color:${MUTED};">${b.items.map((x) =>
-        `${esc(sentence(x.label))} <b style="color:${x.tone === "rose" ? TONE.rose.fg : INK};white-space:nowrap;">${esc(x.value).replace(/ /g, "&nbsp;")}</b>`).join(" &middot; ")}</p>`;
+        `${esc(sentence(x.label))} <b style="color:${x.tone === "bad" ? TONE.bad.fg : INK};white-space:nowrap;">${esc(x.value).replace(/ /g, "&nbsp;")}</b>`).join(" &middot; ")}</p>`;
       return `<table role="presentation" cellpadding="0" cellspacing="3" border="0" style="border-collapse:separate;margin:2px 0 4px -3px;"><tr>${b.items.map((x) => {
         const t = TONE[x.tone];
         // Narrow enough that four tiles fit a phone screen (375px). Under a
@@ -710,7 +710,7 @@ function heroHtml(d: ExportDoc, off: ReadonlySet<HeaderPart> = new Set(), o: { c
     // line instead of squeezing (Outlook desktop stacks them, still read).
     metrics.map((m) => `<div style="display:inline-block;vertical-align:top;margin:0 24px 4px 0;">` +
       `<div style="${FONT}font-size:12px;color:${MUTED};white-space:nowrap;">${esc(m.label)}</div>` +
-      `<div style="${FONT}font-size:16px;font-weight:bold;color:${m.tone === "rose" || m.tone === "amber" || m.tone === "emerald" ? TONE[m.tone].fg : INK};white-space:nowrap;">${esc(m.value).replace(/ /g, "&nbsp;")}</div></div>`).join("") +
+      `<div style="${FONT}font-size:16px;font-weight:bold;color:${m.tone === "bad" || m.tone === "amber" || m.tone === "emerald" ? TONE[m.tone].fg : INK};white-space:nowrap;">${esc(m.value).replace(/ /g, "&nbsp;")}</div></div>`).join("") +
     (bars ? barsHtml(bars) : "") +
     (foot ? `<div style="${FONT}font-size:12px;line-height:1.4;color:${MUTED};margin-top:4px;">${esc(foot)}</div>` : "") +
     (crews ? `<div style="${FONT}font-size:12px;line-height:1.4;color:#334155;margin-top:2px;">${esc(crews)}</div>` : "")));
@@ -768,7 +768,7 @@ function emailHtml(d: ExportDoc): string {
     const segs = (s.sub ?? "").split(" · ").filter(Boolean);
     const counts = segs.filter((x) => /^[+\d]/.test(x));
     const rest = segs.filter((x) => !/^[+\d]/.test(x));
-    const edge = s.flag === "rose" ? SOLID.rose : s.flag === "amber" ? SOLID.amber : "#f1f5f9";
+    const edge = s.flag === "bad" ? SOLID.bad : s.flag === "amber" ? SOLID.amber : "#f1f5f9";
     // data-sec: lets a printed copy put a section on its own page (safety).
     html += `<table data-sec="${esc(s.id ?? "")}" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-collapse:collapse;max-width:820px;margin-top:20px;"><tr>` +
       td(`padding:8px 12px;background-color:#f1f5f9;border-left:4px solid ${edge};border-radius:8px;`,

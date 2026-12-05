@@ -7,7 +7,8 @@
 // to go in, Esc to climb out. A document's other ties are drawn only when
 // it is picked, never as a web over the whole view.
 
-import { themeColor } from "@/components/graph/graphTheme";
+import { KIND, type MapRole } from "@/components/graph/graphTheme";
+import { useTheme } from "@/components/providers/ThemeProvider";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import FileGraph, { type FileGraphNode, type FileGraphHandle, type FileGraphLight } from "@/components/documents/FileGraph";
 import { CONTAINER_TYPES, fileTypeOf, type FileTypeInfo } from "@/lib/fileFinder/fileTypes";
@@ -45,29 +46,42 @@ interface Props {
 }
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
-// Structure is graphite, by shade: the map's color is kept for what you
-// pick and for state, never for the kind of thing.
-const GROUP: FileTypeInfo = { ...CONTAINER_TYPES.folder, color: "#64748b", label: "Group" };
-const CATEGORY: FileTypeInfo = { key: "equipment", label: "Equipment type", color: "#4b5563", ext: "" };
-const EQUIPMENT: FileTypeInfo = { ...CONTAINER_TYPES.equipment, color: "#3e4a5a" };
-const PROJECT: FileTypeInfo = { ...CONTAINER_TYPES.project, color: "#525d6c" };
+// Every kind in its own color, the same fixed table as the site map and
+// its legends (graphTheme KIND, design rule C10): operating areas petrol,
+// equipment teal, projects violet, documents stone, a group in the color
+// of what it holds. The main color stays for what you pick (rule C1), and
+// red, amber and green for state, so a PDF is not drawn red.
+const GROUP: FileTypeInfo = { ...CONTAINER_TYPES.folder, label: "Group" };
+const CATEGORY: FileTypeInfo = { key: "equipment", label: "Equipment type", color: "", ext: "" };
 
-function typeOf(t: TreeNode): { kind: FileGraphNode["kind"]; type: FileTypeInfo } {
+/** The map role of a group in the estate tree, by what it holds. */
+function groupRole(t: TreeNode): MapRole {
+  if (t.id.startsWith("plant:")) return "site";
+  if (t.id === "__loose_equipment__") return "eqGroup";
+  if (t.id === "__projects__") return "projects";
+  if (t.id === "__unplaced__") return "unplaced";
+  if (t.id.startsWith("docs:")) return "docgroup";
+  return "container";
+}
+
+function typeOf(t: TreeNode, dark: boolean): { kind: FileGraphNode["kind"]; type: FileTypeInfo } {
+  const k = KIND[dark ? "dark" : "light"];
   switch (t.kind) {
-    // Operating areas carry the brand color: the places you go in.
-    case "area": return { kind: "library", type: { ...CONTAINER_TYPES.unit, color: themeColor("--color-main", "#2262e6") } };
-    case "group": return { kind: "library", type: GROUP };
-    case "category": return { kind: "folder", type: CATEGORY };
-    case "asset": return { kind: "folder", type: EQUIPMENT };
-    case "project": return { kind: "folder", type: PROJECT };
-    case "library": return { kind: "folder", type: CONTAINER_TYPES.library };
-    case "folder": return { kind: "folder", type: CONTAINER_TYPES.folder };
-    default: return { kind: "file", type: fileTypeOf(t.label) };
+    case "area": return { kind: "library", type: { ...CONTAINER_TYPES.unit, color: k.area } };
+    case "group": return { kind: "library", type: { ...GROUP, color: k[groupRole(t)] } };
+    case "category": return { kind: "folder", type: { ...CATEGORY, color: k.type } };
+    case "asset": return { kind: "folder", type: { ...CONTAINER_TYPES.equipment, color: k.asset } };
+    case "project": return { kind: "folder", type: { ...CONTAINER_TYPES.project, color: k.project } };
+    case "library": return { kind: "folder", type: { ...CONTAINER_TYPES.library, color: k.library } };
+    case "folder": return { kind: "folder", type: { ...CONTAINER_TYPES.folder, color: k.docgroup } };
+    // A document keeps its file type's icon and name, in the document color.
+    default: return { kind: "file", type: { ...fileTypeOf(t.label), color: k.document } };
   }
 }
 
 export default function EstateMap({ nodes, edges, query, selectedId, highlightIds, flyTo, onSelect, onOpen, enter, compact, tree: given, fileNames, rootUp, depth: openDepth = 1, crumbsClassName = "" }: Props) {
   const ref = useRef<FileGraphHandle | null>(null);
+  const dark = useTheme().mode === "dark";
   const [focusRaw, setFocusId] = useState<string | null>(null);
   const [pickedTree, setPickedTree] = useState<string | null>(null);
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
@@ -77,14 +91,14 @@ export default function EstateMap({ nodes, edges, query, selectedId, highlightId
     const children = new Map<string, TreeNode[]>();
     for (const n of t) if (n.parentId) children.set(n.parentId, [...(children.get(n.parentId) ?? []), n]);
     const tree: FileGraphNode[] = t.map((n) => {
-      const { kind, type } = typeOf(n);
+      const { kind, type } = typeOf(n, dark);
       const kids = children.get(n.id)?.length ?? 0;
       // A file with equipment under it is gone into like a folder, and
       // keeps its own icon; the count of its equipment rides on its shoulder.
       const isDoc = n.kind === "document";
       return {
         id: n.id, kind: !kids && n.kind === "asset" ? "file" : isDoc && kids ? "folder" : kind, label: n.label, parentId: n.parentId, childCount: kids,
-        type: isDoc ? fileTypeOf(fileNames?.[n.graphId ?? n.id] ?? n.label) : type,
+        type: isDoc ? { ...fileTypeOf(fileNames?.[n.graphId ?? n.id] ?? n.label), color: type.color } : type,
         ...(given && isDoc && kids ? { equipment: kids } : {}),
         // In a folder's map a click acts: say what it does.
         ...(given ? { hint: isDoc ? (kids ? `Click to open · ${kids} piece${kids === 1 ? "" : "s"} of equipment on it` : "Click to open")
@@ -99,7 +113,7 @@ export default function EstateMap({ nodes, edges, query, selectedId, highlightId
     // each sheet it is on): what it IS is its graph id.
     const graphIdOf = new Map(t.map((n) => [n.id, n.graphId ?? n.id]));
     return { tree, treeById: new Map(tree.map((n) => [n.id, n])), children, graphIdOf, soleRoot: given ? (t.find((n) => !n.parentId)?.id ?? null) : null };
-  }, [nodes, edges, given, fileNames]);
+  }, [nodes, edges, given, fileNames, dark]);
   const graphOf = (treeId: string) => byId.get(graphIdOf.get(treeId) ?? treeId);
   // Inside a given tree the map never leaves its root.
   const focusId = focusRaw && treeById.has(focusRaw) ? focusRaw : soleRoot;
@@ -153,11 +167,11 @@ export default function EstateMap({ nodes, edges, query, selectedId, highlightId
     const focusNode = focusId ? treeById.get(focusId) : null;
     const upNode = !focusNode ? null
       : focusNode.parentId ? treeById.get(focusNode.parentId) ?? null
-      : soleRoot ? (rootUp ? { id: "__all__", kind: "folder" as const, label: rootUp.label, parentId: null, childCount: 0, type: CONTAINER_TYPES.folderOpen } : null)
-      : { id: "__all__", kind: "library" as const, label: "Whole estate", parentId: null, childCount: 0, type: CONTAINER_TYPES.estate };
+      : soleRoot ? (rootUp ? { id: "__all__", kind: "folder" as const, label: rootUp.label, parentId: null, childCount: 0, type: { ...CONTAINER_TYPES.folderOpen, color: KIND[dark ? "dark" : "light"].docgroup } } : null)
+      : { id: "__all__", kind: "library" as const, label: "Whole estate", parentId: null, childCount: 0, type: { ...CONTAINER_TYPES.estate, color: KIND[dark ? "dark" : "light"].site } };
     return { visible: [...vis.values()], collapsed, upNode };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree, treeById, children, focusId, lit, compact, soleRoot, rootUp?.label, openDepth]);
+  }, [tree, treeById, children, focusId, lit, compact, soleRoot, rootUp?.label, openDepth, dark]);
 
   // Other ties of the picked thing only: a document's second piece of
   // equipment, its project. Never a web over the whole view.

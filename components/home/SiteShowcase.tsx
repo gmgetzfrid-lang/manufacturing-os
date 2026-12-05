@@ -5,72 +5,77 @@
 // The map is drawn around one thing at a time (View by): operating areas,
 // equipment, documents or projects, each with a few layers that switch on
 // and off in one click (documents, equipment types, closed projects, ...).
-// Switching glides every point to its new place; what's new grows out of
-// what it sits in. Point at anything and its branch lights up to the site
-// with a soft pulse, and a card says what it is and its latest facts. The
-// view's subject is drawn larger and in darker ink: size and weight carry
-// the structure, color is kept for what's picked and what's lit.
+// Every kind of thing has its own mark and color (components/graph/
+// graphTheme), and the same mark is on its layer switch and in the count
+// line under the title, so the map explains itself: "[mark] 7 operating
+// areas · [mark] 240 equipment · [mark] 1,001 documents". Point at a part
+// of that line and that kind steps forward on the map.
 //
-// It builds itself in when Home opens, turns slowly while nobody
-// touches it, and lights what matters in four views:
-//   Needs you   what's on your list, on the equipment and drawings it's about
-//               (red late, amber your turn, soft blue news)
+// It is also the way around the site: what you pick shows its chain on
+// the map's corner (Site › Crude Unit › Exchangers (40) › X-33), each step
+// one tap away, with Back and Esc to step up a level. Groups carry a count
+// of what's lit inside them, and their cards say it in words. On a phone
+// the picked thing's card is a sheet over the map's foot: peek, pull up
+// for all of it, swipe down to let go.
+//
+// It lights what matters in four views:
+//   Needs you   what's late or waiting on you (the Today card's number),
+//               on the equipment and drawings it's about (red late, amber
+//               your turn)
 //   This week   documents changed in the last 7 days
 //   Gaps        equipment with no documents, documents tied to no equipment
 //   In work     checked out and drafts
-// Find a tag or a drawing and it flies there and opens its documents.
-// Tap a point for its record (status, revision, last change, who has it)
-// and act on it from the card. Light page, light map: a soft wash, never a
-// dark slab on white (lesson 77); the night scene only in dark mode.
-// Motion from the reels the owner sent: the panel opens from a line
-// (clip-path reveal), points fly in from a loose cloud (particle build),
-// lit things pulse, numbers count up, the view marker slides, the copy
-// button turns into "Copied". All of it stops with reduced motion.
+// Find anything (a tag, a drawing, a type, "draft", a person, a library):
+// every match is ringed on the map, Enter flies to them all, a row flies
+// to one. Tap a point for its record and act on it from the card. Light
+// page, light map: never a dark slab on white (lesson 77); the night scene
+// only in dark mode. Motion can be paused, and stops with reduced motion.
 
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, type LucideIcon } from "lucide-react";
-import { useEscapeClose } from "@/hooks/useEscapeClose";
+import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, Pause, Play, type LucideIcon } from "lucide-react";
+import { useEscapeClose, escapeStackBusy } from "@/hooks/useEscapeClose";
 import { useRole } from "@/components/providers/RoleContext";
 import { useTheme } from "@/components/providers/ThemeProvider";
-import { CountUp } from "@/components/ui/CountUp";
+import { CountUp, useReducedMotion } from "@/components/ui/CountUp";
 import { Sparkline } from "@/components/ui/Sparkline";
 import { heroQuiet } from "@/components/ui/PageHero";
 import { buildOrgGraph, type GraphNode, type OrgGraph } from "@/lib/orgGraph";
-import { estateGlobe } from "@/lib/estate3d";
-import { GraphSim } from "@/lib/graphSim";
-import { DEFAULT_GRAPH_SETTINGS, type GraphSettings } from "@/lib/graphSettings";
+import { estateGlobe, HUB, type GlobeInfo } from "@/lib/estate3d";
 import { globalGraphHref } from "@/lib/estate/lenses";
-import { themeColor } from "@/components/graph/graphTheme";
-import { siteFacts, lensItems, recordLines, findOnMap, LENSES, type Lens, type LitItem } from "@/lib/siteShowcase";
-import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
+import { themeColor, TYPE_ROLE, type MapRole } from "@/components/graph/graphTheme";
+import { KindMark } from "@/components/graph/KindMark";
+import type { LitSev } from "@/components/graph/siteMapTypes";
+import { siteFacts, lensItems, lensSummary, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
+import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
+import MapCrumbs, { type Crumb } from "./MapCrumbs";
 import { useKept } from "./useKept";
 import type { TodayNeeds } from "./useTodayNeeds";
 
 // three.js only downloads when the map is on screen.
-const OrgGraph3D = React.lazy(() => import("@/components/graph/OrgGraph3D"));
+const SiteMap3D = React.lazy(() => import("@/components/graph/SiteMap3D"));
 
-const SETTINGS: GraphSettings = { ...DEFAULT_GRAPH_SETTINGS, mode: "3d", layout3d: "estate" };
-const EMPTY = new Set<string>();
-// The points fly in once per app open (the first Home), not on every return.
+// The points build in once per app open (the first Home), not on every return.
 let builtThisLoad = false;
 
 const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, document: FileText, project: FolderKanban };
-/** The view you left it on (this browser only): focus, layers, names. */
+/** The view you left it on (this browser only): focus, layers, names,
+ *  and whether motion is paused. */
 const VIEW_KEY = "site-map-view";
-type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean };
+type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean };
+const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false };
 function readView(): SavedView {
-  const none: SavedView = { focus: "area", aspects: {}, names: true };
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null") as Partial<SavedView> | null;
-    if (!v || typeof v !== "object") return none;
+    if (!v || typeof v !== "object") return NO_VIEW;
     return {
       focus: FOCI.some((f) => f.key === v.focus) ? (v.focus as Focus) : "area",
       aspects: v.aspects && typeof v.aspects === "object" ? v.aspects : {},
       names: v.names !== false,
+      still: v.still === true,
     };
-  } catch { return none; }
+  } catch { return NO_VIEW; }
 }
 /** The one-click way back when a layer filters everything out. */
 const EMPTY_FIX: Partial<Record<Focus, { key: AspectKey; on: boolean; label: string }>> = {
@@ -78,6 +83,18 @@ const EMPTY_FIX: Partial<Record<Focus, { key: AspectKey; on: boolean; label: str
   equipment: { key: "bareOnly", on: false, label: "Show all equipment" },
   document: { key: "untiedOnly", on: false, label: "Show all documents" },
 };
+/** Find lists this many before "Show all". */
+const FIND_ROWS = 8;
+/** Enter opens folded matches to show them, up to this many. */
+const OPEN_AT_MOST = 12;
+
+type Rect = { x: number; y: number; w: number; h: number };
+const tint = "bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]";
+const hoverTint = "hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]";
+/** A label without the folded-documents count the map adds ("V-14 · 12 docs"). */
+const clean = (label: string) => label.replace(/ · [\d,]+ docs?$/, "");
+/** A mouse or pen, not a finger: pointing traces; a tap picks. */
+const fine = (e: React.PointerEvent) => e.pointerType !== "touch" && typeof window !== "undefined" && !!window.matchMedia?.("(pointer: fine)").matches;
 
 export default function SiteShowcase({ needs, className = "" }: { needs: TodayNeeds; className?: string }) {
   const { activeOrgId, activeRole } = useRole();
@@ -85,6 +102,7 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   const { mode } = useTheme();
   const router = useRouter();
   const deep = mode === "dark";
+  const reduced = useReducedMotion();
 
   // The graph is the biggest read on Home: kept for 10 minutes, so coming
   // back to Home doesn't read it again.
@@ -95,21 +113,59 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   const [open, setOpen] = React.useState<Set<string>>(new Set());
   const [selected, setSelected] = React.useState<GraphNode | null>(null);
   const [fly, setFly] = React.useState<{ ids: string[]; nonce: number } | null>(null);
-  const [pending, setPending] = React.useState<string | null>(null);
-  const [q, setQ] = React.useState("");
+  const [pending, setPending] = React.useState<{ id: string; back: boolean } | null>(null);
   const [full, setFull] = React.useState(false);
   const [showAll, setShowAll] = React.useState(false);
   // What the map is drawn around, and its layers. Read once, kept as you go.
-  const [saved] = React.useState(() => (typeof window === "undefined" ? { focus: "area" as Focus, aspects: {}, names: true } : readView()));
+  const [saved] = React.useState(() => (typeof window === "undefined" ? NO_VIEW : readView()));
   const [focus, setFocus] = React.useState<Focus>(saved.focus);
   const [aspects, setAspects] = React.useState<Partial<Record<Focus, AspectState>>>(saved.aspects);
   const [names, setNames] = React.useState(saved.names);
+  const [still, setStill] = React.useState(saved.still);
   React.useEffect(() => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names })); } catch { /* a remembered view is a nicety */ }
-  }, [focus, aspects, names]);
-  const sim = React.useMemo(() => new GraphSim(), []);
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still })); } catch { /* a remembered view is a nicety */ }
+  }, [focus, aspects, names, still]);
   const [assemble] = React.useState(() => !builtThisLoad);
   React.useEffect(() => { if (graph) builtThisLoad = true; }, [graph]);
+
+  // Getting around: Site frames the whole site again; the trail is where
+  // you've been (Back); the view says when it has moved off the site.
+  const [refit, setRefit] = React.useState(0);
+  const [away, setAway] = React.useState(false);
+  const [trail, setTrail] = React.useState<string[]>([]);
+  // Pointing: a kind in the count line, a row in the list, a point on the map.
+  const [preview, setPreview] = React.useState<MapRole | null>(null);
+  const [traceId, setTraceId] = React.useState<string | null>(null);
+  const [hoverAt, setHoverAt] = React.useState<string | null>(null);
+
+  // Find: what's typed, what's searched (a beat behind), the row the
+  // arrows are on, and whether every row shows.
+  const [q, setQ] = React.useState("");
+  const [qd, setQd] = React.useState("");
+  const [active, setActive] = React.useState(-1);
+  const [findAll, setFindAll] = React.useState(false);
+  const [flyAll, setFlyAll] = React.useState<{ ids: string[]; nonce: number } | null>(null);
+  React.useEffect(() => { const t = window.setTimeout(() => setQd(q), 120); return () => window.clearTimeout(t); }, [q]);
+  const findId = React.useId();
+  const optId = (i: number) => `${findId}-opt-${i}`;
+
+  // The panel's width (a phone gets the sheet) and the map box's size and
+  // what lies over it (names keep clear of those).
+  const [sectionEl, setSectionEl] = React.useState<HTMLElement | null>(null);
+  const [mapEl, setMapEl] = React.useState<HTMLDivElement | null>(null);
+  const [narrow, setNarrow] = React.useState(false);
+  const [mapBox, setMapBox] = React.useState({ w: 0, h: 0 });
+  const [overlays, setOverlays] = React.useState<Rect[]>([]);
+  const [sheetH, setSheetH] = React.useState(0);
+  const listRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (!sectionEl) return;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const ro = new ResizeObserver(([e]) => setNarrow(e.contentRect.width < 30 * rem));
+    ro.observe(sectionEl);
+    return () => ro.disconnect();
+  }, [sectionEl]);
 
   const byId = React.useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
   const asp = aspects[focus];
@@ -127,25 +183,31 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   const globe = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { open, tree }) : null), [graph, tree, open]);
   // Framed once per view, not every time something opens.
   const frame = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { tree, open: holders ?? undefined }).nodes : null), [graph, tree, holders]);
+  const drawn = React.useMemo(() => new Map((globe?.nodes ?? []).map((n) => [n.id, n])), [globe]);
+  const kids = React.useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const [id, i] of globe?.info ?? []) if (i.parentId) { const l = m.get(i.parentId); if (l) l.push(id); else m.set(i.parentId, [id]); }
+    return m;
+  }, [globe]);
   const facts = React.useMemo(() => (graph ? siteFacts(graph.nodes, graph.edges) : null), [graph]);
   const inView = React.useMemo(() => (tree ? focusSummary(focus, tree) : ""), [focus, tree]);
+  const parts = React.useMemo(() => (tree ? focusParts(focus, tree) : []), [focus, tree]);
   const records = React.useMemo(() => (graph && facts ? recordLines(graph.nodes, graph.edges, facts) : new Map<string, string[]>()), [graph, facts]);
 
   const switchFocus = (f: Focus) => {
     if (f === focus) return;
-    setFocus(f); setOpen(new Set()); setSelected(null); setPending(null); setShowAll(false);
+    setFocus(f); setOpen(new Set()); setSelected(null); setPending(null); setShowAll(false); setPreview(null); setTraceId(null);
   };
   const toggleAspect = (k: AspectKey, to?: boolean) => {
     setAspects((a) => ({ ...a, [focus]: { ...a[focus], [k]: to ?? !aspectsFor(focus, a[focus])[k] } }));
   };
 
   // Status colors as the canvas needs them (it can't read var()), per mode.
-  const colors = React.useMemo(() => ({
+  const colors: LensColors = React.useMemo(() => ({
     late: themeColor("--state-overdue", "#dc2626"),
     turn: themeColor("--state-held", "#d97706"),
-    news: themeColor("--color-complement", "#8ca1cf"),
-    changed: themeColor("--color-current", "#2262e6"),
     gap: themeColor("--state-held", "#d97706"),
+    changed: themeColor("--color-current", "#2262e6"),
     out: themeColor("--color-current", "#2262e6"),
     draft: themeColor("--color-complement", "#8ca1cf"),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -157,42 +219,83 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
     for (const l of LENSES) out[l.key] = lensItems(l.key, { nodes: byId, facts, place: globe.place, needs: needs.rows, colors });
     return out;
   }, [globe, facts, byId, needs.rows, colors]);
-  // Open on what needs you when something does; else what changed.
-  const lensNow: Lens = lens ?? (views && views.needs.items.length ? "needs" : "week");
+  // Open on what needs you when something does; else what changed. The
+  // totals are site-wide, so this never flips with the view.
+  const lensNow: Lens = lens ?? (views && views.needs.total ? "needs" : "week");
   const view = views?.[lensNow] ?? null;
+  const items = React.useMemo(() => view?.items ?? [], [view]);
+  /** What's lit, counted on every group above it. */
+  const roll = React.useMemo(() => (globe ? rollUp(items, globe.info) : new Map<string, SevTally>()), [globe, items]);
 
-  // Hover cards, by record: why it's lit first, then its latest facts.
+  // The pick's chain up to the site, and everything under it.
+  const chainIds = React.useMemo(() => {
+    const out: string[] = [];
+    let id: string | null = selected?.id ?? null, guard = 0;
+    while (id && guard++ < 64) { out.unshift(id); id = globe?.info.get(id)?.parentId ?? null; }
+    return out;
+  }, [selected, globe]);
+  const below = React.useMemo(() => {
+    if (!selected) return null;
+    const s = new Set<string>();
+    const walk = (id: string, d: number) => { s.add(id); if (d < 64) for (const k of kids.get(id) ?? []) walk(k, d + 1); };
+    walk(selected.id, 0);
+    return s;
+  }, [selected, kids]);
+
+  // Counts on the groups: the lit things inside each, for this view; with
+  // something picked, only on its chain and what's under it.
+  const badges = React.useMemo(() => {
+    const m = new Map<string, { n: number; sev: LitSev }>();
+    if (!globe) return m;
+    const chain = new Set(chainIds);
+    for (const [id, t] of roll) {
+      const role = globe.info.get(id)?.role;
+      if (!role || !STRUCTURAL.has(role)) continue;
+      if (selected && !chain.has(id) && !below?.has(id)) continue;
+      m.set(id, { n: t.total, sev: worstSev(t) });
+    }
+    return m;
+  }, [globe, roll, selected, chainIds, below]);
+
+  // The pick's other ties across the tree (a document's other equipment
+  // and its projects), not what it hangs under and not what's under it.
+  const ties = React.useMemo(() => {
+    if (!selected || !globe || !graph) return [];
+    const recId = selected.ref ?? selected.id;
+    if (!byId.has(recId)) return [];
+    const parent = globe.info.get(selected.id)?.parentId ?? null;
+    const parentRec = parent ? drawn.get(parent)?.ref ?? parent : null;
+    return tiesOf(recId, graph.edges, parentRec ? new Set([parentRec]) : undefined)
+      .filter((id) => { const at = globe.place.get(id); return !!at && !below?.has(at); })
+      .map((id) => ({ id, label: clean(byId.get(id)?.label ?? id), role: TYPE_ROLE[byId.get(id)?.type ?? "finding"], at: globe.place.get(id)! }));
+  }, [selected, globe, graph, byId, drawn, below]);
+
+  // Hover cards, by record: why it's lit first (a group says what's lit
+  // inside it, in words), then its latest facts.
   const meta = React.useMemo(() => {
     const m = new Map(records);
     if (!globe) return m;
-    const drawnById = new Map(globe.nodes.map((n) => [n.id, n]));
     const lit = new Map<string, string[]>();
-    for (const it of view?.items ?? []) {
-      const key = drawnById.get(it.at)?.ref ?? it.at;
+    for (const it of items) {
+      const key = drawn.get(it.at)?.ref ?? it.at;
       const l = lit.get(key) ?? [];
       if (l.length < 3) l.push(it.at === it.id ? it.detail : `${it.title}: ${it.detail}`);
       lit.set(key, l);
     }
+    for (const [id, t] of roll) {
+      const i = globe.info.get(id);
+      if (!i || !STRUCTURAL.has(i.role)) continue;
+      const key = drawn.get(id)?.ref ?? id;
+      lit.set(key, [rollWords(t), ...(lit.get(key) ?? []).slice(0, 2)]);
+    }
     for (const [k, l] of lit) m.set(k, [...l, ...(records.get(k) ?? [])]);
     return m;
-  }, [globe, records, view]);
+  }, [globe, records, items, roll, drawn]);
 
   // A pick that isn't on the map any more (another view, a layer off) lets go.
   React.useEffect(() => {
     if (selected && globe && !globe.info.has(selected.id)) setSelected(null);
   }, [globe, selected]);
-
-  // Feed the fixed layout to the scene.
-  React.useEffect(() => {
-    if (!globe) return;
-    sim.configure({ dimensions: 3 });
-    sim.setGraph(globe.nodes.map((n) => ({ id: n.id, mass: 1 })), globe.edges.map((e) => ({ a: e.a, b: e.b, strength: 0 })));
-    for (const n of sim.nodes) {
-      const p = globe.pos[n.id];
-      if (p) { n.x = p[0]; n.y = p[1]; n.z = p[2]; }
-      n.vx = 0; n.vy = 0; n.vz = 0; n.fixed = true;
-    }
-  }, [globe, sim]);
 
   // The camera goes to what was picked with what's around it: its tree when
   // it has one (an area, a type, equipment with its documents open), else
@@ -201,66 +304,209 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   const [flyFor, setFlyFor] = React.useState<{ id: string; nonce: number } | null>(null);
   React.useEffect(() => {
     if (!flyFor || !globe) return;
-    const kids = new Map<string, string[]>(), up = new Map<string, string>();
-    for (const e of globe.edges) { kids.set(e.a, [...(kids.get(e.a) ?? []), e.b]); up.set(e.b, e.a); }
-    const root = kids.has(flyFor.id) ? flyFor.id : up.get(flyFor.id) ?? flyFor.id;
+    const down = new Map<string, string[]>(), up = new Map<string, string>();
+    for (const e of globe.edges) { down.set(e.a, [...(down.get(e.a) ?? []), e.b]); up.set(e.b, e.a); }
+    const root = down.has(flyFor.id) ? flyFor.id : up.get(flyFor.id) ?? flyFor.id;
     const ids: string[] = [];
-    const walk = (id: string) => { ids.push(id); for (const k of kids.get(id) ?? []) walk(k); };
+    const walk = (id: string) => { ids.push(id); for (const k of down.get(id) ?? []) walk(k); };
     walk(root);
     setFly({ ids, nonce: flyFor.nonce });
   }, [flyFor, globe]);
+  // Find's Enter opened what holds a few folded matches: fly to them once
+  // they're drawn.
+  React.useEffect(() => {
+    if (!flyAll || !globe) return;
+    setFly({ ids: [...new Set(flyAll.ids.map((id) => globe.place.get(id)).filter((x): x is string => !!x))], nonce: flyAll.nonce });
+    setFlyAll(null);
+  }, [flyAll, globe]);
 
-  const select = React.useCallback((id: string) => {
-    const n = globe?.nodes.find((x) => x.id === id) ?? null;
+  /** The pick you're leaving goes on the trail (the last 20). */
+  const remember = React.useCallback((from: string | null | undefined, to: string | null) => {
+    if (!from || from === to) return;
+    setTrail((t) => (t[t.length - 1] === from ? t : [...t, from].slice(-20)));
+  }, []);
+
+  const select = React.useCallback((id: string, how: { back?: boolean } = {}) => {
+    const n = drawn.get(id);
     if (!n) return;
+    if (!how.back) remember(selected?.id, id);
     setSelected(n);
     setFlyFor({ id, nonce: Date.now() });
-  }, [globe]);
+  }, [drawn, selected, remember]);
+
+  const clearPick = React.useCallback(() => { remember(selected?.id, null); setSelected(null); }, [selected, remember]);
+  /** "Site": let go and frame the whole site again. */
+  const goSite = React.useCallback(() => { clearPick(); setRefit((r) => r + 1); }, [clearPick]);
 
   /** Go to anything in the graph: a folded document opens what it sits in
    *  first, then is picked when it appears. */
-  const goTo = React.useCallback((id: string) => {
+  const goTo = React.useCallback((id: string, how: { back?: boolean } = {}) => {
     if (!globe) return;
+    if (globe.info.has(id)) { select(id, how); return; }
     const at = globe.place.get(id);
     if (!at) return;
-    if (at === id) { select(id); return; }
+    if (at === id || drawn.get(at)?.ref === id) { select(at, how); return; }
     setOpen((s) => new Set(s).add(at));
-    setPending(id);
-  }, [globe, select]);
+    setPending({ id, back: !!how.back });
+  }, [globe, drawn, select]);
   React.useEffect(() => {
     if (!pending || !globe) return;
-    const at = globe.place.get(pending);
-    if (at === pending) { select(pending); setPending(null); return; }
+    const at = globe.place.get(pending.id);
+    if (at === pending.id) { select(pending.id, pending); setPending(null); return; }
     if (at && !open.has(at)) { setOpen((s) => new Set(s).add(at)); return; }
-    if (at) select(at);
+    if (at) select(at, pending);
     setPending(null);
   }, [pending, globe, open, select]);
 
   const onSelect = React.useCallback((n: GraphNode | null) => {
-    if (!n) { setSelected(null); return; }
+    if (!n) { clearPick(); return; }
     // Picking something with documents shows them around it; picking it
     // again folds them back.
     if (globe?.info.get(n.id)?.openable) {
       const again = selected?.id === n.id;
       setOpen((s) => { const x = new Set(s); if (again && x.has(n.id)) x.delete(n.id); else x.add(n.id); return x; });
     }
-    setSelected(n);
+    remember(selected?.id, n.id);
+    setSelected(drawn.get(n.id) ?? n);
     setFlyFor({ id: n.id, nonce: Date.now() });
-  }, [globe, selected]);
+  }, [globe, selected, drawn, clearPick, remember]);
   const onOpen = React.useCallback((n: GraphNode) => { if (n.href && n.href !== "#") router.push(n.href); }, [router]);
 
-  // Full screen: Escape steps back out, and the page under it holds still.
+  // Back: the last place on the trail that's still on the map.
+  const backTo = React.useMemo(() => {
+    if (!globe) return null;
+    for (let i = trail.length - 1; i >= 0; i--) {
+      const id = trail[i];
+      if (id === selected?.id) continue;
+      if (globe.info.has(id) || globe.place.has(id)) return { id, i, label: clean(drawn.get(id)?.label ?? byId.get(id)?.label ?? "where you were") };
+    }
+    return null;
+  }, [trail, globe, selected, drawn, byId]);
+  const goBack = React.useCallback(() => {
+    if (!backTo) return;
+    setTrail((t) => t.slice(0, backTo.i));
+    goTo(backTo.id, { back: true });
+  }, [backTo, goTo]);
+
+  // Esc steps up a level (folding what the pick had open), then lets go,
+  // then leaves full screen; Alt+← goes back. Never while typing or while
+  // a dialog or menu is open.
+  React.useEffect(() => {
+    if (!selected && !full) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const esc = e.key === "Escape";
+      const back = e.key === "ArrowLeft" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+      if (!esc && !back) return;
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+      if (escapeStackBusy() || document.querySelector("dialog[open], [role='dialog'][aria-modal='true']")) return;
+      if (back) {
+        if (!backTo) return;
+        // Only while the map is on screen: otherwise it's the browser's Back.
+        const r = sectionEl?.getBoundingClientRect();
+        if (!full && (!r || r.bottom <= 0 || r.top >= window.innerHeight)) return;
+        e.preventDefault();
+        goBack();
+        return;
+      }
+      if (selected) {
+        e.preventDefault();
+        const parent = globe?.info.get(selected.id)?.parentId ?? null;
+        setOpen((s) => { if (!s.has(selected.id)) return s; const x = new Set(s); x.delete(selected.id); return x; });
+        if (parent && parent !== HUB) select(parent); else goSite();
+        return;
+      }
+      e.preventDefault();
+      setFull(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selected, full, backTo, goBack, globe, select, goSite, sectionEl]);
+
+  // Full screen: the page under it holds still.
   React.useEffect(() => {
     if (!full) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
-    window.addEventListener("keydown", onKey);
     const root = document.documentElement;
     const before = root.style.overflow;
     root.style.overflow = "hidden";
-    return () => { window.removeEventListener("keydown", onKey); root.style.overflow = before; };
+    return () => { root.style.overflow = before; };
   }, [full]);
 
-  const found = React.useMemo(() => (graph && q.trim().length >= 2 ? findOnMap(q, graph.nodes) : []), [graph, q]);
+  // ── Find ────────────────────────────────────────────────────────────
+  const searching = q.trim().length >= 2;
+  const hits = React.useMemo(() => (graph && searching && qd.trim().length >= 2 ? findOnMap(qd, graph.nodes, graph.edges) : []), [graph, searching, qd]);
+  /** Matches by where they are now: drawn, folded into something, or not
+   *  in this view at all. */
+  const placed = React.useMemo(() => {
+    const list: FindHit[] = [];
+    const ring = new Set<string>();
+    let drawnN = 0;
+    if (globe) for (const h of hits) {
+      const at = globe.place.get(h.id);
+      if (!at) continue;
+      list.push(h);
+      ring.add(at);
+      if (at === h.id || drawn.get(at)?.ref === h.id) drawnN++;
+    }
+    return { list, ring, drawnN, folded: list.length - drawnN, away: hits.length - list.length };
+  }, [hits, globe, drawn]);
+  const findRows = findAll ? placed.list : placed.list.slice(0, FIND_ROWS);
+  const clearFind = () => { setQ(""); setQd(""); setActive(-1); setFindAll(false); setTraceId(null); };
+  const pickHit = (h: FindHit) => { goTo(h.id); clearFind(); };
+  /** Enter with no row picked: fly to every match. A few folded ones are
+   *  opened first so they show as themselves. */
+  const flyToAll = () => {
+    if (!globe || !graph) return;
+    // Enter can beat the search's short wait: search what's typed now.
+    const list = qd === q ? placed.list : findOnMap(q, graph.nodes, graph.edges).filter((h) => globe.place.has(h.id));
+    if (!list.length) return;
+    const ids = list.map((h) => h.id);
+    const folded = ids.filter((id) => { const at = globe.place.get(id)!; return at !== id && drawn.get(at)?.ref !== id; });
+    if (folded.length && folded.length <= OPEN_AT_MOST) {
+      setOpen((s) => { const x = new Set(s); for (const id of folded) x.add(globe.place.get(id)!); return x; });
+      setFlyAll({ ids, nonce: Date.now() });
+    } else setFly({ ids: [...new Set(ids.map((id) => globe.place.get(id)!))], nonce: Date.now() });
+  };
+  const moveActive = (to: number) => {
+    setActive(to);
+    const h = findRows[to];
+    setTraceId(h && globe ? globe.place.get(h.id) ?? null : null);
+    const box = listRef.current, row = to >= 0 ? document.getElementById(optId(to)) : null;
+    if (box && row) scrollNearest(box, row, reduced);
+  };
+
+  // The point under the pointer on the map: its row in the list is marked
+  // and scrolled into the list's view (never the page's).
+  React.useEffect(() => {
+    const box = listRef.current;
+    if (!hoverAt || !box) return;
+    const row = box.querySelector<HTMLElement>(`[data-at="${CSS.escape(hoverAt)}"]`);
+    if (row) scrollNearest(box, row, reduced);
+  }, [hoverAt, reduced]);
+
+  // ── The phone sheet, and what lies over the map ──────────────────────
+  const sheetOn = narrow && !full && !!selected && !!globe;
+  const layoutKey = `${selected?.id ?? ""}|${narrow}|${full}|${away}|${focus}|${sheetOn}|${!!backTo}`;
+  React.useEffect(() => {
+    if (!mapEl) return;
+    const measure = () => {
+      setMapBox((b) => (b.w === mapEl.clientWidth && b.h === mapEl.clientHeight ? b : { w: mapEl.clientWidth, h: mapEl.clientHeight }));
+      const rects: Rect[] = [];
+      for (const el of mapEl.querySelectorAll<HTMLElement>("[data-avoid]")) {
+        if (!el.offsetWidth || !el.offsetHeight) continue;
+        let x = 0, y = 0, p: HTMLElement | null = el;
+        while (p && p !== mapEl) { x += p.offsetLeft; y += p.offsetTop; p = p.offsetParent as HTMLElement | null; }
+        if (p === mapEl) rects.push({ x, y, w: el.offsetWidth, h: el.offsetHeight });
+      }
+      setOverlays((was) => (was.length === rects.length && was.every((r, i) => r.x === rects[i].x && r.y === rects[i].y && r.w === rects[i].w && r.h === rects[i].h) ? was : rects));
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(mapEl);
+    mapEl.querySelectorAll("[data-avoid]").forEach((el) => ro.observe(el));
+    return () => ro.disconnect();
+  }, [mapEl, layoutKey]);
+  const avoid = React.useMemo(() => (sheetOn && sheetH ? [...overlays, { x: 0, y: mapBox.h - sheetH, w: mapBox.w, h: sheetH }] : overlays), [overlays, sheetOn, sheetH, mapBox]);
 
   // ── States before the map ─────────────────────────────────────────────
   if (!activeOrgId) return null;
@@ -290,74 +536,111 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
     );
   }
 
-  const items = view?.items ?? [];
   const shown = showAll ? items : items.slice(0, 6);
   const layers = [
-    ...ASPECTS[focus].map((a) => ({ key: `${focus}:${a.key}`, on: on[a.key], usual: a.on, label: a.label, title: a.title, onClick: () => toggleAspect(a.key) })),
-    { key: "names", on: names, usual: true, label: "Names", title: "Names on the map. Off, only what you pick or point at is named", onClick: () => setNames((v) => !v) },
+    ...ASPECTS[focus].map((a) => ({ id: `${focus}:${a.key}`, on: on[a.key], usual: a.on, label: a.label, title: a.title, onClick: () => toggleAspect(a.key), role: a.role as MapRole | null, hollow: a.hollow, faded: a.faded })),
+    { id: "names", on: names, usual: true, label: "Names", title: "Names on the map. Off, only what you pick or point at is named", onClick: () => setNames((v) => !v), role: null as MapRole | null, hollow: false, faded: false },
   ];
-  const selItems = selected ? items.filter((it) => it.at === selected.id || it.id === (selected.ref ?? selected.id)) : [];
+
+  // What's picked: its record, its place, what's lit under it, its ties.
+  const selInfo = selected ? globe.info.get(selected.id) ?? null : null;
+  const selRec = selected ? byId.get(selected.ref ?? selected.id) ?? null : null;
+  const recId = selected ? selected.ref ?? selected.id : null;
+  const selItems = selected ? items.filter((it) => it.id === recId || below?.has(it.at)) : [];
+  const selRoll = selected && selInfo && STRUCTURAL.has(selInfo.role) ? roll.get(selected.id) ?? null : null;
+  const selWords = selRoll ? { text: rollWords(selRoll), color: colors[worstSev(selRoll)] } : null;
+  const selLines = selected && selected.type !== "document" ? records.get(recId!) ?? [] : [];
+  const chain: Crumb[] | null = selected ? chainIds.filter((id) => id !== HUB).map((id) => ({ id, label: clean(drawn.get(id)?.label ?? id) })) : null;
+  const parentId = selInfo?.parentId ?? null;
+  const up = parentId && parentId !== HUB ? { id: parentId, label: clean(drawn.get(parentId)?.label ?? "Up") } : { id: null, label: "Site" };
+  const kindLine = selected ? [
+    `${selInfo?.kindLabel ?? kindWord(selected)}${selRec?.category ? ` · ${selRec.category}` : ""}`,
+    selWords?.text ?? ([selRec?.meta?.status, selRec?.meta?.rev ? `Rev ${selRec.meta.rev}` : ""].filter(Boolean).join(" · ") || selLines[0] || (selInfo?.docs ? `${selInfo.docs.toLocaleString("en-US")} document${selInfo.docs === 1 ? "" : "s"}` : "")),
+  ].filter(Boolean).join(" · ") : "";
+  const card = (inSheet: boolean) => selected && (
+    <PickedCard key={selected.id} node={selected} full={selRec} info={selInfo} lines={selLines} words={selWords} items={selItems} ties={ties}
+      inSheet={inSheet} onClose={clearPick} onGo={goTo} onTrace={setTraceId}
+      onNeedOpened={(key) => { const r = needs.rows.find((x) => x.key === key); if (r) needs.opened(r); }}
+      needLink={(key) => needs.rows.find((x) => x.key === key)?.link ?? null} />
+  );
 
   return (
-    <section aria-label="Your site"
+    <section ref={setSectionEl} aria-label="Your site"
       className={full
         ? `@container/site fixed inset-0 z-[60] flex flex-col ${deep ? "surface-side side-panel" : "site-soft !rounded-none !border-0"} animate-[float-in_.18s_var(--ease-out-quick)_backwards] motion-reduce:animate-none`
         : `${shell} flex flex-col site-reveal`}>
-      {/* Title, what's on the map, the way out to the full map. */}
-      <header className="flex flex-wrap items-start gap-x-4 gap-y-2 px-4 sm:px-5 pt-4">
-        <div className="min-w-0 mr-auto">
+      {/* Title, what's on the map (a legend you can point at), the way out
+          to the full map, pause, full screen. */}
+      <header className="flex flex-wrap @[36rem]/site:flex-nowrap items-start gap-x-4 gap-y-2 px-4 sm:px-5 pt-4">
+        <div className="min-w-0 mr-auto @[36rem]/site:flex-1">
           <h2 className="font-display text-section font-semibold leading-tight text-[var(--color-text)] flex items-center gap-2">
             <Waypoints aria-hidden className="w-5 h-5 text-[var(--color-accent-text)]" /> Your site
           </h2>
-          <p className="mt-0.5 text-body text-[var(--color-text-muted)] tabular-nums">
-            {facts.areas > 0 && <><CountUp value={facts.areas} /> area{facts.areas === 1 ? "" : "s"} · </>}
-            <CountUp value={facts.equipment} /> equipment · <CountUp value={facts.documents} /> documents
+          <p className="mt-0.5 text-body text-[var(--color-text-muted)] tabular-nums" aria-hidden>
+            {parts.map((p, i) => (
+              <React.Fragment key={p.role}>
+                {i > 0 && <span className={i >= 3 ? "hidden @[30rem]/site:inline" : ""}> · </span>}
+                <span className={`whitespace-nowrap ${i >= 3 ? "hidden @[30rem]/site:inline" : ""} ${preview === p.role ? "text-[var(--color-text)]" : ""}`}
+                  onPointerEnter={(e) => { if (fine(e)) setPreview(p.role); }} onPointerLeave={() => setPreview(null)}>
+                  <KindMark role={p.role} size={10} className="inline-block align-middle relative -top-px mr-1.5" />
+                  <CountUp value={p.count} /> {p.noun}
+                </span>
+              </React.Fragment>
+            ))}
           </p>
+          {/* What's in view, read out when it changes. */}
+          <p className="sr-only" aria-live="polite">{inView}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Link href="/graph" className={heroQuiet} title="The full map: every link, paths between things, insights">
             Full map <ArrowUpRight aria-hidden className="w-4 h-4" />
           </Link>
+          {!reduced && (
+            <button type="button" onClick={() => setStill((s) => !s)} aria-pressed={still} aria-label="Pause motion"
+              title={still ? "Play motion" : "Pause motion"} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}>
+              {still ? <Play aria-hidden className="w-4 h-4" /> : <Pause aria-hidden className="w-4 h-4" />}
+            </button>
+          )}
           <button type="button" onClick={() => setFull((f) => !f)} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}
             aria-label={full ? "Leave full screen" : "Full screen"} title={full ? "Leave full screen (Esc)" : "Full screen"}>
             {full ? <Minimize2 aria-hidden className="w-4 h-4" /> : <Maximize2 aria-hidden className="w-4 h-4" />}
           </button>
         </div>
-        {/* What the map is drawn around, and its layers: one click each. */}
-        <div className="w-full flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Segmented label="View the map by" value={focus} onPick={switchFocus} stack
-            className="grid grid-cols-4 w-full @[30rem]/site:inline-flex @[30rem]/site:w-auto"
-            options={FOCI.map((f) => ({ key: f.key, label: f.label, icon: FOCUS_ICON[f.key], short: f.key === "document" ? "Docs" : undefined }))} />
-          <div role="group" aria-label="Show on the map" className="hidden @[30rem]/site:flex flex-wrap items-center gap-1.5">
-            {layers.slice(0, -1).map((l) => <LayerToggle key={l.key} on={l.on} label={l.label} title={l.title} onClick={l.onClick} />)}
-            <span aria-hidden className="w-px h-5 bg-[var(--color-border)] mx-0.5" />
-            <LayerToggle on={names} label="Names" title={layers[layers.length - 1].title} onClick={() => setNames((v) => !v)} />
-          </div>
-        </div>
       </header>
+      {/* What the map is drawn around, and its layers: one click each. */}
+      <div className="px-4 sm:px-5 pt-2 w-full flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Segmented label="View the map by" value={focus} onPick={switchFocus} stack
+          className="grid grid-cols-4 w-full @[30rem]/site:inline-flex @[30rem]/site:w-auto"
+          options={FOCI.map((f) => ({ key: f.key, label: f.label, icon: FOCUS_ICON[f.key], short: f.key === "document" ? "Docs" : undefined }))} />
+        <div role="group" aria-label="Show on the map" className="hidden @[30rem]/site:flex flex-wrap items-center gap-1.5">
+          {layers.slice(0, -1).map((l) => <LayerToggle key={l.id} {...l} />)}
+          <span aria-hidden className="w-px h-5 bg-[var(--color-border)] mx-0.5" />
+          <LayerToggle {...layers[layers.length - 1]} />
+        </div>
+      </div>
 
       <div className={`mt-3 flex flex-col @[56rem]/site:flex-row min-h-0 ${full ? "flex-1" : ""}`}>
         {/* The map. */}
-        <div className={`@container/map relative min-w-0 ${full ? "flex-1 min-h-[45dvh]" : "h-[340px] sm:h-[400px] @[56rem]/site:h-[460px] @[56rem]/site:flex-1"}`}>
+        <div ref={setMapEl} className={`@container/map relative min-w-0 ${full ? "flex-1 min-h-[45dvh]" : "h-[340px] sm:h-[400px] @[56rem]/site:h-[460px] @[56rem]/site:flex-1"}`}>
           <Suspense fallback={<span aria-hidden className="site-loading absolute inset-4 rounded-xl" />}>
-            <OrgGraph3D
-              nodes={globe.nodes} edges={globe.edges} sim={sim} settings={SETTINGS}
-              query="" selectedId={selected?.id ?? null} highlightIds={EMPTY} pathIds={EMPTY} regions={[]}
-              flyTo={fly} frameAll={frame} pinned info={globe.info}
-              onSelect={onSelect} onOpen={onOpen}
-              tone={deep ? "dark" : "light"} showcase spin assemble={assemble} lights={view?.lights} meta={meta}
-              subject={SUBJECT[focus]} labels={names}
+            <SiteMap3D
+              globe={globe} frame={frame} refit={refit} flyTo={fly} tone={deep ? "dark" : "light"}
+              selectedId={selected?.id ?? null}
+              lights={view?.lights} lightSev={view?.lightSev} rippleOrder={view?.ripple}
+              found={searching && placed.ring.size ? placed.ring : null} traceId={traceId}
+              meta={meta} labels={names} motion={!still} entrance={assemble}
+              subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid}
+              preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
+              onSelect={onSelect} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
             />
           </Suspense>
+          {/* Where you are: the pick's chain, Back; or the way back to the
+              whole site once the view has moved off it. */}
+          <MapCrumbs chain={chain} back={backTo ? { id: backTo.id, label: backTo.label } : null} onBack={goBack}
+            onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} />
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
-          <div className="absolute right-3 top-3 z-20"><LayersPicker items={layers} /></div>
-          {/* What's in view, said in a few words; read out when it changes.
-              Hidden while it would only repeat the counts under the title
-              (by area, every usual layer on). */}
-          <p aria-live="polite" className={`${focus === "area" && layers.every((l) => l.on === l.usual) ? "invisible" : ""} absolute left-3 top-3 z-10 max-w-[calc(100%-150px)] @[30rem]/site:max-w-[calc(100%-24px)] rounded-xl leading-snug @[30rem]/site:truncate @[30rem]/site:rounded-full px-2.5 py-1 text-caption font-medium tabular-nums text-[var(--color-text-muted)] bg-[color-mix(in_srgb,var(--color-surface)_78%,transparent)] backdrop-blur-sm pointer-events-none`}>
-            {inView}
-          </p>
+          <div data-avoid className="absolute right-3 top-3 z-20"><LayersPicker items={layers} /></div>
           {globe.nodes.length === 0 && (
             <div className="absolute inset-0 z-10 grid place-items-center p-6 text-center">
               <div className="max-w-xs">
@@ -371,76 +654,108 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
           {/* The two numbers worth watching; each opens its view. */}
           <div className="absolute left-3 bottom-3 z-10 flex flex-wrap gap-2 pointer-events-none">
             {facts.tiedPct !== null && (
-              <button type="button" onClick={() => { setLens("gaps"); setSelected(null); }}
+              <button type="button" data-avoid onClick={() => { setLens("gaps"); setShowAll(false); clearPick(); }}
                 className="site-chip pointer-events-auto" title="Documents tied to at least one piece of equipment. Show the gaps">
                 <span className="hidden @[26rem]/site:inline-flex"><TiedRing pct={facts.tiedPct} /></span>
                 <span className="text-left leading-tight"><span className="block text-caption text-[var(--color-text-muted)]">Tied to equipment</span>
                   <span className="block text-body font-semibold tabular-nums text-[var(--color-text)]"><CountUp value={facts.tiedPct} />%</span></span>
               </button>
             )}
-            <button type="button" onClick={() => { setLens("week"); setSelected(null); }}
+            <button type="button" data-avoid onClick={() => { setLens("week"); setShowAll(false); clearPick(); }}
               className="site-chip pointer-events-auto" title="Documents changed in the last 7 days. Show them">
               <span className="text-left leading-tight"><span className="block text-caption text-[var(--color-text-muted)]">Changed this week</span>
                 <span className="block text-body font-semibold tabular-nums text-[var(--color-text)]"><CountUp value={facts.week.length} /></span></span>
               <span className="hidden @[26rem]/site:inline-flex"><Sparkline values={facts.spark} width={64} height={24} color="var(--color-current)" fill ariaLabel={`Changes per day this week: ${facts.spark.join(", ")}`} /></span>
             </button>
           </div>
-          <p aria-hidden className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden @[46rem]/map:block pointer-events-none">Point at anything to trace it · drag to turn · scroll to zoom</p>
+          <p aria-hidden data-avoid className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden @[46rem]/map:block pointer-events-none">
+            {selected ? "Esc steps up a level · drag to turn · scroll to zoom" : "Point at anything to trace it · drag to turn · scroll to zoom"}
+          </p>
+          {/* A phone: the pick's card is a sheet over the map's foot. */}
+          {sheetOn && selected && (
+            <PhoneSheet title={clean(selected.label)} kindLine={kindLine} up={up.label}
+              onUp={() => (up.id ? select(up.id) : goSite())}
+              href={(selRec ?? selected).href} onClose={clearPick} mapH={mapBox.h} deep={deep} reduced={reduced} onHeight={setSheetH}>
+              {card(true)}
+            </PhoneSheet>
+          )}
         </div>
 
         {/* Find, then the view's list or the picked thing's card. */}
         <aside className={`w-full @[56rem]/site:w-[340px] shrink-0 border-t @[56rem]/site:border-t-0 @[56rem]/site:border-l border-[var(--color-border)] flex flex-col min-h-0 ${full ? "max-h-[45dvh] @[56rem]/site:max-h-none" : "@[56rem]/site:h-[460px]"}`}>
           <div className="p-3 sm:p-4 pb-2 space-y-2.5">
             <Segmented label="What the map lights" value={lensNow}
-              onPick={(l) => { setLens(l); setShowAll(false); setSelected(null); }}
+              onPick={(l) => { setLens(l); setShowAll(false); clearPick(); }}
               className="grid grid-cols-2 @[30rem]/site:grid-cols-4 @[56rem]/site:grid-cols-2 w-full"
-              options={LENSES.map((l) => ({ key: l.key, label: l.label, count: views?.[l.key].items.length ?? 0 }))} />
+              options={LENSES.map((l) => ({ key: l.key, label: l.label, count: views?.[l.key].total ?? 0 }))} />
             <label className="relative block">
-              <span className="sr-only">Find a tag or drawing on the map</span>
+              <span className="sr-only">Find on the map: a tag, a drawing, a type, a status or a person</span>
               <Search aria-hidden className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a tag or drawing"
-                onKeyDown={(e) => { if (e.key === "Enter" && found[0]) { goTo(found[0].id); setQ(""); } if (e.key === "Escape") setQ(""); }}
-                className="w-full h-11 pl-10 pr-24 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] text-reading text-[var(--color-text)] placeholder:text-[var(--color-text-faint)]" />
-              {q.trim().length >= 2 && (
-                <span aria-live="polite" className="absolute right-10 top-1/2 -translate-y-1/2 text-caption tabular-nums text-[var(--color-text-muted)]">
-                  {found.length ? `${found.length}${found.length === 8 ? "+" : ""} found` : "None"}
-                </span>
-              )}
+              <input value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); setFindAll(false); }}
+                placeholder="Find a tag, drawing or type" type="search" enterKeyHint="search" autoComplete="off"
+                role="combobox" aria-expanded={searching} aria-controls={`${findId}-list`} aria-autocomplete="list"
+                aria-activedescendant={searching && active >= 0 ? optId(active) : undefined}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown" && searching) { e.preventDefault(); moveActive(Math.min(active + 1, findRows.length - 1)); }
+                  else if (e.key === "ArrowUp" && searching) { e.preventDefault(); moveActive(Math.max(active - 1, -1)); }
+                  else if (e.key === "Enter" && searching) { e.preventDefault(); if (active >= 0 && findRows[active]) pickHit(findRows[active]); else flyToAll(); }
+                  else if (e.key === "Escape" && q) { e.preventDefault(); clearFind(); }
+                }}
+                className="w-full h-11 pl-10 pr-11 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] text-reading text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] [&::-webkit-search-cancel-button]:hidden" />
               {q && (
-                <button type="button" onClick={() => setQ("")} aria-label="Clear the search"
-                  className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 grid place-items-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
+                <button type="button" onClick={clearFind} aria-label="Clear the search"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
                   <X aria-hidden className="w-4 h-4" />
                 </button>
               )}
             </label>
           </div>
-          <div className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 pb-3">
-            {q.trim().length >= 2 ? (
-              <ul className="space-y-0.5">
-                {found.map((n) => (
-                  <li key={n.id}>
-                    <button type="button" onClick={() => { goTo(n.id); setQ(""); }}
-                      className="w-full text-left rounded-lg px-2.5 py-2 min-h-11 hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]">
-                      <span className="block text-body font-medium text-[var(--color-text)] truncate">{n.label}</span>
-                      <span className="block text-caption text-[var(--color-text-muted)] truncate">{kindWord(n)}{n.sub ? ` · ${n.sub}` : ""}</span>
-                    </button>
-                  </li>
-                ))}
-                {!found.length && <li className="px-2.5 py-2 text-body text-[var(--color-text-muted)]">Nothing on the map by that name.</li>}
-              </ul>
-            ) : selected ? (
-              <PickedCard key={selected.id} node={selected} full={byId.get(selected.ref ?? selected.id) ?? null} info={globe.info.get(selected.id) ?? null}
-                lines={selected.type === "document" ? [] : records.get(selected.ref ?? selected.id) ?? []}
-                items={selItems} onClose={() => setSelected(null)} onNeedOpened={(key) => { const r = needs.rows.find((x) => x.key === key); if (r) needs.opened(r); }}
-                needLink={(key) => needs.rows.find((x) => x.key === key)?.link ?? null} />
+          <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 pb-3">
+            {searching ? (
+              <>
+                <p aria-live="polite" className="px-1 pb-1.5 text-body text-[var(--color-text-muted)] tabular-nums">
+                  {placed.list.length ? [
+                    placed.drawnN ? `${placed.drawnN.toLocaleString("en-US")} on the map` : "",
+                    placed.folded ? `${placed.folded.toLocaleString("en-US")} folded` : "",
+                    placed.away ? `${placed.away.toLocaleString("en-US")} not in this view` : "",
+                  ].filter(Boolean).join(" · ") : placed.away ? `None in this view (${placed.away.toLocaleString("en-US")} in other views).` : qd.trim().length >= 2 ? "Nothing on the map by that name." : " "}
+                </p>
+                <ul id={`${findId}-list`} role="listbox" aria-label="Found on the map" className="space-y-0.5">
+                  {findRows.map((h, i) => {
+                    const at = globe.place.get(h.id)!;
+                    const role = TYPE_ROLE[h.type];
+                    return (
+                      <li key={h.id} id={optId(i)} role="option" aria-selected={i === active} data-at={at}
+                        onClick={() => pickHit(h)}
+                        onPointerEnter={(e) => { if (fine(e)) setTraceId(at); }} onPointerLeave={() => setTraceId(null)}
+                        className={`flex items-start gap-2.5 cursor-pointer rounded-lg px-2.5 py-2 min-h-11 ${i === active || hoverAt === at ? tint : hoverTint}`}>
+                        {role && <KindMark role={role} size={10} className="mt-1.5" />}
+                        <span className="min-w-0">
+                          <span className="block text-body font-medium text-[var(--color-text)] truncate">{h.label}</span>
+                          <span className="block text-caption text-[var(--color-text-muted)] truncate">{h.why}{at !== h.id && drawn.get(at)?.ref !== h.id ? ` · in ${clean(drawn.get(at)?.label ?? "")}` : ""}</span>
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {placed.list.length > FIND_ROWS && (
+                  <button type="button" onClick={() => setFindAll((v) => !v)} className="mt-1 px-2.5 min-h-11 text-body font-medium text-[var(--color-link)] hover:underline">
+                    {findAll ? "Show fewer" : `Show all ${placed.list.length.toLocaleString("en-US")}`}
+                  </button>
+                )}
+              </>
+            ) : selected && !sheetOn ? (
+              card(false)
             ) : (
               <>
-                <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{summary(lensNow, items.length, view?.offMap ?? 0)}</p>
+                <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{lensSummary(lensNow, view?.total ?? 0, items.length)}</p>
                 <ul className="space-y-0.5">
                   {shown.map((it) => (
                     <li key={`${it.id}:${it.needKey ?? ""}`}>
-                      <button type="button" onClick={() => goTo(it.id)}
-                        className="group w-full flex items-start gap-2.5 text-left rounded-lg px-2.5 py-2 min-h-11 hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]">
+                      <button type="button" onClick={() => goTo(it.id)} data-at={it.at}
+                        onPointerEnter={(e) => { if (fine(e)) setTraceId(it.at); }} onPointerLeave={() => setTraceId(null)}
+                        onFocus={() => setTraceId(it.at)} onBlur={() => setTraceId(null)}
+                        className={`group w-full flex items-start gap-2.5 text-left rounded-lg px-2.5 py-2 min-h-11 ${hoverAt === it.at ? tint : hoverTint}`}>
                         <span aria-hidden className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0" style={{ background: it.color }} />
                         <span className="min-w-0">
                           <span className="block text-body font-medium text-[var(--color-text)] truncate">{it.title}</span>
@@ -452,7 +767,7 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
                 </ul>
                 {items.length > 6 && (
                   <button type="button" onClick={() => setShowAll((v) => !v)} className="mt-1 px-2.5 min-h-11 text-body font-medium text-[var(--color-link)] hover:underline">
-                    {showAll ? "Show fewer" : `Show all ${items.length}`}
+                    {showAll ? "Show fewer" : `Show all ${items.length.toLocaleString("en-US")}`}
                   </button>
                 )}
               </>
@@ -464,17 +779,15 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   );
 }
 
-function kindWord(n: GraphNode): string {
-  return n.type === "document" ? "Document" : n.type === "asset" ? (n.category ?? "Equipment") : n.type === "unit" ? "Operating area" : n.type === "project" ? "Project" : "On the map";
+/** Scroll a list box (never the page) so a row is in view. */
+function scrollNearest(box: HTMLElement, row: HTMLElement, reduced: boolean) {
+  const rb = row.getBoundingClientRect(), bb = box.getBoundingClientRect();
+  const to = rb.top < bb.top ? box.scrollTop + rb.top - bb.top - 4 : rb.bottom > bb.bottom ? box.scrollTop + rb.bottom - bb.bottom + 4 : null;
+  if (to !== null) box.scrollTo({ top: to, behavior: reduced ? "auto" : "smooth" });
 }
 
-function summary(lens: Lens, n: number, off: number): string {
-  // A view shows what it draws; the rest is counted, not hidden.
-  const more = off ? ` (${off} more not in this view)` : "";
-  if (lens === "needs") return n ? `${n} thing${n === 1 ? "" : "s"} that need you, on the map${more}.` : off ? `Nothing that needs you is in this view (${off} elsewhere).` : "Nothing needs you right now.";
-  if (lens === "week") return n ? `${n} document${n === 1 ? "" : "s"} changed in the last 7 days${more}.` : off ? `None in this view (${off} changed elsewhere).` : "No documents changed this week.";
-  if (lens === "gaps") return n ? `${n} gap${n === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment${more}.` : off ? `No gaps in this view (${off} elsewhere).` : "No gaps: every document is tied to equipment.";
-  return n ? `${n} checked out or in draft${more}.` : off ? `None in this view (${off} elsewhere).` : "Nothing is checked out or in draft.";
+function kindWord(n: GraphNode): string {
+  return n.type === "document" ? "Document" : n.type === "asset" ? (n.category ?? "Equipment") : n.type === "unit" ? "Operating area" : n.type === "project" ? "Project" : "On the map";
 }
 
 /** A row of choices with a marker that slides to the one you pick
@@ -513,7 +826,7 @@ function Segmented<K extends string>({ label, value, options, onPick, className,
               : "shrink-0 gap-1.5 h-8 pointer-coarse:h-11 px-3 text-body"} ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
             {Icon && <Icon aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${now ? "scale-110" : ""}`} />}
             {o.short ? <><span className="@[30rem]/site:hidden">{o.short}</span><span className="hidden @[30rem]/site:inline">{o.label}</span></> : o.label}
-            {!!o.count && <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{o.count}</span>}
+            {!!o.count && <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{o.count.toLocaleString("en-US")}</span>}
           </button>
         );
       })}
@@ -521,17 +834,35 @@ function Segmented<K extends string>({ label, value, options, onPick, className,
   );
 }
 
-/** A layer that switches on and off in one click: a quiet pill with a
- *  check that draws in when it's on. Ink only, no hue. */
-function LayerToggle({ on, label, title, onClick }: { on: boolean; label: string; title: string; onClick: () => void }) {
+/** A switch's knob. On, a layer shows the mark of the kind it puts on the
+ *  map (the same mark as on the map and in the count line); Names keeps
+ *  the ink knob with its check. Off, an empty ring. */
+function Knob({ on, role, hollow, faded }: { on: boolean; role: MapRole | null; hollow?: boolean; faded?: boolean }) {
+  if (on && role) {
+    return (
+      <span aria-hidden className="grid place-items-center shrink-0 w-[18px] h-[18px] animate-pop motion-reduce:animate-none">
+        <KindMark role={role} size={14} hollow={hollow} faded={faded} />
+      </span>
+    );
+  }
+  return (
+    <span aria-hidden className={`grid place-items-center shrink-0 w-[18px] h-[18px] rounded-full transition-colors duration-150 ${on ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "ring-1 ring-inset ring-[var(--color-border-strong)]"}`}>
+      {on && <Check className="w-3 h-3 ui-check-draw" strokeWidth={3} />}
+    </span>
+  );
+}
+
+type LayerItem = { id: string; on: boolean; usual: boolean; label: string; title: string; onClick: () => void; role: MapRole | null; hollow?: boolean; faded?: boolean };
+
+/** A layer that switches on and off in one click: a quiet pill whose knob
+ *  shows what it draws when it's on. */
+function LayerToggle({ on, label, title, onClick, role, hollow, faded }: LayerItem) {
   return (
     <button type="button" aria-pressed={on} title={title} onClick={onClick}
       className={`inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-1.5 pr-2.5 rounded-full border text-body font-medium transition-[background-color,border-color,color,box-shadow] duration-150 active:scale-[0.98] ${on
         ? "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-[var(--shadow-xs)]"
         : "border-[var(--color-border)] bg-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]"}`}>
-      <span aria-hidden className={`grid place-items-center w-[18px] h-[18px] rounded-full transition-colors duration-150 ${on ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "ring-1 ring-inset ring-[var(--color-border-strong)]"}`}>
-        {on && <Check className="w-3 h-3 ui-check-draw" strokeWidth={3} />}
-      </span>
+      <Knob on={on} role={role} hollow={hollow} faded={faded} />
       {label}
     </button>
   );
@@ -539,7 +870,7 @@ function LayerToggle({ on, label, title, onClick }: { on: boolean; label: string
 
 /** The layers as one picker (a phone): "Layers", then the same one-click
  *  switches in a small panel that stays open while you flip them. */
-function LayersPicker({ items }: { items: Array<{ key: string; on: boolean; usual: boolean; label: string; title: string; onClick: () => void }> }) {
+function LayersPicker({ items }: { items: LayerItem[] }) {
   const [open, setOpen] = React.useState(false);
   const box = React.useRef<HTMLDivElement | null>(null);
   React.useEffect(() => {
@@ -570,13 +901,11 @@ function LayersPicker({ items }: { items: Array<{ key: string; on: boolean; usua
         <div role="group" aria-label="Show on the map"
           className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-3rem)] origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
           {items.map((i, n) => (
-            <React.Fragment key={i.key}>
+            <React.Fragment key={i.id}>
               {n === items.length - 1 && <div aria-hidden className="my-1 h-px bg-[var(--color-border)]" />}
               <button type="button" aria-pressed={i.on} title={i.title} onClick={i.onClick}
-                className="w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded-lg text-left text-body font-medium text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]">
-                <span aria-hidden className={`grid place-items-center shrink-0 w-[18px] h-[18px] rounded-full transition-colors duration-150 ${i.on ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "ring-1 ring-inset ring-[var(--color-border-strong)]"}`}>
-                  {i.on && <Check className="w-3 h-3 ui-check-draw" strokeWidth={3} />}
-                </span>
+                className={`w-full flex items-center gap-2.5 px-2.5 min-h-11 rounded-lg text-left text-body font-medium text-[var(--color-text)] ${hoverTint}`}>
+                <Knob on={i.on} role={i.role} hollow={i.hollow} faded={i.faded} />
                 {i.label}
               </button>
             </React.Fragment>
@@ -599,62 +928,216 @@ function TiedRing({ pct }: { pct: number }) {
   );
 }
 
-/** What you picked: its record, why it's lit, and what to do with it. */
-function PickedCard({ node, full, info, lines, items, onClose, onNeedOpened, needLink }: {
-  node: GraphNode; full: GraphNode | null; info: { kindLabel: string; docs: number; equipment: number } | null;
-  lines: string[]; items: LitItem[]; onClose: () => void; onNeedOpened: (key: string) => void; needLink: (key: string) => string | null;
+/** The picked thing's card as a phone sheet over the map's foot. Peek: up
+ *  a level, Open, close; the name; its kind and first fact. Tap the grab
+ *  bar or the name for all of it (85% of the map); swipe down to go back
+ *  to the peek, and again to let go. */
+function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, reduced, onHeight, children }: {
+  title: string; kindLine: string; up: string; onUp: () => void; href: string; onClose: () => void;
+  mapH: number; deep: boolean; reduced: boolean; onHeight: (px: number) => void; children: React.ReactNode;
+}) {
+  const [all, setAll] = React.useState(false);
+  const [closing, setClosing] = React.useState(false);
+  const [drag, setDrag] = React.useState(0);
+  const head = React.useRef<HTMLDivElement | null>(null);
+  const [peekH, setPeekH] = React.useState(136);
+  React.useEffect(() => {
+    const el = head.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setPeekH(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const h = all ? Math.max(peekH, Math.round(mapH * 0.85)) : peekH;
+  React.useEffect(() => { onHeight(h); }, [h, onHeight]);
+  React.useEffect(() => () => onHeight(0), [onHeight]);
+  // Out over 180 ms, then let go (at once with reduced motion; a timer in
+  // case the transition never reports its end).
+  const close = () => { if (reduced) onClose(); else setClosing(true); };
+  React.useEffect(() => {
+    if (!closing) return;
+    const t = window.setTimeout(onClose, 240);
+    return () => window.clearTimeout(t);
+  }, [closing, onClose]);
+
+  // Swipe on the grab bar or the name: down past 48 px (or fast) closes,
+  // up opens it all; a tap toggles.
+  const g = React.useRef<{ y0: number; t0: number; moved: boolean } | null>(null);
+  const dragged = React.useRef(false);
+  const swipe = {
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      g.current = { y0: e.clientY, t0: e.timeStamp, moved: false };
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
+      const s = g.current;
+      if (!s) return;
+      const dy = e.clientY - s.y0;
+      if (Math.abs(dy) > 6) s.moved = true;
+      if (s.moved) setDrag(Math.max(0, dy));
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
+      const s = g.current;
+      g.current = null;
+      setDrag(0);
+      if (!s || !s.moved) return;
+      dragged.current = true;
+      const dy = e.clientY - s.y0, v = dy / Math.max(1, e.timeStamp - s.t0);
+      if (dy > 48 || v > 0.5) { if (all) setAll(false); else close(); }
+      else if (dy < -48 || v < -0.5) setAll(true);
+    },
+    onPointerCancel: () => { g.current = null; setDrag(0); },
+  };
+  const toggle = () => { if (dragged.current) { dragged.current = false; return; } setAll((a) => !a); };
+  const word = openWord(href);
+
+  return (
+    <section aria-label={`${title}: details`}
+      onTransitionEnd={(e) => { if (closing && e.target === e.currentTarget && e.propertyName === "translate") onClose(); }}
+      className={`absolute inset-x-0 bottom-0 z-30 flex flex-col bg-[var(--color-surface)] border-t border-[var(--color-border)] rounded-t-xl ${deep ? "shadow-none" : "shadow-[0_-8px_24px_rgba(15,23,42,.08)]"} transition-[height,translate] ease-[cubic-bezier(0.2,0,0,1)] starting:translate-y-full motion-reduce:transition-none`}
+      style={{ height: h, translate: closing ? "0 100%" : drag ? `0 ${drag}px` : undefined, transitionDuration: closing ? "180ms" : drag ? "0ms" : "220ms" }}>
+      <div ref={head} className="shrink-0">
+        <button type="button" onClick={toggle} {...swipe} aria-expanded={all} aria-label={all ? "Show less" : "Show all of it"}
+          className="w-full h-11 grid place-items-center touch-none cursor-grab active:cursor-grabbing">
+          <span aria-hidden className="block w-9 h-1 rounded-full bg-[var(--color-border-strong)]" />
+        </button>
+        <div className="flex items-center gap-2 px-2">
+          <button type="button" onClick={onUp} aria-label={`Up to ${up}`} title={`Up to ${up}`}
+            className={`ui-press inline-flex items-center gap-1 h-11 max-w-[45%] min-w-0 pl-1.5 pr-2.5 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
+            <ChevronLeft aria-hidden className="w-4 h-4 shrink-0" /><span className="truncate">{up}</span>
+          </button>
+          <span className="flex-1" />
+          {href && href !== "#" && (
+            <Link href={href} className={`${heroQuiet} !h-11`} aria-label={word} title={word}>Open <ArrowUpRight aria-hidden className="w-4 h-4" /></Link>
+          )}
+          <button type="button" onClick={close} aria-label="Close"
+            className={`shrink-0 w-11 h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
+            <X aria-hidden className="w-4 h-4" />
+          </button>
+        </div>
+        <button type="button" onClick={toggle} {...swipe} aria-expanded={all}
+          className={`block w-full px-4 pt-1 text-left font-display text-reading font-semibold leading-snug text-[var(--color-text)] touch-none ${all ? "break-words" : "truncate"}`}>
+          {title}
+        </button>
+        <p className="px-4 pb-2 text-caption text-[var(--color-text-muted)] truncate">{kindLine}</p>
+      </div>
+      {all && <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 pt-1">{children}</div>}
+    </section>
+  );
+}
+
+/** What you picked: its record, what's lit in or under it, what else it's
+ *  tied to, and what to do with it. In the phone sheet its head and Open
+ *  are the sheet's own. */
+function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink }: {
+  node: GraphNode; full: GraphNode | null; info: GlobeInfo | null;
+  lines: string[]; words: { text: string; color: string } | null; items: LitItem[];
+  ties: Array<{ id: string; label: string; role: MapRole | null; at: string }>;
+  inSheet: boolean; onClose: () => void; onGo: (id: string) => void; onTrace: (at: string | null) => void;
+  onNeedOpened: (key: string) => void; needLink: (key: string) => string | null;
 }) {
   const recId = node.ref ?? node.id;
   const [copied, setCopied] = React.useState(false);
-  const title = node.label.replace(/ · \d+ docs?$/, "");
+  const [allItems, setAllItems] = React.useState(false);
+  const [allTies, setAllTies] = React.useState(false);
+  const title = clean(node.label);
   const rec = full ?? node;
   const facts: Array<[string, string]> = [];
   if (rec.meta?.status) facts.push(["Status", rec.meta.status]);
   if (rec.meta?.rev) facts.push(["Revision", rec.meta.rev]);
   if (rec.meta?.updatedAt) facts.push(["Changed", new Date(rec.meta.updatedAt).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })]);
   if (rec.meta?.checkedOutBy) facts.push(["Checked out to", rec.meta.checkedOutBy]);
-  if (info && info.equipment && node.type !== "asset") facts.push(["Equipment", String(info.equipment)]);
-  if (info && info.docs) facts.push(["Documents", String(info.docs)]);
+  if (info && info.equipment && node.type !== "asset") facts.push(["Equipment", info.equipment.toLocaleString("en-US")]);
+  if (info && info.docs) facts.push(["Documents", info.docs.toLocaleString("en-US")]);
   const copy = async () => {
     try { await navigator.clipboard.writeText(title); setCopied(true); window.setTimeout(() => setCopied(false), 1600); } catch { /* the label is on screen to copy by hand */ }
   };
+  const trace = (at: string) => ({
+    onPointerEnter: (e: React.PointerEvent) => { if (fine(e)) onTrace(at); },
+    onPointerLeave: () => onTrace(null),
+    onFocus: () => onTrace(at),
+    onBlur: () => onTrace(null),
+  });
+  const shownItems = allItems ? items : items.slice(0, 5);
+  const shownTies = allTies ? ties : ties.slice(0, 6);
+  const href = rec.href && rec.href !== "#" ? rec.href : null;
   return (
     <div className="animate-[settle_.2s_var(--ease-fluid)_backwards] motion-reduce:animate-none">
-      <div className="flex items-start gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">{info?.kindLabel ?? kindWord(node)}{rec.category ? ` · ${rec.category}` : ""}</p>
-          <h3 className="mt-0.5 font-display text-reading font-semibold leading-snug text-[var(--color-text)] break-words">{title}</h3>
-          {rec.sub && rec.sub !== info?.kindLabel && <p className="text-body text-[var(--color-text-muted)] break-words">{rec.type === "project" ? rec.sub.charAt(0).toUpperCase() + rec.sub.slice(1) : rec.sub}</p>}
-          {lines.length > 0 && <p className="mt-1 text-body text-[var(--color-text-muted)] break-words">{lines.join(" · ")}</p>}
+      {!inSheet && (
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="flex items-center gap-1.5 text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">
+              {info && <KindMark role={info.role} size={10} />}
+              <span className="min-w-0 truncate">{info?.kindLabel ?? kindWord(node)}{rec.category ? ` · ${rec.category}` : ""}</span>
+            </p>
+            <h3 className="mt-0.5 font-display text-reading font-semibold leading-snug text-[var(--color-text)] break-words">{title}</h3>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className={`shrink-0 w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
+            <X aria-hidden className="w-4 h-4" />
+          </button>
         </div>
-        <button type="button" onClick={onClose} aria-label="Close" className="shrink-0 w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]">
-          <X aria-hidden className="w-4 h-4" />
-        </button>
-      </div>
+      )}
+      {rec.sub && rec.sub !== info?.kindLabel && <p className="text-body text-[var(--color-text-muted)] break-words">{rec.type === "project" ? rec.sub.charAt(0).toUpperCase() + rec.sub.slice(1) : rec.sub}</p>}
+      {lines.length > 0 && <p className="mt-1 text-body text-[var(--color-text-muted)] break-words">{lines.join(" · ")}</p>}
+      {/* A group says what's lit inside it, in words. */}
+      {words && (
+        <p className="mt-2 flex items-start gap-2 text-body font-medium text-[var(--color-text)]">
+          <span aria-hidden className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0" style={{ background: words.color }} />
+          <span className="min-w-0 break-words">{words.text}</span>
+        </p>
+      )}
       {facts.length > 0 && (
         <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-body">
           {facts.map(([k, v]) => (<React.Fragment key={k}><dt className="text-[var(--color-text-muted)]">{k}</dt><dd className="text-[var(--color-text)] tabular-nums text-right break-words">{v}</dd></React.Fragment>))}
         </dl>
       )}
+      {/* Its other ties across the tree: each one tap away. */}
+      {ties.length > 0 && (
+        <div className="mt-3">
+          <p className="text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">{rec.type === "document" ? "Also on" : "Also tied to"}</p>
+          <div className="mt-0.5 -mx-2 flex flex-wrap items-center">
+            {shownTies.map((t) => (
+              <button key={t.id} type="button" onClick={() => onGo(t.id)} {...trace(t.at)} title={t.label}
+                className="inline-flex items-center gap-1.5 max-w-full h-8 pointer-coarse:min-h-11 px-2 rounded-md text-body font-medium text-[var(--color-link)] hover:underline">
+                {t.role && <KindMark role={t.role} size={10} />}
+                <span className="truncate">{t.label}</span>
+              </button>
+            ))}
+            {ties.length > 6 && (
+              <button type="button" onClick={() => setAllTies((v) => !v)} className="inline-flex items-center h-8 pointer-coarse:min-h-11 px-2 rounded-md text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline">
+                {allTies ? "Fewer" : `+${(ties.length - 6).toLocaleString("en-US")} more`}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {items.length > 0 && (
-        <ul className="mt-3 space-y-1">
-          {items.slice(0, 5).map((it) => {
+        <ul className="mt-3 space-y-0.5">
+          {shownItems.map((it) => {
             const link = it.needKey ? needLink(it.needKey) : it.href;
             return (
-              <li key={`${it.id}:${it.needKey ?? ""}`} className="flex items-start gap-2.5">
-                <span aria-hidden className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0" style={{ background: it.color }} />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-body font-medium text-[var(--color-text)] break-words">{it.title}</span>
-                  <span className="block text-caption text-[var(--color-text-muted)]">{it.detail}</span>
-                </span>
-                {link && <Link href={link} onClick={() => { if (it.needKey) onNeedOpened(it.needKey); }} className="shrink-0 text-body font-medium text-[var(--color-link)] hover:underline min-h-11 inline-flex items-start pt-0.5">Open</Link>}
+              <li key={`${it.id}:${it.needKey ?? ""}`} className="flex items-start gap-1" {...trace(it.at)}>
+                <button type="button" onClick={() => onGo(it.id)} className={`min-w-0 flex-1 flex items-start gap-2.5 text-left rounded-lg px-2 py-1.5 -ml-2 min-h-11 ${hoverTint}`}>
+                  <span aria-hidden className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0" style={{ background: it.color }} />
+                  <span className="min-w-0">
+                    <span className="block text-body font-medium text-[var(--color-text)] break-words">{it.title}</span>
+                    <span className="block text-caption text-[var(--color-text-muted)]">{it.detail}</span>
+                  </span>
+                </button>
+                {link && link !== "#" && <Link href={link} onClick={() => { if (it.needKey) onNeedOpened(it.needKey); }} className="shrink-0 text-body font-medium text-[var(--color-link)] hover:underline min-h-11 inline-flex items-start pt-2 px-1">Open</Link>}
               </li>
             );
           })}
         </ul>
       )}
+      {items.length > 5 && (
+        <button type="button" onClick={() => setAllItems((v) => !v)} className="mt-1 min-h-11 text-body font-medium text-[var(--color-link)] hover:underline">
+          {allItems ? "Show fewer" : `Show all ${items.length.toLocaleString("en-US")}`}
+        </button>
+      )}
       <div className="mt-4 flex flex-wrap gap-2">
-        {rec.href && rec.href !== "#" && <Link href={rec.href} className={heroQuiet}>Open <ArrowUpRight aria-hidden className="w-4 h-4" /></Link>}
+        {!inSheet && href && <Link href={href} className={heroQuiet}>{openWord(href)} <ArrowUpRight aria-hidden className="w-4 h-4" /></Link>}
         {(rec.type === "document" || rec.type === "asset") && (
           <button type="button" onClick={copy} className={`${heroQuiet} min-w-[7.5rem]`} aria-live="polite">
             {copied ? <><Check aria-hidden className="w-4 h-4 text-[var(--state-released)]" /> Copied</> : <><Copy aria-hidden className="w-4 h-4" /> Copy {rec.type === "asset" ? "tag" : "number"}</>}

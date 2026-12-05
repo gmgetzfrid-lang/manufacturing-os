@@ -76,11 +76,11 @@ export function formatTransmittalNumber(seq: number): string {
 }
 
 /** A short, human status label + tone hint for chips. */
-export function transmittalStatusMeta(s: TransmittalStatus): { label: string; tone: "slate" | "blue" | "emerald" | "rose" } {
+export function transmittalStatusMeta(s: TransmittalStatus): { label: string; tone: "slate" | "blue" | "emerald" | "bad" } {
   switch (s) {
     case "issued": return { label: "Issued", tone: "blue" };
     case "acknowledged": return { label: "Acknowledged", tone: "emerald" };
-    case "voided": return { label: "Voided", tone: "rose" };
+    case "voided": return { label: "Voided", tone: "bad" };
     default: return { label: "Draft", tone: "slate" };
   }
 }

@@ -1,40 +1,136 @@
-// components/graph/graphTheme.ts: one palette, both renderers.
+// components/graph/graphTheme.ts: one palette, every map.
 //
-// The 2D canvas and the 3D scene must agree on what a colour MEANS, or
-// flipping between them feels like two different products. Like a control
-// screen: structure is graphite (kinds of thing differ by shade, not hue),
-// the thing you are looking at is in the signal color, and the status
-// colors appear only where something has a state (proposed and waiting,
-// a finding to heed).
+// The 2D canvas, the 3D site map, the legends and the layer switches must
+// agree on what a colour MEANS. Every kind of thing on the map has its own
+// color and shape (owner, Dec 5: "everything is the same color so i cant
+// tell whats going on"): operating areas petrol, equipment teal, documents
+// stone like paper, projects violet, the site dark ink. A group is a ring in
+// the color of what it holds, one lightness step away from it. The table is
+// fixed like the status colors (design rule C10), not made from the brand:
+// the brand can't give five colors that stay apart. Checked by
+// lib/__tests__/graphPalette.test.ts (every pair apart, color-blind eyes
+// too, clear of red, amber and green, no pink). The thing you picked is in
+// the signal color; the status colors appear only where something has a
+// state.
 
 import type { GraphNodeType, GraphEdgeType } from "@/lib/orgGraph";
 
 // The state colors, as the canvas needs them (it can't read var()).
 const HELD = "#b45309";
 
-/** Node fill by kind, on a light background: graphite shades. */
-export const NODE_COLORS: Record<GraphNodeType, string> = {
-  plant:    "#1f2733",
-  unit:     "#2f3a48",
-  asset:    "#3e4a5a",
-  library:  "#525d6c",
-  project:  "#525d6c",
-  document: "#6b7685",
-  plot:     "#808a98",
-  finding:  HELD,
+/** What a point on the site map is. */
+export type MapRole =
+  | "site" | "area" | "areaGroup" | "type" | "asset" | "eqGroup"
+  | "project" | "projects" | "library" | "status" | "docgroup" | "unplaced"
+  | "document" | "container";
+/** The color family a role belongs to. */
+export type MapFamily = "site" | "area" | "equipment" | "project" | "document" | "neutral";
+/** 0 ball, 1 ring, 2 sheet, 3 diamond, 4 dashed ring. */
+export type MapShape = 0 | 1 | 2 | 3 | 4;
+
+/** Each role: its family, its shape, its name, and its size on screen at
+ *  the whole-site view (px across). */
+export const ROLE: Record<MapRole, { family: MapFamily; shape: MapShape; label: string; plural: string; px: number }> = {
+  site:      { family: "site",      shape: 0, label: "Site",               plural: "site",              px: 20 },
+  area:      { family: "area",      shape: 0, label: "Operating area",     plural: "operating areas",   px: 16 },
+  areaGroup: { family: "area",      shape: 1, label: "Operating area",     plural: "operating areas",   px: 12 },
+  type:      { family: "equipment", shape: 1, label: "Equipment type",     plural: "equipment types",   px: 12 },
+  asset:     { family: "equipment", shape: 0, label: "Equipment",          plural: "equipment",         px: 8 },
+  eqGroup:   { family: "equipment", shape: 1, label: "Equipment group",    plural: "equipment groups",  px: 12 },
+  project:   { family: "project",   shape: 3, label: "Project",            plural: "projects",          px: 14 },
+  projects:  { family: "project",   shape: 1, label: "Projects",           plural: "project groups",    px: 12 },
+  library:   { family: "document",  shape: 1, label: "Library",            plural: "libraries",         px: 12 },
+  status:    { family: "document",  shape: 1, label: "Status",             plural: "status groups",     px: 10 },
+  docgroup:  { family: "document",  shape: 1, label: "Group of documents", plural: "document groups",   px: 9 },
+  unplaced:  { family: "document",  shape: 4, label: "Not placed yet",     plural: "not placed",        px: 12 },
+  document:  { family: "document",  shape: 2, label: "Document",           plural: "documents",         px: 6 },
+  container: { family: "neutral",   shape: 1, label: "Group",              plural: "groups",            px: 12 },
 };
 
-/** The same kinds on a dark background (the 3D scene): light greys. */
-export const NODE_COLORS_ON_DARK: Record<GraphNodeType, string> = {
-  plant:    "#f1f4f8",
-  unit:     "#d5dbe4",
-  asset:    "#bcc4cf",
-  library:  "#a3acb8",
-  project:  "#a3acb8",
-  document: "#8d97a4",
-  plot:     "#7b8592",
-  finding:  "#f0b45a",
+/** The fixed map palette, light page and dark sky. A group ring is one
+ *  lightness step from what it holds (at least 0.12 in OKLCH), so the
+ *  levels read apart, not just the kinds. */
+export const KIND: Record<"light" | "dark", Record<MapRole, string>> = {
+  light: {
+    site: "#1f2a38", area: "#116384", areaGroup: "#116384", type: "#004546", asset: "#04999b", eqGroup: "#004546",
+    project: "#6f60c0", projects: "#463983", library: "#4a3a25", status: "#7d684b", docgroup: "#968368", unplaced: "#7d684b",
+    document: "#b2a28d", container: "#64748b",
+  },
+  dark: {
+    site: "#edf2f9", area: "#71c3ec", areaGroup: "#71c3ec", type: "#9defef", asset: "#279ea4", eqGroup: "#9defef",
+    project: "#8b79e3", projects: "#c2bbfb", library: "#f2e3c7", status: "#c2ae8e", docgroup: "#a59277", unplaced: "#c2ae8e",
+    document: "#887764", container: "#94a3b8",
+  },
 };
+/** A sheet's 1 px edge on the light page (the fill alone is pale paper). */
+export const SHEET_EDGE_LIGHT = "#806e58";
+
+/** The map's backgrounds: what far things fade into. */
+export const MAP_BG = { light: "#ffffff", dark: "#0e1430" } as const;
+/** Ink for what you point at, a find match and a traced branch. */
+export const MAP_INK = { light: "#1f2a38", dark: "#ffffff", trace: { light: "#2b3644", dark: "#e6ebf2" } } as const;
+
+/** A role's fill. */
+export function kindHex(role: MapRole, dark: boolean): string {
+  return KIND[dark ? "dark" : "light"][role];
+}
+
+/** The kind marks for the DOM (layer switches, count line, legends). */
+export const KIND_SWATCH: Record<MapRole, { shape: MapShape; light: string; dark: string }> = Object.fromEntries(
+  (Object.keys(ROLE) as MapRole[]).map((r) => [r, { shape: ROLE[r].shape, light: KIND.light[r], dark: KIND.dark[r] }]),
+) as Record<MapRole, { shape: MapShape; light: string; dark: string }>;
+
+/** A record kind (the 2D map, /graph) as a map role. */
+export const TYPE_ROLE: Record<GraphNodeType, MapRole | null> = {
+  plant: "site", unit: "area", asset: "asset", document: "document", project: "project", library: "library", plot: "status", finding: null,
+};
+
+/** Node fill by record kind, for the page's mode. */
+export function nodeColorFor(type: GraphNodeType, dark: boolean): string {
+  const r = TYPE_ROLE[type];
+  return r ? kindHex(r, dark) : dark ? "#f0b45a" : HELD;
+}
+
+/** Node fill by kind, on a light background. */
+export const NODE_COLORS: Record<GraphNodeType, string> = {
+  plant: KIND.light.site, unit: KIND.light.area, asset: KIND.light.asset, library: KIND.light.library,
+  project: KIND.light.project, document: KIND.light.document, plot: KIND.light.status, finding: HELD,
+};
+
+/** The same kinds on a dark background. */
+export const NODE_COLORS_ON_DARK: Record<GraphNodeType, string> = {
+  plant: KIND.dark.site, unit: KIND.dark.area, asset: KIND.dark.asset, library: KIND.dark.library,
+  project: KIND.dark.project, document: KIND.dark.document, plot: KIND.dark.status, finding: "#f0b45a",
+};
+
+// ── Color math (OKLab), for the palette test and the brand guard ────────
+const s2l = (c: number) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+/** #rrggbb as OKLab [L, a, b]. */
+export function oklab(hex: string): [number, number, number] {
+  const h = hex.replace("#", "");
+  const r = s2l(parseInt(h.slice(0, 2), 16)), g = s2l(parseInt(h.slice(2, 4), 16)), b = s2l(parseInt(h.slice(4, 6), 16));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+/** How far apart two colors look: OKLab distance × 100. */
+export function deltaE(a: string, b: string): number {
+  const x = oklab(a), y = oklab(b);
+  return 100 * Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+}
+/** The status colors per mode (late, your turn and gaps, done). */
+export const STATUS_HEX = { light: ["#dc2626", "#d97706", "#16a34a"], dark: ["#ff6e52", "#fbbf24", "#4ade80"] } as const;
+/** When the brand would read as a status color, or can't be told from the
+ *  kind it rings, a brand mark wears ink outside with a brand line inside. */
+export function brandNeedsGuard(brand: string, dark: boolean, family?: string): boolean {
+  if (STATUS_HEX[dark ? "dark" : "light"].some((s) => deltaE(brand, s) < 14)) return true;
+  // Any strong yellow-to-orange reads as "your turn" whatever its distance.
+  const [, A, B] = oklab(brand);
+  const hue = ((Math.atan2(B, A) * 180) / Math.PI + 360) % 360;
+  if (Math.hypot(A, B) > 0.1 && hue >= 40 && hue <= 110) return true;
+  return !!family && deltaE(brand, family) < 12;
+}
 
 /** Edge colours as "r,g,b" so the 2D renderer can compose rgba() strings and
  *  the 3D renderer can split them into float channels. Neutral, by weight;

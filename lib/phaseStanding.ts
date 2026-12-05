@@ -142,7 +142,7 @@ export function lateWords(lateHours: number | null): string | null {
 
 /** A phase's standing in words, for its line: the headline, then what
  *  backs it. `when` writes a time the way the screen does. */
-export function standingWords(s: Standing, when: (iso: string) => string): { head: string; lines: string[]; tone: "rose" | "emerald" | "amber" | "slate" } {
+export function standingWords(s: Standing, when: (iso: string) => string): { head: string; lines: string[]; tone: "bad" | "emerald" | "amber" | "slate" } {
   const late = lateWords(s.lateHours);
   if (s.state === "no schedule") return { head: "No schedule yet", lines: ["Import its schedule to track it"], tone: "amber" };
   if (s.state === "not started") {
@@ -152,7 +152,7 @@ export function standingWords(s: Standing, when: (iso: string) => string): { hea
     return {
       head: `Finished${s.finishedAt ? ` ${when(s.finishedAt)}` : ""}${late ? `, ${late}` : ""}`,
       lines: [s.plannedFinish ? `planned finish ${when(s.plannedFinish)}` : null, s.openSteps ? `${s.openSteps} step${s.openSteps === 1 ? "" : "s"} with no hours still open` : null].filter((x): x is string => !!x),
-      tone: (s.lateHours ?? 0) >= 0.5 ? "rose" : (s.lateHours ?? 0) <= -0.5 ? "emerald" : "slate",
+      tone: (s.lateHours ?? 0) >= 0.5 ? "bad" : (s.lateHours ?? 0) <= -0.5 ? "emerald" : "slate",
     };
   }
   const gap = round1(Math.abs(s.gapHours));
@@ -168,7 +168,7 @@ export function standingWords(s: Standing, when: (iso: string) => string): { hea
         `plan by now ${s.planPct}%`,
         s.overdue ? `${s.overdue} step${s.overdue === 1 ? "" : "s"} overdue` : null,
       ].filter((x): x is string => !!x),
-      tone: "rose",
+      tone: "bad",
     };
   }
   return {
@@ -178,7 +178,7 @@ export function standingWords(s: Standing, when: (iso: string) => string): { hea
       s.forecastFinish ? `forecast end ${when(s.forecastFinish)}${late ? `, ${late}` : ""}` : null,
       s.overdue ? `${s.overdue} step${s.overdue === 1 ? "" : "s"} overdue` : null,
     ].filter((x): x is string => !!x),
-    tone: s.standing === "behind" || (s.lateHours ?? 0) >= 0.5 ? "rose" : s.standing === "ahead" ? "emerald" : "slate",
+    tone: s.standing === "behind" || (s.lateHours ?? 0) >= 0.5 ? "bad" : s.standing === "ahead" ? "emerald" : "slate",
   };
 }
 

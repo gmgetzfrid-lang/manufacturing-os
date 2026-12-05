@@ -212,11 +212,11 @@ describe("the close-out as printed", () => {
         ["V-7: Inspect", "-", "Moved to the 2027 turnaround: the vessel goes back in service before then", "Nov 1 · Lee"],
       ] }] },
       { id: "lookback", title: "Look back - where the time went", blocks: [
-        { k: "stats", items: [{ label: "Planned finish", value: "Sat 10/31 6:00 PM", tone: "slate" }, { label: "Finished", value: "Mon 11/2 3:30 AM", tone: "slate" }, { label: "Late by", value: "33.5 h", tone: "rose" }, { label: "Steps that lost time", value: "3", tone: "amber" }] },
+        { k: "stats", items: [{ label: "Planned finish", value: "Sat 10/31 6:00 PM", tone: "slate" }, { label: "Finished", value: "Mon 11/2 3:30 AM", tone: "slate" }, { label: "Late by", value: "33.5 h", tone: "bad" }, { label: "Steps that lost time", value: "3", tone: "amber" }] },
         { k: "table", head: ["Cause", "Hours lost", "Steps"], rows: [["On hold / blocked", "24 h", "1"], ["Took longer than planned", "9.5 h", "2"]] },
       ] },
       { id: "setbacks", title: "What set us back", blocks: [{ k: "table", head: ["Step", "WO", "Who", "Lost", "Why"], nowrap: [3], rows: [
-        [{ t: "Pull bundle", note: "E-12" }, "12", "Ancon", { t: "+26 h", tone: "rose", bold: true }, "on hold 20 h, waiting on material; ran 6 h longer than planned"],
+        [{ t: "Pull bundle", note: "E-12" }, "12", "Ancon", { t: "+26 h", tone: "bad", bold: true }, "on hold 20 h, waiting on material; ran 6 h longer than planned"],
       ] }] },
     ],
   };
@@ -228,7 +228,7 @@ describe("the close-out as printed", () => {
     expect(out.sections[1].blocks[1]).toMatchObject({ rows: [["On hold / blocked", "24 h (1 day)", "1"], ["Took longer than planned", "9.5 h", "2"]] });
   });
   it("a late by worked out from a forecast says so", () => {
-    const open = closeoutPrint({ ...doc, sections: [{ id: "lookback", title: "Look back", blocks: [{ k: "stats", items: [{ label: "Forecast finish", value: "Tue", tone: "slate" }, { label: "Late by", value: "30 h", tone: "rose" }] }] }] });
+    const open = closeoutPrint({ ...doc, sections: [{ id: "lookback", title: "Look back", blocks: [{ k: "stats", items: [{ label: "Forecast finish", value: "Tue", tone: "slate" }, { label: "Late by", value: "30 h", tone: "bad" }] }] }] });
     expect(open.sections[0].blocks[0]).toMatchObject({ items: [{ label: "Forecast finish" }, { label: "Forecast late by", value: "30 h (1.3 days)" }] });
   });
   it("jobs cancelled the same way are one counted row that still lists each; the note goes under its row", () => {
@@ -243,7 +243,7 @@ describe("the close-out as printed", () => {
     const t = out.sections[4].blocks[0];
     expect(t.k === "table" && t.head).toEqual(["Lost", "Step", "WO", "Who"]);
     expect(t.k === "table" && t.nowrap).toEqual([0]);
-    expect(t.k === "table" && t.rows[0][0]).toEqual({ t: "+26 h (1.1 days)", tone: "rose", bold: true });
+    expect(t.k === "table" && t.rows[0][0]).toEqual({ t: "+26 h (1.1 days)", tone: "bad", bold: true });
     expect(t.k === "table" && t.rows[0][1]).toEqual({ t: "Pull bundle", note: "E-12", sub: [{ t: "Why: on hold 20 h, waiting on material; ran 6 h longer than planned", italic: false }] });
   });
   it("nothing is lost in the email or the plain text", () => {

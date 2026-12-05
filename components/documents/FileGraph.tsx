@@ -24,7 +24,7 @@
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { balloonLayout, layoutBounds, type Placed } from "@/lib/fileFinder/balloonLayout";
 import type { FileTypeInfo } from "@/lib/fileFinder/fileTypes";
-import { useIconImages, IconHost } from "./fileGraphIcons";
+import { useIconImages, IconHost, iconOn } from "./fileGraphIcons";
 import { themeColor } from "@/components/graph/graphTheme";
 
 export type FileNodeKind = "library" | "folder" | "file" | "drive" | "extfolder" | "extfile";
@@ -308,7 +308,7 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
         ctx.beginPath(); ctx.arc(upP.x, upP.y, r, 0, Math.PI * 2);
         ctx.fillStyle = up.type.color; ctx.fill();
         ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.lineWidth = 1.5; ctx.stroke();
-        const img = imagesRef.current.get(up.kind === "folder" || up.kind === "extfolder" ? "folderOpen" : up.type.key);
+        const img = iconOn(imagesRef.current, up.kind === "folder" || up.kind === "extfolder" ? "folderOpen" : up.type.key, up.type.color);
         if (img) ctx.drawImage(img, upP.x - r * 0.6, upP.y - r * 0.6, r * 1.2, r * 1.2);
         // (Its name goes on the screen with the others, after the nodes.)
         ctx.globalAlpha = 1;
@@ -417,7 +417,7 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
         ctx.beginPath(); ctx.arc(cur.x, cur.y, r + 6, 0, Math.PI * 2); ctx.fillStyle = sat.color + "33"; ctx.fill();
         ctx.beginPath(); ctx.arc(cur.x, cur.y, r, 0, Math.PI * 2); ctx.fillStyle = sat.color; ctx.fill();
         ctx.lineWidth = hoverRef.current === `sat:${sat.id}` ? 3 : 1.5; ctx.strokeStyle = hoverRef.current === `sat:${sat.id}` ? focus : "rgba(255,255,255,0.95)"; ctx.stroke();
-        const img = imagesRef.current.get(sat.iconKey);
+        const img = iconOn(imagesRef.current, sat.iconKey, sat.color);
         if (img) ctx.drawImage(img, cur.x - r * 0.6, cur.y - r * 0.6, r * 1.2, r * 1.2);
         // Its name at a fixed size on the screen, under the marker.
         ctx.save();
@@ -466,7 +466,7 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
         // area, an equipment type, a piece of equipment) keeps its own icon.
         const plainFolder = (n.kind === "folder" || n.kind === "extfolder") && (n.type.key === "folder" || n.type.key === "folderOpen");
         const key = plainFolder ? (col.has(n.id) ? "folder" : "folderOpen") : n.type.key;
-        const img = imgs.get(key);
+        const img = iconOn(imgs, key, n.type.color);
         const iconSize = r * 1.15;
         if (img) ctx.drawImage(img, p.x - iconSize / 2, p.y - iconSize / 2, iconSize, iconSize);
         // Rank badge on the best hits: "1" is what you are after.

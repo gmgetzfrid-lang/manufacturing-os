@@ -149,18 +149,20 @@
   --color-done-text: var(--state-released-text);
 
   /* ── Chart / viz categorical palette (dashboard widgets) ─────────
-     Fixed assignment order 1→6, never cycled. VALIDATED with the dataviz
-     six-checks script (lightness band, chroma floor, adjacent-pair CVD
-     ΔE ≥ 12, ≥3:1 contrast on the light surface) — swap only for another
-     validated set. Dark mode gets its own validated steps below. Charts
-     draw one series in the brand and the rest in --viz-neutral. */
-  --viz-cat-1: #2563eb;  /* blue-600   */
-  --viz-cat-2: #b45309;  /* amber-700  */
-  --viz-cat-3: #7c3aed;  /* violet-600 */
-  --viz-cat-4: #047857;  /* emerald-700 */
-  --viz-cat-5: #be123c;  /* rose-700   */
-  --viz-cat-6: #0891b2;  /* cyan-600   */
-  --viz-cat-7: #4d7c0f;  /* lime-700   */
+     Fixed assignment order 1→6, never cycled. 1 and 2 follow the brand
+     (ThemeProvider: the brand, then the accent's hue); 3 to 7 are the
+     site map's fixed kind colors (graphTheme KIND, design rule C10), so
+     a chart and the map speak one vocabulary: violet, petrol, teal,
+     stone, slate. No rose, emerald or lime: red, amber and green are for
+     status, and nothing is pink. Dark mode gets its own steps below.
+     Charts draw one series in the brand and the rest in --viz-neutral. */
+  --viz-cat-1: #2563eb;  /* brand (set by the theme)  */
+  --viz-cat-2: #b45309;  /* accent hue (set by the theme) */
+  --viz-cat-3: #6f60c0;  /* project violet */
+  --viz-cat-4: #116384;  /* operating-area petrol */
+  --viz-cat-5: #04999b;  /* equipment teal */
+  --viz-cat-6: #b2a28d;  /* document stone */
+  --viz-cat-7: #64748b;  /* neutral slate */
   --viz-neutral: #9aa1ad;
   --viz-track: color-mix(in oklab, var(--color-border) 55%, transparent);
   --viz-up:    #047857;  /* trend up (paired with ▲, never color-alone) */
@@ -268,15 +270,15 @@
   --state-held-text: #fbbf24;
   --state-released-text: #4ade80;
 
-  /* Viz categorical — dark-surface steps, separately validated (never an
-     automatic flip of the light set). */
-  --viz-cat-1: #3b82f6;  /* blue-500   */
-  --viz-cat-2: #d97706;  /* amber-600  */
-  --viz-cat-3: #8b5cf6;  /* violet-500 */
-  --viz-cat-4: #059669;  /* emerald-600 */
-  --viz-cat-5: #f43f5e;  /* rose-500   */
-  --viz-cat-6: #0891b2;  /* cyan-600   */
-  --viz-cat-7: #65a30d;  /* lime-600   */
+  /* Viz categorical, dark-surface steps: the map's dark kind colors
+     (never an automatic flip of the light set). */
+  --viz-cat-1: #3b82f6;  /* brand (set by the theme)  */
+  --viz-cat-2: #d97706;  /* accent hue (set by the theme) */
+  --viz-cat-3: #8b79e3;  /* project violet */
+  --viz-cat-4: #71c3ec;  /* operating-area petrol */
+  --viz-cat-5: #279ea4;  /* equipment teal */
+  --viz-cat-6: #887764;  /* document stone */
+  --viz-cat-7: #94a3b8;  /* neutral slate */
   /* Crews, dark steps: every pair ΔE ≥ 15 for normal vision on the dark
      surface, and ≥ 11.5 from the late red and the gray. Color-blind
      separation is weak here (as low as 2), so the crew's name beside its
@@ -528,7 +530,7 @@ body {
   --color-ink-muted: var(--color-text-muted);
   --state-overdue-on: var(--state-overdue-text);
 }
-.page-head .text-rose-200, .page-head .text-rose-300, .page-head .text-red-200, .page-head .text-red-300 { color: var(--state-overdue-text); }
+.page-head .text-red-200, .page-head .text-red-300 { color: var(--state-overdue-text); }
 .page-head .text-amber-200, .page-head .text-amber-300 { color: var(--state-held-text); }
 .page-head .text-emerald-200, .page-head .text-emerald-300 { color: var(--state-released-text); }
 .page-head [class*="text-white"]:not([class^="bg-"]):not([class*=" bg-"]) { color: var(--color-text); }
@@ -602,6 +604,12 @@ body {
     font-variant-numeric: tabular-nums; background: var(--state-overdue); color: #ffffff;
   }
   .ui-badge.is-quiet { background: var(--color-surface-2); color: var(--color-text); box-shadow: inset 0 0 0 1px var(--color-border-strong); }
+  /* Your turn or a gap (amber, dark words), and news in the "you are
+     here" color (changed, new). */
+  .ui-badge.is-warn { background: #d97706; color: #1f2733; }
+  .ui-badge.is-info { background: var(--color-current); color: #ffffff; }
+  .dark .ui-badge.is-warn { background: #fbbf24; color: #1f2733; }
+  .dark .ui-badge.is-info { background: var(--color-current); color: #0f1420; }
   .ui-dot { display: inline-block; width: 8px; height: 8px; border-radius: 999px; background: var(--state-overdue); flex-shrink: 0; }
   .ui-dot.is-quiet { background: var(--color-text-faint); }
 }
@@ -686,7 +694,7 @@ h2.font-display, h3.font-display { color: var(--color-heading); }
    light utilities (bg-white, text-slate-900, border-slate-200…).
    Rather than touch 40 screens blind, this remaps the common
    SURFACE / TEXT / BORDER utilities to dark values inside .dark.
-   STATUS colors (emerald/rose/amber/blue), accent, and text-white
+   STATUS colors (red/amber/green/blue; never rose), accent, and text-white
    are deliberately left alone so bars, pills, and on-color text keep
    reading correctly. Surfaces migrated to var(--color-*) tokens
    ignore this entirely. Refine per-surface over time. */

@@ -1401,13 +1401,13 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
                 </li>
               );
               const isCollapsed = collapsed.has(s.id);
-              const flagged = s.flag === "rose" || s.flag === "amber";
+              const flagged = s.flag === "bad" || s.flag === "amber";
               // The number in a hairline ring; a flagged one's number and ring in its color (never a filled disc).
-              const dot = s.flag === "rose" ? "bg-[var(--color-surface)] text-[var(--state-overdue-text)] ring-[1.5px] ring-inset ring-[var(--state-overdue)]" : s.flag === "amber" ? "bg-[var(--color-surface)] text-[var(--state-held-text)] ring-[1.5px] ring-inset ring-[var(--state-held)]" : "bg-[var(--color-surface)] text-[var(--color-text-muted)] ring-1 ring-inset ring-[var(--color-border-strong)]";
+              const dot = s.flag === "bad" ? "bg-[var(--color-surface)] text-[var(--state-overdue-text)] ring-[1.5px] ring-inset ring-[var(--state-overdue)]" : s.flag === "amber" ? "bg-[var(--color-surface)] text-[var(--state-held-text)] ring-[1.5px] ring-inset ring-[var(--state-held)]" : "bg-[var(--color-surface)] text-[var(--color-text-muted)] ring-1 ring-inset ring-[var(--color-border-strong)]";
               return (
                 <li key={s.id} className="flex gap-2.5 sm:gap-4">
                   <div aria-hidden className="flex flex-col items-center shrink-0 w-6">
-                    <span className={`w-6 h-6 rounded-full font-display tabular-nums text-body font-semibold flex items-center justify-center ${dot}`} title={flagged ? (s.flag === "rose" ? "Needs attention" : "Waiting") : undefined}>{numOf.get(s.id)}</span>
+                    <span className={`w-6 h-6 rounded-full font-display tabular-nums text-body font-semibold flex items-center justify-center ${dot}`} title={flagged ? (s.flag === "bad" ? "Needs attention" : "Waiting") : undefined}>{numOf.get(s.id)}</span>
                     {rail}
                   </div>
                   <section ref={(el) => { if (el) refs.current.set(s.id, el); else refs.current.delete(s.id); }} className={`min-w-0 flex-1 scroll-mt-28 ${last ? "" : "pb-6"}`}>
@@ -1847,7 +1847,7 @@ function standSay(o: { overall: ShiftReport["overall"]; gap: number; forecast?: 
     const at = fc?.finish ?? o.work.finishedAt;
     const when = at != null ? ` ${c.DT(at)}` : "";
     if (late == null) return { label: "FINISHED", tone: "slate", key: "100%", text: `${scope} finished${when}.`, bad: false };
-    if (late >= 0.5) return { label: "FINISHED LATE", tone: "rose", key: `${round1(late)} h`, text: `${scope} finished${when}, ${lateWords(late)}.`, bad: true };
+    if (late >= 0.5) return { label: "FINISHED LATE", tone: "bad", key: `${round1(late)} h`, text: `${scope} finished${when}, ${lateWords(late)}.`, bad: true };
     if (late <= -0.5) return { label: "FINISHED EARLY", tone: "emerald", key: `${round1(-late)} h`, text: `${scope} finished${when}, ${lateWords(late)}.`, bad: false };
     return { label: "FINISHED ON TIME", tone: "emerald", key: "On time", text: `${scope} finished${when}, on time.`, bad: false };
   }
@@ -1864,10 +1864,10 @@ function standSay(o: { overall: ShiftReport["overall"]; gap: number; forecast?: 
     // Past its planned finish, the number is how late the finish will be;
     // otherwise the work behind. The number says which it is.
     const key = pastPlan && slip != null && slip >= 0.5 ? `${slip} h late` : ov.standing === "behind" && gap >= 0.5 ? `${gap} h behind` : slip != null && slip >= 0.5 ? `${slip} h late` : leftWords;
-    return { label: "BEHIND", tone: "rose", key, text: text + fcText, bad: true };
+    return { label: "BEHIND", tone: "bad", key, text: text + fcText, bad: true };
   }
   if (fc && slip != null && slip >= 0.5) {
-    return { label: "FORECAST LATE", tone: "rose", key: `${slip} h`, text: `${scope} is ${pct}, but the forecast finish is ${c.DT(fc.finish)}, ${lateWords(fc.slipH)}.`, bad: true };
+    return { label: "FORECAST LATE", tone: "bad", key: `${slip} h`, text: `${scope} is ${pct}, but the forecast finish is ${c.DT(fc.finish)}, ${lateWords(fc.slipH)}.`, bad: true };
   }
   if (ov.standing === "ahead") return { label: "AHEAD", tone: "emerald", key: `${gap} h`, text: `${scope} is ${pct}: ${c.hrs(gap)} of work ahead.${fcText}`, bad: false };
   return { label: "ON TRACK", tone: "slate", key: `${ov.actualPct}%`, text: `${scope} is ${pct}.${fcText}`, bad: false };
@@ -1912,7 +1912,7 @@ function BreaksEditor({ breaks, onChange, times }: { breaks: ShiftBreak[]; onCha
 
 // ─── Agenda items ────────────────────────────────────────────────────
 
-type Flag = "rose" | "amber" | null;
+type Flag = "bad" | "amber" | null;
 interface Sec {
   id: string;
   title: string;
@@ -1957,15 +1957,15 @@ function SectionNav({ sections, current, folded, onGo, vertical }: { sections: S
       {sections.map((s, i) => {
         const active = current === i;
         const empty = folded(s);
-        const flag = s.flag === "rose" ? "var(--state-overdue)" : s.flag === "amber" ? "var(--state-held)" : null;
+        const flag = s.flag === "bad" ? "var(--state-overdue)" : s.flag === "amber" ? "var(--state-held)" : null;
         return (
           <button key={s.id} type="button" onClick={() => onGo(s.id)} aria-current={active ? "step" : undefined}
             className={`${vertical ? "w-full justify-between" : "shrink-0"} inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 px-2 rounded-md text-body hover:bg-[var(--color-surface-2)] ${active ? "bg-[var(--color-accent-soft)] font-medium text-[var(--color-accent-text)]" : empty ? "text-[var(--color-text-muted)]" : "font-medium text-[var(--color-text)]"}`}>
             <span className="min-w-0 truncate">{s.short}</span>
             {((s.count ?? 0) > 0 || flag) && (
               <span className="shrink-0 inline-flex items-center gap-1">
-                {(s.count ?? 0) > 0 && <span className={`ui-count ${s.flag === "rose" ? "is-bad" : s.flag === "amber" ? "is-warn" : active ? "is-solid" : ""}`}>{badgeText(s.count!)}</span>}
-                {flag && <span aria-label={s.flag === "rose" ? "needs attention" : "waiting"} className="w-2 h-2 rounded-full" style={{ background: flag }} />}
+                {(s.count ?? 0) > 0 && <span className={`ui-count ${s.flag === "bad" ? "is-bad" : s.flag === "amber" ? "is-warn" : active ? "is-solid" : ""}`}>{badgeText(s.count!)}</span>}
+                {flag && <span aria-label={s.flag === "bad" ? "needs attention" : "waiting"} className="w-2 h-2 rounded-full" style={{ background: flag }} />}
               </span>
             )}
           </button>
@@ -1998,7 +1998,7 @@ function rowFromShift(r: ShiftRow, c: Ctx, o: { when: string; n?: { num: number;
     id: r.leaf.id ?? r.leaf.name,
     group: c.group(t?.id ?? null, t?.name ?? null, at >= 0 ? r.path.slice(0, at) : r.path.slice(0, -1), r.leaf.name),
     n: o.n, box: o.box, when: o.when, name: r.leaf.name, done: o.done,
-    tags: [r.critical ? { t: "critical", tone: "rose" } : null, ...(o.extraTags ?? [])],
+    tags: [r.critical ? { t: "critical", tone: "bad" } : null, ...(o.extraTags ?? [])],
     who: r.leaf.responsibleParty ?? undefined, wo: r.leaf.workOrderRef ?? undefined,
     right: o.right, note: o.note, why: o.why,
   };
@@ -2009,7 +2009,7 @@ function rowFromPlan(r: PlanRow, c: Ctx, o: { when?: string; right?: string; n?:
     id: r.leaf.id ?? r.leaf.name,
     group: c.group(r.parentId, r.parentName, r.crumbs, r.leaf.name),
     n: o.n, when: o.when ?? c.span(r.start, r.finish), name: r.leaf.name,
-    tags: [r.critical && !o.noCriticalTag ? { t: "critical", tone: "rose" } : null, ...(o.extraTags ?? [])],
+    tags: [r.critical && !o.noCriticalTag ? { t: "critical", tone: "bad" } : null, ...(o.extraTags ?? [])],
     who: r.who ?? undefined, wo: r.leaf.workOrderRef ?? undefined,
     right: o.right ?? c.hrs(r.hours), note: o.note,
   };
@@ -2207,7 +2207,7 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
     const h = c.hrs(Math.round(sh.hours * 10) / 10);
     // Hours of the step's work, not hours late: "25 of 48 h behind plan".
     const of = r.hours > 0 ? ` of ${c.hrs(Math.round(r.hours * 10) / 10)}` : "";
-    return sh.side === "ahead" ? { t: `${h}${of} ahead of plan`, tone: "emerald" } : { t: `${h}${of} behind plan`, tone: sh.hours >= SEVERE_BEHIND_H ? "rose" : "amber" };
+    return sh.side === "ahead" ? { t: `${h}${of} ahead of plan`, tone: "emerald" } : { t: `${h}${of} behind plan`, tone: sh.hours >= SEVERE_BEHIND_H ? "bad" : "amber" };
   };
   // ── Done: finished, and moved forward but on no list below.
   const doneIds = new Set(plan.done.map((r) => r.leaf.id ?? r.leaf.name));
@@ -2243,7 +2243,7 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
     return {
       ...rowFromShift(r, c, {
         when: kind === "carry" ? `${otherKind === "day" ? "Day" : "Night"} crew` : x.label,
-        n: kind === "next" ? { num: priorityOf.get(r.leaf.id ?? "") ?? 0, tone: r.critical ? "rose" : r.carryOver ? "amber" : "slate" } : undefined,
+        n: kind === "next" ? { num: priorityOf.get(r.leaf.id ?? "") ?? 0, tone: r.critical ? "bad" : r.carryOver ? "amber" : "slate" } : undefined,
         right: standing(r, kind),
         // The step's comment shows once: with its credit under Done, if it moved.
         note: [kind === "try" && d?.note ? `“${d.note}”` : null, creditedIds.has(r.leaf.id) ? null : comment(r)].filter(Boolean).join(" ") || undefined,
@@ -2253,7 +2253,7 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
           // "Behind plan" says nothing the hours behind don't; late work is
           // amber (the hours say how bad) — red is for blocked.
           const detail = x.detail && !(vs && /^behind plan/.test(x.detail))
-            ? { t: x.detail, tone: (x.tone === "rose" && kind !== "held" ? "amber" : x.tone ?? "muted") as TagTone } : null;
+            ? { t: x.detail, tone: (x.tone === "bad" && kind !== "held" ? "amber" : x.tone ?? "muted") as TagTone } : null;
           return [vs, detail, kind === "next" || pulled ? waitTag(r) : null, scope ? { t: `${scope}'s scope: coordinate`, tone: "amber" as const } : null, ...pathTags(r)];
         })(),
       }),
@@ -2317,9 +2317,9 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
   const afterRows = () => afterList.map((r, i) => {
     const x = nextOf(after!.report, r, "next", c, { pulled: false, crew: null });
     return rowFromShift(r, c, {
-      when: x.label, n: { num: i + 1, tone: r.critical ? "rose" : r.carryOver ? "amber" : "slate" },
+      when: x.label, n: { num: i + 1, tone: r.critical ? "bad" : r.carryOver ? "amber" : "slate" },
       right: standing(r, "next"), note: comment(r),
-      extraTags: [x.detail ? { t: x.detail, tone: (x.tone === "rose" ? "amber" : x.tone ?? "muted") as TagTone } : null, ...pathTags(r)],
+      extraTags: [x.detail ? { t: x.detail, tone: (x.tone === "bad" ? "amber" : x.tone ?? "muted") as TagTone } : null, ...pathTags(r)],
     });
   });
   const afterButton = after?.open && afterNext ? (
@@ -2335,14 +2335,14 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
   const pastDueHeld = pastDueRows.filter((r) => isHeld(r)).length;
   const forCrew = o.crew ? ` for ${o.crew}` : "";
   const standStats = [
-    { label: "Actual", value: `${overall.actualPct}%`, tone: (overall.standing === "behind" ? "rose" : overall.standing === "ahead" ? "emerald" : "slate") as "rose" | "emerald" | "slate" },
+    { label: "Actual", value: `${overall.actualPct}%`, tone: (overall.standing === "behind" ? "bad" : overall.standing === "ahead" ? "emerald" : "slate") as "bad" | "emerald" | "slate" },
     { label: "Plan by now", value: `${overall.plannedPct}%`, tone: "slate" as const },
     // Coloured by the headline verdict, so it can't read red under ON TRACK.
     { label: overall.standing === "behind" ? "Work behind" : overall.standing === "ahead" ? "Work ahead" : "Gap",
       // On track but not even: say which way, in words. Behind / ahead
       // always shows the hours (never "even" under a BEHIND verdict).
       value: overall.standing !== "on track" ? c.hrs(Math.abs(gap)) : Math.abs(gap) <= 0.5 ? "even" : `${c.hrs(Math.abs(gap))} ${gap > 0 ? "behind" : "ahead"}`,
-      tone: (overall.standing === "behind" ? "rose" : overall.standing === "ahead" ? "emerald" : "slate") as "rose" | "emerald" | "slate" },
+      tone: (overall.standing === "behind" ? "bad" : overall.standing === "ahead" ? "emerald" : "slate") as "bad" | "emerald" | "slate" },
     { label: "Steps done", value: `${overall.stepsDone}/${overall.stepsTotal}`, tone: "slate" as const },
     // Past due across every crew (blocked work is counted under decisions).
     // "Overdue", the page header's word for it.
@@ -2403,7 +2403,7 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
         o.forecast ? forecastText(o.forecast, { D: c.D, T: c.T, hrs: c.hrs }) : null,
         overall.planBasis === "baseline" ? `vs baseline${overall.baselineSetAt ? ` of ${c.D(Date.parse(overall.baselineSetAt))}` : ""}` : "vs live dates (no baseline)",
         overall.unscheduled > 0 ? `${overall.unscheduled} step${overall.unscheduled === 1 ? "" : "s"} without dates not counted` : null].filter(Boolean).join(" · "),
-      flag: overall.standing === "behind" ? "rose" : null,
+      flag: overall.standing === "behind" ? "bad" : null,
       body: (print) => (
         <>
           <StandTiles print={print} actual={overall.actualPct} planned={overall.plannedPct} standing={overall.standing}
@@ -2554,7 +2554,7 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
       agenda: "also",
       sub: [`${shiftName(afterNext)} ${c.D(afterNext.start)} ${c.win(afterNext)}`, c.hrs(afterHrs), plan.held.length ? `${plan.held.length} blocked or on hold` : null].filter(Boolean).join(" · "),
       count: afterList.length,
-      flag: plan.held.some((r) => r.status === "blocked") ? "rose" : null,
+      flag: plan.held.some((r) => r.status === "blocked") ? "bad" : null,
       ...(afterList.length === 0 && !afterSet && !plan.held.length ? { fold: {
         what: after.report.goals.byPlan ? "left open on the plan" : "scheduled", scope: `for the ${afterNext.kind} shift after (${c.D(afterNext.start)})`,
         actions: after.open ? [{ label: after.report.goals.byPlan ? `Change the ${afterNext.kind} plan` : `Plan the ${afterNext.kind} shift`, run: after.open, icon: "plan" as const }] : [] } } : {}),
@@ -2575,7 +2575,7 @@ function turnoverSections(report: ShiftReport, c: Ctx, o: { onJump?: () => void;
       data: () => [
         ...(afterSet ? [{ k: "note", text: afterSet } as ExportBlock] : []),
         afterList.length === 0 ? { k: "empty", text: after.report.goals.byPlan ? "Nothing left open on the plan." : `Nothing is scheduled for the ${afterNext.kind} shift.` } as ExportBlock : stepsBlock(afterRows(), "Done · goal", "When"),
-        ...(plan.held.length ? [{ k: "note", text: `Blocked or on hold, on no shift's list: ${plan.held.map((r) => `${r.leaf.name}${r.reason ? ` (${r.reason})` : ""}`).join("; ")}.`, tone: "rose" } as ExportBlock] : []),
+        ...(plan.held.length ? [{ k: "note", text: `Blocked or on hold, on no shift's list: ${plan.held.map((r) => `${r.leaf.name}${r.reason ? ` (${r.reason})` : ""}`).join("; ")}.`, tone: "bad" } as ExportBlock] : []),
       ],
     } as Sec] : []),
     ...discoverySection(shift, c, o.discovery ?? [], o.onDiscovery),
@@ -2690,7 +2690,7 @@ function discoverySection(shift: ShiftWindow, c: Ctx, list: Discovery[], onAdd?:
     id: "discovery", title: `${addedTitle([...ds.inShift, ...ds.open].map((d) => kindOf(d.record)))} · ${ds.inShift.length}`, short: "Added work",
     sub: discoverySub(ds, c.hrs, c.word),
     count: ds.inShift.length,
-    flag: ds.shift.critical ? "rose" : null,
+    flag: ds.shift.critical ? "bad" : null,
     ...(!ds.inShift.length && !ds.open.length ? { fold: { what: "added", scope: "this shift",
       actions: onAdd ? [{ label: "Add discovery or added scope", run: onAdd, icon: "add" as const }] : [] } } : {}),
     body: (print) => (
@@ -2769,17 +2769,17 @@ function kickoffSections(k: ReturnType<typeof buildKickoff>, c: Ctx, f?: Finding
     { label: "Steps", value: `${k.steps}`, tone: "slate" as const },
     { label: "Work-hours", value: c.hrs(k.hours), tone: "slate" as const },
     { label: "Equipment / areas", value: `${k.groups.length}`, tone: "slate" as const },
-    { label: "On critical path", value: `${k.critical.length}`, tone: (k.critical.length ? "rose" : "slate") as "rose" | "slate" },
+    { label: "On critical path", value: `${k.critical.length}`, tone: (k.critical.length ? "bad" : "slate") as "bad" | "slate" },
   ];
   const unscheduledMsg = k.unscheduled > 0 ? `${k.unscheduled} step${k.unscheduled === 1 ? " has" : "s have"} no planned dates yet - not in the numbers above.` : null;
   const notReadyRows = k.notReady.map((r) => rowFromPlan(r, c, {
-    extraTags: [r.leaf.status === "blocked" ? { t: "blocked", tone: "rose" } : { t: "on hold", tone: "amber" }],
+    extraTags: [r.leaf.status === "blocked" ? { t: "blocked", tone: "bad" } : { t: "on hold", tone: "amber" }],
     note: r.leaf.statusReason ? `Reason: ${r.leaf.statusReason}` : "No reason recorded.",
   }));
-  const critRows = k.critical.map((r, i) => rowFromPlan(r, c, { n: { num: i + 1, tone: "rose" }, noCriticalTag: true }));
+  const critRows = k.critical.map((r, i) => rowFromPlan(r, c, { n: { num: i + 1, tone: "bad" }, noCriticalTag: true }));
   const shiftRowsOf = (s: (typeof k.firstShifts)[number]) => s.rows.map((r, j) => rowFromShift(r, c, {
     when: (() => { const a = r.start >= s.window.start ? c.T(r.start) : "…"; const b = r.finish <= s.window.end ? c.T(r.finish) : "…"; return `${a}–${b}`; })(),
-    n: { num: j + 1, tone: r.critical ? "rose" : "slate" }, right: c.hrs(r.hoursNext ?? r.hoursLeft),
+    n: { num: j + 1, tone: r.critical ? "bad" : "slate" }, right: c.hrs(r.hoursNext ?? r.hoursLeft),
     extraTags: [r.finish > s.window.end ? { t: `to ${c.D(r.finish)}`, tone: "muted" } : null],
   }));
   const secs: Sec[] = [
@@ -2800,7 +2800,7 @@ function kickoffSections(k: ReturnType<typeof buildKickoff>, c: Ctx, f?: Finding
     {
       id: "ready", title: "Safety & readiness", short: "Readiness",
       sub: k.notReady.length ? `${k.notReady.length} step${k.notReady.length === 1 ? "" : "s"} blocked or on hold before day one` : "Nothing blocked or on hold",
-      count: k.notReady.length || undefined, flag: k.notReady.length ? "rose" : null,
+      count: k.notReady.length || undefined, flag: k.notReady.length ? "bad" : null,
       body: (print) => (
         <div className="space-y-2">
           <Prompts print={print} items={[
@@ -2823,7 +2823,7 @@ function kickoffSections(k: ReturnType<typeof buildKickoff>, c: Ctx, f?: Finding
           rows={k.groups.map((g) => ({
             id: g.id,
             cells: [
-              <span key="n"><b>{g.name}</b>{g.crumbs.length ? <span className="text-[var(--color-text-faint)]"> · {g.crumbs.join(" › ")}</span> : null}{g.critical ? <> <TagChip t={`${g.critical} critical`} tone="rose" /></> : null}</span>,
+              <span key="n"><b>{g.name}</b>{g.crumbs.length ? <span className="text-[var(--color-text-faint)]"> · {g.crumbs.join(" › ")}</span> : null}{g.critical ? <> <TagChip t={`${g.critical} critical`} tone="bad" /></> : null}</span>,
               c.span(g.start, g.finish), `${g.steps}`, c.hrs(g.hours), g.who.join(", ") || "-",
             ],
           }))} />
@@ -2960,12 +2960,12 @@ function closeoutSections(co: ReturnType<typeof buildCloseout>, report: ShiftRep
     { label: "Steps done", value: `${co.done}/${co.steps}`, tone: "slate" as const },
     // No "on time / late": when a step is marked done isn't when it finished.
     { label: "Still open", value: `${co.open.length}`, tone: (co.open.length ? "amber" : "emerald") as "amber" | "emerald" },
-    { label: "Blocked / on hold", value: `${co.blocked.length}`, tone: (co.blocked.length ? "rose" : "slate") as "rose" | "slate" },
+    { label: "Blocked / on hold", value: `${co.blocked.length}`, tone: (co.blocked.length ? "bad" : "slate") as "bad" | "slate" },
   ];
   const openRows = co.open.map((r) => rowFromPlan(r, c, { right: `${r.percent}%` }));
   const blockedRows = co.blocked.map((r) => rowFromPlan(r, c, {
     right: `${r.percent}%`,
-    extraTags: [r.leaf.status === "blocked" ? { t: "blocked", tone: "rose" } : { t: "on hold", tone: "amber" }],
+    extraTags: [r.leaf.status === "blocked" ? { t: "blocked", tone: "bad" } : { t: "on hold", tone: "amber" }],
     note: r.leaf.statusReason ? `Reason: ${r.leaf.statusReason}` : undefined,
   }));
   // Worded as printed and sent (lib/phaseReport closeoutPrint): "Current
@@ -2986,7 +2986,7 @@ function closeoutSections(co: ReturnType<typeof buildCloseout>, report: ShiftRep
       data: () => [{ k: "stats", items: finalStats }],
     },
     {
-      id: "open", title: "Still open", short: "Open work", count: co.open.length, flag: co.open.some((r) => r.critical) ? "rose" : co.open.length ? "amber" : null,
+      id: "open", title: "Still open", short: "Open work", count: co.open.length, flag: co.open.some((r) => r.critical) ? "bad" : co.open.length ? "amber" : null,
       sub: co.open.length ? "Finish, hand over to operations, or move to the punch list" : "Every step is done",
       body: (print) => co.open.length === 0 ? <Empty>Nothing open.</Empty> : (
         <StepTable print={print} box ownerLine rightHead="Done" rows={openRows} />
@@ -2994,7 +2994,7 @@ function closeoutSections(co: ReturnType<typeof buildCloseout>, report: ShiftRep
       data: () => [co.open.length === 0 ? { k: "empty", text: "Nothing open." } : stepsBlock(openRows, "Done")],
     },
     {
-      id: "blocked", title: "Blocked / on hold", short: "Blocked", count: co.blocked.length, flag: co.blocked.length ? "rose" : null,
+      id: "blocked", title: "Blocked / on hold", short: "Blocked", count: co.blocked.length, flag: co.blocked.length ? "bad" : null,
       body: (print) => co.blocked.length === 0 ? <Empty>Nothing blocked or on hold.</Empty> : (
         <StepTable print={print} ownerLine rightHead="Done" rows={blockedRows} />
       ),
@@ -3044,7 +3044,7 @@ function lookBackSections(lb: LookBack, _report: ShiftReport, c: Ctx): Sec[] {
     // the original plan's finish, and a figure from a forecast says so.
     { label: "Original plan finish", value: c.DTs(f.baseline), tone: "slate" as const },
     { label: f.done ? "Finished" : "Forecast finish", value: c.DTs(f.actual), tone: "slate" as const },
-    { label: `${f.done ? "" : "Forecast "}${f.slipH > 0 ? "late by" : "ahead by"}`.replace(/^l|^a/, (x) => x.toUpperCase()), value: withDays(c.hrs(Math.abs(f.slipH))), tone: (f.slipH >= 1 ? "rose" : f.slipH <= -1 ? "emerald" : "slate") as "rose" | "emerald" | "slate" },
+    { label: `${f.done ? "" : "Forecast "}${f.slipH > 0 ? "late by" : "ahead by"}`.replace(/^l|^a/, (x) => x.toUpperCase()), value: withDays(c.hrs(Math.abs(f.slipH))), tone: (f.slipH >= 1 ? "bad" : f.slipH <= -1 ? "emerald" : "slate") as "bad" | "emerald" | "slate" },
     { label: "Steps that lost time", value: `${lb.setbacks.length}`, tone: (lb.setbacks.length ? "amber" : "emerald") as "amber" | "emerald" },
     { label: "Ahead of plan", value: `${lb.ahead.length}`, tone: (lb.ahead.length ? "emerald" : "slate") as "emerald" | "slate" },
   ];
@@ -3121,7 +3121,7 @@ function lookBackSections(lb: LookBack, _report: ShiftReport, c: Ctx): Sec[] {
       ),
       data: () => [setbacks.length === 0 ? { k: "empty", text: "No step lost an hour or more on its own." } : {
         k: "table", head: ["Step", "WO", "Who", "Lost", "Why"], align: ["left", "left", "left", "right", "left"], nowrap: [3],
-        rows: setbacks.map((s) => [{ t: s.name, note: s.task || undefined }, s.wo, s.crew, { t: signed(s.lostH), tone: "rose", bold: true }, whyLost(s, c).join(" · ")]),
+        rows: setbacks.map((s) => [{ t: s.name, note: s.task || undefined }, s.wo, s.crew, { t: signed(s.lostH), tone: "bad", bold: true }, whyLost(s, c).join(" · ")]),
       }],
     },
     {
@@ -3155,7 +3155,7 @@ function lookBackSections(lb: LookBack, _report: ShiftReport, c: Ctx): Sec[] {
       data: () => [lb.chain.length === 0 ? { k: "empty", text: "The schedule's links don't show a chain into the finish." } : {
         k: "table", head: ["Step", "Planned finish", f.done ? "Finished" : "Finish (forecast)", "Added", "Why"], align: ["left", "left", "left", "right", "left"], nowrap: [1, 2, 3],
         rows: lb.chain.filter((l, i) => Math.abs(l.addedH) >= 1 || i === 0 || i === lb.chain.length - 1).map((l) => [{ t: l.step.name, note: l.step.task || undefined }, c.DTs(l.step.bf), c.DTs(l.step.af),
-          { t: l.addedH >= 1 ? signed(l.addedH) : l.addedH <= -1 ? `made up ${c.hrs(-l.addedH)}` : "-", tone: l.addedH >= 1 ? "rose" : l.addedH <= -1 ? "emerald" : "muted", bold: true }, l.addedH >= 1 ? whyLost(l.step, c).join(" · ") : ""]),
+          { t: l.addedH >= 1 ? signed(l.addedH) : l.addedH <= -1 ? `made up ${c.hrs(-l.addedH)}` : "-", tone: l.addedH >= 1 ? "bad" : l.addedH <= -1 ? "emerald" : "muted", bold: true }, l.addedH >= 1 ? whyLost(l.step, c).join(" · ") : ""]),
       }],
     },
     {
@@ -3419,7 +3419,7 @@ function StandTiles({ actual, planned, standing, gap, done, total, pastDue, past
   const sub = `text-[var(--color-text-muted)] ${print ? "text-[7pt]" : "text-caption"}`;
   const gapTone = standing === "behind" ? "text-[var(--state-overdue-text)]" : standing === "ahead" ? "text-[var(--state-released-text)]" : "";
   const sayWord = say ? say.label[0] + say.label.slice(1).toLowerCase() : "";
-  const sayDot = say?.tone === "rose" ? "var(--state-overdue)" : say?.tone === "emerald" ? "var(--state-released)" : "var(--color-text-faint)";
+  const sayDot = say?.tone === "bad" ? "var(--state-overdue)" : say?.tone === "emerald" ? "var(--state-released)" : "var(--color-text-faint)";
   const pastDueSub = `steps past their finish${pastDueScope ? `, ${pastDueScope}` : ""}${pastDueHeld ? `; ${pastDueHeld} on hold or blocked` : ""}`;
   if (!print) {
     // The one big number: what needs someone now. Never a zero.
@@ -3564,8 +3564,8 @@ function WhyBehind({ why, c, print }: { why: BehindWhy; c: Ctx; print: boolean }
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: string; tone: "emerald" | "rose" | "amber" | "slate" }) {
-  const t = tone === "emerald" ? "text-[var(--state-released-text)]" : tone === "rose" ? "text-[var(--state-overdue-text)]" : tone === "amber" ? "text-[var(--state-held-text)]" : "text-[var(--color-text)]";
+function Stat({ label, value, tone }: { label: string; value: string; tone: "emerald" | "bad" | "amber" | "slate" }) {
+  const t = tone === "emerald" ? "text-[var(--state-released-text)]" : tone === "bad" ? "text-[var(--state-overdue-text)]" : tone === "amber" ? "text-[var(--state-held-text)]" : "text-[var(--color-text)]";
   return (
     // On screen a compact label and value (no big numbers); on paper the
     // framed tile it always was (print: classes).
@@ -3627,14 +3627,14 @@ function Prompts({ items, print, lines = 0, cols = 2 }: { items: string[]; print
 }
 
 
-type TagTone = "rose" | "amber" | "emerald" | "muted" | "wait" | "violet";
+type TagTone = "bad" | "amber" | "emerald" | "muted" | "wait" | "violet";
 interface TagT { t: string; tone: TagTone }
 /** A step's kind or state, said as a dot and a word (never a filled box):
  *  the dot in the state's color, the word colored only when it needs
  *  someone. */
 function TagChip({ t, tone }: TagT) {
-  const dot = tone === "rose" ? "var(--state-overdue)" : tone === "amber" ? "var(--state-held)" : tone === "emerald" ? "var(--state-released)" : tone === "violet" ? "var(--color-current)" : "var(--color-text-faint)";
-  const text = tone === "rose" ? "text-[var(--state-overdue-text)] font-medium" : tone === "amber" ? "text-[var(--state-held-text)] font-medium" : "text-[var(--color-text-muted)]";
+  const dot = tone === "bad" ? "var(--state-overdue)" : tone === "amber" ? "var(--state-held)" : tone === "emerald" ? "var(--state-released)" : tone === "violet" ? "var(--color-current)" : "var(--color-text-faint)";
+  const text = tone === "bad" ? "text-[var(--state-overdue-text)] font-medium" : tone === "amber" ? "text-[var(--state-held-text)] font-medium" : "text-[var(--color-text-muted)]";
   return (
     <span className={`inline-flex items-center gap-1 max-w-full whitespace-nowrap text-caption print:text-caption align-middle ${text}`}>
       <span aria-hidden className="w-1.5 h-1.5 rounded-full shrink-0 print:hidden" style={{ background: dot }} />{t.charAt(0).toUpperCase() + t.slice(1)}
@@ -3650,7 +3650,7 @@ function CriticalTag({ print }: { print?: boolean }) {
 /** What's going on with a step, as one quiet line: how far behind (red only
  *  past most of a shift), late, what it waits on — the first word capitalised. */
 const TONE_TEXT: Record<TagTone, string> = {
-  rose: "text-[var(--state-overdue-text)] font-medium",
+  bad: "text-[var(--state-overdue-text)] font-medium",
   amber: "text-[var(--state-held-text)] font-medium",
   emerald: "text-[var(--state-released-text)] font-medium",
   muted: "text-[var(--color-text-muted)]",
@@ -3672,7 +3672,7 @@ function StatusLine({ tags, print }: { tags: TagT[]; print?: boolean }) {
   );
 }
 
-type NumTone = "rose" | "amber" | "slate";
+type NumTone = "bad" | "amber" | "slate";
 /** The order on the list: a plain number — colour is for problems. */
 function Num({ n }: { n: number; tone?: NumTone }) {
   return <span className="inline-block min-w-[14px] text-right font-display text-caption text-[var(--color-text-muted)] tabular-nums">{n}</span>;
@@ -3933,7 +3933,7 @@ function DoneTasks({ rows, print, stamps = false, T, sort, onEdit }: { rows: Don
   const { box: sortBox, grip, indicator: sortLine, moving } = useSortRows(print ? undefined : sort?.onReorder);
   const hasWo = rows.some((x) => x.wo);
   const resultCls = (t: string) => (t === "amber" ? "text-[var(--state-held-text)]" : "text-[var(--state-released-text)]");
-  const vsCls = (t?: string) => (t === "rose" ? "text-[var(--state-overdue-text)]" : "text-[var(--state-released-text)]");
+  const vsCls = (t?: string) => (t === "bad" ? "text-[var(--state-overdue-text)]" : "text-[var(--state-released-text)]");
   const cell = print ? "px-1 py-[1px]" : "px-2 py-1.5";
   const pctLine = (x: DoneTask) => [x.taskPct ? `${x.own ? "" : "task "}${x.taskPct.pct}% done${x.taskPct.plan != null ? ` · plan ${x.taskPct.plan}%` : ""}` : null, x.count ?? null].filter(Boolean).join(" · ") || null;
   const whyLine = (x: DoneTask) => x.why && <div className={`mt-0.5 italic font-medium text-[var(--state-held-text)] ${print ? "text-[7.5pt]" : "text-caption"}`}>Why behind: {x.why}</div>;

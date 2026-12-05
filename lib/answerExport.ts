@@ -59,7 +59,7 @@ function inlineHtml(text: string): string {
 }
 
 /** A claim with no citation is marked on the page it's sent on, too. */
-const NO_SOURCE_HTML = ` <span style="background-color:#ffe4e6;color:#be123c;font-size:12px;font-weight:bold;padding:0 6px;border-radius:6px">No source</span>`;
+const NO_SOURCE_HTML = ` <span style="background-color:#fef3f1;color:#c42323;font-size:12px;font-weight:bold;padding:0 6px;border-radius:6px">No source</span>`;
 const claimHtml = (text: string) => inlineHtml(text) + (hasSource(text) ? "" : NO_SOURCE_HTML);
 const claimText = (text: string) => inlineText(text) + (hasSource(text) ? "" : " [NO SOURCE]");
 

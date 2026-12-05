@@ -61,7 +61,7 @@ import {
 
 export type Tone =
   | "blue" | "orange" | "indigo" | "violet" | "emerald"
-  | "purple" | "amber" | "cyan" | "rose" | "slate";
+  | "purple" | "amber" | "cyan" | "slate";
 
 // A widget's tone is only a tag now: every chip is the same quiet ink, since
 // color means status (red, amber, green) and tap (orange), nothing else.
@@ -717,7 +717,7 @@ export const WIDGET_CATALOG: Record<WidgetType, WidgetMeta> = {
   },
   attention: {
     type: "attention", title: "Notifications", description: "Everything waiting on you, with filters.",
-    icon: Bell, tone: "rose", href: "/inbox", cta: "Open command deck", category: "You",
+    icon: Bell, tone: "slate", href: "/inbox", cta: "Open command deck", category: "You",
     defaultW: 6, defaultH: 6, minW: 4, minH: 4, Body: AttentionBody,
   },
   suggestedActions: {
@@ -766,7 +766,7 @@ export const WIDGET_CATALOG: Record<WidgetType, WidgetMeta> = {
   },
   adminAudit: {
     type: "adminAudit", title: "Audit log", description: "Immutable change history, filterable.",
-    icon: ScrollText, tone: "rose", href: "/admin/audit", cta: "Open audit log", category: "Admin",
+    icon: ScrollText, tone: "slate", href: "/admin/audit", cta: "Open audit log", category: "Admin",
     defaultW: 6, defaultH: 4, minW: 3, minH: 3, adminOnly: true,
     settings: [{ key: "onlyMine", type: "toggle", label: "Only my activity", default: false }],
     Body: AdminAuditBody,

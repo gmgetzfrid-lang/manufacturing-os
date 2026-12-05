@@ -3,7 +3,7 @@
 // a record drawn twice (equipment on two projects) is one record.
 
 import { describe, it, expect } from "vitest";
-import { focusTree, aspectsFor, focusSummary, focusEmpty, ASPECTS, type FocusNode } from "@/lib/estateFocus";
+import { focusTree, aspectsFor, focusSummary, focusParts, focusEmpty, ASPECTS, SUBJECT, type FocusNode } from "@/lib/estateFocus";
 import { estateGlobe } from "@/lib/estate3d";
 import { siteFacts, recordLines } from "@/lib/siteShowcase";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
@@ -54,6 +54,55 @@ describe("aspects", () => {
       const a = aspectsFor(f);
       for (const x of ASPECTS[f]) expect(a[x.key]).toBe(x.on);
     }
+  });
+});
+
+describe("one vocabulary: each layer and view names the kind it draws", () => {
+  it("each layer carries the mark of what it puts on the map", () => {
+    const role = (f: keyof typeof ASPECTS, k: string) => ASPECTS[f].find((a) => a.key === k);
+    expect(role("area", "types")?.role).toBe("type");
+    expect(role("area", "unplaced")?.role).toBe("unplaced");
+    expect(role("equipment", "byArea")?.role).toBe("areaGroup");
+    expect(role("equipment", "bareOnly")).toMatchObject({ role: "asset", hollow: true });
+    expect(role("document", "byStatus")?.role).toBe("status");
+    expect(role("document", "retired")).toMatchObject({ role: "document", hollow: true });
+    expect(role("project", "closed")).toMatchObject({ role: "project", faded: true });
+    expect(role("project", "equipment")?.role).toBe("asset");
+  });
+  it("each view is about its own kind", () => {
+    expect(SUBJECT).toEqual({ area: ["area"], equipment: ["asset"], document: ["document"], project: ["project"] });
+  });
+});
+
+describe("the count line: what's in view, kind by kind", () => {
+  const parts = (f: Parameters<typeof focusTree>[0], st = {}) => focusParts(f, focusTree(f, nodes, edges, st)).map((p) => `${p.count} ${p.noun}`);
+  it("areas: areas, equipment, documents first, then projects and what isn't placed", () => {
+    expect(parts("area")).toEqual(["2 operating areas", "3 equipment", "4 documents", "3 projects", "1 not placed"]);
+    expect(focusParts("area", focusTree("area", nodes, edges))[0].role).toBe("area");
+    expect(parts("area", { docs: false, projects: false })).toEqual(["2 operating areas", "3 equipment"]);
+  });
+  it("counts an equipment type once however many areas it is in", () => {
+    const many = Array.from({ length: 20 }, (_, i) => N(`asset:p${i}`, "asset", `P-${i + 1}`, { category: i % 2 ? "Pumps" : "Vessels" }));
+    const ns = [...nodes, ...many];
+    const es = [...edges, ...many.map((a, i) => ({ a: a.id, b: i < 10 ? "cbunit:20" : "cbunit:30", type: "unit" as const }))];
+    const t = focusTree("area", ns, es, { docs: false, projects: false });
+    // Five groups on the map (Vessels and Pumps in both areas, Exchangers
+    // in one), three types of equipment.
+    expect(t.filter((x) => x.kind === "category")).toHaveLength(5);
+    expect(focusParts("area", t).find((x) => x.role === "type")).toEqual({ role: "type", count: 3, noun: "equipment types" });
+  });
+  it("equipment: types, equipment, documents, and areas when split by area", () => {
+    expect(parts("equipment")).toEqual(["2 equipment types", "3 equipment", "3 documents"]);
+    expect(parts("equipment", { byArea: true })).toEqual(["2 equipment types", "3 equipment", "3 documents", "2 operating areas"]);
+  });
+  it("documents: libraries, documents, statuses", () => {
+    expect(parts("document")).toEqual(["1 library", "3 documents", "2 statuses"]);
+    expect(parts("document", { byStatus: false })).toEqual(["1 library", "3 documents"]);
+    // Superseded on: the one in no library brings its own group.
+    expect(parts("document", { retired: true })).toEqual(["2 libraries", "4 documents", "3 statuses"]);
+  });
+  it("projects: a piece on two projects is one piece", () => {
+    expect(parts("project")).toEqual(["2 projects", "2 documents", "1 equipment"]);
   });
 });
 

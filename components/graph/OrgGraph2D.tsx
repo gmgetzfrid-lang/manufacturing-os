@@ -11,7 +11,8 @@ import React from "react";
 import type { GraphNode, GraphEdge, GraphNodeType, GraphEdgeType } from "@/lib/orgGraph";
 import type { GraphSim } from "@/lib/graphSim";
 import { groupColorFor, type GraphSettings } from "@/lib/graphSettings";
-import { NODE_COLORS, EDGE_RGB, ACCENT, rgbOf } from "@/components/graph/graphTheme";
+import { useTheme } from "@/components/providers/ThemeProvider";
+import { EDGE_RGB, ACCENT, ROLE, SHEET_EDGE_LIGHT, TYPE_ROLE, nodeColorFor, mixHex, rgbOf, themeColor } from "@/components/graph/graphTheme";
 
 const BASE_R: Record<GraphNodeType, number> = {
   document: 3.5, asset: 4, unit: 7, library: 6, project: 6, plant: 8, plot: 6, finding: 4.5,
@@ -42,6 +43,9 @@ export default function OrgGraph2D({
 }: Props) {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const wrapRef = React.useRef<HTMLDivElement | null>(null);
+  // The canvas paints the page's own surface, so each kind takes its fill
+  // for the page's mode (design rule C10). Read live by the draw loop.
+  const dark = useTheme().mode === "dark";
 
   const camRef = React.useRef<Camera>({ x: 0, y: 0, scale: 0.55 });
   // Eased camera: we render toward this target instead of snapping to it.
@@ -56,8 +60,8 @@ export default function OrgGraph2D({
   // Node scale-in animation: id → 0..1 progress, so new nodes grow in.
   const bornRef = React.useRef(new Map<string, number>());
 
-  const live = React.useRef({ nodes, edges, sim, settings, query, selectedId, highlightIds, pathIds, regions, onSelect, onOpen, onSettled });
-  live.current = { nodes, edges, sim, settings, query, selectedId, highlightIds, pathIds, regions, onSelect, onOpen, onSettled };
+  const live = React.useRef({ nodes, edges, sim, settings, query, selectedId, highlightIds, pathIds, regions, onSelect, onOpen, onSettled, dark });
+  live.current = { nodes, edges, sim, settings, query, selectedId, highlightIds, pathIds, regions, onSelect, onOpen, onSettled, dark };
 
   // ── Fly to a set of nodes ──────────────────────────────────────────────
   React.useEffect(() => {
@@ -101,7 +105,7 @@ export default function OrgGraph2D({
     const draw = () => {
       if (!alive) return;
       raf = requestAnimationFrame(draw);
-      const { nodes: ns, edges: es, sim: s, settings: st, query: q, selectedId: sel, highlightIds, pathIds, regions: regs } = live.current;
+      const { nodes: ns, edges: es, sim: s, settings: st, query: q, selectedId: sel, highlightIds, pathIds, regions: regs, dark } = live.current;
 
       const running = s.tick();
       if (!running && !wasSettled) { wasSettled = true; live.current.onSettled?.(); }
@@ -125,6 +129,8 @@ export default function OrgGraph2D({
       const bodyFont = styles.getPropertyValue("--font-sans").trim() || "system-ui, sans-serif";
       const displayFont = styles.getPropertyValue("--font-display").trim() || bodyFont;
       const pathRgb = rgbOf(ACCENT.path);
+      // A ring's inside is its color most of the way to the page.
+      const bgHex = themeColor("--color-surface-2", dark ? "#151b26" : "#f8fafc");
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = bg;
@@ -243,14 +249,18 @@ export default function OrgGraph2D({
         if (isGold || inPath) dim = 1;
 
         const r = (BASE_R[n.type] + Math.min(9, Math.sqrt(n.degree) * 1.1)) * st.nodeScale * ease;
-        // Structure is graphite; the node you are on is in the signal color.
+        // Each kind in its own color and shape, as on the site map and the
+        // legends (graphTheme KIND); the node you are on is in the signal color.
         const color = inPath ? ACCENT.path
           : isSpot ? ACCENT.focus
           : isGold ? ACCENT.found
-          : (groupColorFor(n, st.groups) ?? NODE_COLORS[n.type]);
+          : (groupColorFor(n, st.groups) ?? nodeColorFor(n.type, dark));
+        const role = TYPE_ROLE[n.type];
+        const shape = role ? ROLE[role].shape : 0;
 
-        // Halo — the cheap trick that reads as "expensive".
-        if (st.glow && (isSpot || isGold || inPath || matches)) {
+        // Halo, on the dark page only: a glow is light added to dark, and on
+        // a light page it only washes out (as the 3D map does).
+        if (st.glow && dark && (isSpot || isGold || inPath || matches)) {
           const glow = ctx.createRadialGradient(p.x, p.y, r * 0.4, p.x, p.y, r * 3.2);
           glow.addColorStop(0, `${color}66`);
           glow.addColorStop(1, `${color}00`);
@@ -263,8 +273,29 @@ export default function OrgGraph2D({
         ctx.globalAlpha = dim;
         ctx.fillStyle = color;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-        ctx.fill();
+        if (shape === 3) {
+          // A project: a diamond.
+          const d = r * 1.15;
+          ctx.moveTo(p.x, p.y - d); ctx.lineTo(p.x + d, p.y); ctx.lineTo(p.x, p.y + d); ctx.lineTo(p.x - d, p.y); ctx.closePath();
+          ctx.fill();
+        } else if (shape === 2) {
+          // A document: a sheet, with a fine edge on the light page.
+          const sw = r * 1.5, sh = r * 1.95;
+          ctx.roundRect(p.x - sw / 2, p.y - sh / 2, sw, sh, r * 0.3);
+          ctx.fill();
+          if (!dark) { ctx.strokeStyle = SHEET_EDGE_LIGHT; ctx.lineWidth = 1 / cam.scale; ctx.stroke(); }
+        } else if (shape === 1 || shape === 4) {
+          // A group (a library, a plot plan): a ring in its color.
+          const ring = Math.max(1.5 / cam.scale, r * 0.3);
+          ctx.arc(p.x, p.y, r - ring / 2, 0, Math.PI * 2);
+          ctx.fillStyle = mixHex(color, bgHex, 0.62);
+          ctx.fill();
+          ctx.strokeStyle = color; ctx.lineWidth = ring;
+          ctx.stroke();
+        } else {
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         if (isSpot || matches || isGold || inPath) {
           ctx.strokeStyle = inPath ? ACCENT.path : (isGold || matches) && !isSpot ? ACCENT.search : textColor;

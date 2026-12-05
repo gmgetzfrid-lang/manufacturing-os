@@ -123,7 +123,7 @@ export default function CompanyProfilePage() {
   // The score is the one big number (colored only when its band asks for
   // attention); jobs and incidents sit small beside it.
   const facts: HeroFact[] = profile ? [
-    ...(sc?.composite != null ? [{ label: "Score", value: Math.round(sc.composite), hero: true, tone: band.tone === "amber" ? "warn" as const : band.tone === "rose" ? "bad" as const : undefined }] : []),
+    ...(sc?.composite != null ? [{ label: "Score", value: Math.round(sc.composite), hero: true, tone: band.tone === "amber" ? "warn" as const : band.tone === "bad" ? "bad" as const : undefined }] : []),
     { label: "Jobs", value: profile.projects.length },
     { label: <span title="Recordable injuries and stop works">Incidents</span>, value: bad, tone: bad > 0 ? "bad" : undefined },
   ] : [];

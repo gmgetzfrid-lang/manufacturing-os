@@ -82,10 +82,11 @@ export const DEFAULT_GRAPH_SETTINGS: GraphSettings = {
 };
 
 /** Palette offered when adding a colour group — chosen to stay legible in
- *  both themes and to stay distinct from the built-in node-type colours. */
+ *  both themes and to stay distinct from the built-in node-type colours.
+ *  No pink, rose or fuchsia (design rule C8). */
 export const GROUP_PALETTE = [
   "#ef4444", "#f97316", "#eab308", "#22c55e",
-  "#06b6d4", "#6366f1", "#d946ef", "#f43f5e",
+  "#06b6d4", "#6366f1", "#854d0e", "#334155",
 ];
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");

@@ -295,9 +295,9 @@ export function formText(f: ShiftForm, off: Iterable<FormRowId> = [], shown: For
  *  pieces picked): plain data, drawn here. */
 export interface FormDocxHeader {
   kind?: string; project?: string; when?: string; asOf?: string;
-  status?: { label: string; detail?: string; key?: string; tone: "rose" | "amber" | "emerald" | "slate" | "muted" };
+  status?: { label: string; detail?: string; key?: string; tone: "bad" | "amber" | "emerald" | "slate" | "muted" };
   standLine?: string;
-  tiles?: Array<{ label: string; value: string; tone: "rose" | "amber" | "emerald" | "slate" | "muted" }>;
+  tiles?: Array<{ label: string; value: string; tone: "bad" | "amber" | "emerald" | "slate" | "muted" }>;
   bars?: { done: number; plan: number; from: string; to: string };
 }
 
@@ -307,7 +307,7 @@ const run = (t: string, o: { b?: boolean; u?: boolean; sz?: number; color?: stri
   `<w:r>${o.b || o.u || o.sz || o.color ? `<w:rPr>${o.b ? "<w:b/>" : ""}${o.color ? `<w:color w:val="${o.color}"/>` : ""}${o.sz ? `<w:sz w:val="${o.sz}"/><w:szCs w:val="${o.sz}"/>` : ""}${o.u ? '<w:u w:val="single"/>' : ""}</w:rPr>` : ""}<w:t xml:space="preserve">${xe(t)}</w:t></w:r>`;
 const BORDER = (c = "D5DAE6") => `<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="${c}"/><w:left w:val="single" w:sz="4" w:space="0" w:color="${c}"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="${c}"/><w:right w:val="single" w:sz="4" w:space="0" w:color="${c}"/></w:tcBorders>`;
 const TONE_FILL: Record<string, { fill: string; color: string }> = {
-  rose: { fill: "FFF1F2", color: "9F1239" }, amber: { fill: "FFFBEB", color: "92400E" }, emerald: { fill: "ECFDF5", color: "065F46" },
+  bad: { fill: "FEF3F1", color: "C42323" }, amber: { fill: "FFFBEB", color: "92400E" }, emerald: { fill: "ECFDF5", color: "065F46" },
   slate: { fill: "F1F5F9", color: "0F172A" }, muted: { fill: "F1F5F9", color: "475569" },
 };
 const cell = (w: number, inner: string, o: { fill?: string; border?: boolean; pad?: [number, number]; span?: number } = {}) =>

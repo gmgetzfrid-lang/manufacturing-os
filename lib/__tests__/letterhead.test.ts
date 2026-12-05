@@ -166,7 +166,7 @@ describe("what to watch on the next shift", () => {
   const num = (id: string | null | undefined) => ({ h17: 1, h12: 2, om: 3, ct: 4 } as Record<string, number>)[id ?? ""];
   it("badly behind (and what waits on it), carried over (and what it waits on), how much is critical", () => {
     expect(watchLines(rows, report, { hrs: (h) => `${h} h` }, num)).toEqual([
-      { tone: "rose", strong: "V-7 Open Internal Manways is 20.3 h behind", rest: " - Clean Tower (Orbijet Internals) can't start until it's done, and it's on the critical path." },
+      { tone: "bad", strong: "V-7 Open Internal Manways is 20.3 h behind", rest: " - Clean Tower (Orbijet Internals) can't start until it's done, and it's on the critical path." },
       { tone: "amber", strong: "2 carried over from earlier shifts", rest: " - both wait on steps not on this list (Pull Bundle, Complete 100% Tube and Shell Inspection)." },
       { tone: "slate", strong: "2 of 4 steps are critical", rest: " - #3, #4." },
     ]);

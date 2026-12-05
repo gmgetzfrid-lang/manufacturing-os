@@ -141,7 +141,7 @@ describe("the update as it goes out", () => {
     kind: "Shift turnover", project: "Transmix-1", when: "Day shift Fri, Oct 30 → Night shift Fri, Oct 30", asOf: "", sections: [
       { id: "stand", title: "Where we stand", blocks: [] },
       { id: "done", title: "Done", blocks: [] },
-      { id: "held", title: "Held", flag: "rose", blocks: [] },
+      { id: "held", title: "Held", flag: "bad", blocks: [] },
       { id: "safety", title: "Safety focus", offByDefault: true, blocks: [] },
     ],
   } as unknown as ExportDoc;

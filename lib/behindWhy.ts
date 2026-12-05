@@ -255,7 +255,7 @@ export function chainText(ch: BehindChain, f: { DTs: (ms: number) => string; hrs
   return { title: `${hd.parentName ? `${hd.parentName}: ` : ""}${hd.name}`, state, facts: facts.join(" "), waiting, split };
 }
 
-const CAUSE_EXPORT_TONE: Record<BehindCause, Tone> = { discovery: "slate", added: "amber", held: "rose", own: "slate" };
+const CAUSE_EXPORT_TONE: Record<BehindCause, Tone> = { discovery: "slate", added: "amber", held: "bad", own: "slate" };
 
 /** The same, as blocks for the emailed update: the causes, then a table of
  *  what holds each chain up (the eight biggest, and how much more). For a
@@ -281,8 +281,8 @@ export function behindWhyBlocks(why: BehindWhy, f: { DTs: (ms: number) => string
             // The state is in the facts ("Not started - nothing it waits on
             // is open"), so the title is the step alone.
             { t: t.facts ? t.title : `${t.title} - ${t.state}`, bold: true, sub: [t.facts, t.waiting, t.split].filter((x): x is string => !!x).map((x) => ({ t: x })) },
-            { t: chainLabel(ch).short, tone: chainLabel(ch).flag ? "rose" as const : CAUSE_EXPORT_TONE[ch.cause] },
-            { t: h(ch.hours), bold: true, tone: chainLabel(ch).flag ? "rose" as const : "slate" as const },
+            { t: chainLabel(ch).short, tone: chainLabel(ch).flag ? "bad" as const : CAUSE_EXPORT_TONE[ch.cause] },
+            { t: h(ch.hours), bold: true, tone: chainLabel(ch).flag ? "bad" as const : "slate" as const },
           ];
         }),
         ...(rest.length ? [[{ t: `+ ${rest.length} more`, tone: "muted" as const }, "", h(rest.reduce((a, x) => a + x.hours, 0))]] : []),

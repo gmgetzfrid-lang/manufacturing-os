@@ -222,12 +222,12 @@ export function turnoverUpdate(report: ShiftReport, f: UpdateFormat, look: Updat
   // ── 1. Where we stand — the numbers, and the steps that make the gap.
   const finishPassed = overall.plannedFinish != null && report.now > overall.plannedFinish && overall.actualPct < 100;
   const gap = report.goals.gapHours;
-  const standTone = overall.standing === "behind" ? "rose" as const : overall.standing === "ahead" ? "emerald" as const : "slate" as const;
+  const standTone = overall.standing === "behind" ? "bad" as const : overall.standing === "ahead" ? "emerald" as const : "slate" as const;
   out.push({
     id: "stand", title: "Where we stand",
     sub: [look.standPhase ? `${look.standPhase} only` : null,
       overall.plannedFinish ? `Day ${overall.daysElapsed} of ${overall.daysTotal} · planned finish ${f.D(overall.plannedFinish)}${finishPassed ? " - passed" : ""}${look.forecast ? ` · ${forecastText(look.forecast, f)}` : ""}` : null].filter(Boolean).join(" · ") || undefined,
-    flag: overall.standing === "behind" ? "rose" : null,
+    flag: overall.standing === "behind" ? "bad" : null,
     blocks: [
       {
         k: "overview",
@@ -268,7 +268,7 @@ export function turnoverUpdate(report: ShiftReport, f: UpdateFormat, look: Updat
           textLabels: ["", "WO", "", "by", "", "vs plan"], nowrap: [1, 5],
           list: { title: 0, tag: 1, lines: [[3], [2]], right: 4, under: [5] },
           rows: byTaskDone.map((x) => [
-            { t: x.task, bold: true, ...(x.taskPct || x.count || x.critical ? { sub: [...(x.critical ? [{ t: "Critical path", tone: "rose" as const }] : []), ...(x.taskPct || x.count ? [{ t: [x.taskPct ? pctText(x.taskPct)!.replace(/^task /, x.own ? "" : "task ") : null, x.count ?? null].filter(Boolean).join(" · ") }] : [])] } : {}) }, x.woShown,
+            { t: x.task, bold: true, ...(x.taskPct || x.count || x.critical ? { sub: [...(x.critical ? [{ t: "Critical path", tone: "bad" as const }] : []), ...(x.taskPct || x.count ? [{ t: [x.taskPct ? pctText(x.taskPct)!.replace(/^task /, x.own ? "" : "task ") : null, x.count ?? null].filter(Boolean).join(" · ") }] : [])] } : {}) }, x.woShown,
             // The step done last and the one still going, labeled: its time when
             // times are on, its WO when the task has several, its own comment.
             (() => {
@@ -331,7 +331,7 @@ export function turnoverUpdate(report: ShiftReport, f: UpdateFormat, look: Updat
     const c = r.leaf.id ? comp.get(r.leaf.id) : undefined;
     const pn = pathNote(r, f.hrs);
     return [
-      ...(r.critical ? [{ t: "Critical path", tone: "rose" as const }] : []),
+      ...(r.critical ? [{ t: "Critical path", tone: "bad" as const }] : []),
       ...(pn ? [{ t: pn[0].toUpperCase() + pn.slice(1), tone: "amber" as const }] : []),
       ...(c ? [{ t: `Same crew as critical work (${c.crew}): ${c.critical.slice(0, 2).map((x) => x.leaf.name).join(", ")} goes first`, tone: "amber" as const }] : []),
       ...(discoveryOf(r.leaf) ? [{ t: `${ADDED[addedKind(discoveryOf(r.leaf))].word} - ${discoveryOf(r.leaf)!.what}`, tone: "slate" as const }] : []),
@@ -390,7 +390,7 @@ export function turnoverUpdate(report: ShiftReport, f: UpdateFormat, look: Updat
       // The other crew's next shift starts when the next shift ends.
       id: "carries", title: `Carries over to ${other} shift - ${f.D(next.end)}`,
       sub: [carries.length ? `${carries.length} for the ${other} crew` : null, held.length ? `${held.length} blocked or on hold` : null].filter(Boolean).join(" · ") + ` - not the ${next.kind} shift's work`,
-      flag: held.some((r) => r.status === "blocked") ? "rose" : null,
+      flag: held.some((r) => r.status === "blocked") ? "bad" : null,
       blocks: [{
         k: "table", head: ["Task", "Step", "WO", "Who", "Why it carries", "Done", "vs plan"], align: ["left", "left", "left", "left", "left", "right", "right"],
         textLabels: ["", "", "WO", "by", "", "done", "vs plan"], nowrap: [2, 5, 6],
@@ -412,7 +412,7 @@ export function turnoverUpdate(report: ShiftReport, f: UpdateFormat, look: Updat
     out.push({
       id: "after", title: `${shiftName(nx)} plan - ${f.D(nx.start)} ${f.win(nx)}`,
       sub: [`${list.length} step${list.length === 1 ? "" : "s"} for the ${nx.kind} crew (${f.hrs(hrs)})`, held.length ? `${held.length} blocked or on hold` : null].filter(Boolean).join(" · "),
-      flag: held.some((r) => r.status === "blocked") ? "rose" : null,
+      flag: held.some((r) => r.status === "blocked") ? "bad" : null,
       blocks: [
         list.length ? {
           k: "table", head: ["Task", "Step", "WO", "Who", "When", "Done", "Goal", "vs plan"], align: ["left", "left", "left", "left", "left", "right", "right", "right"],
@@ -421,7 +421,7 @@ export function turnoverUpdate(report: ShiftReport, f: UpdateFormat, look: Updat
           rows: [...byTask(shown, (r) => [stepCell(r), wo(r), who(r), when(r), `${r.percent}%`, goal(r), vs(r)], taskSub, false), ...more(list.length - shown.length, 8)],
         } as ExportBlock : { k: "note", text: ar.goals.byPlan ? "Nothing left open on the plan." : `Nothing planned for the ${shiftName(nx).toLowerCase()}.` } as ExportBlock,
         ...(set ? [{ k: "note", text: set } as ExportBlock] : ar.goals.byPlan ? [] : [{ k: "note", text: `No plan set: the schedule's list, with what the ${other} crew leaves open.` } as ExportBlock]),
-        ...(held.length ? [{ k: "note", text: `Blocked or on hold, on no shift's list: ${held.map((r) => `${r.leaf.name}${r.reason ? ` (${r.reason})` : ""}`).join("; ")}.`, tone: "rose" } as ExportBlock] : []),
+        ...(held.length ? [{ k: "note", text: `Blocked or on hold, on no shift's list: ${held.map((r) => `${r.leaf.name}${r.reason ? ` (${r.reason})` : ""}`).join("; ")}.`, tone: "bad" } as ExportBlock] : []),
       ],
     });
   }
@@ -433,7 +433,7 @@ export function turnoverUpdate(report: ShiftReport, f: UpdateFormat, look: Updat
   if (topics.length) {
     out.push({
       id: "safety", title: `Safety topics - ${shiftName(next).toLowerCase()}`, offByDefault: true,
-      blocks: topics.map((t, i) => ({ k: "bullets", title: `${i + 1}. ${t.title}`, lead: `${t.kicker} - ${t.why}`, tone: i === 0 ? "slate" : i === 1 ? "rose" : "amber", items: t.points.map((p) => p.say), sources: talkSources(t) } as ExportBlock)),
+      blocks: topics.map((t, i) => ({ k: "bullets", title: `${i + 1}. ${t.title}`, lead: `${t.kicker} - ${t.why}`, tone: i === 0 ? "slate" : i === 1 ? "bad" : "amber", items: t.points.map((p) => p.say), sources: talkSources(t) } as ExportBlock)),
     });
   }
 
@@ -543,7 +543,7 @@ export function discoveryBlock(list: Discovery[], f: { DTs: (ms: number) => stri
       f.DTs(d.record.foundAt),
       { t: d.task?.name ?? "", bold: true, ...(d.task?.workOrderRef ? { sub: [{ t: `WO ${d.task.workOrderRef}` }] } : {}) },
       { t: ADDED[addedKind(d.record)].word, ...(d.record.approvedBy ? { sub: [{ t: `Approved by ${d.record.approvedBy}`, tone: "muted" as const }] } : {}) },
-      { t: now ? impactNowLine(d, f.hrs, f.word, f.tz) : impactLine(d.record.impact, f.hrs, f.word), tone: d.record.impact.critical ? "rose" : "slate", bold: d.record.impact.critical },
+      { t: now ? impactNowLine(d, f.hrs, f.word, f.tz) : impactLine(d.record.impact, f.hrs, f.word), tone: d.record.impact.critical ? "bad" : "slate", bold: d.record.impact.critical },
     ] as ExportCell[]),
     notes: list.map((d) => `${d.record.what.trim().replace(/\.$/, "")}. Work it added, ${d.steps.length} step${d.steps.length === 1 ? "" : "s"}: ${d.steps.map((m) => discoveryStepLine(m, f.hrs)).join("; ")}.`),
   } as ExportBlock;

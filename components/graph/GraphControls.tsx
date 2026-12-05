@@ -18,13 +18,25 @@ import {
   DEFAULT_GRAPH_SETTINGS, GROUP_PALETTE,
   type GraphSettings, type ColorGroup,
 } from "@/lib/graphSettings";
-import { NODE_COLORS } from "@/components/graph/graphTheme";
+import { TYPE_ROLE, nodeColorFor } from "@/components/graph/graphTheme";
+import { KindMark } from "@/components/graph/KindMark";
+import { useTheme } from "@/components/providers/ThemeProvider";
 
 const TYPE_LABELS: Record<GraphNodeType, string> = {
   document: "Documents", asset: "Equipment", unit: "Units",
   library: "Libraries", project: "Projects", plant: "Plants", plot: "Plot plans", finding: "Findings",
 };
 const TYPE_ORDER: GraphNodeType[] = ["unit", "asset", "document", "library", "project", "plant", "plot", "finding"];
+
+/** A record kind's mark, the shape and color the map draws it in (a
+ *  finding, which has no kind on the map, keeps a dot in the held color).
+ *  Used on the filters here and in the lists on /graph. */
+export function TypeMark({ type, size = 8 }: { type: GraphNodeType; size?: number }) {
+  const { mode } = useTheme();
+  const role = TYPE_ROLE[type];
+  if (role) return <KindMark role={role} size={size} />;
+  return <span aria-hidden className="rounded-full shrink-0" style={{ width: size, height: size, backgroundColor: nodeColorFor(type, mode === "dark") }} />;
+}
 
 function Section({ icon: Icon, title, children, defaultOpen = false }: {
   icon: React.ComponentType<{ className?: string }>;
@@ -117,7 +129,7 @@ export default function GraphControls({
   return (
     // On a phone the row leaves room for Insights on the left and wraps
     // (3D's Estate/Web drops under) instead of running over it.
-    <div className="absolute top-2 right-3 z-10 flex flex-col items-end gap-2 max-h-[calc(100%-1rem)]">
+    <div data-map-overlay className="absolute top-2 right-3 z-10 flex flex-col items-end gap-2 max-h-[calc(100%-1rem)]">
       <div className="flex items-center justify-end flex-wrap gap-1.5 max-sm:max-w-[calc(100vw-11.5rem)]">
         {/* 2D / 3D — the switch people will reach for first. */}
         <div className="inline-flex rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)]/90 backdrop-blur p-0.5 shadow-sm">
@@ -168,7 +180,7 @@ export default function GraphControls({
                   <label key={t} className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={!settings.hiddenTypes.includes(t)}
                       onChange={() => toggleType(t)} className="accent-[var(--color-text)]" />
-                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: NODE_COLORS[t] }} />
+                    <TypeMark type={t} size={10} />
                     <span className="flex-1 text-body font-medium text-[var(--color-text)]">{TYPE_LABELS[t]}</span>
                     <span className="text-body font-display tabular-nums text-[var(--color-text-faint)]">{counts[t]}</span>
                   </label>
@@ -239,7 +251,7 @@ export default function GraphControls({
                 onChange={(v) => onChange({ curvedLinks: v })} />
               <Toggle label="Glow" checked={settings.glow}
                 onChange={(v) => onChange({ glow: v })}
-                hint="Halos in 2D, additive blending in 3D." />
+                hint="Halos in 2D, additive blending in 3D, in dark mode only: a light page never glows." />
             </div>
           </Section>
 

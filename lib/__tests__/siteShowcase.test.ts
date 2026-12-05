@@ -3,7 +3,7 @@
 // documents that are folded away.
 
 import { describe, it, expect } from "vitest";
-import { siteFacts, lensItems, nodeForLink, metaLines, findOnMap, agoShort, type LensColors } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, lensSummary, nodeForLink, metaLines, findOnMap, agoShort, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, type LensColors } from "@/lib/siteShowcase";
 import { estateGlobe } from "@/lib/estate3d";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
@@ -32,7 +32,7 @@ const edges: GraphEdge[] = [
   { a: "doc:t", b: "asset:v", type: "mention" },
   { a: "doc:lost", b: "lib:a", type: "library" },
 ];
-const colors: LensColors = { late: "#d00", turn: "#d90", news: "#89c", changed: "#26e", gap: "#d91", out: "#27e", draft: "#8ad" };
+const colors: LensColors = { late: "#d00", turn: "#d90", changed: "#26e", gap: "#d91", out: "#27e", draft: "#8ad" };
 
 describe("site facts", () => {
   const f = siteFacts(nodes, edges, NOW);
@@ -85,24 +85,124 @@ describe("what each view lights", () => {
     expect(v.lights.get("doc:s")).toBe(colors.changed);
   });
 
-  it("needs: late is red, your turn amber, the rest soft; off-map ones are counted", () => {
+  it("needs: only what's late or your turn (the Today card's number); late is red, your turn amber", () => {
     const needs = [
       { key: "a", name: "SHT05", todo: "Approve Rev 3", link: "/documents/pid?doc=s&ask=approve", overdue: true, yourTurn: true },
       { key: "b", name: "V-14", todo: "Inspection due", link: "/assets/V-14", overdue: false, yourTurn: true },
       { key: "c", name: "Shift note", todo: "Read it", link: "/shift/123", overdue: false, yourTurn: false },
+      { key: "d", name: "Old ask", todo: "Answer it", link: "/inbox", overdue: true, yourTurn: false },
+      { key: "e", name: "News on SHT06", todo: "Revised", link: "/documents/pid?doc=t", overdue: false, yourTurn: false },
     ];
     const v = lensItems("needs", { nodes: byId, facts, place: shut.place, needs, colors });
-    expect(v.items.map((i) => [i.id, i.color, i.needKey])).toEqual([["doc:s", colors.late, "a"], ["asset:v", colors.turn, "b"]]);
+    expect(v.items.map((i) => [i.id, i.color, i.sev, i.needKey])).toEqual([["doc:s", colors.late, "late", "a"], ["asset:v", colors.turn, "turn", "b"]]);
+    // News (c, e) isn't on it at all; a late one with nothing on the map is
+    // counted elsewhere. The total is what the Today card says: 3.
     expect(v.offMap).toBe(1);
-    // Both sit on V-14; the most urgent color wins.
+    expect(v.total).toBe(3);
+    // Both sit on V-14; the most urgent wins, and V-14 ripples once.
     expect(v.lights.get("asset:v")).toBe(colors.late);
+    expect(v.lightSev.get("asset:v")).toBe("late");
+    expect(v.ripple).toEqual(["asset:v"]);
+  });
+
+  it("the worst thing at a point wins its light, whatever the list order", () => {
+    const open = estateGlobe(nodes, edges, { open: new Set(["asset:v"]) });
+    const needs = [
+      { key: "b", name: "V-14", todo: "Inspection due", link: "/assets/V-14", overdue: false, yourTurn: true },
+      { key: "a", name: "SHT05", todo: "Approve", link: "/documents/pid?doc=s", overdue: true, yourTurn: true },
+      { key: "x", name: "V-14 again", todo: "Sign", link: "/assets/V-14", overdue: true, yourTurn: true },
+    ];
+    const v = lensItems("needs", { nodes: byId, facts, place: open.place, needs, colors });
+    expect(v.ripple).toEqual(["asset:v", "doc:s"]);
+    expect(v.lightSev.get("asset:v")).toBe("late");
+    expect(v.lights.get("asset:v")).toBe(colors.late);
+  });
+
+  it("each view's total is the same in every view: on the map plus elsewhere", () => {
+    const shutWeek = lensItems("week", { nodes: byId, facts, place: shut.place, needs: [], colors, now: NOW });
+    const noAreas = estateGlobe(nodes, edges, { tree: [] });
+    const emptyWeek = lensItems("week", { nodes: byId, facts, place: noAreas.place, needs: [], colors, now: NOW });
+    expect(shutWeek.total).toBe(2);
+    expect(emptyWeek.items).toEqual([]);
+    expect(emptyWeek.total).toBe(2);
   });
 
   it("gaps and work list real ids", () => {
     const g = lensItems("gaps", { nodes: byId, facts, place: shut.place, needs: [], colors });
     expect(g.items.map((i) => i.id).sort()).toEqual(["asset:e", "doc:lost"]);
+    expect(g.items.every((i) => i.sev === "gap")).toBe(true);
     const w = lensItems("work", { nodes: byId, facts, place: shut.place, needs: [], colors });
-    expect(w.items.map((i) => [i.id, i.detail])).toEqual([["doc:t", "Checked out to Rosa K."], ["doc:lost", "Draft"]]);
+    expect(w.items.map((i) => [i.id, i.detail, i.sev])).toEqual([["doc:t", "Checked out to Rosa K.", "out"], ["doc:lost", "Draft", "draft"]]);
+  });
+
+  it("says the site-wide number, then how many this view draws", () => {
+    expect(lensSummary("needs", 10, 7)).toBe("10 need you. 7 are on the map in this view, 3 elsewhere.");
+    expect(lensSummary("needs", 1, 1)).toBe("1 needs you. It's on the map.");
+    expect(lensSummary("needs", 4, 4)).toBe("4 need you. All 4 are on the map.");
+    expect(lensSummary("needs", 3, 0)).toBe("3 need you. None are in this view.");
+    expect(lensSummary("needs", 0, 0)).toBe("Nothing needs you right now.");
+    expect(lensSummary("week", 12, 11)).toBe("12 documents changed in the last 7 days. 11 are on the map in this view, 1 elsewhere.");
+    expect(lensSummary("work", 1, 0)).toBe("1 checked out or in draft. None is in this view.");
+  });
+});
+
+describe("what's lit, rolled up the tree", () => {
+  const info = new Map<string, { parentId: string | null }>([
+    ["__estate__", { parentId: null }],
+    ["area", { parentId: "__estate__" }],
+    ["type", { parentId: "area" }],
+    ["eq1", { parentId: "type" }],
+    ["eq2", { parentId: "type" }],
+    ["proj", { parentId: "__estate__" }],
+  ]);
+
+  it("counts each item on its point and every point above it, not on the site", () => {
+    const r = rollUp([{ at: "eq1", sev: "late" }, { at: "eq2", sev: "turn" }, { at: "eq2", sev: "turn" }, { at: "proj", sev: "turn" }], info);
+    expect(r.has("__estate__")).toBe(false);
+    expect(r.get("area")).toMatchObject({ late: 1, turn: 2, total: 3 });
+    expect(r.get("type")).toMatchObject({ late: 1, turn: 2, total: 3 });
+    expect(r.get("eq2")).toMatchObject({ turn: 2, total: 2 });
+    expect(r.get("proj")).toMatchObject({ turn: 1, total: 1 });
+    expect(worstSev(r.get("area")!)).toBe("late");
+    expect(worstSev(r.get("proj")!)).toBe("turn");
+  });
+
+  it("says it in words", () => {
+    const z = { late: 0, turn: 0, gap: 0, changed: 0, out: 0, draft: 0 };
+    expect(rollWords({ ...z, late: 1, turn: 2 })).toBe("Needs you here: 1 late · 2 your turn");
+    expect(rollWords({ ...z, turn: 1 })).toBe("Needs you here: 1 your turn");
+    expect(rollWords({ ...z, gap: 9 })).toBe("9 gaps");
+    expect(rollWords({ ...z, changed: 12 })).toBe("12 changed this week");
+    expect(rollWords({ ...z, out: 2, draft: 3 })).toBe("5 in work");
+    expect(worstSev({ ...z, changed: 1, gap: 1 })).toBe("gap");
+  });
+
+  it("badges groups, not records", () => {
+    for (const r of ["area", "type", "project", "library", "status", "unplaced"] as const) expect(STRUCTURAL.has(r)).toBe(true);
+    for (const r of ["asset", "document", "site", "docgroup"] as const) expect(STRUCTURAL.has(r)).toBe(false);
+  });
+});
+
+describe("buttons say where they go; a record's other ties", () => {
+  it("names the place an Open button goes", () => {
+    expect(openWord("/admin/assets?unit=20&cat=Pumps")).toBe("Open in Operating areas");
+    expect(openWord("/documents/pid?doc=s")).toBe("Open in the library");
+    expect(openWord("/projects/p1")).toBe("Open the project");
+    expect(openWord("/assets/V-14")).toBe("Open the equipment page");
+    expect(openWord("/plot-plans/pp1")).toBe("Open the plot plan");
+    expect(openWord("/admin/scope")).toBe("Open");
+  });
+
+  it("lists the other things a record is tied to, once each, not what it hangs under", () => {
+    const es: GraphEdge[] = [
+      { a: "doc:s", b: "asset:v", type: "tag" },
+      { a: "doc:s", b: "asset:e", type: "mention" },
+      { a: "proj:p1", b: "doc:s", type: "project" },
+      { a: "doc:s", b: "asset:e", type: "tag" },
+      { a: "doc:s", b: "lib:a", type: "library" },
+    ];
+    expect(tiesOf("doc:s", es, new Set(["asset:v"]))).toEqual(["asset:e", "proj:p1"]);
+    expect(tiesOf("doc:s", es)).toEqual(["asset:v", "asset:e", "proj:p1"]);
   });
 });
 
@@ -124,11 +224,31 @@ describe("links, hover lines, find", () => {
 
   it("finds tags and drawings, starts-with first, ignoring dashes and case", () => {
     expect(findOnMap("sht", nodes).map((n) => n.id)).toEqual(["doc:s", "doc:t"]);
+    expect(findOnMap("sht", nodes).map((n) => n.score)).toEqual([3, 3]);
     expect(findOnMap("v14", nodes).map((n) => n.id)).toEqual(["asset:v"]);
-    expect(findOnMap("memo", nodes).map((n) => n.id)).toEqual(["doc:lost"]);
+    expect(findOnMap("memo", nodes).map((n) => [n.id, n.score])).toEqual([["doc:lost", 2]]);
     expect(findOnMap("p", nodes).length).toBe(0);
-    // Libraries are not on the list (they're not on the globe as themselves).
-    expect(findOnMap("pids", nodes).length).toBe(0);
+  });
+
+  it("returns every match, with why it matched", () => {
+    const many = Array.from({ length: 30 }, (_, i) => N(`asset:x${i}`, "asset", `X-${i + 1}`, { category: "Exchangers" }));
+    expect(findOnMap("x", many).length).toBe(0);
+    expect(findOnMap("x-", many).length).toBe(0);
+    expect(findOnMap("x1", many).length).toBe(11);
+    const hits = findOnMap("exch", [...nodes, ...many], edges);
+    expect(hits.find((h) => h.id === "asset:e")).toMatchObject({ score: 1, why: "Equipment · type Exchangers" });
+    expect(hits.length).toBe(31);
+  });
+
+  it("finds equipment by area, documents by status, by who has them, and by library", () => {
+    const hits = (q: string) => findOnMap(q, nodes, edges).map((h) => [h.id, h.score, h.why]);
+    // The area itself first, then what's in it.
+    expect(hits("crude")).toEqual([["cbunit:20", 3, "Operating area"], ["asset:v", 1, "Equipment · in Crude"]]);
+    expect(hits("draft")).toEqual([["doc:lost", 1, "Document · Draft"], ["doc:t", 1, "Document · Draft"]]);
+    expect(hits("rosa")).toEqual([["doc:t", 1, "Document · checked out to Rosa K."]]);
+    // A library by its name, and its documents.
+    expect(hits("pids")).toEqual([["lib:a", 3, "Library"], ["doc:lost", 1, "Document · in P&IDs"]]);
+    expect(findOnMap("v14", nodes)[0].why).toBe("Equipment · Vessels");
   });
 });
 
