@@ -17,8 +17,9 @@
 // the space a thing's documents will need is reserved whether they are
 // shown or not. Every link carries why it exists. Pure.
 
-import { buildEstateTree, type TreeNode } from "@/lib/estateTree";
+import { buildEstateTree, categoryOf, type TreeNode } from "@/lib/estateTree";
 import { ROLE, type MapRole, type MapFamily, type MapShape } from "@/components/graph/graphTheme";
+import { ROLE_ICON, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
 
 /** A tree point, with an optional word for what it is and why it sits
  *  where it does (lib/estateFocus builds these). */
@@ -75,6 +76,9 @@ export interface GlobeInfo {
   /** Its floor: 0 the site (or a lone root), 1 the roots, … Documents
    *  hang below the floor of what they belong to. */
   level: number;
+  /** Its symbol: a unit, a pump, a column, a document… (a group shows the
+   *  symbol of what it holds inside its ring). */
+  icon?: MapIcon | null;
 }
 
 /** One floor of the map: a ring at a height, with what's on it. */
@@ -269,9 +273,14 @@ export function estateGlobe(
     // (the same equipment on two projects).
     const g = byId.get(t?.graphId ?? id);
     const own = docsOf.get(id)?.length ?? 0;
+    // What it is, as a symbol: equipment by its type (its codebook type, its
+    // service name, its tag's letters), a type by its name.
+    const icon: MapIcon | null = kind === "asset" ? iconForCategory(categoryOf(g?.label ?? label, g?.sub, g?.category))
+      : kind === "category" ? iconForCategory(label.replace(/ \([\d,]+\)$/, ""))
+      : ROLE_ICON[role];
     const i: GlobeInfo = {
       kind, kindLabel: t?.kindLabel ?? KIND_LABEL[kind], docs: docTotal.get(id) ?? 0, equipment: eqTotal.get(id) ?? 0, openable: own > 0, open: open.has(id), parentId,
-      role, family: ROLE[role].family, shape: ROLE[role].shape, level: lvl, ...extra,
+      role, family: ROLE[role].family, shape: ROLE[role].shape, level: lvl, icon, ...extra,
     };
     info.set(id, i);
     const shownLabel = kind === "asset" || kind === "area" || kind === "project" ? `${label}${!i.open ? docsLabel(own) : ""}` : label;
@@ -368,7 +377,7 @@ export function estateGlobe(
   if (hasHub) {
     const docs = roots.reduce((s2, r) => s2 + docTotal.get(r.id)!, 0);
     const eq = roots.reduce((s2, r) => s2 + eqTotal.get(r.id)!, 0);
-    info.set(HUB, { kind: "site", kindLabel: KIND_LABEL.site, docs, equipment: eq, openable: false, open: false, parentId: null, role: "site", family: "site", shape: 0, level: 0 });
+    info.set(HUB, { kind: "site", kindLabel: KIND_LABEL.site, docs, equipment: eq, openable: false, open: false, parentId: null, role: "site", family: "site", shape: 0, level: 0, icon: "site" });
     outNodes.push({ id: HUB, type: "plant", label: "Site", href: "#", degree: roots.length, sub: `${roots.length} areas and groups · ${eq} equipment · ${docs} documents` });
     pos[HUB] = [0, 0, 0];
     hrefOf.set(HUB, "#");

@@ -47,6 +47,8 @@ import { estateGlobe, HUB, type GlobeInfo } from "@/lib/estate3d";
 import { globalGraphHref } from "@/lib/estate/lenses";
 import { themeColor, TYPE_ROLE, type MapRole } from "@/components/graph/graphTheme";
 import { KindMark } from "@/components/graph/KindMark";
+import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
+import { categoryOf } from "@/lib/estateTree";
 import type { LitSev } from "@/components/graph/siteMapTypes";
 import { siteFacts, lensItems, lensSummary, teamLens, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
@@ -658,7 +660,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                 {i > 0 && <span className={i >= 3 ? "hidden @[30rem]/site:inline" : ""}> · </span>}
                 <span className={`whitespace-nowrap ${i >= 3 ? "hidden @[30rem]/site:inline" : ""} ${preview === p.role ? "text-[var(--color-text)]" : ""}`}
                   onPointerEnter={(e) => { if (fine(e)) setPreview(p.role); }} onPointerLeave={() => setPreview(null)}>
-                  <KindMark role={p.role} size={10} className="inline-block align-middle relative -top-px mr-1.5" />
+                  <KindMark role={p.role} size={12} className="inline-block align-middle relative -top-px mr-1.5" />
                   <CountUp value={p.count} /> {p.noun}
                 </span>
               </React.Fragment>
@@ -842,12 +844,13 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                   {findRows.map((h, i) => {
                     const at = globe.place.get(h.id)!;
                     const role = TYPE_ROLE[h.type];
+                    const icon = h.type === "asset" ? equipmentIcon(byId.get(h.id)) : null;
                     return (
                       <li key={h.id} id={optId(i)} role="option" aria-selected={i === active} data-at={at}
                         onClick={() => pickHit(h)}
                         onPointerEnter={(e) => { if (fine(e)) setTraceId(at); }} onPointerLeave={() => setTraceId(null)}
                         className={`flex items-start gap-2.5 cursor-pointer rounded-lg px-2.5 py-2 min-h-11 ${i === active || hoverAt === at ? tint : hoverTint}`}>
-                        {role && <KindMark role={role} size={10} className="mt-1.5" />}
+                        {role && <KindMark role={role} icon={icon} size={14} className="mt-1" />}
                         <span className="min-w-0">
                           <span className="block text-body font-medium text-[var(--color-text)] truncate">{h.label}</span>
                           <span className="block text-caption text-[var(--color-text-muted)] truncate">{h.why}{at !== h.id && drawn.get(at)?.ref !== h.id ? ` · in ${clean(drawn.get(at)?.label ?? "")}` : ""}</span>
@@ -964,8 +967,9 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
   ];
-  const kinds: MapRole[] = ["area", "type", "asset", "project", "document"];
-  const names: Record<string, string> = { area: "Operating areas", type: "Equipment types", asset: "Equipment", project: "Projects", document: "Documents" };
+  const kinds: MapRole[] = ["area", "type", "asset", "document", "library", "status", "project"];
+  const names: Record<string, string> = { area: "Operating areas", type: "Equipment types", asset: "Equipment", document: "Documents", library: "Libraries", status: "Document status", project: "Projects" };
+  const equipment: MapIcon[] = ["pump", "compressor", "exchanger", "heater", "column", "tank", "vessel", "reactor", "filter", "valve"];
   return (
     <Modal onClose={onClose} size="md" labelledBy="map-guide-title">
       <ModalHeader icon={CircleHelp} title={<span id="map-guide-title">How the map works</span>} onClose={onClose} />
@@ -979,16 +983,29 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
           <GuideRows rows={parts} />
         </section>
         <section>
-          <h3 className="text-caption font-semibold uppercase tracking-wide text-[var(--color-text-faint)] mb-2">Colors</h3>
-          <p className="text-body text-[var(--color-text-muted)]">Each floor is the color of what stands on it. The same color is the same kind of thing everywhere:</p>
+          <h3 className="text-caption font-semibold uppercase tracking-wide text-[var(--color-text-faint)] mb-2">What you&apos;re looking at</h3>
+          <p className="text-body text-[var(--color-text-muted)]">Each floor has its own color, and each thing its own symbol. The same color and symbol mean the same kind of thing everywhere:</p>
           <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
             {kinds.map((k) => (
               <li key={k} className="inline-flex items-center gap-1.5 text-body text-[var(--color-text)]">
-                <KindMark role={k} size={12} /> {names[k]}
+                <KindMark role={k} size={16} /> {names[k]}
               </li>
             ))}
           </ul>
-          <p className="mt-2 text-body text-[var(--color-text-muted)]">Red and amber are only ever status: red is late, amber is your turn or a gap.</p>
+          <p className="mt-3 text-body text-[var(--color-text-muted)]">Equipment shows what it is:</p>
+          <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
+            {equipment.map((ic) => (
+              <li key={ic} className="inline-flex items-center gap-1.5 text-body text-[var(--color-text)]">
+                <KindMark role="asset" icon={ic} size={16} /> {SYMBOLS[ic].label}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-body text-[var(--color-text-muted)]">A ring is a group: it holds what&apos;s on the floor below it, with their symbol inside.</p>
+        </section>
+        <section>
+          <h3 className="text-caption font-semibold uppercase tracking-wide text-[var(--color-text-faint)] mb-2">Bubbles</h3>
+          <p className="text-body text-[var(--color-text-muted)]">A bubble beside a point counts what&apos;s inside it. &ldquo;3 need you&rdquo; means three things under it are late or waiting on you. The other views say &ldquo;changed&rdquo;, &ldquo;gaps&rdquo; or &ldquo;in work&rdquo;.</p>
+          <p className="mt-2 text-body text-[var(--color-text-muted)]">Red and amber are only ever status: red is late, amber is your turn or a gap, blue is news.</p>
         </section>
       </ModalBody>
     </Modal>
@@ -1000,6 +1017,11 @@ function scrollNearest(box: HTMLElement, row: HTMLElement, reduced: boolean) {
   const rb = row.getBoundingClientRect(), bb = box.getBoundingClientRect();
   const to = rb.top < bb.top ? box.scrollTop + rb.top - bb.top - 4 : rb.bottom > bb.bottom ? box.scrollTop + rb.bottom - bb.bottom + 4 : null;
   if (to !== null) box.scrollTo({ top: to, behavior: reduced ? "auto" : "smooth" });
+}
+
+/** A piece of equipment's symbol (a pump, a column), as the map draws it. */
+function equipmentIcon(n: GraphNode | undefined): MapIcon | null {
+  return n ? iconForCategory(categoryOf(n.label, n.sub, n.category)) : null;
 }
 
 function kindWord(n: GraphNode): string {
@@ -1286,7 +1308,7 @@ function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onCl
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">
-              {info && <KindMark role={info.role} size={10} />}
+              {info && <KindMark role={info.role} icon={info.icon} size={14} />}
               <span className="min-w-0 truncate">{info?.kindLabel ?? kindWord(node)}{rec.category ? ` · ${rec.category}` : ""}</span>
             </p>
             <h3 className="mt-0.5 font-display text-reading font-semibold leading-snug text-[var(--color-text)] break-words">{title}</h3>
@@ -1318,7 +1340,7 @@ function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onCl
             {shownTies.map((t) => (
               <button key={t.id} type="button" onClick={() => onGo(t.id)} {...trace(t.at)} title={t.label}
                 className="inline-flex items-center gap-1.5 max-w-full h-8 pointer-coarse:min-h-11 px-2 rounded-md text-body font-medium text-[var(--color-link)] hover:underline">
-                {t.role && <KindMark role={t.role} size={10} />}
+                {t.role && <KindMark role={t.role} size={12} />}
                 <span className="truncate">{t.label}</span>
               </button>
             ))}

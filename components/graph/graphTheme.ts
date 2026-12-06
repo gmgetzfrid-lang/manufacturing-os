@@ -2,10 +2,12 @@
 //
 // The 2D canvas, the 3D site map, the legends and the layer switches must
 // agree on what a colour MEANS. Every kind of thing on the map has its own
-// color and shape (owner, Dec 5: "everything is the same color so i cant
-// tell whats going on"): operating areas petrol, equipment teal, documents
-// stone like paper, projects violet, the site dark ink. A group is a ring in
-// the color of what it holds, one lightness step away from it. The table is
+// color and symbol (owner, Dec 5: "everything is the same color so i cant
+// tell whats going on"; Dec 6: "each layer gets its own color ... icons for
+// like documents ... generic symbols for pumps, for columns, for
+// exchangers"): operating areas blue, equipment types violet, equipment
+// teal, documents sand like paper, projects indigo, the site dark ink, so
+// every floor in every view is its own color. The table is
 // fixed like the status colors (design rule C10), not made from the brand:
 // the brand can't give five colors that stay apart. Checked by
 // lib/__tests__/graphPalette.test.ts (every pair apart, color-blind eyes
@@ -31,34 +33,38 @@ export type MapShape = 0 | 1 | 2 | 3 | 4;
 /** Each role: its family, its shape, its name, and its size on screen at
  *  the whole-site view (px across). */
 export const ROLE: Record<MapRole, { family: MapFamily; shape: MapShape; label: string; plural: string; px: number }> = {
-  site:      { family: "site",      shape: 0, label: "Site",               plural: "site",              px: 20 },
-  area:      { family: "area",      shape: 0, label: "Operating area",     plural: "operating areas",   px: 16 },
-  areaGroup: { family: "area",      shape: 1, label: "Operating area",     plural: "operating areas",   px: 12 },
-  type:      { family: "equipment", shape: 1, label: "Equipment type",     plural: "equipment types",   px: 12 },
-  asset:     { family: "equipment", shape: 0, label: "Equipment",          plural: "equipment",         px: 8 },
-  eqGroup:   { family: "equipment", shape: 1, label: "Equipment group",    plural: "equipment groups",  px: 12 },
-  project:   { family: "project",   shape: 3, label: "Project",            plural: "projects",          px: 14 },
-  projects:  { family: "project",   shape: 1, label: "Projects",           plural: "project groups",    px: 12 },
-  library:   { family: "document",  shape: 1, label: "Library",            plural: "libraries",         px: 12 },
-  status:    { family: "document",  shape: 1, label: "Status",             plural: "status groups",     px: 10 },
-  docgroup:  { family: "document",  shape: 1, label: "Group of documents", plural: "document groups",   px: 9 },
-  unplaced:  { family: "document",  shape: 4, label: "Not placed yet",     plural: "not placed",        px: 12 },
-  document:  { family: "document",  shape: 2, label: "Document",           plural: "documents",         px: 6 },
+  site:      { family: "site",      shape: 0, label: "Site",               plural: "site",              px: 22 },
+  area:      { family: "area",      shape: 0, label: "Operating area",     plural: "operating areas",   px: 21 },
+  areaGroup: { family: "area",      shape: 1, label: "Operating area",     plural: "operating areas",   px: 16 },
+  type:      { family: "equipment", shape: 1, label: "Equipment type",     plural: "equipment types",   px: 17 },
+  asset:     { family: "equipment", shape: 0, label: "Equipment",          plural: "equipment",         px: 10.5 },
+  eqGroup:   { family: "equipment", shape: 1, label: "Equipment group",    plural: "equipment groups",  px: 16 },
+  project:   { family: "project",   shape: 3, label: "Project",            plural: "projects",          px: 17 },
+  projects:  { family: "project",   shape: 1, label: "Projects",           plural: "project groups",    px: 16 },
+  library:   { family: "document",  shape: 1, label: "Library",            plural: "libraries",         px: 16 },
+  status:    { family: "document",  shape: 1, label: "Status",             plural: "status groups",     px: 14 },
+  docgroup:  { family: "document",  shape: 1, label: "Group of documents", plural: "document groups",   px: 12 },
+  unplaced:  { family: "document",  shape: 4, label: "Not placed yet",     plural: "not placed",        px: 15 },
+  document:  { family: "document",  shape: 2, label: "Document",           plural: "documents",         px: 8 },
   container: { family: "neutral",   shape: 1, label: "Group",              plural: "groups",            px: 12 },
 };
 
-/** The fixed map palette, light page and dark sky. A group ring is one
- *  lightness step from what it holds (at least 0.12 in OKLCH), so the
- *  levels read apart, not just the kinds. */
+/** The fixed map palette, light page and dark sky. Each floor has its own
+ *  color in every view (owner, Dec 6: "each layer gets its own color,
+ *  because right now it's like a large thing of green"): operating areas
+ *  blue, equipment types violet, equipment teal, documents sand, projects
+ *  indigo, libraries brown, status groups slate. A group of a kind's own
+ *  things (a plant of areas, the projects) wears that kind's color; the
+ *  symbol inside says what it holds (components/graph/mapSymbols). */
 export const KIND: Record<"light" | "dark", Record<MapRole, string>> = {
   light: {
-    site: "#1f2a38", area: "#116384", areaGroup: "#116384", type: "#004546", asset: "#04999b", eqGroup: "#004546",
-    project: "#6f60c0", projects: "#463983", library: "#4a3a25", status: "#7d684b", docgroup: "#968368", unplaced: "#7d684b",
+    site: "#1f2a38", area: "#0069a4", areaGroup: "#0069a4", type: "#926fd4", asset: "#04999b", eqGroup: "#926fd4",
+    project: "#383492", projects: "#383492", library: "#66492c", status: "#5f7b90", docgroup: "#968368", unplaced: "#5f7b90",
     document: "#b2a28d", container: "#64748b",
   },
   dark: {
-    site: "#edf2f9", area: "#71c3ec", areaGroup: "#71c3ec", type: "#9defef", asset: "#279ea4", eqGroup: "#9defef",
-    project: "#8b79e3", projects: "#c2bbfb", library: "#f2e3c7", status: "#c2ae8e", docgroup: "#a59277", unplaced: "#c2ae8e",
+    site: "#edf2f9", area: "#5296df", areaGroup: "#5296df", type: "#d1befe", asset: "#4bc7be", eqGroup: "#d1befe",
+    project: "#805ddf", projects: "#805ddf", library: "#cebaa2", status: "#7da1b6", docgroup: "#a59277", unplaced: "#7da1b6",
     document: "#887764", container: "#94a3b8",
   },
 };

@@ -696,7 +696,7 @@ function AssetsPageInner() {
         {catFilter && !loading && !error && (
           <div className="mt-3 flex">
             <span className="inline-flex items-center gap-2 max-w-full min-h-9 pointer-coarse:min-h-11 pl-3 pr-1 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body text-[var(--color-text)]">
-              <KindMark role="type" size={10} />
+              <KindMark role="type" size={12} />
               <span className="min-w-0 py-1">
                 <b className="font-semibold">{catFilter}</b> · {catCount.toLocaleString()} of {plural(scope.length, "piece")} of equipment
               </span>

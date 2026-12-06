@@ -31,7 +31,7 @@ const TYPE_ORDER: GraphNodeType[] = ["unit", "asset", "document", "library", "pr
 /** A record kind's mark, the shape and color the map draws it in (a
  *  finding, which has no kind on the map, keeps a dot in the held color).
  *  Used on the filters here and in the lists on /graph. */
-export function TypeMark({ type, size = 8 }: { type: GraphNodeType; size?: number }) {
+export function TypeMark({ type, size = 12 }: { type: GraphNodeType; size?: number }) {
   const { mode } = useTheme();
   const role = TYPE_ROLE[type];
   if (role) return <KindMark role={role} size={size} />;
@@ -180,7 +180,7 @@ export default function GraphControls({
                   <label key={t} className="flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" checked={!settings.hiddenTypes.includes(t)}
                       onChange={() => toggleType(t)} className="accent-[var(--color-text)]" />
-                    <TypeMark type={t} size={10} />
+                    <TypeMark type={t} size={12} />
                     <span className="flex-1 text-body font-medium text-[var(--color-text)]">{TYPE_LABELS[t]}</span>
                     <span className="text-body font-display tabular-nums text-[var(--color-text-faint)]">{counts[t]}</span>
                   </label>

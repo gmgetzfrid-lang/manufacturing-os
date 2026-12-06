@@ -3,13 +3,18 @@
 // SiteMap3D: the site map in 3D (Home's "Your site", /graph's estate).
 //
 // What you see (owner, Dec 5: "everything is the same color so i cant tell
-// whats going on", "i dont feel good 3d experience", "animation arent
-// really there"):
-//   Color and shape say what a thing is: operating areas are petrol balls,
-//   equipment teal balls, documents stone sheets, projects violet diamonds,
-//   and a group is a ring in the color of what it holds (graphTheme KIND).
-//   Each point is a lit ball (or sheet, ring, diamond) drawn by one shader:
-//   shaded, with a crisp edge, flat when it is too small to shade.
+// whats going on"; Dec 6: "each layer gets its own color", "generic
+// symbols for pumps, for columns, for exchangers", "bubbles … don't tell
+// me what they are"):
+//   Each floor has its own color and each point a symbol (mapSymbols):
+//   areas are blue unit symbols, equipment types violet rings with the
+//   type's symbol inside, equipment teal pump / column / exchanger / tank
+//   symbols, documents sand sheets, libraries brown, statuses slate rings,
+//   projects indigo diamonds (graphTheme KIND). Small points stay plain
+//   balls; the symbol shows once there is room for it.
+//   Each point is drawn by one shader from a symbol atlas: shaded, with a
+//   crisp edge, cut details (a pump's eye, a column's trays) once big
+//   enough. Bubbles beside a point say what they count ("3 need you").
 //   One floor per level with the site on top, each floor a faint ring and
 //   named at its left end; a ground under it all with each area's patch and
 //   a soft shadow under every structural point; far things fade into the
@@ -35,6 +40,7 @@ import { KIND, MAP_BG, ROLE, SHEET_EDGE_LIGHT, ACCENT, themeColor, brandNeedsGua
 import { HUB, type GlobeInfo } from "@/lib/estate3d";
 import { T, ease, chase, motionScale, rippleStarts, buildLength, flightLength, flightLift, traceLength } from "@/lib/graphMotion";
 import { KindMark } from "@/components/graph/KindMark";
+import { ICONS, ICON_INDEX, ICON_MODE, ROLE_ICON, SYMBOLS, drawSymbol, type MapIcon } from "@/components/graph/mapSymbols";
 
 type Three = typeof import("three");
 
@@ -79,18 +85,19 @@ function shapeShader(THREE: Three, mat: InstanceType<Three["MeshBasicMaterial"]>
     Object.assign(sh.uniforms, uniforms);
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", `#include <common>
-attribute float aKind; attribute vec2 aSel; attribute vec2 aPadK; attribute vec3 aPip;
+attribute float aKind; attribute vec2 aSel; attribute vec2 aPadK; attribute vec3 aPip; attribute float aIcon;
 uniform float uFocal;
-varying vec2 vQ; varying float vPx; varying float vKind; varying vec2 vSel; varying vec2 vPadK; varying vec3 vPip;`)
+varying vec2 vQ; varying float vPx; varying float vKind; varying vec2 vSel; varying vec2 vPadK; varying vec3 vPip; varying float vIcon;`)
       .replace("#include <project_vertex>", `#include <project_vertex>
 vQ = position.xy * 2.0;
 vPx = length(instanceMatrix[0].xyz) * uFocal / max(1.0, -mvPosition.z);
-vKind = aKind; vSel = aSel; vPadK = aPadK; vPip = aPip;`);
+vKind = aKind; vSel = aSel; vPadK = aPadK; vPip = aPip; vIcon = aIcon;`);
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", `#include <common>
 uniform vec3 uBgLight; uniform float uDark; uniform vec2 uRes; uniform vec3 uSel; uniform vec3 uInk; uniform vec3 uHover; uniform vec3 uFind;
 uniform vec3 uSurface; uniform vec3 uLightDir; uniform float uDpr; uniform vec3 uSheetEdge; uniform float uGuard;
-varying vec2 vQ; varying float vPx; varying float vKind; varying vec2 vSel; varying vec2 vPadK; varying vec3 vPip;
+uniform sampler2D uAtlas; uniform vec2 uGrid; uniform float uGlyph; uniform float uCell;
+varying vec2 vQ; varying float vPx; varying float vKind; varying vec2 vSel; varying vec2 vPadK; varying vec3 vPip; varying float vIcon;
 vec3 bgAt() {
   if (uDark < 0.5) return uBgLight;
   // The night sky behind the map (the panel's CSS gradient, in linear).
@@ -122,10 +129,35 @@ vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0
   float shp = kind - lit * 10.0;
   int sh = int(shp + 0.5);
   float shade = smoothstep(6.0 * D, 11.0 * D, 2.0 * R);
+  // Its symbol (components/graph/mapSymbols): the body (green) and the cut
+  // parts (red) from the atlas, read here, outside any branch, so the edge
+  // math holds. Solid: the symbol is the point. In a ring: small inside it.
+  float hasIc = step(-0.5, vIcon);
+  float ringIn = step(31.5, vIcon);
+  float icIdx = max(0.0, vIcon - 32.0 * ringIn);
+  float icK = mix(1.0, 0.56, ringIn);
+  vec2 loc = p / max(1.0, 2.0 * R * icK);
+  vec2 cuv = clamp(vec2(0.5 + loc.x * uGlyph, 0.5 - loc.y * uGlyph), 0.0, 1.0);
+  vec2 cell = vec2(mod(icIdx, uGrid.x), floor(icIdx / uGrid.x + 0.001));
+  vec2 auv = vec2((cell.x + cuv.x) / uGrid.x, 1.0 - (cell.y + cuv.y) / uGrid.y);
+  float lod = clamp(log2(uCell * uGlyph / max(1.0, 2.0 * R * icK)), 0.0, 3.0);
+  vec2 icS = textureLod(uAtlas, auv, lod).rg;
+  float icSd = (0.5 - icS.y) / max(fwidth(icS.y), 1e-3);
+  float icCut = clamp((icS.x - 0.5) / max(fwidth(icS.x), 1e-3) + 0.5, 0.0, 1.0);
   float sd;
   vec3 col = c;
   float bandMask = 1.0;
-  if (sh == 2) {
+  if (hasIc > 0.5 && ringIn < 0.5) {
+    sd = icSd;
+    col = c * mix(1.0, 0.86 + 0.24 * clamp(p.y / R * 0.5 + 0.5, 0.0, 1.0), shade);
+    if (uDark < 0.5) col = mix(col, c * 0.64, smoothstep(-1.6 * D, -0.5 * D, sd));
+    else col = mix(col, mix(c, vec3(1.0), 0.3), smoothstep(-1.4 * D, -0.2 * D, sd) * 0.5);
+    // The details show once it's big enough to read them.
+    float det = icCut * smoothstep(9.0 * D, 15.0 * D, 2.0 * R);
+    col = mix(col, mixSeen(c, bg, uDark < 0.5 ? 0.86 : 0.8), det);
+    // A gap: just the outline of the symbol.
+    if (sh == 5) { float bw = max(0.2 * R, 1.6 * D); bandMask = smoothstep(-bw - aa, -bw + aa, sd); }
+  } else if (sh == 2) {
     vec2 b = vec2(0.70, 0.92) * R; float cr = 0.16 * R;
     vec2 d = abs(p) - b + cr;
     sd = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - cr;
@@ -143,6 +175,13 @@ vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0
     vec3 ringCol = c * mix(1.0, 0.92 + 0.12 * (p.y / R), shade);
     vec3 fillIn = mixSeen(c, bg, 0.62);
     col = mix(fillIn, ringCol, bandMask);
+    // What the group holds, small inside its ring.
+    if (hasIc > 0.5 && sh != 5) {
+      float a2 = (1.0 - smoothstep(-aa, aa, icSd)) * smoothstep(5.0 * D, 9.0 * D, R) * (1.0 - bandMask);
+      vec3 symC = c * mix(1.0, 0.9 + 0.16 * (p.y / R), shade);
+      symC = mix(symC, fillIn, icCut * smoothstep(12.0 * D, 20.0 * D, 2.0 * R * icK));
+      col = mix(col, symC, a2);
+    }
   } else {
     sd = rr - R;
     vec2 n2 = p / R;
@@ -235,9 +274,65 @@ const groundTexture = (THREE: Three) => canvasTexture(THREE, 256, (ctx) => {
   ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
 });
 
+// ── The symbols' atlas ──────────────────────────────────────────────────
+const ATLAS_COLS = 8, ATLAS_CELL = 192, ATLAS_GLYPH = 148;
+/** A box blur, twice, so a sharp edge becomes a ramp the shader can cut
+ *  crisply at any size (a cheap distance field). */
+function soften(a: Float32Array, W: number, H: number, r: number) {
+  const t = new Float32Array(a.length), n = 2 * r + 1;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      let sum = 0;
+      for (let x = -r; x <= r; x++) sum += a[row + Math.min(W - 1, Math.max(0, x))];
+      for (let x = 0; x < W; x++) { t[row + x] = sum / n; sum += a[row + Math.min(W - 1, x + r + 1)] - a[row + Math.max(0, x - r)]; }
+    }
+    for (let x = 0; x < W; x++) {
+      let sum = 0;
+      for (let y = -r; y <= r; y++) sum += t[Math.min(H - 1, Math.max(0, y)) * W + x];
+      for (let y = 0; y < H; y++) { a[y * W + x] = sum / n; sum += t[Math.min(H - 1, y + r + 1) * W + x] - t[Math.max(0, y - r) * W + x]; }
+    }
+  }
+  return a;
+}
+/** Every symbol in one texture: green is the body, red its cut parts. */
+function symbolAtlas(THREE: Three) {
+  const rows = Math.ceil(ICONS.length / ATLAS_COLS);
+  const W = ATLAS_COLS * ATLAS_CELL, H = rows * ATLAS_CELL, off = (ATLAS_CELL - ATLAS_GLYPH) / 2;
+  const layer = (only?: "cut") => {
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext("2d", { willReadFrequently: true })!;
+    ICONS.forEach((k, i) => drawSymbol(ctx, k, (i % ATLAS_COLS) * ATLAS_CELL + off, Math.floor(i / ATLAS_COLS) * ATLAS_CELL + off, ATLAS_GLYPH, "#fff", only ? "#fff" : null, only));
+    const d = ctx.getImageData(0, 0, W, H).data;
+    const a = new Float32Array(W * H);
+    for (let j = 0; j < a.length; j++) a[j] = d[j * 4 + 3] / 255;
+    return soften(a, W, H, 2);
+  };
+  const body = layer(), cut = layer("cut");
+  const out = document.createElement("canvas");
+  out.width = W; out.height = H;
+  const octx = out.getContext("2d")!;
+  const img = octx.createImageData(W, H);
+  for (let j = 0; j < body.length; j++) { img.data[j * 4] = Math.round(cut[j] * 255); img.data[j * 4 + 1] = Math.round(body[j] * 255); img.data[j * 4 + 3] = 255; }
+  octx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(out);
+  tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return { tex, cols: ATLAS_COLS, rows };
+}
+/** A point's symbol as the shader reads it: -1 none, the atlas index for a
+ *  solid symbol, 32 more for one small inside a ring. */
+function iconCode(role: MapRole, icon: MapIcon | null | undefined): number {
+  const mode = ICON_MODE[role];
+  const ic = icon ?? ROLE_ICON[role];
+  if (!ic || mode === "none") return -1;
+  return ICON_INDEX[ic] + (mode === "ring" ? 32 : 0);
+}
+
 /** A name on the map: ink text on a soft halo, with its kind's small mark
  *  in front, drawn at the size it's shown. */
-function makeLabel(THREE: Three, text: string, tier: Tier, dark: boolean, mark: { color: string; shape: number } | null, muted = false) {
+function makeLabel(THREE: Three, text: string, tier: Tier, dark: boolean, mark: { color: string; shape: number; icon?: MapIcon | null; ring?: boolean } | null, muted = false) {
   const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
   const { text: px, weight } = TIER[tier];
   const box = Math.round(px / 0.76);
@@ -246,7 +341,7 @@ function makeLabel(THREE: Three, text: string, tier: Tier, dark: boolean, mark: 
   const m = document.createElement("canvas").getContext("2d")!;
   m.font = font;
   const tw = Math.ceil(m.measureText(text).width);
-  const glyph = mark ? Math.round(box * 0.5) : 0;
+  const glyph = mark ? Math.round(box * (mark.icon ? 0.66 : 0.5)) : 0;
   const pad = 4;
   const w = pad * 2 + (glyph ? glyph + 4 : 0) + tw, h = box;
   const canvas = document.createElement("canvas");
@@ -261,7 +356,16 @@ function makeLabel(THREE: Three, text: string, tier: Tier, dark: boolean, mark: 
   ctx.strokeText(text, tx, h / 2 + 0.5);
   ctx.fillStyle = muted ? (dark ? "#c3cad4" : "#4a5565") : dark ? "#f1f4f8" : "#161d28";
   ctx.fillText(text, tx, h / 2 + 0.5);
-  if (mark && glyph) {
+  if (mark && glyph && mark.icon && !mark.ring) {
+    drawSymbol(ctx, mark.icon, pad, (h - glyph) / 2, glyph, mark.color, "erase");
+  } else if (mark && glyph && mark.icon) {
+    // A group: its ring, with what it holds small inside.
+    const cx = pad + glyph / 2, cy = h / 2, r = glyph / 2;
+    ctx.strokeStyle = mark.color; ctx.lineWidth = Math.max(1.4, glyph * 0.13);
+    ctx.beginPath(); ctx.arc(cx, cy, r - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
+    const inner = glyph * 0.56;
+    drawSymbol(ctx, mark.icon, cx - inner / 2, cy - inner / 2, inner, mark.color, null);
+  } else if (mark && glyph) {
     const cx = pad + glyph / 2, cy = h / 2, r = glyph / 2;
     ctx.fillStyle = mark.color; ctx.strokeStyle = mark.color; ctx.lineWidth = Math.max(1.5, glyph * 0.18);
     ctx.beginPath();
@@ -292,13 +396,13 @@ interface PointState {
   fade: number; k: number; em: number; selT: number;
   kSince: number;
   // A point on its way out keeps how it looked.
-  role: MapRole; level: number; px: number; color: [number, number, number];
+  role: MapRole; level: number; px: number; color: [number, number, number]; icon: number;
 }
 
 export default function SiteMap3D(props: SiteMapProps) {
   const { tone } = props;
   const light = tone === "light";
-  const [hover, setHover] = React.useState<null | { x: number; y: number; title: string; kind?: string; role?: MapRole; lines: string[]; hint?: string; flipX?: boolean; flipY?: boolean }>(null);
+  const [hover, setHover] = React.useState<null | { x: number; y: number; title: string; kind?: string; role?: MapRole; icon?: MapIcon | null; lines: string[]; hint?: string; flipX?: boolean; flipY?: boolean }>(null);
   const [linkCard, setLinkCard] = React.useState<{ x: number; y: number; a: GraphNode; b: GraphNode; why: string } | null>(null);
   const [ready, setReady] = React.useState(false);
   const [failed, setFailed] = React.useState<string | null>(null);
@@ -352,11 +456,13 @@ export default function SiteMap3D(props: SiteMapProps) {
       wake.current = () => wakeUp();
 
       // ── Uniforms shared by the point shader ────────────────────────────
+      const atlas = symbolAtlas(THREE);
       const U = {
         uFocal: { value: 600 }, uBgLight: { value: new THREE.Vector3(1, 1, 1) }, uDark: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
         uSel: { value: new THREE.Vector3() }, uInk: { value: new THREE.Vector3() }, uHover: { value: new THREE.Vector3() }, uFind: { value: new THREE.Vector3() },
         uSurface: { value: new THREE.Vector3(1, 1, 1) }, uLightDir: { value: new THREE.Vector3(0, 0, 1) }, uDpr: { value: 1 },
         uSheetEdge: { value: new THREE.Vector3() }, uGuard: { value: 0 },
+        uAtlas: { value: atlas.tex }, uGrid: { value: new THREE.Vector2(atlas.cols, atlas.rows) }, uGlyph: { value: ATLAS_GLYPH / ATLAS_CELL }, uCell: { value: ATLAS_CELL },
       };
       const setV3 = (v: InstanceType<Three["Vector3"]>, c: [number, number, number]) => v.set(c[0], c[1], c[2]);
 
@@ -365,17 +471,20 @@ export default function SiteMap3D(props: SiteMapProps) {
       shapeShader(THREE, nodeMat, U);
       let nodeMesh: InstanceType<Three["InstancedMesh"]> | null = null;
       let cap = 0;
+      let aIcon: Float32Array = new Float32Array(0);
       let aKind: Float32Array = new Float32Array(0), aSel: Float32Array = new Float32Array(0), aPadK: Float32Array = new Float32Array(0), aPip: Float32Array = new Float32Array(0), aColor: Float32Array = new Float32Array(0);
       const ensureCap = (n: number) => {
         if (n <= cap && nodeMesh) return;
         cap = Math.max(64, Math.ceil(n * 1.3));
         if (nodeMesh) { scene.remove(nodeMesh); nodeMesh.geometry.dispose(); nodeMesh.dispose(); }
         const geo = new THREE.PlaneGeometry(1, 1);
+        aIcon = new Float32Array(cap).fill(-1);
         aKind = new Float32Array(cap); aSel = new Float32Array(cap * 2); aPadK = new Float32Array(cap * 2); aPip = new Float32Array(cap * 3); aColor = new Float32Array(cap * 3);
         geo.setAttribute("aKind", new THREE.InstancedBufferAttribute(aKind, 1));
         geo.setAttribute("aSel", new THREE.InstancedBufferAttribute(aSel, 2));
         geo.setAttribute("aPadK", new THREE.InstancedBufferAttribute(aPadK, 2));
         geo.setAttribute("aPip", new THREE.InstancedBufferAttribute(aPip, 3));
+        geo.setAttribute("aIcon", new THREE.InstancedBufferAttribute(aIcon, 1));
         nodeMesh = new THREE.InstancedMesh(geo, nodeMat, cap);
         nodeMesh.instanceColor = new THREE.InstancedBufferAttribute(aColor, 3);
         nodeMesh.frustumCulled = false;
@@ -666,12 +775,12 @@ export default function SiteMap3D(props: SiteMapProps) {
             const pi = parentIdx[i];
             const from = pi >= 0 ? g.pos[ids[pi]] : p;
             const ang = (Math.atan2(p[2], p[0]) + Math.PI * 2) % (Math.PI * 2);
-            s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (lvl * T.BUILD_LEVEL + (ang / (Math.PI * 2)) * T.BUILD_SWEEP) * TS, dur: T.BUILD_NODE * TS, mode: "build", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: 0, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1] };
+            s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (lvl * T.BUILD_LEVEL + (ang / (Math.PI * 2)) * T.BUILD_SWEEP) * TS, dur: T.BUILD_NODE * TS, mode: "build", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: 0, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
             st.set(id, s);
             continue;
           }
           if (s && prev.has(id) && s.mode !== "exit") {
-            s.role = role; s.level = lvl;
+            s.role = role; s.level = lvl; s.icon = iconCode(role, inf?.icon);
             const far = (Math.abs(s.tx - p[0]) + Math.abs(s.ty - p[1]) + Math.abs(s.tz - p[2])) > 0.5;
             if (far) {
               if (!animate) { s.x = s.tx = p[0]; s.y = s.ty = p[1]; s.z = s.tz = p[2]; s.mode = "rest"; continue; }
@@ -689,7 +798,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           kidCount.set(pid, nth + 1);
           const opened = (role === "document" || role === "docgroup") && !gone.length && !moves;
           const delay = opened ? Math.min(T.OPEN_STAGGER_CAP, nth * T.OPEN_STAGGER) : enterAt + lvl * T.LEVEL_STAGGER;
-          s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: delay * TS, dur: T.ENTER * TS, mode: animate ? "enter" : "rest", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: animate ? 0 : 1, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1] };
+          s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: delay * TS, dur: T.ENTER * TS, mode: animate ? "enter" : "rest", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: animate ? 0 : 1, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
           if (!animate) { s.x = p[0]; s.y = p[1]; s.z = p[2]; }
           st.set(id, s);
         }
@@ -1009,6 +1118,27 @@ export default function SiteMap3D(props: SiteMapProps) {
         return null;
       };
 
+      /** Where each bubble goes now: the most urgent first, beside its
+       *  point, never on another, and only the few most urgent on a phone
+       *  so the names stay readable (the list under the map has them all). */
+      const badgeSpots = (badges: Map<string, { n: number; sev: LitSev }> | undefined, W: number) => {
+        const out = new Map<string, [number, number, number]>();
+        if (!badges?.size) return out;
+        const cap = W < 560 ? 4 : W < 900 ? 6 : 30;
+        const taken: number[][] = [];
+        for (const [id, b] of [...badges].sort((a, c) => badgeRank(a[1]) - badgeRank(c[1]))) {
+          if (out.size >= cap) break;
+          const i = idx.get(id);
+          if (i === undefined || sr[i] < 4 || sk[i] <= 0.3) continue;
+          const w = badgeWidth(b.n, b.sev);
+          const x0 = Math.round(sx[i] + sr[i] + 3), y0 = Math.round(sy[i] - BADGE_H / 2);
+          if (x0 + w > W - 2 || y0 < 0 || taken.some((r) => x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y0 + BADGE_H > r[1])) continue;
+          taken.push([x0 - 3, y0 - 2, x0 + w + 3, y0 + BADGE_H + 2]);
+          out.set(id, [x0, y0, w]);
+        }
+        return out;
+      };
+
       /** What the hover card says. */
       const describe = (i: number) => {
         const n = nodeArr[i];
@@ -1028,10 +1158,13 @@ export default function SiteMap3D(props: SiteMapProps) {
         }
         const b = live.current.badges?.get(n.id);
         if (b) lines.push(badgeWords(b.n, b.sev));
-        for (const l of extraLines) if (!lines.includes(l)) lines.push(l);
+        // Skip a line the path already says ("In Crude Unit" under "In Crude Unit › Pumps").
+        for (const l of extraLines) if (!lines.some((x) => x === l || x.startsWith(`${l} ›`))) lines.push(l);
         const hint = inf?.openable ? (inf.open ? "Click again to fold its documents" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
           : inf?.kind === "document" ? "Double-click to open the document" : "Click to go there";
-        return { title: /\(\d[\d,]*\)$/.test(title) && inf && (inf.docs || inf.equipment) ? title.replace(/ \(\d[\d,]*\)$/, "") : title, kind: inf?.kindLabel, role: inf?.role, lines: lines.slice(0, 6), hint };
+        // Equipment says what it is: "Equipment · Pump".
+        const kind = inf?.kind === "asset" && inf.icon && inf.icon !== "equipment" ? `${inf.kindLabel} · ${SYMBOLS[inf.icon].label}` : inf?.kindLabel;
+        return { title: /\(\d[\d,]*\)$/.test(title) && inf && (inf.docs || inf.equipment) ? title.replace(/ \(\d[\d,]*\)$/, "") : title, kind, role: inf?.role, icon: inf?.icon ?? null, lines: lines.slice(0, 6), hint };
       };
 
       // ── Input ──────────────────────────────────────────────────────────
@@ -1510,6 +1643,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         const curRgb = hexLin(curHex), draftRgb = hexLin(draftHex);
         let slot = 0;
         const writePoint = (s: PointState, px: number, pad: number, k: number, col: [number, number, number], kind: number, selMode: number, selT: number, pip: [number, number, number]) => {
+          aIcon[slot] = s.icon;
           const dist = Math.max(1, Math.hypot(camera.position.x - s.x, camera.position.y - s.y, camera.position.z - s.z));
           const world = ((px + pad) * dist) / fc;
           vPos.set(s.x, s.y, s.z);
@@ -1608,7 +1742,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         nodeMesh.count = slot;
         nodeMesh.instanceMatrix.needsUpdate = true;
         nodeMesh.instanceColor!.needsUpdate = true;
-        for (const a of ["aKind", "aSel", "aPadK", "aPip"]) (nodeMesh.geometry.getAttribute(a) as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true;
+        for (const a of ["aKind", "aSel", "aPadK", "aPip", "aIcon"]) (nodeMesh.geometry.getAttribute(a) as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true;
 
         // ── Links ────────────────────────────────────────────────────────
         const es = P.globe.edges;
@@ -1888,7 +2022,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (now - overlaysAt > 500) readOverlays();
           for (const r of overlayRects) rects.push([r[0] - 4, r[1] - 4, r[2] + 4, r[3] + 4]);
           // Badges keep their spot.
-          for (const [id] of P.badges ?? []) { const i = idx.get(id); if (i !== undefined && sr[i] >= 4) { const bx = sx[i] + sr[i] * 1.24, by = sy[i] - sr[i] * 1.24; rects.push([bx - 12, by - 10, bx + 24, by + 10]); } }
+          for (const [bx, by, bw] of badgeSpots(P.badges, W).values()) rects.push([bx - 2, by - 2, bx + bw + 2, by + BADGE_H + 2]);
           const next = new Map<string, Cand>();
           for (const c of cands) {
             if (next.size >= max) break;
@@ -1925,7 +2059,8 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (e && e.key !== c.key) { dropLabel(id); e = undefined; }
           if (!e) {
             const role = c.i >= 0 ? infoArr[c.i]?.role ?? "document" : c.markRole ?? null;
-            const mark = role ? { color: KIND[mode][role], shape: ROLE[role].shape } : null;
+            const icon = role ? (c.i >= 0 ? infoArr[c.i]?.icon : null) ?? ROLE_ICON[role] : null;
+            const mark = role ? { color: KIND[mode][role], shape: ROLE[role].shape, icon: ICON_MODE[role] === "none" ? null : icon, ring: ICON_MODE[role] === "ring" } : null;
             const sprite = makeLabel(THREE, c.text, c.tier, dk, mark, c.muted);
             labelLayer.add(sprite);
             e = { sprite, key: c.key, alpha: 0, used: now, shownAt: now };
@@ -1986,12 +2121,14 @@ export default function SiteMap3D(props: SiteMapProps) {
         }
 
         // ── Badges (DOM, so they're the app's own badge) ─────────────────
+        // Each says what it counts ("3 need you"); the most urgent first,
+        // and one never sits on another.
+        const spots = badgeSpots(P.badges, W);
         for (const [id, span] of badgeEls.current) {
-          const i = idx.get(id);
-          const ok = i !== undefined && sr[i] >= 4 && sk[i] > 0.3;
-          if (!ok) { span.style.opacity = "0"; continue; }
+          const at = spots.get(id);
+          if (!at) { span.style.opacity = "0"; continue; }
           span.style.opacity = "1";
-          span.style.transform = `translate3d(${Math.round(sx[i!] + sr[i!] * 0.88)}px, ${Math.round(sy[i!] - sr[i!] * 0.88 - 18)}px, 0)`;
+          span.style.transform = `translate3d(${at[0]}px, ${at[1]}px, 0)`;
         }
 
         // Faces and other pins: over their point, hidden when it isn't drawn.
@@ -2052,7 +2189,13 @@ export default function SiteMap3D(props: SiteMapProps) {
         const js = (debugFrames ?? []).map((f) => f[0]).sort((a, b) => a - b), gl = (debugFrames ?? []).map((f) => f[1]).sort((a, b) => a - b);
         const med = (a: number[]) => a[Math.floor(a.length / 2)] ?? 0, p90 = (a: number[]) => a[Math.floor(a.length * 0.9)] ?? 0;
         const probe = ids.slice(0, 12).map((id, i) => { const s = st.get(id); return { id: id.slice(0, 24), role: infoArr[i]?.role, k: s && +s.k.toFixed(2), fade: s && +s.fade.toFixed(2), sk: +sk[i].toFixed(2), sev: litSev[i] ?? 0, mode: s?.mode }; });
-        return { probe, anyLit, anyFound, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, f.r]), ground: live.current.globe.ground };
+        return { probe, anyLit, anyFound, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, Math.round(f.r), f.role, f.label]), ground: live.current.globe.ground };
+      };
+      // Where a named point is on the page (screen tests point at it).
+      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapAt = (q: string) => {
+        const r = el.getBoundingClientRect();
+        for (let i = 0; i < ids.length; i++) if (sr[i] > 0 && (nodeArr[i]?.label ?? "").startsWith(q)) return [Math.round(r.left + sx[i]), Math.round(r.top + sy[i])];
+        return null;
       };
       wakeUp(2000);
 
@@ -2072,7 +2215,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         document.removeEventListener("visibilitychange", onVis);
         for (const id of [...labels.keys()]) dropLabel(id);
         nodeMesh?.geometry.dispose(); nodeMesh?.dispose(); nodeMat.dispose();
-        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
+        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); atlas.tex.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
         (links.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (arcs.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         ground.geometry.dispose(); groundMat.dispose(); groundTex.dispose(); terrMat.dispose();
@@ -2098,11 +2241,11 @@ export default function SiteMap3D(props: SiteMapProps) {
       )}
       {/* Counts on what holds lit things: the app's own badge. */}
       <div aria-hidden className="absolute inset-0 pointer-events-none overflow-hidden">
-        {badges && [...badges.entries()].slice(0, 30).map(([id, b]) => (
+        {badges && [...badges.entries()].sort((a, b) => badgeRank(a[1]) - badgeRank(b[1])).slice(0, 30).map(([id, b]) => (
           <span key={id} ref={(el) => { if (el) badgeEls.current.set(id, el); else badgeEls.current.delete(id); }}
-            className={`ui-badge absolute left-0 top-0 opacity-0 transition-opacity duration-150 motion-reduce:transition-none ring-[1.5px] ring-[var(--color-surface)] ${b.sev === "late" ? "" : b.sev === "turn" || b.sev === "gap" ? "is-warn" : "is-info"}`}
+            className={`ui-badge whitespace-nowrap absolute left-0 top-0 opacity-0 transition-opacity duration-150 motion-reduce:transition-none ring-[1.5px] ring-[var(--color-surface)] ${b.sev === "late" ? "" : b.sev === "turn" || b.sev === "gap" ? "is-warn" : "is-info"}`}
             style={{ willChange: "transform" }}>
-            {b.n > 99 ? "99+" : b.n}
+            {badgeText(b.n, b.sev)}
           </span>
         ))}
       </div>
@@ -2113,7 +2256,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           style={cardSpot(hover, mountRef.current)}>
           {hover.kind && (
             <div className={`text-caption font-medium uppercase tracking-wide flex items-center gap-1.5 ${light ? "text-[var(--color-text-muted)]" : "text-[var(--color-ink-muted)]"}`}>
-              {hover.role && <KindMark role={hover.role} size={10} />}{hover.kind}
+              {hover.role && <KindMark role={hover.role} icon={hover.icon} size={14} />}{hover.kind}
             </div>
           )}
           <div className={`font-medium break-words ${light ? "text-[var(--color-text)]" : "text-[var(--color-ink-fg)]"}`}>{hover.title}</div>
@@ -2146,6 +2289,26 @@ export default function SiteMap3D(props: SiteMapProps) {
       )}
     </div>
   );
+}
+
+/** A count bubble's words: what it counts, short ("3 need you", "2 gaps",
+ *  "4 changed", "1 in work"). Owner, Dec 6: "I see some bubbles on there
+ *  that say like numbers, but they don't tell me what they are". */
+function badgeText(n: number, sev: LitSev): string {
+  const c = n > 999 ? "999+" : n.toLocaleString("en-US");
+  if (sev === "late" || sev === "turn") return `${c} need${n === 1 ? "s" : ""} you`;
+  if (sev === "gap") return `${c} gap${n === 1 ? "" : "s"}`;
+  if (sev === "changed") return `${c} changed`;
+  return `${c} in work`;
+}
+const BADGE_H = 20;
+/** About how wide a bubble is (12 px type), for keeping clear of it. */
+function badgeWidth(n: number, sev: LitSev): number { return Math.ceil(14 + badgeText(n, sev).length * 6.6); }
+/** Which bubble wins a crowded spot: late, then your turn, gaps, the rest;
+ *  the bigger count first. */
+function badgeRank(b: { n: number; sev: LitSev }): number {
+  const order: Record<LitSev, number> = { late: 0, turn: 1, gap: 2, changed: 3, out: 4, draft: 5 };
+  return order[b.sev] * 100000 - Math.min(99999, b.n);
 }
 
 /** A badge's count in words, for the hover card. */

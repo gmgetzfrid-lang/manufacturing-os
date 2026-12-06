@@ -940,7 +940,7 @@ function GraphPageInner() {
                             if (n) { handleSelect(n); setHighlight({ ids: [n.id], nonce: Date.now() }); }
                           }}
                           className="pointer-coarse:min-h-11 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
-                          <KindMark role="asset" size={8} />
+                          <KindMark role="asset" size={12} />
                           {a.tag}
                           <span className="text-[var(--color-text-faint)]">{a.count}</span>
                         </button>

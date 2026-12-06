@@ -152,25 +152,27 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 **C9. No hard jump from light to dark inside a page.** A dark card on a white page reads as a sticker. A card that must stand out uses a soft wash of the complementary color fading into the surface and a slightly warmer edge (`.hero-soft`). The side menu follows the same rule: in light mode a tinted menu is the page with a soft wash of the menu's own color (`menuTint`) and dark words, never the deep shade beside a white page; deep only in dark mode. Color changes are gradual and blend with what's around them. The sign-in stage and public header keep the deep shade (`.surface-door`, `--door-*`); viewers keep their dark frame around a drawing. Check: in light mode, nothing in the app shell or content area is dark except viewers: no `surface-side` card, no `--color-ink`, a side menu with dark words. (Owner, Dec 4, twice)
 
-**C10. Map palette: every kind on the site map has its own fixed color and shape,** one table for light and dark (`components/graph/graphTheme` `KIND`), the same on the 3D map, the 2D web, the tree map, the layer switches, the legends, the cards and the charts' categories 3 to 7. Fixed like status, never made from the brand. By role (light / dark, shape):
+**C10. Map palette and symbols: every floor on the site map has its own color, and every thing its own symbol,** one table for light and dark (`components/graph/graphTheme` `KIND`, symbols in `components/graph/mapSymbols`), the same on the 3D map, the 2D web, the tree map, the layer switches, the legends, the cards and the charts' categories 3 to 7. Fixed like status, never made from the brand. By role (light / dark, symbol):
 
-| Role | Light | Dark | Shape |
+| Role | Light | Dark | Symbol |
 |---|---|---|---|
-| Site | #1f2a38 | #edf2f9 | ball (dark ink) |
-| Operating area | #116384 | #71c3ec | ball (petrol) |
-| Equipment type | #004546 | #9defef | ring |
-| Equipment | #04999b | #279ea4 | ball (teal) |
-| Equipment group | #004546 | #9defef | ring |
-| Project | #6f60c0 | #8b79e3 | diamond (violet) |
-| Projects group | #463983 | #c2bbfb | ring |
-| Library | #4a3a25 | #f2e3c7 | ring |
-| Status group | #7d684b | #c2ae8e | ring |
-| Group of documents | #968368 | #a59277 | ring |
-| Not placed yet | #7d684b | #c2ae8e | dashed ring |
-| Document | #b2a28d | #887764 | sheet (stone, with a #806e58 1 px edge on light) |
+| Site | #1f2a38 | #edf2f9 | pin (dark ink) |
+| Operating area | #0069a4 | #5296df | unit (blue) |
+| Equipment type | #926fd4 | #d1befe | ring (violet) with the type's equipment symbol inside |
+| Equipment | #04999b | #4bc7be | its own symbol (teal): pump, compressor, exchanger, heater, column, tank, drum, reactor, filter, mixer, valve, or a plain equipment mark |
+| Equipment group | #926fd4 | #d1befe | ring with the equipment mark |
+| Project | #383492 | #805ddf | diamond (indigo) |
+| Projects group | #383492 | #805ddf | ring with the diamond |
+| Library | #66492c | #cebaa2 | books (brown) |
+| Status group | #5f7b90 | #7da1b6 | ring (slate) with sheets |
+| Group of documents | #968368 | #a59277 | ring with sheets |
+| Not placed yet | #5f7b90 | #7da1b6 | dashed ring |
+| Document | #b2a28d | #887764 | sheet (sand, with a #806e58 1 px edge on light) |
 | Any other group | #64748b | #94a3b8 | ring |
 
-A group is a ring in the color of what it holds, one lightness step away (at least 0.11 in OKLCH lightness and 12 apart), so the levels read apart, not just the kinds. Each floor is a deck in the color of what stands on it: a soft wash (9% on light, 13% on dark) that deepens toward a solid rim band in the same color, so a dark teal floor and a bright teal floor read as two colors from any side, never as two washes of one tint. No floor gets a hue of its own outside this table: the color says what is on it. The five leaf kinds (site, area, equipment, project, document) are at least 13.5 apart (OKLab × 100) and at least 6 for color-blind eyes; every fill is at least 11 from red, amber and green, and 3:1 on the map's background (a light document 2.3:1, carried by its 3:1 edge). Banned bands: hue 300 round to 15 above chroma 0.03 (pink, rose, magenta); hue 15 to 110 above chroma 0.06 (reads as late or your turn; stone is allowed); hue 135 to 165 above chroma 0.04 (reads as done). A new kind takes a family and a lighter or darker step, never a new hue. What you pick is a ring in the main color (C1), never a repaint. Check: `lib/__tests__/graphPalette.test.ts`. (Owner, Dec 5: "everything is the same color so i cant tell whats going on")
+Each floor of every view is its own color: next floors at least 13.5 apart (OKLab × 100) and at least 6 for color-blind eyes, in all four views (Areas: site, areas, types, equipment, documents; Equipment: site, types, equipment, documents; Documents: site, libraries, statuses, documents; Projects: site, projects, groups, equipment, documents). A group is a ring in its kind's color with the symbol of what it holds inside. Symbols are generic, plain-shape P&ID style (a pump's eye, a column's trays, an exchanger's zig-zag): solid shapes read at 8 px, their cut details show from about 12 px, and a point too small for a symbol stays a plain ball. The equipment symbol comes from the type name (Pumps, Towers / Columns, Exchangers, Heaters / Furnaces, ...), and the hover card says it in words ("Equipment · Pump"). Each floor is a deck in the color of what stands on it: a soft wash (9% on light, 13% on dark) that deepens toward a solid rim band in the same color. Every fill is at least 11 from red, amber and green, and 3:1 on the map's background (a light document 2.3:1, carried by its 3:1 edge). Banned bands: hue 300 round to 15 above chroma 0.03 (pink, rose, magenta); hue 15 to 110 above chroma 0.06 (reads as late or your turn; stone and sand are allowed); hue 135 to 165 above chroma 0.04 (reads as done). A new kind takes a family and a symbol, never a hue from those bands. What you pick is a ring in the main color (C1), never a repaint.
+
+Map bubbles say what they count, in words: "3 need you", "2 gaps", "4 changed", "1 in work", never a bare number. They sit beside their point (never on its name), the most urgent first (late, your turn, gaps, the rest), never on each other, and on a narrow map only the few most urgent (4 under 560 px, 6 under 900 px); the list beside the map has them all. Check: `lib/__tests__/graphPalette.test.ts`. (Owner, Dec 5: "everything is the same color so i cant tell whats going on"; Dec 6: "each layer gets its own color ... generic symbols for pumps, for columns, for exchangers ... bubbles ... don't tell me what they are")
 
 ## 8. Status, counts and badges
 

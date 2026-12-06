@@ -6,7 +6,7 @@
 //     (Machado, Oliveira and Fernandes 2009, severity 1.0);
 //   - every fill is clear of the status colors (red, amber, green);
 //   - every fill can be seen on the map's background;
-//   - a group ring is one lightness step from what it holds;
+//   - each floor in every view is its own color, color-blind eyes too;
 //   - nothing is pink, nothing is a status hue, nothing is a near-green.
 // And the brand guard, and no pink left in the app's styles.
 
@@ -104,16 +104,28 @@ describe("the map palette (design rule C10)", () => {
         if (mode === "light") expect(contrast(SHEET_EDGE_LIGHT, MAP_BG.light)).toBeGreaterThanOrEqual(3);
       });
 
-      it("sets each group ring one lightness step from what it holds", () => {
-        const LADDER: Array<[MapRole, MapRole]> = [
-          ["area", "type"], ["type", "asset"], ["area", "asset"],
-          ["library", "status"], ["status", "document"],
-          ["projects", "project"], ["eqGroup", "asset"],
+      it("gives each floor its own color in every view (OKLab ×100 at least 13.5, color-blind at least 6)", () => {
+        // Owner, Dec 6: "each layer gets its own color, because right now
+        // it's like a large thing of green". Each view top down, and what
+        // shares a floor (the areas and the projects).
+        const VIEWS: MapRole[][] = [
+          ["site", "area", "type", "asset", "document"],          // Areas
+          ["site", "type", "asset", "document"],                  // Equipment
+          ["site", "library", "status", "document"],              // Documents
+          ["site", "project", "eqGroup", "asset", "document"],    // Projects
         ];
-        for (const [a, b] of LADDER) {
-          expect(deltaE(k[a], k[b]), `${a} vs ${b}`).toBeGreaterThanOrEqual(12);
-          expect(Math.abs(oklch(k[a])[0] - oklch(k[b])[0]), `${a} vs ${b} lightness`).toBeGreaterThanOrEqual(0.11);
+        const next = VIEWS.flatMap((v) => v.slice(1).map((r, i) => [v[i], r] as [MapRole, MapRole]));
+        for (const [a, b] of [...next, ["area", "projects"] as [MapRole, MapRole]]) {
+          expect(deltaE(k[a], k[b]), `${a} vs ${b}`).toBeGreaterThanOrEqual(13.5);
+          for (const cvd of Object.keys(MACHADO) as Cvd[]) {
+            expect(deltaE(simulate(k[a], cvd), simulate(k[b], cvd)), `${a} vs ${b}, ${cvd}`).toBeGreaterThanOrEqual(6);
+          }
         }
+      });
+
+      it("keeps a group of documents one lightness step from the documents", () => {
+        expect(deltaE(k.docgroup, k.document)).toBeGreaterThanOrEqual(8);
+        expect(Math.abs(oklch(k.docgroup)[0] - oklch(k.document)[0])).toBeGreaterThanOrEqual(0.08);
       });
 
       it("has nothing pink, no status hue and no near-green", () => {
@@ -145,7 +157,7 @@ describe("the brand guard", () => {
   });
 
   it("guards a brand that can't be told from the kind it rings", () => {
-    expect(brandNeedsGuard("#0f766e", false, KIND.light.area)).toBe(true);
+    expect(brandNeedsGuard("#0a6aa6", false, KIND.light.area)).toBe(true);
   });
 });
 
