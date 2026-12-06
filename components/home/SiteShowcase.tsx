@@ -34,7 +34,7 @@
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, Pause, Play, type LucideIcon } from "lucide-react";
+import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, Route, Square, type LucideIcon } from "lucide-react";
 import { useEscapeClose, escapeStackBusy } from "@/hooks/useEscapeClose";
 import { useRole } from "@/components/providers/RoleContext";
 import { useTheme } from "@/components/providers/ThemeProvider";
@@ -47,9 +47,13 @@ import { globalGraphHref } from "@/lib/estate/lenses";
 import { themeColor, TYPE_ROLE, type MapRole } from "@/components/graph/graphTheme";
 import { KindMark } from "@/components/graph/KindMark";
 import type { LitSev } from "@/components/graph/siteMapTypes";
-import { siteFacts, lensItems, lensSummary, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, lensSummary, teamLens, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
 import MapCrumbs, { type Crumb } from "./MapCrumbs";
+import TeamActivity, { TeamRow, teamName, whenWords, useProfilesTick } from "./TeamActivity";
+import type { TeamEntry } from "./homeData";
+import UserAvatar from "@/components/ui/UserAvatar";
+import { arrivalLands } from "@/lib/graphMotion";
 import { useKept } from "./useKept";
 import type { TodayNeeds } from "./useTodayNeeds";
 
@@ -96,13 +100,23 @@ const clean = (label: string) => label.replace(/ · [\d,]+ docs?$/, "");
 /** A mouse or pen, not a finger: pointing traces; a tap picks. */
 const fine = (e: React.PointerEvent) => e.pointerType !== "touch" && typeof window !== "undefined" && !!window.matchMedia?.("(pointer: fine)").matches;
 
-export default function SiteShowcase({ needs, className = "" }: { needs: TodayNeeds; className?: string }) {
+/** A tour stops this long at each one: the flight, then a look. */
+const TOUR_STOP = 3600;
+
+export default function SiteShowcase({ needs, team = null, className = "" }: {
+  needs: TodayNeeds;
+  /** What the team did lately: the map's Team view (faces where the work
+   *  happened). Viewers and contractors have none. */
+  team?: TeamEntry[] | null;
+  className?: string;
+}) {
   const { activeOrgId, activeRole } = useRole();
   const setsUp = activeRole === "Admin" || activeRole === "DocCtrl";
   const { mode } = useTheme();
   const router = useRouter();
   const deep = mode === "dark";
   const reduced = useReducedMotion();
+  useProfilesTick();
 
   // The graph is the biggest read on Home: kept for 10 minutes, so coming
   // back to Home doesn't read it again.
@@ -221,8 +235,12 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   }, [globe, facts, byId, needs.rows, colors]);
   // Open on what needs you when something does; else what changed. The
   // totals are site-wide, so this never flips with the view.
-  const lensNow: Lens = lens ?? (views && views.needs.total ? "needs" : "week");
-  const view = views?.[lensNow] ?? null;
+  const teamView = React.useMemo(() => (globe && team?.length ? teamLens(team, { place: globe.place, color: colors.changed }) : null), [globe, team, colors]);
+  // Each time the Team view is opened, its work arrives again.
+  const [teamNonce, setTeamNonce] = React.useState(0);
+  const lensNow: Lens = lens && (lens !== "team" || teamView) ? lens
+    : views?.needs.total ? "needs" : views?.week.total || !teamView ? "week" : "team";
+  const view = lensNow === "team" ? teamView : views?.[lensNow] ?? null;
   const items = React.useMemo(() => view?.items ?? [], [view]);
   /** What's lit, counted on every group above it. */
   const roll = React.useMemo(() => (globe ? rollUp(items, globe.info) : new Map<string, SevTally>()), [globe, items]);
@@ -461,6 +479,37 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
     if (r.top < 0 || r.bottom > window.innerHeight) mapEl.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
   };
   const pickHit = (h: FindHit) => { goTo(h.id); clearFind(); showMap(); };
+
+  // Tour: fly to each one in the view's list in turn, a look at each, then
+  // back to the whole site. A touch on the map, Esc or Stop ends it.
+  const [tour, setTour] = React.useState<{ ids: string[]; i: number } | null>(null);
+  const tourIds = React.useMemo(() => {
+    const seen = new Set<string>(), out: string[] = [];
+    if (lensNow === "team") {
+      for (const e of team ?? []) { const at = teamView?.at.get(e.id); if (at && e.node && !seen.has(at)) { seen.add(at); out.push(e.node); } }
+    } else for (const it of items) if (!seen.has(it.at)) { seen.add(it.at); out.push(it.id); }
+    return out.slice(0, 12);
+  }, [lensNow, team, teamView, items]);
+  const goToRef = React.useRef(goTo), goSiteRef = React.useRef(goSite);
+  React.useEffect(() => { goToRef.current = goTo; goSiteRef.current = goSite; });
+  React.useEffect(() => {
+    if (!tour) return;
+    goToRef.current(tour.ids[tour.i]);
+    const t = window.setTimeout(() => {
+      if (tour.i + 1 >= tour.ids.length) { setTour(null); goSiteRef.current(); }
+      else setTour({ ids: tour.ids, i: tour.i + 1 });
+    }, TOUR_STOP);
+    return () => window.clearTimeout(t);
+  }, [tour]);
+  React.useEffect(() => {
+    if (!tour || !mapEl) return;
+    const stop = () => setTour(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") stop(); };
+    mapEl.addEventListener("pointerdown", stop, true);
+    window.addEventListener("keydown", onKey, true);
+    return () => { mapEl.removeEventListener("pointerdown", stop, true); window.removeEventListener("keydown", onKey, true); };
+  }, [tour, mapEl]);
+  const pickLens = (l: Lens) => { setLens(l); setShowAll(false); clearPick(); setTour(null); if (l === "team") setTeamNonce((n) => n + 1); };
   /** Enter with no row picked: fly to every match. A few folded ones are
    *  opened first so they show as themselves. */
   const flyToAll = () => {
@@ -527,7 +576,9 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
   if (!activeOrgId) return null;
   const shell = `${className} @container/site relative rounded-panel border overflow-hidden ${deep ? "surface-side side-panel border-[var(--color-border)]" : "site-soft"}`;
   if (!graph) {
-    if (graphRead.error) return null;   // Home goes on without it; the full map says why.
+    // Home goes on without it (the full map says why); the team's work
+    // still shows, as its own card.
+    if (graphRead.error) return team?.length ? <TeamActivity entries={team} /> : null;
     return (
       <section aria-label="Your site" aria-busy="true" className={`${shell} h-[420px] max-sm:h-[360px]`}>
         <div className="p-4 sm:p-5">
@@ -610,6 +661,15 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
           <Link href="/graph" className={heroQuiet} title="The full map: every link, paths between things, insights">
             Full map <ArrowUpRight aria-hidden className="w-4 h-4" />
           </Link>
+          {tourIds.length > 1 && (
+            <button type="button" onClick={() => setTour((t) => (t ? null : { ids: tourIds, i: 0 }))} aria-pressed={!!tour}
+              aria-label={tour ? `Stop the tour (${tour.i + 1} of ${tour.ids.length})` : "Tour: fly to each one in the list"}
+              title={tour ? "Stop the tour" : "Fly to each one in the list, one after another"}
+              className={`${heroQuiet} @max-[30rem]/site:!px-0 @max-[30rem]/site:w-10 @max-[30rem]/site:pointer-coarse:w-11`}>
+              {tour ? <Square aria-hidden className="w-4 h-4" /> : <Route aria-hidden className="w-4 h-4" />}
+              <span className="hidden @[30rem]/site:inline tabular-nums">{tour ? `${tour.i + 1} of ${tour.ids.length}` : "Tour"}</span>
+            </button>
+          )}
           {!reduced && (
             <button type="button" onClick={() => setStill((s) => !s)} aria-pressed={still} aria-label="Pause motion"
               title={still ? "Play motion" : "Pause motion"} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}>
@@ -636,12 +696,14 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
 
       <div className={`mt-3 flex flex-col @[56rem]/site:flex-row min-h-0 ${full ? "flex-1" : ""}`}>
         {/* The map. */}
-        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[340px] sm:h-[400px] @[56rem]/site:h-[460px] @[56rem]/site:flex-1"}`}>
+        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[360px] sm:h-[440px] @[56rem]/site:h-[560px] @[56rem]/site:flex-1"}`}>
           <Suspense fallback={<span aria-hidden className="site-loading absolute inset-4 rounded-xl" />}>
             <SiteMap3D
               globe={globe} frame={frame} refit={refit} flyTo={fly} tone={deep ? "dark" : "light"}
               selectedId={selected?.id ?? null}
-              lights={view?.lights} lightSev={view?.lightSev} rippleOrder={view?.ripple}
+              lights={view?.lights} lightSev={view?.lightSev} rippleOrder={lensNow === "team" ? undefined : view?.ripple}
+              arrivals={lensNow === "team" && teamView ? { key: `team:${teamNonce}:${teamView.ripple.join(",")}`, ids: teamView.ripple } : null}
+              pins={lensNow === "team"}
               found={searching && placed.ring.size ? placed.ring : null} traceId={traceId}
               meta={meta} labels={names} motion={!still} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid}
@@ -656,6 +718,25 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
           <div data-avoid className="absolute right-3 top-3 z-20"><LayersPicker items={layers} /></div>
+          {/* The Team view: who worked where, a face on each place (the
+              newest there), landing as its light arrives. */}
+          {lensNow === "team" && teamView && team && (() => {
+            const seen = new Set<string>();
+            const pins: Array<{ at: string; e: TeamEntry }> = [];
+            for (const e of team) { const at = teamView.at.get(e.id); if (at && !seen.has(at) && pins.length < 8) { seen.add(at); pins.push({ at, e }); } }
+            return pins.map(({ at, e }, k) => (
+              <button key={`${teamNonce}:${at}`} type="button" data-map-pin data-at={at} onClick={() => goTo(e.node!)}
+                aria-label={`${teamName(e)} ${e.verb} ${e.label ?? ""}`.trim()} title={`${teamName(e)} ${e.verb} ${e.label ?? ""}, ${whenWords(e.at)}`}
+                style={{ opacity: 0 }} className="absolute left-0 top-0 z-[15] pointer-coarse:p-2 transition-opacity duration-150">
+                <span style={{ animationDelay: `${reduced ? 0 : Math.max(0, arrivalLands(k) - 140)}ms` }}
+                  className="flex items-center gap-1.5 rounded-full pl-0.5 pr-2.5 py-0.5 bg-[var(--color-surface)] ring-1 ring-[var(--color-border-strong)] shadow-[var(--shadow-card)] animate-[pin-land_.36s_var(--ease-fluid)_backwards] motion-reduce:animate-none">
+                  <UserAvatar uid={e.who.uid} name={e.who.name} email={e.who.email} size={24} />
+                  <span className="text-caption font-semibold text-[var(--color-text)] whitespace-nowrap">{teamName(e).split(" ")[0]}</span>
+                  {e.bad && <span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-overdue)]" />}
+                </span>
+              </button>
+            ));
+          })()}
           {globe.nodes.length === 0 && (
             <div className="absolute inset-0 z-10 grid place-items-center p-6 text-center">
               <div className="max-w-xs">
@@ -666,8 +747,9 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
               </div>
             </div>
           )}
-          {/* The two numbers worth watching; each opens its view. */}
-          <div className="absolute left-3 bottom-3 z-10 flex flex-wrap gap-2 pointer-events-none">
+          {/* The two numbers worth watching; each opens its view. They are
+              about the whole site, so they step aside while a thing is picked. */}
+          <div className={`absolute left-3 bottom-3 z-10 flex flex-wrap gap-2 pointer-events-none transition-opacity duration-200 ${selected ? "opacity-0 invisible" : ""}`}>
             {facts.tiedPct !== null && (
               <button type="button" data-avoid onClick={() => { setLens("gaps"); setShowAll(false); clearPick(); }}
                 className="site-chip pointer-events-auto" title="Documents tied to at least one piece of equipment. Show the gaps">
@@ -697,12 +779,19 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
         </div>
 
         {/* Find, then the view's list or the picked thing's card. */}
-        <aside className={`w-full @[56rem]/site:w-[340px] shrink-0 border-t @[56rem]/site:border-t-0 @[56rem]/site:border-l border-[var(--color-border)] flex flex-col min-h-0 ${full ? "max-h-[45dvh] @[56rem]/site:max-h-none" : "@[56rem]/site:h-[460px]"}`}>
+        <aside className={`w-full @[56rem]/site:w-[360px] shrink-0 border-t @[56rem]/site:border-t-0 @[56rem]/site:border-l border-[var(--color-border)] flex flex-col min-h-0 ${full ? "max-h-[45dvh] @[56rem]/site:max-h-none" : "@[56rem]/site:h-[560px]"}`}>
           <div className="p-3 sm:p-4 pb-2 space-y-2.5">
-            <Segmented label="What the map lights" value={lensNow}
-              onPick={(l) => { setLens(l); setShowAll(false); clearPick(); }}
+            <Segmented label="What the map lights" value={lensNow} onPick={pickLens}
               className="grid grid-cols-2 @[30rem]/site:grid-cols-4 @[56rem]/site:grid-cols-2 w-full"
-              options={LENSES.map((l) => ({ key: l.key, label: l.label, count: views?.[l.key].total ?? 0 }))} />
+              options={[
+                ...LENSES.map((l) => ({ key: l.key as Lens, label: l.label, count: views?.[l.key].total ?? 0 })),
+                ...(teamView && team ? [{
+                  key: "team" as Lens, label: "Team", count: teamView.total, wide: true,
+                  extra: <span aria-hidden className="flex -space-x-2 mr-0.5">{[...new Map(team.map((e) => [e.who.uid ?? e.who.email ?? e.id, e])).values()].slice(0, 3).map((e) => (
+                    <UserAvatar key={e.id} uid={e.who.uid} name={e.who.name} email={e.who.email} size={24} className="ring-2 ring-[var(--color-surface-2)]" />
+                  ))}</span>,
+                }] : []),
+              ]} />
             <label className="relative block">
               <span className="sr-only">Find on the map: a tag, a drawing, a type, a status or a person</span>
               <Search aria-hidden className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
@@ -761,6 +850,30 @@ export default function SiteShowcase({ needs, className = "" }: { needs: TodayNe
               </>
             ) : selected && !sheetOn ? (
               card(false)
+            ) : lensNow === "team" && teamView && team ? (
+              <>
+                <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{lensSummary("team", teamView.total, teamView.total - teamView.offMap)}</p>
+                <ul className="space-y-0.5">
+                  {team.map((e) => {
+                    const at = teamView.at.get(e.id);
+                    return (
+                      <li key={e.id}>
+                        {at ? (
+                          <button type="button" onClick={() => { goTo(e.node!); showMap(); }} data-at={at}
+                            onPointerEnter={(ev) => { if (fine(ev)) setTraceId(at); }} onPointerLeave={() => setTraceId(null)}
+                            onFocus={() => setTraceId(at)} onBlur={() => setTraceId(null)}
+                            className={`w-full text-left rounded-lg px-2.5 py-2 min-h-11 ${hoverAt === at ? tint : hoverTint}`}>
+                            <TeamRow e={e} size={28} onLabel={() => {}} />
+                          </button>
+                        ) : <div className="px-2.5 py-2"><TeamRow e={e} size={28} /></div>}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <Link href="/activity" className="mt-1 inline-flex items-center gap-0.5 px-2.5 min-h-11 text-body font-medium text-[var(--color-link)] hover:underline">
+                  All activity<ChevronRight aria-hidden className="w-4 h-4" />
+                </Link>
+              </>
             ) : (
               <>
                 <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{lensSummary(lensNow, view?.total ?? 0, items.length)}</p>
@@ -810,7 +923,7 @@ function kindWord(n: GraphNode): string {
  *  around, and what it lights. Wraps to two rows on a narrow phone. */
 function Segmented<K extends string>({ label, value, options, onPick, className, stack = false }: {
   label: string; value: K; onPick: (k: K) => void; className: string;
-  options: Array<{ key: K; label: string; icon?: LucideIcon; count?: number; short?: string }>;
+  options: Array<{ key: K; label: string; icon?: LucideIcon; count?: number; short?: string; wide?: boolean; extra?: React.ReactNode }>;
   /** On a phone: icon over a short word, four across in one row. */
   stack?: boolean;
 }) {
@@ -819,7 +932,7 @@ function Segmented<K extends string>({ label, value, options, onPick, className,
   React.useLayoutEffect(() => {
     const place = () => {
       const el = wrap.current?.querySelector<HTMLButtonElement>(`[data-key="${value}"]`);
-      if (el) setMark({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+      setMark(el ? { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight } : null);
     };
     place();
     const ro = new ResizeObserver(place);
@@ -836,10 +949,11 @@ function Segmented<K extends string>({ label, value, options, onPick, className,
         const now = value === o.key;
         return (
           <button key={o.key} type="button" role="radio" aria-checked={now} data-key={o.key} onClick={() => onPick(o.key)}
-            className={`relative min-w-0 whitespace-nowrap inline-flex items-center justify-center rounded-md font-semibold transition-colors ${stack
+            className={`relative min-w-0 whitespace-nowrap inline-flex items-center justify-center rounded-md font-semibold transition-colors ${o.wide ? "col-span-full" : ""} ${stack
               ? "flex-col gap-0.5 h-12 pointer-coarse:h-12 px-1 text-caption @[30rem]/site:flex-row @[30rem]/site:gap-1.5 @[30rem]/site:h-8 @[30rem]/site:pointer-coarse:h-11 @[30rem]/site:px-3 @[30rem]/site:text-body"
               : "shrink-0 gap-1.5 h-8 pointer-coarse:h-11 px-3 text-body"} ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
             {Icon && <Icon aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${now ? "scale-110" : ""}`} />}
+            {o.extra}
             {o.short ? <><span className="@[30rem]/site:hidden">{o.short}</span><span className="hidden @[30rem]/site:inline">{o.label}</span></> : o.label}
             {!!o.count && <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{o.count.toLocaleString("en-US")}</span>}
           </button>

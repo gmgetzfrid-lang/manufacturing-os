@@ -32,7 +32,8 @@ export const T = {
   BUILD_LEVEL: 110,
   BUILD_SWEEP: 120,
   BUILD_NODE: 420,
-  BUILD_CAMERA: 1200,
+  /** The camera's fly-in: from high above and round, down to the site. */
+  BUILD_CAMERA: 1600,
   BUILD_GROUND: 300,
   // What needs you ripples once, in the list's order.
   RIPPLE_AT: 250,
@@ -41,6 +42,16 @@ export const T = {
   RIPPLE_SPREAD: 1500,
   RIPPLE_MAX: 12,
   RIPPLE_REPLAY: 1200,
+  // The team's work arriving: a light runs from the site down the branch
+  // to where it happened, one after another, and rings there.
+  ARRIVE_AT: 300,
+  ARRIVE: 1100,
+  ARRIVE_GAP: 260,
+  ARRIVE_MAX: 8,
+  // While something is picked, light runs along its links into it (what
+  // it's tied to): one pass per link, staggered, over and over.
+  FLOW: 1700,
+  FLOW_MAX: 16,
   // A pulse down the branch: a hop a step, the whole pass 450-900 ms.
   TRACE_HOP: 160,
   TRACE_MIN: 450,
@@ -125,6 +136,10 @@ export function rippleStarts(n: number): number[] {
 }
 
 /** How long the entrance runs for a site this many levels deep (ms). */
+/** When the n-th arrival (0-based) lands, from when it was sent. */
+export function arrivalLands(n: number): number {
+  return T.ARRIVE_AT + Math.min(Math.max(0, n), T.ARRIVE_MAX - 1) * T.ARRIVE_GAP + T.ARRIVE;
+}
 export function buildLength(levels: number): number {
   return Math.max(T.BUILD_CAMERA, Math.max(0, levels) * T.BUILD_LEVEL + T.BUILD_SWEEP + T.BUILD_NODE);
 }

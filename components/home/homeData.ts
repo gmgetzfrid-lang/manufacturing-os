@@ -86,6 +86,9 @@ export interface TeamEntry {
   href: string | null;
   /** Bad news (a hold, a forced release, a missed step): a red dot. */
   bad: boolean;
+  /** Where it happened on the site map (a document, a project, a piece of
+   *  equipment), when it is there. */
+  node: string | null;
   who: { uid: string | null; email: string | null; name: string | null };
 }
 
@@ -129,7 +132,7 @@ export async function loadTeamActivity(orgId: string, uid: string, myEmail: stri
     // Other people's work, not looking around.
     .filter((r) => r.timestamp && r.action && !QUIET.has(r.action) && (r.user_id || r.user_email)
       && r.user_id !== uid && !(myEmail && r.user_email && r.user_email.toLowerCase() === myEmail.toLowerCase()))
-    .slice(0, 6);
+    .slice(0, 12);
   // Name each thing in one read per kind.
   const idsOf = (t: string) => [...new Set(rows.filter((r) => (r.resource_type ?? "").toLowerCase() === t && r.resource_id).map((r) => r.resource_id as string))];
   const [docIds, tIds, pIds] = [idsOf("document"), idsOf("ticket"), idsOf("project")];
@@ -152,6 +155,12 @@ export async function loadTeamActivity(orgId: string, uid: string, myEmail: stri
     const t = (r.resource_type ?? "").toLowerCase();
     const n = named.get(`${t}:${r.resource_id}`);
     const fromDetails = (r.details?.document_number ?? r.details?.name ?? r.details?.title) as string | undefined;
+    const projectId = typeof r.details?.project_id === "string" ? r.details.project_id : null;
+    const node = !r.resource_id ? (projectId ? `proj:${projectId}` : null)
+      : t === "document" ? `doc:${r.resource_id}`
+      : t === "project" ? `proj:${r.resource_id}`
+      : t === "asset" || t === "equipment" ? `asset:${r.resource_id}`
+      : projectId ? `proj:${projectId}` : null;
     return {
       id: r.id,
       at: r.timestamp as string,
@@ -159,6 +168,7 @@ export async function loadTeamActivity(orgId: string, uid: string, myEmail: stri
       label: n?.label ?? fromDetails ?? null,
       href: n?.href ?? null,
       bad: !!meta?.bad,
+      node,
       who: { uid: r.user_id, email: r.user_email, name: r.user_email ? r.user_email.split("@")[0] : null },
     };
   });

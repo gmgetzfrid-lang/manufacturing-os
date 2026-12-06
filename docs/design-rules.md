@@ -290,7 +290,7 @@ A group is a ring in the color of what it holds, one lightness step away (at lea
 
 **M5. Sheets and dialogs grow from the button that opened them and shrink back into it;** with reduced motion, a fade. (DfaHwqVu06h, Dd8tUtdhVYZ)
 
-**M6. Map motion is timed, calm and never in the way.** Feedback to the pointer (hover, press, pick) ends within 250 ms. Data transitions (a view change, things folding in or growing out, the camera flying) take 600 to 1,000 ms, slow in and slow out, never block input and can always be interrupted. Data motion that starts by itself ends within 4.5 s; idle motion (a slow turn) can be paused (Pause motion); a turn that starts by itself never goes faster than 6° a second. Never spring, overshoot, scale from 0, twinkle, trails, bloom or camera roll. With reduced motion, an instant swap (M3). (Owner, Dec 5)
+**M6. Map motion is timed, calm and never in the way.** Feedback to the pointer (hover, press, pick) ends within 250 ms. Data transitions (a view change, things folding in or growing out, the camera flying) take 600 to 1,000 ms, slow in and slow out, never block input and can always be interrupted. Data motion that starts by itself ends within 4.5 s; idle motion (a slow turn) can be paused (Pause motion); a turn that starts by itself never goes faster than 6° a second. Motion a person starts lasts as long as what they started: the flow into a picked thing runs while it stays picked, and a tour moves to the next stop every 3.6 s until the list ends or they stop it (the stop button, Esc, or any touch on the map). A light running along a branch may draw a short tail (three dots, each fainter), never a long trail. Never spring, overshoot, scale from 0, twinkle, bloom or camera roll. With reduced motion, an instant swap (M3), and no lights, flow or tails. (Owner, Dec 5 and Dec 6)
 
 **M7. Every map motion means something,** and only that:
 
@@ -302,6 +302,9 @@ A group is a ring in the color of what it holds, one lightness step away (at lea
 - lift and ring: what you picked;
 - pulse down: where it lives;
 - ripple in order: what needs you;
+- a light runs down from the site to a place, then a face lands there: someone on your team worked there;
+- dots flow along the links into what you picked: what it is tied to and what it sits in;
+- fly from one to the next (Tour): the list, one at a time;
 - slow turn: it is 3D.
 
 A motion with none of these meanings is not added. (Owner, Dec 5)

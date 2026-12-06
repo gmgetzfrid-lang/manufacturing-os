@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ease, chase, cubicBezier, rippleStarts, buildLength, flightLength, flightLift, traceLength, motionScale, T } from "@/lib/graphMotion";
+import { ease, chase, cubicBezier, rippleStarts, buildLength, flightLength, flightLift, traceLength, motionScale, arrivalLands, T } from "@/lib/graphMotion";
 
 describe("the site map's motion", () => {
   it("every curve starts at 0, ends at 1, only goes forward and never overshoots", () => {
@@ -36,6 +36,13 @@ describe("the site map's motion", () => {
     expect(starts).toHaveLength(T.RIPPLE_MAX);
     expect(land + starts[starts.length - 1] + T.RIPPLE).toBeLessThanOrEqual(4500);
     expect(rippleStarts(0)).toHaveLength(0);
+  });
+
+  it("lands every arrival of the team's work within 4.5 s, in order", () => {
+    expect(arrivalLands(0)).toBe(T.ARRIVE_AT + T.ARRIVE);
+    expect(arrivalLands(1)).toBeGreaterThan(arrivalLands(0));
+    expect(arrivalLands(100)).toBe(arrivalLands(T.ARRIVE_MAX - 1));
+    expect(arrivalLands(T.ARRIVE_MAX - 1)).toBeLessThanOrEqual(4500);
   });
 
   it("flies for 500 to 1,000 ms, rising only on a far jump", () => {

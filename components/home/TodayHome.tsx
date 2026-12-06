@@ -7,12 +7,13 @@
 // first (the screen's one accent button, always first: he wants it on
 // top); the ones after it as a swiped row of cards; your site as a 3D map
 // that lights what needs you, what changed this week, the gaps and what's
-// in work (SiteShowcase); Ask; a new workspace's setup steps (admins, only
-// while unfinished); your projects; what the team did; the documents to
-// jump back into. On a wide screen the ring, the cards and the map sit
-// beside Ask and setup, and the projects beside the team. A section with
-// nothing in it isn't drawn. The customizable widgets are one tap away
-// (Widgets).
+// in work, and what the team did, each face where the work happened
+// (SiteShowcase); Ask; a new workspace's setup steps (admins, only while
+// unfinished); your projects; the documents to jump back into. On a wide
+// screen the ring and the cards sit beside Ask and setup, and the map
+// takes the full width below them (nothing beside it squeezes it). A
+// section with nothing in it isn't drawn. The customizable widgets are one
+// tap away (Widgets).
 
 import React, { useSyncExternalStore } from "react";
 import Link from "next/link";
@@ -25,7 +26,7 @@ import NeedsDeck from "./NeedsDeck";
 import AskCard from "./AskCard";
 import SetupCard, { useSetupSteps } from "./SetupCard";
 import HomeProjects, { useMyProjects } from "./HomeProjects";
-import TeamActivity, { useTeamActivity } from "./TeamActivity";
+import { useTeamActivity } from "./TeamActivity";
 import JumpBackIn from "./JumpBackIn";
 import SiteShowcase from "./SiteShowcase";
 import { jumpKey, loadJumpBackIn, type JumpDoc } from "./homeData";
@@ -54,7 +55,7 @@ export default function TodayHome() {
   const teamRows = team.data && team.data.length ? team.data : null;
   const docs = jump.data ?? [];
   const hasDeck = needs.next.length > 0;
-  const hasSide = !limited || setup.show || !!teamRows;
+  const hasSide = !limited || setup.show;
   // Each section settles in as it appears (a section that loads later
   // arrives the same way); still with reduced motion.
   const arrive = "min-w-0 animate-[settle_.24s_var(--ease-fluid)_backwards] motion-reduce:animate-none";
@@ -75,28 +76,27 @@ export default function TodayHome() {
 
         {/* A phone reads one column in the order below (the two column
             boxes step aside, display: contents, and `order` sets the
-            sequence). A wide screen has two columns, each in that order:
-            the work on the left, Ask, setup and the team on the right. */}
+            sequence). A wide screen puts what needs you beside Ask and
+            setup, then the map across the full width, then the rest. */}
         <div className={hasSide
-          ? "flex flex-col gap-8 @min-[60rem]/today:grid @min-[60rem]/today:grid-cols-[minmax(0,1fr)_340px] @min-[60rem]/today:gap-6 @min-[60rem]/today:items-start"
+          ? "flex flex-col gap-8 @min-[60rem]/today:grid @min-[60rem]/today:grid-cols-[minmax(0,1fr)_340px] @min-[60rem]/today:gap-x-6 @min-[60rem]/today:gap-y-8 @min-[60rem]/today:items-start"
           : "flex flex-col gap-8"}>
-          <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-8 @min-[60rem]/today:min-w-0">
+          <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-8 @min-[60rem]/today:min-w-0 @min-[60rem]/today:col-start-1 @min-[60rem]/today:row-start-1">
             <div className={`${arrive} order-1`}><NeedsHero needs={needs} /></div>
             {hasDeck && <div className={`${arrive} order-2`}><NeedsDeck needs={needs} /></div>}
-            {/* Your site, right after what needs you (draws nothing without
-                a workspace or when it can't be read; the box then folds
-                away so no gap is left). */}
-            <div className="min-w-0 order-3 empty:hidden"><SiteShowcase needs={needs} /></div>
-            {proj && <div className={`${arrive} order-6`}><HomeProjects orgId={activeOrgId} projects={proj} /></div>}
-            {docs.length > 0 && <div className={`${arrive} order-8`}><JumpBackIn docs={docs} /></div>}
           </div>
           {hasSide && (
-            <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-6 @min-[60rem]/today:min-w-0">
+            <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-6 @min-[60rem]/today:min-w-0 @min-[60rem]/today:col-start-2 @min-[60rem]/today:row-start-1">
               {!limited && <div className={`${arrive} order-4`}><AskCard /></div>}
               {setup.show && <div className={`${arrive} order-5`}><SetupCard setup={setup} /></div>}
-              {teamRows && <div className={`${arrive} order-7`}><TeamActivity entries={teamRows} /></div>}
             </div>
           )}
+          {/* Your site, right after what needs you, across the full width:
+              the team's work lives in it (its Team view). It draws nothing
+              without a workspace; the box then folds away. */}
+          <div className="min-w-0 order-3 empty:hidden @min-[60rem]/today:col-span-2"><SiteShowcase needs={needs} team={teamRows} /></div>
+          {proj && <div className={`${arrive} order-6 @min-[60rem]/today:col-span-2`}><HomeProjects orgId={activeOrgId} projects={proj} /></div>}
+          {docs.length > 0 && <div className={`${arrive} order-8 @min-[60rem]/today:col-span-2`}><JumpBackIn docs={docs} /></div>}
         </div>
       </div>
     </div>

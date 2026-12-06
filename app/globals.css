@@ -443,6 +443,8 @@ body {
     var(--color-surface);
   border-color: color-mix(in oklab, var(--color-complement) 40%, var(--color-border)) !important;
 }
+/* A face lands on the site map where its work happened (the Team view). */
+@keyframes pin-land { from { opacity: 0; transform: translateY(-10px); } }
 @keyframes site-reveal { from { clip-path: inset(48% 0 48% 0 round 12px); opacity: 0.4; } to { clip-path: inset(0 0 0 0 round 0); opacity: 1; } }
 @media (prefers-reduced-motion: no-preference) {
   .site-reveal { animation: site-reveal 520ms var(--ease-fluid) backwards; }

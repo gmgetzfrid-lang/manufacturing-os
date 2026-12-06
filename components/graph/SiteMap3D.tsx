@@ -416,6 +416,11 @@ export default function SiteMap3D(props: SiteMapProps) {
       const terrLines = new THREE.LineSegments(terrLineGeo, lineMat());
       terrLines.renderOrder = -4; terrLines.frustumCulled = false;
       scene.add(terrLines);
+      // A plot-plan grid on the ground: scale, and depth as you move in.
+      const gridGeo = new THREE.BufferGeometry();
+      const gridLines = new THREE.LineSegments(gridGeo, lineMat());
+      gridLines.renderOrder = -5; gridLines.frustumCulled = false;
+      scene.add(gridLines);
       const dot = dotTexture(THREE);
       const SHADOW_MAX = 96;
       const shadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
@@ -448,6 +453,28 @@ export default function SiteMap3D(props: SiteMapProps) {
       pulse.frustumCulled = false; pulse.renderOrder = 3; pulse.count = 0;
       pulse.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(6), 3);
       scene.add(pulse);
+      // Lights that run: the team's work arriving down its branch, and the
+      // flow along a pick's links into it.
+      const SPARK_MAX = 96;
+      const sparkGeo = new THREE.PlaneGeometry(1, 1);
+      const sparkAlpha = new Float32Array(SPARK_MAX);
+      sparkGeo.setAttribute("aAlpha", new THREE.InstancedBufferAttribute(sparkAlpha, 1));
+      const sparkMat = new THREE.MeshBasicMaterial({ map: dot, transparent: true, depthWrite: false, depthTest: false, fog: false });
+      withInstanceAlpha(sparkMat);
+      const sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, SPARK_MAX);
+      sparkMesh.frustumCulled = false; sparkMesh.renderOrder = 3; sparkMesh.count = 0;
+      sparkMesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(SPARK_MAX * 3), 3);
+      scene.add(sparkMesh);
+      type Arrival = { path: number[]; t0: number; dur: number; land: number };
+      let arrivals: Arrival[] = [];
+      let arrivalKey = "";
+      let flowKey = "", flowT0 = 0;
+      let flowEnds: Array<{ i: number; arc: boolean }> = [];
+      // HTML pinned to points (faces): found in the map's box, kept over
+      // their point.
+      let pinEls: HTMLElement[] = [];
+      let pinW: Array<[number, number]> = [];
+      let pinsAt = -1e9;
 
       // ── Labels ──────────────────────────────────────────────────────────
       const labelLayer = new THREE.Group();
@@ -471,7 +498,10 @@ export default function SiteMap3D(props: SiteMapProps) {
       const target = new THREE.Vector3();
       const sph = { radius: 2400, theta: 0.7, phi: 1.15 };
       const want = { radius: 2400, theta: 0.7, phi: 1.15, tx: 0, ty: 0, tz: 0 };
-      const PHI_MIN = 0.85, PHI_MAX = 1.42;
+      // From nearly straight down (a plot plan) to nearly eye level (in
+      // among the levels), and close enough to stand beside a ball.
+      const PHI_MIN = 0.3, PHI_MAX = 1.52;
+      const MIN_R = 18;
       let fit = { radius: 2400, tx: 0, ty: 0, tz: 0 };
       let flight: null | { t0: number; dur: number; ez: (t: number) => number; lift: number; a: { r: number; th: number; ph: number; x: number; y: number; z: number }; b: { r: number; th: number; ph: number; x: number; y: number; z: number } } = null;
       let lastInput = performance.now();
@@ -722,6 +752,26 @@ export default function SiteMap3D(props: SiteMapProps) {
         terrLineGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(ln.length ? ln : [0, 0, 0, 0, 0, 0]), 3));
         terrLineGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(lc.length ? lc : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
         terrGeo.computeBoundingSphere(); terrLineGeo.computeBoundingSphere();
+        // The grid: a round step about a ninth of the ground, fading out
+        // toward the rim.
+        const R = g.ground.R, gy = g.ground.y + 0.2;
+        const raw = R / 9, mag = Math.pow(10, Math.floor(Math.log10(Math.max(1, raw))));
+        const step = [1, 2, 5, 10].map((m) => m * mag).find((v) => v >= raw) ?? raw;
+        const gc = hexLin(dk ? "#9fb0d6" : "#1f2a38"), ga = dk ? 0.1 : 0.07;
+        const fadeAt = (x: number, z: number) => ga * Math.max(0, 1 - Math.pow(Math.hypot(x, z) / R, 1.6));
+        const gp: number[] = [], gcol: number[] = [];
+        const lines = Math.floor(R / step);
+        for (let k = -lines; k <= lines; k++) {
+          const c = k * step, half = Math.sqrt(Math.max(0, R * R - c * c)), seg = 14;
+          for (let j = 0; j < seg; j++) {
+            const a0 = -half + (2 * half * j) / seg, a1 = -half + (2 * half * (j + 1)) / seg;
+            gp.push(c, gy, a0, c, gy, a1, a0, gy, c, a1, gy, c);
+            gcol.push(gc[0], gc[1], gc[2], fadeAt(c, a0), gc[0], gc[1], gc[2], fadeAt(c, a1), gc[0], gc[1], gc[2], fadeAt(a0, c), gc[0], gc[1], gc[2], fadeAt(a1, c));
+          }
+        }
+        gridGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(gp.length ? gp : [0, 0, 0, 0, 0, 0]), 3));
+        gridGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(gcol.length ? gcol : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
+        gridGeo.computeBoundingSphere();
       };
       const buildFloors = (g: SiteMapProps["globe"]) => {
         const dk = dark();
@@ -799,6 +849,29 @@ export default function SiteMap3D(props: SiteMapProps) {
       let foundRef: Set<string> | null | undefined = null;
       let foundArr = new Uint8Array(0);
       let anyFound = false;
+      /** The team's work: a light runs from the site down to each place,
+       *  one after another (what you asked to see, so Pause doesn't stop
+       *  it; reduced motion does). */
+      const syncArrivals = (now: number) => {
+        const a = live.current.arrivals;
+        const key = a ? a.key : "";
+        if (key === arrivalKey || (a && !ids.length)) return;
+        arrivalKey = key;
+        arrivals = [];
+        if (!a || reduced) return;
+        let k = 0;
+        for (const id of a.ids) {
+          const i = idx.get(id);
+          if (i === undefined) continue;
+          const path: number[] = [];
+          let p = i, guard = 0;
+          while (p >= 0 && guard++ < 64) { path.unshift(p); p = parentIdx[p]; }
+          if (path.length < 2) path.unshift(i);
+          arrivals.push({ path, t0: now + (T.ARRIVE_AT + k * T.ARRIVE_GAP) * TS, dur: T.ARRIVE * TS, land: i });
+          if (++k >= T.ARRIVE_MAX) break;
+        }
+        if (arrivals.length) wakeUp();
+      };
       const syncFound = () => {
         const f = live.current.found;
         if (f === foundRef && foundArr.length === ids.length) return;
@@ -962,7 +1035,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           const d = Math.hypot(b.x - a.x, b.y - a.y);
           if (pinch > 0) {
             const before = want.radius;
-            want.radius = Math.min(fit.radius * 3, Math.max(60, want.radius * (pinch / Math.max(1, d))));
+            want.radius = Math.min(fit.radius * 3, Math.max(MIN_R, want.radius * (pinch / Math.max(1, d))));
             // Toward the middle of the two fingers.
             zoomToward((a.x + b.x) / 2, (a.y + b.y) / 2, 1 - want.radius / before);
           }
@@ -1041,6 +1114,17 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (k <= 0) return;
         const r = el.getBoundingClientRect();
         ndc.set(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
+        // Dive toward the thing under the cursor: the nearest point on
+        // screen, at its own depth, so zooming in gets right up to it.
+        const lx = cx - r.left, ly = cy - r.top;
+        let best = -1, bd = 90 * 90;
+        for (let i = 0; i < ids.length; i++) {
+          if (sr[i] <= 0 || sk[i] < 0.3) continue;
+          const d = (sx[i] - lx) ** 2 + (sy[i] - ly) ** 2;
+          if (d < bd) { bd = d; best = i; }
+        }
+        const s = best >= 0 ? st.get(ids[best]) : undefined;
+        if (s) { want.tx += (s.x - want.tx) * k; want.ty += (s.y - want.ty) * k; want.tz += (s.z - want.tz) * k; return; }
         raycaster.setFromCamera(ndc, camera);
         camera.getWorldDirection(camDir);
         vTmp.set(want.tx, want.ty, want.tz);
@@ -1051,7 +1135,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         e.preventDefault();
         input();
         const before = want.radius;
-        want.radius = Math.min(fit.radius * 3, Math.max(60, want.radius * Math.exp(e.deltaY * 0.0012)));
+        want.radius = Math.min(fit.radius * 3, Math.max(MIN_R, want.radius * Math.exp(e.deltaY * 0.0012)));
         zoomToward(e.clientX, e.clientY, 1 - want.radius / before);
       };
       const onDouble = (e: MouseEvent) => {
@@ -1165,9 +1249,9 @@ export default function SiteMap3D(props: SiteMapProps) {
             refDist = radius;
             if (firstFit) {
               const building = now < buildEnd;
-              // The entrance: from a little further out and round, landing
-              // as the last level grows in.
-              sph.radius = radius * (building ? 1.25 : 1); sph.theta = 0.7 + (building ? 0.21 : 0); sph.phi = 1.15 - (building ? 0.1 : 0);
+              // The entrance: the camera flies in from high above and round,
+              // settling as the last level grows in.
+              sph.radius = radius * (building ? 1.9 : 1); sph.theta = 0.7 + (building ? 0.75 : 0); sph.phi = building ? 0.55 : 1.15;
               target.set(v.x, v.y, v.z);
               Object.assign(want, { radius, theta: 0.7, phi: 1.15, tx: v.x, ty: v.y, tz: v.z });
               if (building) { flight = { t0: now, dur: T.BUILD_CAMERA * TS, ez: ease.fluid, lift: 0, a: { r: sph.radius, th: sph.theta, ph: sph.phi, x: v.x, y: v.y, z: v.z }, b: { r: radius, th: 0.7, ph: 1.15, x: v.x, y: v.y, z: v.z } }; }
@@ -1191,7 +1275,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             }
             const ph = Math.min(PHI_MAX, Math.max(PHI_MIN, sph.phi));
             const v = fitView(known, th, ph, 0.8) ?? { r: fitDistance(b.R), x: b.c.x, y: b.c.y, z: b.c.z };
-            const radius = Math.min(fit.radius * 1.05, Math.max(fit.radius * 0.35, v.r));
+            const radius = Math.min(fit.radius * 1.05, Math.max(fit.radius * 0.14, v.r));
             startFlight({ r: radius, th, ph, x: v.x, y: v.y, z: v.z });
           }
         }
@@ -1218,6 +1302,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         syncFound();
         syncFocus();
         syncCamera(now);
+        syncArrivals(now);
         // The slow turn starts by itself: wake for it once it's due.
         if (now > wakeUntil && !flight && !anyAnimating && now > buildEnd && idleTurned < Math.PI * 2 && now - lastInput > T.IDLE_START) {
           const P0 = live.current;
@@ -1236,6 +1321,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           buildGround(g); buildFloors(g);
           ripMat.blending = dk ? THREE.AdditiveBlending : THREE.NormalBlending; ripMat.needsUpdate = true;
           pulseMat.blending = dk ? THREE.AdditiveBlending : THREE.NormalBlending; pulseMat.needsUpdate = true;
+          sparkMat.blending = dk ? THREE.AdditiveBlending : THREE.NormalBlending; sparkMat.needsUpdate = true;
           shadowMat.color.setRGB(...hexLin(dk ? "#000000" : "#1f2a38"));
           labelsDirty = true;
         }
@@ -1303,7 +1389,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         U.uFocal.value = fc * dpr;
         const layoutR = Math.max(200, P.globe.ground.R);
         const dCam = sph.radius;
-        const Rv = Math.max(60, Math.min(layoutR, 0.55 * dCam));
+        const Rv = Math.max(60, Math.min(layoutR, Math.max(0.55 * dCam, 0.35 * layoutR)));
         // Depth haze, gentle: nothing in front, about a quarter at the back
         // edge, so far things still read in their own color.
         const fogNear = Math.max(1, dCam - 0.2 * Rv), fogFar = fogNear + 4.3 * Rv;
@@ -1398,12 +1484,13 @@ export default function SiteMap3D(props: SiteMapProps) {
           const isHover = hoverId === i;
           const isFound = anyFound && foundArr[i] === 1;
           const inChain = branchOn && chainSet[i] === 1;
-          // Size: by kind, a little bigger near, smaller far, never dust.
+          // Size: by kind, true to its distance: small far off (never dust),
+          // filling the view as you move in close.
           let base = ROLE[role].px;
           if (role === "asset") base *= 1 + Math.min(0.5, Math.sqrt(inf?.docs ?? 0) * 0.09);
           if (isRoot) base = Math.max(base * 1.2, 15);
           const dist = Math.max(1, depthOf[i]);
-          let px = base * Math.max(0.65, Math.min(1.8, refDist / dist)) * phoneK;
+          let px = base * Math.max(0.65, Math.min(7, refDist / dist)) * phoneK;
           // Emphasis, after the size.
           let emT = 1;
           if (subj.includes(role)) emT *= 1.12;
@@ -1417,7 +1504,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           s.em += (emT - s.em) * kScale;
           px *= s.em;
           const minPx = role === "document" ? 4 : role === "asset" ? 5 : 6;
-          px = Math.max(minPx, Math.min(44, px));
+          px = Math.max(minPx, Math.min(150, px));
           // Presence (entering, leaving) and the entrance's growth.
           const grow = s.mode === "rest" ? 1 : s.scale0 + (1 - s.scale0) * Math.min(1, Math.max(0, (now - s.t0 - s.delay) / s.dur));
           px *= grow;
@@ -1559,6 +1646,83 @@ export default function SiteMap3D(props: SiteMapProps) {
           }
         } else if (branchOn && traceDur > 0 && now - traceT0 < traceDur + 50) anim = true;
 
+        // ── Lights that run ─────────────────────────────────────────────
+        let spc = 0;
+        const brandLin = hexLin(brand);
+        const putSpark = (x: number, y: number, z: number, size: number, c: readonly number[], alpha: number) => {
+          if (spc >= SPARK_MAX || alpha <= 0.01) return;
+          vPos.set(x, y, z);
+          const w = (size * 1.8 * camera.position.distanceTo(vPos)) / fc;
+          vScale.set(w, w, 1);
+          m4.compose(vPos, camera.quaternion, vScale);
+          sparkMesh.setMatrixAt(spc, m4);
+          sparkMesh.instanceColor!.setXYZ(spc, c[0], c[1], c[2]);
+          sparkAlpha[spc] = alpha;
+          spc++;
+        };
+        // The team's work arriving: a head and a short tail down the
+        // branch; where it lands, a ring.
+        if (arrivals.length) {
+          arrivals = arrivals.filter((a) => {
+            const t = (now - a.t0) / a.dur;
+            if (t < 0) { anim = true; return true; }
+            if (t >= 1) {
+              const c: [number, number, number] = litSev[a.land] ? [litCol[a.land * 3], litCol[a.land * 3 + 1], litCol[a.land * 3 + 2]] : brandLin;
+              rippleList.push({ i: a.land, t0: now, dur: T.RIPPLE * TS, c, a: dk ? 0.65 : 0.55 });
+              anim = true;
+              return false;
+            }
+            anim = true;
+            const L = a.path.length - 1;
+            for (let k = 0; k < 4; k++) {
+              const u = ease.inOut(t) * L - k * 0.14;
+              if (u < 0) break;
+              const j = Math.min(L - 1, Math.floor(u)), f = u - j;
+              const sa = st.get(ids[a.path[j]]), sb = st.get(ids[a.path[j + 1]]);
+              if (!sa || !sb) break;
+              putSpark(sa.x + (sb.x - sa.x) * f, sa.y + (sb.y - sa.y) * f, sa.z + (sb.z - sa.z) * f, 8 - k * 1.7, brandLin, (1 - k * 0.26) * Math.min(1, t * 8));
+            }
+            return true;
+          });
+        }
+        // A pick's links carry light into it, link by link, while it's
+        // picked (not when motion is paused or reduced).
+        const fk = sel === null ? "" : `${sel}|${tieEnds.length}`;
+        if (fk !== flowKey) {
+          flowKey = fk; flowT0 = now; flowEnds = [];
+          if (sel !== null) {
+            if (parentIdx[sel] >= 0) flowEnds.push({ i: parentIdx[sel], arc: false });
+            for (let i = 0; i < ids.length && flowEnds.length < T.FLOW_MAX; i++) if (parentIdx[i] === sel) flowEnds.push({ i, arc: false });
+            for (const oi of tieEnds) { if (flowEnds.length >= T.FLOW_MAX) break; flowEnds.push({ i: oi, arc: true }); }
+          }
+        }
+        if (sel !== null && flowEnds.length && P.motion !== false && !reduced && !flight) {
+          const ss = st.get(ids[sel]);
+          if (ss && ss.mode === "rest") {
+            const tt = (now - flowT0) / (T.FLOW * TS) - 0.3;
+            flowEnds.forEach((fe, k) => {
+              const so = st.get(ids[fe.i]);
+              if (!so || so.fade < 0.5 || so.mode === "exit") return;
+              const raw = tt - (k % 8) * 0.13;
+              if (raw < 0) return;
+              const ph = raw % 1, e = ease.inOut(ph);
+              const al = Math.sin(Math.PI * ph) * (dk ? 0.95 : 0.8);
+              if (fe.arc) {
+                const len = Math.hypot(so.x - ss.x, so.y - ss.y, so.z - ss.z);
+                const mx = (ss.x + so.x) / 2, mz = (ss.z + so.z) / 2, my = Math.max(ss.y, so.y) + Math.min(400, len * 0.35);
+                const u = 1 - e;
+                putSpark(u * u * so.x + 2 * u * e * mx + e * e * ss.x, u * u * so.y + 2 * u * e * my + e * e * ss.y, u * u * so.z + 2 * u * e * mz + e * e * ss.z, 5.5, brandLin, al);
+              } else putSpark(so.x + (ss.x - so.x) * e, so.y + (ss.y - so.y) * e, so.z + (ss.z - so.z) * e, 5.5, brandLin, al);
+            });
+            anim = true;
+          }
+        }
+        sparkMesh.count = spc;
+        if (spc) {
+          sparkMesh.instanceMatrix.needsUpdate = true; sparkMesh.instanceColor!.needsUpdate = true;
+          (sparkGeo.getAttribute("aAlpha") as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true;
+        }
+
         // ── Ripples ──────────────────────────────────────────────────────
         let rc = 0;
         rippleList = rippleList.filter((r) => now - r.t0 < r.dur);
@@ -1589,6 +1753,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         const gy = P.globe.ground.y;
         groundMat.opacity = (dk ? 0.1 : 0.045) * groundFade;
         terrMat.opacity = groundFade;
+        (gridLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         let shc = 0;
@@ -1745,8 +1910,13 @@ export default function SiteMap3D(props: SiteMapProps) {
               vTmp.set((lx / ll) * f.r, f.y, (lz / ll) * f.r);
               d = camera.position.distanceTo(vTmp);
               vTmp.project(camera);
+              const behind = vTmp.z > 1 || vTmp.z < -1;
               vTmp.set((cc.x / W) * 2 - 1, -(cc.y / H) * 2 + 1, vTmp.z).unproject(camera);
               wx = vTmp.x; wy = vTmp.y; wz = vTmp.z;
+              // Its size from its own depth, so up close it stays label-sized.
+              camera.getWorldDirection(camDir);
+              d = (wx - camera.position.x) * camDir.x + (wy - camera.position.y) * camDir.y + (wz - camera.position.z) * camDir.z;
+              if (behind || d < 1) { e.sprite.visible = false; continue; }
             }
             e.sprite.position.set(wx, wy, wz);
             const worldH = ((e.sprite.userData.h as number) * d) / fcNow;
@@ -1770,6 +1940,37 @@ export default function SiteMap3D(props: SiteMapProps) {
           span.style.opacity = "1";
           span.style.transform = `translate3d(${Math.round(sx[i!] + sr[i!] * 0.88)}px, ${Math.round(sy[i!] - sr[i!] * 0.88 - 18)}px, 0)`;
         }
+
+        // Faces and other pins: over their point, hidden when it isn't drawn.
+        if (P.pins) {
+          if (now - pinsAt > 250) {
+            pinsAt = now;
+            const next = mount.parentElement ? [...mount.parentElement.querySelectorAll<HTMLElement>("[data-map-pin]")] : [];
+            if (next.length !== pinEls.length) wakeUp();
+            pinEls = next;
+            pinW = next.map((pe) => [pe.offsetWidth, pe.offsetHeight]);
+          }
+          // Newest first; a face that would cover a newer one waits until
+          // the view opens up (the list beside the map has everyone).
+          const placed: number[] = [];
+          pinEls.forEach((pe, k) => {
+            const i = idx.get(pe.dataset.at ?? "");
+            const [w, h] = pinW[k] ?? [0, 0];
+            const x = i === undefined ? 0 : sx[i], y = i === undefined ? 0 : sy[i] - sr[i] - 4;
+            // Off the map's edge (it would sit over the list): hidden.
+            let hide = i === undefined || sr[i] <= 0 || sk[i] < 0.3 || x - w / 2 < 4 || x + w / 2 > W - 4 || y - h < 4 || y > H - 4;
+            for (let j = 0; !hide && j < placed.length; j += 4) {
+              if (x - w / 2 < placed[j + 2] && x + w / 2 > placed[j] && y - h < placed[j + 3] && y > placed[j + 1]) hide = true;
+            }
+            if (hide) {
+              if (pe.style.opacity !== "0") { pe.style.opacity = "0"; pe.style.pointerEvents = "none"; }
+              return;
+            }
+            placed.push(x - w / 2, y - h, x + w / 2, y);
+            pe.style.opacity = "1"; pe.style.pointerEvents = "auto";
+            pe.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0) translate(-50%, -100%)`;
+          });
+        } else if (pinEls.length) { pinEls = []; pinW = []; }
 
         const jsEnd = performance.now();
         renderer.render(scene, camera);
@@ -1798,7 +1999,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         const js = (debugFrames ?? []).map((f) => f[0]).sort((a, b) => a - b), gl = (debugFrames ?? []).map((f) => f[1]).sort((a, b) => a - b);
         const med = (a: number[]) => a[Math.floor(a.length / 2)] ?? 0, p90 = (a: number[]) => a[Math.floor(a.length * 0.9)] ?? 0;
         const probe = ids.slice(0, 12).map((id, i) => { const s = st.get(id); return { id: id.slice(0, 24), role: infoArr[i]?.role, k: s && +s.k.toFixed(2), fade: s && +s.fade.toFixed(2), sk: +sk[i].toFixed(2), sev: litSev[i] ?? 0, mode: s?.mode }; });
-        return { probe, anyLit, anyFound, focus: !!focus, hover: hoverId, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, f.r]), ground: live.current.globe.ground };
+        return { probe, anyLit, anyFound, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, f.r]), ground: live.current.globe.ground };
       };
       wakeUp(2000);
 
@@ -1825,6 +2026,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         shadowGeo.dispose(); shadowMat.dispose(); shadows.dispose(); dot.dispose();
         ripGeo.dispose(); ripMat.dispose(); ripples.dispose(); ringTex.dispose();
         pulseGeo.dispose(); pulseMat.dispose(); pulse.dispose();
+        sparkGeo.dispose(); sparkMat.dispose(); sparkMesh.dispose(); gridGeo.dispose();
         renderer.dispose();
         if (el.parentNode === mount) mount.removeChild(el);
       };

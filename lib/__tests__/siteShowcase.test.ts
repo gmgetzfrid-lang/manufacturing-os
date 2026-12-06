@@ -3,7 +3,7 @@
 // documents that are folded away.
 
 import { describe, it, expect } from "vitest";
-import { siteFacts, lensItems, lensSummary, nodeForLink, metaLines, findOnMap, agoShort, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, type LensColors } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, lensSummary, teamLens, nodeForLink, metaLines, findOnMap, agoShort, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, type LensColors } from "@/lib/siteShowcase";
 import { estateGlobe } from "@/lib/estate3d";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
@@ -143,6 +143,8 @@ describe("what each view lights", () => {
     expect(lensSummary("needs", 0, 0)).toBe("Nothing needs you right now.");
     expect(lensSummary("week", 12, 11)).toBe("12 documents changed in the last 7 days. 11 are on the map in this view, 1 elsewhere.");
     expect(lensSummary("work", 1, 0)).toBe("1 checked out or in draft. None is in this view.");
+    expect(lensSummary("team", 6, 4)).toBe("6 updates from your team. 4 are on the map in this view, 2 elsewhere.");
+    expect(lensSummary("team", 0, 0)).toBe("Nothing new from your team.");
   });
 });
 
@@ -259,5 +261,25 @@ describe("where everything sits on the globe", () => {
     expect(shut.place.get("asset:v")).toBe("asset:v");
     expect(shut.place.get("doc:s")).toBe("asset:v");
     expect(shut.nodes.some((n) => n.id === shut.place.get("doc:lost"))).toBe(true);
+  });
+});
+
+describe("teamLens", () => {
+  it("lights each place the team worked once, newest first, and counts work off the map", () => {
+    const place = new Map([["doc:a", "doc:a"], ["proj:p", "proj:p"], ["doc:b", "asset:x"]]);
+    const v = teamLens([
+      { id: "1", node: "proj:p" },
+      { id: "2", node: "doc:b" },
+      { id: "3", node: "proj:p" },
+      { id: "4", node: null },
+      { id: "5", node: "doc:gone" },
+    ], { place, color: "#2262e6" });
+    expect(v.ripple).toEqual(["proj:p", "asset:x"]);
+    expect(v.lights.get("asset:x")).toBe("#2262e6");
+    expect(v.lightSev.get("proj:p")).toBe("changed");
+    expect(v.at.get("2")).toBe("asset:x");
+    expect(v.at.has("4")).toBe(false);
+    expect(v.offMap).toBe(2);
+    expect(v.total).toBe(5);
   });
 });

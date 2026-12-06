@@ -74,6 +74,14 @@ export interface SiteMapProps {
   viewInset?: number;
   /** Home's panel: its own legend and hints. */
   showcase?: boolean;
+  /** Something happened at these points (the team's work): a light runs
+   *  from the site down each one's branch, one after another, and rings
+   *  where it lands. A new key sends them again. */
+  arrivals?: { key: string; ids: string[] } | null;
+  /** HTML pinned to points: any element inside the map's box with
+   *  data-map-pin and data-at="<point id>" is kept over that point (above
+   *  the ball), and hidden while the point is off screen or not drawn. */
+  pins?: boolean;
   onSelect: (n: GraphNode | null) => void;
   /** Double-click: open the record's page. */
   onOpen: (n: GraphNode) => void;

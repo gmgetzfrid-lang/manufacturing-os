@@ -21,9 +21,11 @@ export function motionPaused(): boolean {
   catch { return false; }
 }
 
-export type Lens = "needs" | "week" | "gaps" | "work";
+/** What the map lights. "team" is what the team did lately (the Team
+ *  view: faces where the work happened); the others are the site's lists. */
+export type Lens = "needs" | "week" | "gaps" | "work" | "team";
 
-export const LENSES: Array<{ key: Lens; label: string }> = [
+export const LENSES: Array<{ key: Exclude<Lens, "team">; label: string }> = [
   { key: "needs", label: "Needs you" },
   { key: "week", label: "This week" },
   { key: "gaps", label: "Gaps" },
@@ -195,6 +197,28 @@ export function lensItems(lens: Lens, args: {
   return { lights, lightSev, ripple, items, offMap, total: items.length + offMap };
 }
 
+/** One thing the team did, as the Team view needs it. */
+export interface TeamLike { id: string; node: string | null }
+
+/** The Team view: each piece of the team's work lit where it happened
+ *  (the newest first; one light per point), in the shape the other views
+ *  use. Work on something not on the map still counts (it's listed, not
+ *  lit). `at` says where each entry sits on the map. */
+export function teamLens(entries: TeamLike[], args: { place: Map<string, string>; color: string }): ReturnType<typeof lensItems> & { at: Map<string, string> } {
+  const lights = new Map<string, string>();
+  const lightSev = new Map<string, LitSev>();
+  const ripple: string[] = [];
+  const at = new Map<string, string>();
+  let offMap = 0;
+  for (const e of entries) {
+    const p = e.node ? args.place.get(e.node) : undefined;
+    if (!p) { offMap++; continue; }
+    at.set(e.id, p);
+    if (!lights.has(p)) { lights.set(p, args.color); lightSev.set(p, "changed"); ripple.push(p); }
+  }
+  return { lights, lightSev, ripple, items: [], offMap, total: entries.length, at };
+}
+
 /** What a view's list says above its rows: the site-wide number, then
  *  how many of them this view draws. "10 need you. 7 are on the map in
  *  this view, 3 elsewhere." */
@@ -203,6 +227,7 @@ export function lensSummary(lens: Lens, total: number, onMap: number): string {
   const head = lens === "needs" ? (total ? `${n(total)} need${total === 1 ? "s" : ""} you` : "Nothing needs you right now")
     : lens === "week" ? (total ? `${n(total)} document${total === 1 ? "" : "s"} changed in the last 7 days` : "No documents changed this week")
     : lens === "gaps" ? (total ? `${n(total)} gap${total === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment` : "No gaps: every document is tied to equipment")
+    : lens === "team" ? (total ? `${n(total)} update${total === 1 ? "" : "s"} from your team` : "Nothing new from your team")
     : total ? `${n(total)} checked out or in draft` : "Nothing is checked out or in draft";
   if (!total) return `${head}.`;
   const off = total - onMap;
