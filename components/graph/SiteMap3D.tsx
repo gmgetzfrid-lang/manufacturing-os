@@ -75,6 +75,11 @@ const NAME_RANK: Record<MapRole, number> = {
   site: 60, area: 95, areaGroup: 70, type: 55, eqGroup: 70, project: 80, projects: 75, library: 70, status: 60, unplaced: 70, container: 60,
   asset: 45, docgroup: 42, document: 20,
 };
+/** A symbol is at most this share of the gap to its nearest neighbour, so
+ *  two side by side always leave clear space between them. */
+const ROOM_SHARE = 0.62;
+/** How far past a point's edge the pointer can drift and still be on it. */
+const HOLD_PX = 10;
 const STRUCTURAL = new Set<MapRole>(["site", "area", "areaGroup", "type", "eqGroup", "project", "projects", "library", "status", "unplaced", "container"]);
 
 /** One shader draws every point: ball, ring, sheet, diamond, dashed or
@@ -402,7 +407,7 @@ interface PointState {
 export default function SiteMap3D(props: SiteMapProps) {
   const { tone } = props;
   const light = tone === "light";
-  const [hover, setHover] = React.useState<null | { x: number; y: number; title: string; kind?: string; role?: MapRole; icon?: MapIcon | null; lines: string[]; hint?: string; flipX?: boolean; flipY?: boolean }>(null);
+  const [hover, setHover] = React.useState<null | { x: number; y: number; r?: number; title: string; kind?: string; role?: MapRole; icon?: MapIcon | null; lines: string[]; hint?: string; flipX?: boolean; flipY?: boolean }>(null);
   const [linkCard, setLinkCard] = React.useState<{ x: number; y: number; a: GraphNode; b: GraphNode; why: string } | null>(null);
   const [ready, setReady] = React.useState(false);
   const [failed, setFailed] = React.useState<string | null>(null);
@@ -1171,6 +1176,33 @@ export default function SiteMap3D(props: SiteMapProps) {
       let hoverId: number | null = null;
       let hoverSince = 0;
       let hoverEdge: GraphEdge | null = null;
+      /** The pointer is over the map (a mouse or pen): the slow turn waits,
+       *  so nothing slides out from under it. */
+      let pointerIn = false;
+      let hoverClear = 0, edgeRest = 0, listFollow = 0;
+      let edgeAt: { x: number; y: number } | null = null;
+      /** Take a point as the one under the pointer (or none). The card sits
+       *  beside the point itself and holds still while the pointer moves on
+       *  it; the list follows once the pointer rests. */
+      const setHoverPoint = (id: number | null) => {
+        window.clearTimeout(hoverClear); hoverClear = 0;
+        if (id === hoverId) return;
+        hoverId = id; hoverSince = performance.now();
+        el.style.cursor = id !== null ? "pointer" : dragging ? "grabbing" : "grab";
+        window.clearTimeout(listFollow);
+        listFollow = window.setTimeout(() => live.current.onHoverChange?.(hoverId !== null ? ids[hoverId] : null), id !== null ? T.LIST_FOLLOW : 0);
+        if (id === null) { extra.current.setHover(null); wakeUp(); return; }
+        const par = parentIdx[id];
+        extra.current.setHover({ x: sx[id], y: sy[id], r: sr[id], flipX: par >= 0 && sx[par] > sx[id] + 8, flipY: par >= 0 && sy[par] > sy[id] + 8, ...describe(id) });
+        wakeUp();
+      };
+      const clearEdge = () => {
+        window.clearTimeout(edgeRest); edgeRest = 0;
+        if (!hoverEdge && !edgeAt) return;
+        hoverEdge = null; edgeAt = null;
+        if (hoverId === null) { extra.current.setHover(null); el.style.cursor = dragging ? "grabbing" : "grab"; }
+        wakeUp();
+      };
       let press: { i: number; t0: number } | null = null;
       const pointers = new Map<number, { x: number; y: number }>();
       let drag: { x: number; y: number; moved: number; mode: "orbit" | "pan" } | null = null;
@@ -1193,6 +1225,7 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       const onDown = (e: PointerEvent) => {
         input();
+        window.clearTimeout(edgeRest); edgeRest = 0;
         el.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(b.x - a.x, b.y - a.y); pinchMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; drag = null; return; }
@@ -1227,29 +1260,33 @@ export default function SiteMap3D(props: SiteMapProps) {
           return;
         }
         if (!drag) {
-          const i = pickAt(e.clientX, e.clientY);
-          const id = i >= 0 ? i : null;
-          if (id !== hoverId) {
-            hoverId = id; hoverSince = performance.now();
-            el.style.cursor = id !== null ? "pointer" : "grab";
-            live.current.onHoverChange?.(id !== null ? ids[id] : null);
-            if (id !== null) replayRipple(id, performance.now());
-            wakeUp();
-          }
+          if (e.pointerType !== "touch" && !pointerIn) { pointerIn = true; lastInput = performance.now(); }
           const { x, y } = local(e.clientX, e.clientY);
-          if (id !== null) {
-            const par = parentIdx[id];
-            extra.current.setHover({ x, y, flipX: par >= 0 && sx[par] > x + 8, flipY: par >= 0 && sy[par] > y + 8, ...describe(id) });
-            hoverEdge = null;
-            return;
-          }
-          const edge = pickEdgeAt(e.clientX, e.clientY);
-          hoverEdge = edge;
-          if (edge?.why) {
+          let i = pickAt(e.clientX, e.clientY);
+          // The point you're on stays yours while the pointer is on it or
+          // just round it, so a crowd of neighbours doesn't flick between
+          // them as the pointer drifts.
+          if (hoverId !== null && i !== hoverId && sr[hoverId] > 0 && Math.hypot(sx[hoverId] - x, sy[hoverId] - y) <= sr[hoverId] + HOLD_PX) i = hoverId;
+          if (i >= 0) { clearEdge(); setHoverPoint(i); return; }
+          // Off every point: let go a beat later, so the gap to the next
+          // one keeps the card steady.
+          if (hoverId !== null && !hoverClear) hoverClear = window.setTimeout(() => { hoverClear = 0; setHoverPoint(null); }, T.HOVER_HOLD);
+          // A line answers only once the pointer rests on it; passing over
+          // the lines on the way somewhere lights nothing.
+          if (edgeAt && Math.hypot(edgeAt.x - x, edgeAt.y - y) <= 6) return;
+          clearEdge();
+          const cx = e.clientX, cy = e.clientY;
+          edgeRest = window.setTimeout(() => {
+            edgeRest = 0;
+            if (hoverId !== null || drag) return;
+            const edge = pickEdgeAt(cx, cy);
+            if (!edge?.why) return;
+            hoverEdge = edge; edgeAt = { x, y };
             const la = nodeArr[idx.get(edge.a) ?? -1]?.label ?? "", lb = nodeArr[idx.get(edge.b) ?? -1]?.label ?? "";
             el.style.cursor = "help";
-            extra.current.setHover({ x, y, title: `${la.replace(/ · \d+ docs?$/, "")} - ${lb.replace(/ · \d+ docs?$/, "")}`, lines: [edge.why], hint: "Click the line to keep this" });
-          } else extra.current.setHover(null);
+            extra.current.setHover({ x, y, r: 0, title: `${la.replace(/ · \d+ docs?$/, "")} - ${lb.replace(/ · \d+ docs?$/, "")}`, lines: [edge.why], hint: "Click the line to keep this" });
+            wakeUp();
+          }, T.LINE_REST);
           return;
         }
         const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
@@ -1292,6 +1329,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         }
         extra.current.setLinkCard(null);
         extra.current.setHover(null);
+        clearEdge();
+        // What you pick answers once with its ripple, if it is lit.
+        if (i >= 0) replayRipple(i, now);
         live.current.onSelect(i >= 0 ? nodeArr[i] : null);
       };
       const zoomToward = (cx: number, cy: number, k: number) => {
@@ -1318,6 +1358,9 @@ export default function SiteMap3D(props: SiteMapProps) {
       const onWheel = (e: WheelEvent) => {
         e.preventDefault();
         input();
+        // The map moves under the pointer: the card lets go until it moves.
+        if (hoverId !== null) setHoverPoint(null);
+        clearEdge();
         const before = want.radius;
         want.radius = Math.min(fit.radius * 3, Math.max(MIN_R, want.radius * Math.exp(e.deltaY * 0.0012)));
         zoomToward(e.clientX, e.clientY, 1 - want.radius / before);
@@ -1327,8 +1370,12 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (i >= 0) live.current.onOpen(nodeArr[i]);
       };
       const onLeave = () => {
-        hoverId = null; hoverEdge = null; extra.current.setHover(null);
+        window.clearTimeout(hoverClear); window.clearTimeout(edgeRest); window.clearTimeout(listFollow);
+        hoverClear = edgeRest = listFollow = 0;
+        hoverId = null; hoverEdge = null; edgeAt = null; extra.current.setHover(null);
         live.current.onHoverChange?.(null);
+        // The slow turn waits its usual while after the pointer leaves.
+        if (pointerIn) { pointerIn = false; lastInput = performance.now(); }
         if (!dragging) el.style.cursor = "grab";
         wakeUp();
       };
@@ -1490,7 +1537,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         // The slow turn starts by itself: wake for it once it's due.
         if (now > wakeUntil && !flight && !anyAnimating && now > buildEnd && idleTurned < Math.PI * 2 && now - lastInput > T.IDLE_START) {
           const P0 = live.current;
-          if (P0.motion !== false && !reduced && !P0.selectedId && hoverId === null && !P0.traceId) wakeUp(300);
+          if (P0.motion !== false && !reduced && !P0.selectedId && hoverId === null && !pointerIn && !P0.traceId) wakeUp(300);
         }
         if (now > wakeUntil) return;
         if (!nodeMesh) return;
@@ -1542,7 +1589,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           // A slow turn when nobody has touched it for a while: once round.
           const idle = now - lastInput;
           const sel = P.selectedId;
-          const canTurn = P.motion !== false && !reduced && !sel && hoverId === null && !P.traceId && now > buildEnd && idleTurned < Math.PI * 2 && !anyAnimating;
+          const canTurn = P.motion !== false && !reduced && !sel && hoverId === null && !pointerIn && !P.traceId && now > buildEnd && idleTurned < Math.PI * 2 && !anyAnimating;
           if (canTurn && idle > T.IDLE_START) {
             const ramp = Math.min(1, (idle - T.IDLE_START) / T.IDLE_RAMP);
             const step = (T.IDLE_SPEED / 1000) * dt * ramp;
@@ -1677,6 +1724,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (isRoot) base = Math.max(base * 1.2, 15);
           const dist = Math.max(1, depthOf[i]);
           let px = base * Math.max(0.65, Math.min(7, refDist / dist)) * phoneK;
+          // Never wider than its room: up close every symbol keeps a clear
+          // gap to its neighbour (owner, Dec 6: "we cant cramp it").
+          if (inf?.room) px = Math.min(px, (inf.room * ROOM_SHARE * fc) / dist);
           // Emphasis, after the size.
           let emT = 1;
           if (subj.includes(role)) emT *= 1.12;
@@ -1696,8 +1746,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           px *= grow;
           // How far it steps back.
           let kT = 1;
+          // Pointing steps nothing back (its branch lights instead), so a
+          // sweep across the map never strobes it.
           if (focus) { if (!focus[i] && !inChain) kT = dk ? 0.3 : 0.28; }
-          else if (hoverEff !== null && branchOn) { if (!inChain) kT = 0.55; }
           // A list (Needs you, This week...) lights its own points by size,
           // fill, ripple and counts; the rest stays in its color, a step
           // quieter, so the kinds still read (owner, Dec 5: "everything is
@@ -1763,7 +1814,6 @@ export default function SiteMap3D(props: SiteMapProps) {
           let a = (dk ? 0.42 : 0.34) * Math.min(sa.fade, sb.fade);
           if (role === "document" || role === "docgroup") a *= 0.8;
           if (focus && !(focus[ia] && focus[ib])) a *= 0.15;
-          else if (branchOn && !inChain) a *= hoverEff !== null ? 0.4 : 1;
           if (anyFound && !(foundArr[ia] || foundArr[ib])) a *= 0.5;
           if (inChain) {
             // Inked once the pulse has passed it.
@@ -1980,17 +2030,18 @@ export default function SiteMap3D(props: SiteMapProps) {
             const inf = infoArr[i];
             const role: MapRole = inf?.role ?? "document";
             const s = st.get(ids[i])!;
-            const isSel = sel === i, isHover = hoverId === i, inChain = branchOn && chainSet[i] === 1, isFound = anyFound && foundArr[i] === 1;
-            if (!namesOn && !isSel && !isHover && !inChain && !isFound) continue;
+            // The point under the pointer gets no say here: its card names
+            // it, so passing over things never shuffles the names round.
+            const isSel = sel === i, inChain = branchOn && chainSet[i] === 1, isFound = anyFound && foundArr[i] === 1;
+            if (!namesOn && !isSel && !inChain && !isFound) continue;
             if (focus && !focus[i] && !inChain && role !== "area" && role !== "site" && inf?.parentId !== HUB) continue;
-            if (s.k < 0.5 && !isSel && !isHover && !inChain && !isFound && role !== "area") continue;
+            if (s.k < 0.5 && !isSel && !inChain && !isFound && role !== "area") continue;
             if (s.mode !== "rest" && s.mode !== "stay" && !isSel) continue;
             // Moving fast: names wait until it lands.
             if (s.mode === "stay" && now - s.t0 - s.delay < s.dur && now - s.t0 - s.delay > 0) continue;
             const isRoot = !!inf && (inf.parentId === HUB || (inf.parentId === null && role !== "site"));
             let pri = NAME_RANK[role] - sd[i] / 600;
             if (isSel) pri += 1000;
-            if (isHover) pri += 900;
             if (isFound) pri += 600;
             if (role === "area" || role === "site" || isRoot) pri += 400;
             if (inChain) pri += 250;
@@ -2141,7 +2192,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             pinW = next.map((pe) => [pe.offsetWidth, pe.offsetHeight]);
           }
           // Newest first; a face that would cover a newer one waits until
-          // the view opens up (the list beside the map has everyone).
+          // the view opens up (the list with the map has everyone).
           const placed: number[] = [];
           pinEls.forEach((pe, k) => {
             const i = idx.get(pe.dataset.at ?? "");
@@ -2204,6 +2255,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         ro.disconnect(); io.disconnect();
         reducedQ?.removeEventListener?.("change", onReduced);
         el.removeEventListener("pointerdown", onDown);
+        window.clearTimeout(hoverClear); window.clearTimeout(edgeRest); window.clearTimeout(listFollow);
         el.removeEventListener("pointermove", onMove);
         el.removeEventListener("pointerup", onUp);
         el.removeEventListener("pointercancel", onUp);
@@ -2250,7 +2302,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         ))}
       </div>
       {hover && !linkCard && (
-        <div className={`absolute z-20 pointer-events-none max-w-[280px] rounded-lg border px-2.5 py-1.5 text-body shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] transition-[left,top,right,bottom] duration-[90ms] ease-out motion-reduce:transition-none animate-[float-in_.14s_var(--ease-out-quick)_backwards] motion-reduce:animate-none ${light
+        <div className={`absolute z-20 pointer-events-none max-w-[280px] rounded-lg border px-2.5 py-1.5 text-body shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] animate-[float-in_.14s_var(--ease-out-quick)_backwards] motion-reduce:animate-none ${light
           ? "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]"
           : "border-[var(--color-ink-line)] bg-[var(--color-ink)] text-[var(--color-ink-text)]"}`}
           style={cardSpot(hover, mountRef.current)}>
@@ -2319,14 +2371,21 @@ function badgeWords(n: number, sev: LitSev): string {
   return `${n} in work`;
 }
 
-/** Where the hover card goes: beside the pointer, on the side away from
- *  what the thing hangs on, never off the edge. */
-function cardSpot(h: { x: number; y: number; flipX?: boolean; flipY?: boolean }, el: HTMLElement | null): React.CSSProperties {
+/** Where the hover card goes: beside the point itself (it holds still
+ *  while the pointer moves on it), on the side away from what the thing
+ *  hangs on, never off the edge. */
+function cardSpot(h: { x: number; y: number; r?: number; flipX?: boolean; flipY?: boolean }, el: HTMLElement | null): React.CSSProperties {
   const W = el?.clientWidth ?? 9999, H = el?.clientHeight ?? 9999;
+  const gap = Math.round((h.r ?? 0) * 0.75) + 12;
+  const CW = 290, CH = 150;
   const out: React.CSSProperties = {};
-  if (h.flipX && h.x > 300) out.right = Math.max(4, W - h.x + 14);
-  else out.left = Math.max(4, Math.min(h.x + 14, W - 290));
-  if (h.flipY && h.y > 140) out.bottom = Math.max(4, H - h.y + 14);
-  else out.top = Math.max(4, Math.min(h.y + 14, H - 150));
+  // Its own side, unless there's no room there: then the other side, so it
+  // never gets pushed over the point it's about.
+  const canLeft = h.x - gap >= CW, canRight = h.x + gap + CW <= W;
+  if ((h.flipX && canLeft) || (!canRight && canLeft)) out.right = Math.max(4, W - h.x + gap);
+  else out.left = Math.max(4, Math.min(h.x + gap, W - CW));
+  const canUp = h.y - gap >= CH, canDown = h.y + gap + CH <= H;
+  if ((h.flipY && canUp) || (!canDown && canUp)) out.bottom = Math.max(4, H - h.y + gap);
+  else out.top = Math.max(4, Math.min(h.y + gap, H - CH));
   return out;
 }

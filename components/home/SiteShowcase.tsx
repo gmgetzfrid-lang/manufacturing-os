@@ -172,15 +172,23 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   const [sectionEl, setSectionEl] = React.useState<HTMLElement | null>(null);
   const [mapEl, setMapEl] = React.useState<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = React.useState(false);
+  /** A desk: the map takes the panel's whole width; what it lights and Find
+   *  sit in a row above it, the list under it (owner, Dec 6: "youre still
+   *  consuming horizontal space wit that stuff to the right of the graph"). */
+  const [wide, setWide] = React.useState(false);
+  /** Full screen on a desk is for the map: its list folds to one line until
+   *  asked for. */
+  const [fullList, setFullList] = React.useState(false);
   const [mapBox, setMapBox] = React.useState({ w: 0, h: 0 });
   const [overlays, setOverlays] = React.useState<Rect[]>([]);
   const [sheetH, setSheetH] = React.useState(0);
   const listRef = React.useRef<HTMLDivElement | null>(null);
+  const findRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     if (!sectionEl) return;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const ro = new ResizeObserver(([e]) => setNarrow(e.contentRect.width < 30 * rem));
+    const ro = new ResizeObserver(([e]) => { setNarrow(e.contentRect.width < 30 * rem); setWide(e.contentRect.width >= 56 * rem); });
     ro.observe(sectionEl);
     return () => ro.disconnect();
   }, [sectionEl]);
@@ -478,7 +486,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   // A phone stacks the list under the map: picking from the list brings the
   // map back on screen, or the pick and its flight happen out of sight.
   const showMap = () => {
-    if (!narrow || !mapEl) return;
+    if (!mapEl) return;
     const r = mapEl.getBoundingClientRect();
     if (r.top < 0 || r.bottom > window.innerHeight) mapEl.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
   };
@@ -532,22 +540,26 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
     setActive(to);
     const h = findRows[to];
     setTraceId(h && globe ? globe.place.get(h.id) ?? null : null);
-    const box = listRef.current, row = to >= 0 ? document.getElementById(optId(to)) : null;
+    const box = findRef.current, row = to >= 0 ? document.getElementById(optId(to)) : null;
     if (box && row) scrollNearest(box, row, reduced);
   };
 
   // The point under the pointer on the map: its row in the list is marked
   // and scrolled into the list's view (never the page's).
   React.useEffect(() => {
-    const box = listRef.current;
-    if (!hoverAt || !box) return;
-    const row = box.querySelector<HTMLElement>(`[data-at="${CSS.escape(hoverAt)}"]`);
-    if (row) scrollNearest(box, row, reduced);
+    if (!hoverAt) return;
+    for (const box of [findRef.current, listRef.current]) {
+      const row = box?.querySelector<HTMLElement>(`[data-at="${CSS.escape(hoverAt)}"]`);
+      if (box && row) { scrollNearest(box, row, reduced); return; }
+    }
   }, [hoverAt, reduced]);
 
   // ── The phone sheet, and what lies over the map ──────────────────────
   const sheetOn = narrow && !full && !!selected && !!globe;
-  const layoutKey = `${selected?.id ?? ""}|${narrow}|${full}|${away}|${focus}|${sheetOn}|${!!backTo}`;
+  /** On a desk the pick's card floats on the map's edge (the map keeps its
+   *  width); in between it sits under the map; a phone has the sheet. */
+  const floatCard = wide && !!selected && !!globe;
+  const layoutKey = `${selected?.id ?? ""}|${narrow}|${wide}|${full}|${away}|${focus}|${sheetOn}|${!!backTo}`;
   React.useEffect(() => {
     if (!mapEl) return;
     const measure = () => {
@@ -607,6 +619,16 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   }
 
   const shown = showAll ? items : items.slice(0, 6);
+  // The list under the map runs in columns on a desk (lesson 21: never a
+  // tall list in a side column).
+  const listCols = "space-y-0.5 @[56rem]/site:space-y-0 @[56rem]/site:grid @[56rem]/site:grid-cols-2 @[72rem]/site:grid-cols-3 @[56rem]/site:gap-x-3 @[56rem]/site:gap-y-0.5";
+  const fold = full && wide && !fullList;
+  const foldButton = full && wide ? (
+    <button type="button" onClick={() => setFullList((v) => !v)} aria-expanded={!fold}
+      className="ml-2 inline-flex items-center gap-0.5 min-h-8 pointer-coarse:min-h-11 font-medium text-[var(--color-link)] hover:underline">
+      {fold ? "Show the list" : "Hide the list"}<ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${fold ? "" : "rotate-180"}`} />
+    </button>
+  ) : null;
   const layers = [
     ...ASPECTS[focus].map((a) => ({ id: `${focus}:${a.key}`, on: on[a.key], usual: a.on, label: a.label, title: a.title, onClick: () => toggleAspect(a.key), role: a.role as MapRole | null, hollow: a.hollow, faded: a.faded })),
     { id: "names", on: names, usual: true, label: "Names", title: "Names on the map. Off, only what you pick or point at is named", onClick: () => setNames((v) => !v), role: null as MapRole | null, hollow: false, faded: false },
@@ -710,9 +732,12 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
         </div>
       </div>
 
-      <div className={`mt-3 flex flex-col @[56rem]/site:flex-row min-h-0 ${full ? "flex-1" : ""}`}>
-        {/* The map. */}
-        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[360px] sm:h-[440px] @[56rem]/site:h-[560px] @[56rem]/site:flex-1"}`}>
+      <div className={`mt-3 flex flex-col min-h-0 ${full ? "flex-1" : ""}`}>
+        {/* The map: the panel's whole width. On a desk what it lights and
+            Find sit in a row above it and its list runs under it in columns;
+            on a phone they follow it, as before. */}
+        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 order-1 @[56rem]/site:order-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[360px] sm:h-[440px] @[56rem]/site:h-[600px]"}`}>
+
           <Suspense fallback={<span aria-hidden className="site-loading absolute inset-4 rounded-xl" />}>
             <SiteMap3D
               globe={globe} frame={frame} refit={refit} flyTo={fly} tone={deep ? "dark" : "light"}
@@ -781,7 +806,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
               <span className="hidden @[26rem]/site:inline-flex"><Sparkline values={facts.spark} width={64} height={24} color="var(--color-current)" fill ariaLabel={`Changes per day this week: ${facts.spark.join(", ")}`} /></span>
             </button>
           </div>
-          <p aria-hidden data-avoid className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden @[46rem]/map:block pointer-events-none">
+          <p aria-hidden data-avoid className={`absolute bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden @[46rem]/map:block pointer-events-none ${floatCard ? "right-[364px]" : "right-3"}`}>
             {selected ? "Esc steps up a level · drag to turn it any way · scroll to dive in" : "Point at anything to trace it · drag to turn it any way · scroll to dive in"}
           </p>
           {/* A phone: the pick's card is a sheet over the map's foot. */}
@@ -792,22 +817,30 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
               {card(true)}
             </PhoneSheet>
           )}
+          {/* A desk: the pick's card floats on the map's right edge, so the
+              map keeps its width; names and bubbles keep clear of it. */}
+          {floatCard && (
+            <div data-avoid className={`absolute right-3 top-3 z-20 w-[340px] max-h-[calc(100%-24px)] overflow-y-auto overscroll-contain rounded-xl border p-3 shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] animate-[float-in_.16s_var(--ease-out-quick)_backwards] motion-reduce:animate-none border-[var(--color-border)] bg-[var(--color-surface)]`}>
+              {card(false)}
+            </div>
+          )}
         </div>
 
-        {/* Find, then the view's list or the picked thing's card. */}
-        <aside className={`w-full @[56rem]/site:w-[360px] shrink-0 border-t @[56rem]/site:border-t-0 @[56rem]/site:border-l border-[var(--color-border)] flex flex-col min-h-0 ${full ? "max-h-[45dvh] @[56rem]/site:max-h-none" : "@[56rem]/site:h-[560px]"}`}>
-          <div className="p-3 sm:p-4 pb-2 space-y-2.5">
-            <Segmented label="What the map lights" value={lensNow} onPick={pickLens}
-              className="grid grid-cols-2 @[30rem]/site:grid-cols-4 @[56rem]/site:grid-cols-2 w-full"
-              options={[
-                ...LENSES.map((l) => ({ key: l.key as Lens, label: l.label, count: views?.[l.key].total ?? 0 })),
-                ...(teamView && team ? [{
-                  key: "team" as Lens, label: "Team", count: teamView.total, wide: true,
-                  extra: <span aria-hidden className="flex -space-x-2 mr-0.5">{[...new Map(team.map((e) => [e.who.uid ?? e.who.email ?? e.id, e])).values()].slice(0, 3).map((e) => (
-                    <UserAvatar key={e.id} uid={e.who.uid} name={e.who.name} email={e.who.email} size={24} className="ring-2 ring-[var(--color-surface-2)]" />
-                  ))}</span>,
-                }] : []),
-              ]} />
+        {/* What the map lights, and Find. */}
+        <div className="order-2 @[56rem]/site:order-1 relative z-30 border-t @[56rem]/site:border-t-0 border-[var(--color-border)] p-3 sm:p-4 pb-2 @[56rem]/site:px-5 @[56rem]/site:pt-0 @[56rem]/site:pb-3 flex flex-col @[56rem]/site:flex-row @[56rem]/site:items-center gap-2.5 @[56rem]/site:gap-4">
+          <span aria-hidden className="hidden @[56rem]/site:inline -mr-2.5 text-caption font-medium text-[var(--color-text-faint)]">Light up</span>
+          <Segmented label="What the map lights" value={lensNow} onPick={pickLens}
+            className="grid grid-cols-2 @[30rem]/site:grid-cols-4 w-full @[56rem]/site:flex @[56rem]/site:w-auto"
+            options={[
+              ...LENSES.map((l) => ({ key: l.key as Lens, label: l.label, count: views?.[l.key].total ?? 0 })),
+              ...(teamView && team ? [{
+                key: "team" as Lens, label: "Team", count: teamView.total, wide: true,
+                extra: <span aria-hidden className="flex -space-x-2 mr-0.5">{[...new Map(team.map((e) => [e.who.uid ?? e.who.email ?? e.id, e])).values()].slice(0, 3).map((e) => (
+                  <UserAvatar key={e.id} uid={e.who.uid} name={e.who.name} email={e.who.email} size={24} className="ring-2 ring-[var(--color-surface-2)]" />
+                ))}</span>,
+              }] : []),
+            ]} />
+          <div className="relative @[56rem]/site:ml-auto @[56rem]/site:w-[min(360px,36%)]">
             <label className="relative block">
               <span className="sr-only">Find on the map: a tag, a drawing, a type, a status or a person</span>
               <Search aria-hidden className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
@@ -829,10 +862,9 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                 </button>
               )}
             </label>
-          </div>
-          <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-4 pb-3">
-            {searching ? (
-              <>
+            {/* Found: right under the box (over the map on a desk). */}
+            {searching && (
+              <div ref={findRef} className="pt-2 @[56rem]/site:pt-1.5 @[56rem]/site:absolute @[56rem]/site:right-0 @[56rem]/site:top-full @[56rem]/site:mt-1.5 @[56rem]/site:w-[420px] @[56rem]/site:max-w-[70vw] @[56rem]/site:max-h-[440px] @[56rem]/site:overflow-y-auto @[56rem]/site:overscroll-contain @[56rem]/site:rounded-xl @[56rem]/site:border @[56rem]/site:border-[var(--color-border)] @[56rem]/site:bg-[var(--color-surface)] @[56rem]/site:p-2 @[56rem]/site:shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))]">
                 <p aria-live="polite" className="px-1 pb-1.5 text-body text-[var(--color-text-muted)] tabular-nums">
                   {placed.list.length ? [
                     placed.drawnN ? `${placed.drawnN.toLocaleString("en-US")} on the map` : "",
@@ -864,13 +896,20 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                     {findAll ? "Show fewer" : `Show all ${placed.list.length.toLocaleString("en-US")}`}
                   </button>
                 )}
-              </>
-            ) : selected && !sheetOn ? (
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* The view's list (or the pick's card between a phone and a desk). */}
+        {!(searching && !wide) && (
+          <div ref={listRef} className={`order-3 border-t border-[var(--color-border)] px-3 sm:px-4 @[56rem]/site:px-5 pt-3 ${fold ? "pb-2" : "pb-3"} ${full ? "max-h-[32dvh] overflow-y-auto" : ""}`}>
+            {selected && !sheetOn && !floatCard ? (
               card(false)
             ) : lensNow === "team" && teamView && team ? (
               <>
-                <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{lensSummary("team", teamView.total, teamView.total - teamView.offMap)}</p>
-                <ul className="space-y-0.5">
+                <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{lensSummary("team", teamView.total, teamView.total - teamView.offMap)}{foldButton}</p>
+                {!fold && <><ul className={listCols}>
                   {team.map((e) => {
                     const at = teamView.at.get(e.id);
                     return (
@@ -889,12 +928,12 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                 </ul>
                 <Link href="/activity" className="mt-1 inline-flex items-center gap-0.5 px-2.5 min-h-11 text-body font-medium text-[var(--color-link)] hover:underline">
                   All activity<ChevronRight aria-hidden className="w-4 h-4" />
-                </Link>
+                </Link></>}
               </>
             ) : (
               <>
-                <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{lensSummary(lensNow, view?.total ?? 0, items.length)}</p>
-                <ul className="space-y-0.5">
+                <p className="px-1 pb-1.5 text-body text-[var(--color-text-muted)]">{lensSummary(lensNow, view?.total ?? 0, items.length)}{foldButton}</p>
+                {!fold && <><ul className={listCols}>
                   {shown.map((it) => (
                     <li key={`${it.id}:${it.needKey ?? ""}`}>
                       <button type="button" onClick={() => { goTo(it.id); showMap(); }} data-at={it.at}
@@ -914,11 +953,11 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                   <button type="button" onClick={() => setShowAll((v) => !v)} className="mt-1 px-2.5 min-h-11 text-body font-medium text-[var(--color-link)] hover:underline">
                     {showAll ? "Show fewer" : `Show all ${items.length.toLocaleString("en-US")}`}
                   </button>
-                )}
+                )}</>}
               </>
             )}
           </div>
-        </aside>
+        )}
       </div>
       {guide && <MapGuide onClose={() => setGuide(false)} team={!!(teamView && team)} />}
     </section>
@@ -957,6 +996,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Double-click", "Opens its page. On empty space: the whole site"],
   ];
   const parts: Array<[string, string]> = [
+    ["Light up", "Which list the map lights. The list runs under the map."],
     ["Needs you", "What's late or waiting on you, and where. Start here."],
     ["This week", "What changed in the last 7 days."],
     ["Gaps", "Equipment with no documents, documents on no equipment. Fix these so search and packages find the right drawings."],

@@ -79,6 +79,10 @@ export interface GlobeInfo {
   /** Its symbol: a unit, a pump, a column, a document… (a group shows the
    *  symbol of what it holds inside its ring). */
   icon?: MapIcon | null;
+  /** How far its nearest neighbour is, in map units: the map never draws
+   *  it wider than this allows, so close up nothing piles into anything
+   *  (owner, Dec 6: "we cant cramp it"). */
+  room?: number;
 }
 
 /** One floor of the map: a ring at a height, with what's on it. */
@@ -203,11 +207,11 @@ export function estateGlobe(
   for (const t of structural) kidsOf.set(t.parentId, [...(kidsOf.get(t.parentId) ?? []), t]);
 
   // Totals under each node (for labels, cards and room on the map).
-  const docTotal = new Map<string, number>(), eqTotal = new Map<string, number>(), weight = new Map<string, number>();
+  const docTotal = new Map<string, number>(), eqTotal = new Map<string, number>(), weight = new Map<string, number>(), leaves = new Map<string, number>();
   const tally = (t: TreeNode): void => {
-    let d = docsOf.get(t.id)?.length ?? 0, q = t.kind === "asset" ? 1 : 0, w = 1 + Math.sqrt(d) * 0.6;
-    for (const k of kidsOf.get(t.id) ?? []) { tally(k); d += docTotal.get(k.id)!; q += eqTotal.get(k.id)!; w += weight.get(k.id)!; }
-    docTotal.set(t.id, d); eqTotal.set(t.id, q); weight.set(t.id, w);
+    let d = docsOf.get(t.id)?.length ?? 0, q = t.kind === "asset" ? 1 : 0, w = 1 + Math.sqrt(d) * 0.6, n = 0;
+    for (const k of kidsOf.get(t.id) ?? []) { tally(k); d += docTotal.get(k.id)!; q += eqTotal.get(k.id)!; w += weight.get(k.id)!; n += leaves.get(k.id)!; }
+    docTotal.set(t.id, d); eqTotal.set(t.id, q); weight.set(t.id, w); leaves.set(t.id, Math.max(1, n));
   };
   const roots = kidsOf.get(null) ?? [];
   for (const r of roots) tally(r);
@@ -252,9 +256,11 @@ export function estateGlobe(
   const RK = (l: number) => (l <= 0 ? 0 : l === 1 ? 1 : l === 2 ? 1.25 : l === 3 ? 1.45 : l === 4 ? 1.6 : 1.6 + 0.12 * (l - 4));
   const perLevel = new Map<number, number>();
   for (const t of structural) { const l = level.get(t.id)!; perLevel.set(l, (perLevel.get(l) ?? 0) + 1); }
-  // Room for the busiest floor: about 34 units of ring per point.
+  // Room for the busiest floor: about 44 units of ring per point, so
+  // neighbours keep a clear gap between them (owner, Dec 6: "lack of space
+  // between things").
   let R0 = 160 + 40 * Math.sqrt(Math.max(1, roots.length));
-  for (const [l, c] of perLevel) if (l > 0) R0 = Math.max(R0, (c * 34) / (2 * Math.PI * RK(l)));
+  for (const [l, c] of perLevel) if (l > 0) R0 = Math.max(R0, (c * 44) / (2 * Math.PI * RK(l)));
   /** Height between floors. */
   const S = Math.max(160, Math.min(420, 0.55 * R0));
 
@@ -337,10 +343,12 @@ export function estateGlobe(
   };
 
   const byWeight = (l: TreeNode[]) => [...l].sort((p, q) => weight.get(q.id)! - weight.get(p.id)! || p.label.localeCompare(q.label));
-  /** Split a wedge between children by how much each holds. */
+  /** Split a wedge between children by how many points each puts on the
+   *  rings below, so every piece of equipment gets the same slice: a type
+   *  with 40 exchangers is never squeezed into the room of 10. */
   const split = (list: TreeNode[], a0: number, a1: number, minA: number): Array<[number, number]> => {
     const span = a1 - a0;
-    const w = list.map((k) => Math.pow(weight.get(k.id)!, 0.8));
+    const w = list.map((k) => leaves.get(k.id)!);
     const sum = w.reduce((x, y) => x + y, 0) || 1;
     const raw = w.map((x) => Math.max(minA, (x / sum) * span));
     const tot = raw.reduce((x, y) => x + y, 0) || 1;
@@ -363,8 +371,8 @@ export function estateGlobe(
       const pad = l === 0 ? 0 : 0.03 * (a1 - a0);
       const parts = split(kids, a0 + pad, a1 - pad, 0);
       // Leaves too close on their ring step in and out, so none overlap.
-      const leaves = kids.every((k) => !(kidsOf.get(k.id) ?? []).length);
-      const tight = leaves && kids.length > 1 && RK(level.get(kids[0].id)!) * R0 * ((a1 - a0) / kids.length) < 24;
+      const allLeaves = kids.every((k) => !(kidsOf.get(k.id) ?? []).length);
+      const tight = allLeaves &&  kids.length > 1 && RK(level.get(kids[0].id)!) * R0 * ((a1 - a0) / kids.length) < 30;
       kids.forEach((k, i) => place(k, t.id, parts[i][0], parts[i][1], tight ? (i % 2 ? 0.07 : -0.07) * R0 : 0));
     }
     const docs = docsOf.get(t.id) ?? [];
@@ -441,6 +449,29 @@ export function estateGlobe(
     let up: string | null = parentOf(t);
     while (up && !pos[up]) up = treeById.get(up) ? parentOf(treeById.get(up)!) : null;
     if (up) where.set(key, up);
+  }
+  // Each point's room: the distance to its nearest neighbour (on a grid of
+  // cells, so a big site stays quick).
+  const CELL = 80, ROOM_MAX = 240;
+  const grid = new Map<string, string[]>();
+  const cellOf = (p: V3) => [Math.floor(p[0] / CELL), Math.floor(p[1] / CELL), Math.floor(p[2] / CELL)];
+  for (const id of Object.keys(pos)) { const k = cellOf(pos[id]).join(","); const l = grid.get(k); if (l) l.push(id); else grid.set(k, [id]); }
+  for (const [id, i] of info) {
+    const p = pos[id];
+    if (!p) continue;
+    const [cx, cy, cz] = cellOf(p);
+    let best = ROOM_MAX * ROOM_MAX;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      for (const o of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) ?? []) {
+        if (o === id) continue;
+        const q = pos[o];
+        const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
+        if (d < best) best = d;
+      }
+    }
+    // Two points in one spot (a lone document under its owner's ring) don't
+    // squash each other to nothing.
+    i.room = Math.max(12, Math.sqrt(best));
   }
   return {
     nodes: outNodes, edges: outEdges, pos, info, place: where, floors, sectors,

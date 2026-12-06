@@ -14,9 +14,18 @@ export const T = {
   RESTORE_GRACE: 60,
   RESTORE_TAU: 80,
   SCALE_TAU: 60,
-  /** Pointing has to rest this long on one point before the rest steps
-   *  back (the cursor changes at once). */
-  HOVER_INTENT: 80,
+  /** Pointing has to rest this long on one point before its branch lights
+   *  (the cursor and the card change at once). Nothing else steps back on
+   *  a hover: sweeping across a crowd never makes the map strobe (owner,
+   *  Dec 6: "the things flicker really bad on mouse over"). */
+  HOVER_INTENT: 220,
+  /** Leaving a point lets go of it this much later, so crossing the gap to
+   *  its neighbour keeps the card steady instead of blinking. */
+  HOVER_HOLD: 160,
+  /** A line answers only once the pointer has rested on it this long. */
+  LINE_REST: 380,
+  /** The list beside the map follows a pointer that rests, not one passing. */
+  LIST_FOLLOW: 260,
   // A view change: what leaves folds into its parent, what stays glides
   // level by level, what's new grows out of what it sits in.
   EXIT: 180,
