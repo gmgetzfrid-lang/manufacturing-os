@@ -34,7 +34,8 @@
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, Route, Square, type LucideIcon } from "lucide-react";
+import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, Route, Square, CircleHelp, type LucideIcon } from "lucide-react";
+import { Modal, ModalHeader, ModalBody } from "@/components/ui/Modal";
 import { useEscapeClose, escapeStackBusy } from "@/hooks/useEscapeClose";
 import { useRole } from "@/components/providers/RoleContext";
 import { useTheme } from "@/components/providers/ThemeProvider";
@@ -129,6 +130,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   const [fly, setFly] = React.useState<{ ids: string[]; nonce: number } | null>(null);
   const [pending, setPending] = React.useState<{ id: string; back: boolean } | null>(null);
   const [full, setFull] = React.useState(false);
+  const [guide, setGuide] = React.useState(false);
   const [showAll, setShowAll] = React.useState(false);
   // What the map is drawn around, and its layers. Read once, kept as you go.
   const [saved] = React.useState(() => (typeof window === "undefined" ? NO_VIEW : readView()));
@@ -639,9 +641,17 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
           to the full map, pause, full screen. */}
       <header className="flex flex-wrap @[36rem]/site:flex-nowrap items-start gap-x-4 gap-y-2 px-4 sm:px-5 pt-4">
         <div className="min-w-0 mr-auto @[36rem]/site:flex-1">
-          <h2 className="font-display text-section font-semibold leading-tight text-[var(--color-text)] flex items-center gap-2">
-            <Waypoints aria-hidden className="w-5 h-5 text-[var(--color-accent-text)]" /> Your site
-          </h2>
+          <div className="flex items-center gap-1">
+            <h2 className="font-display text-section font-semibold leading-tight text-[var(--color-text)] flex items-center gap-2">
+              <Waypoints aria-hidden className="w-5 h-5 text-[var(--color-accent-text)]" /> Your site
+            </h2>
+            {/* What each part is for and how to move: one tap away, never in the way. */}
+            <button type="button" onClick={() => setGuide(true)} aria-haspopup="dialog" title="How to move around and what each part is for"
+              className="inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 min-w-8 pointer-coarse:min-w-11 justify-center px-1.5 @[36rem]/site:px-2 rounded-md text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+              <CircleHelp aria-hidden className="w-4 h-4" />
+              <span className="sr-only @[36rem]/site:not-sr-only">How it works</span>
+            </button>
+          </div>
           <p className="mt-0.5 text-body text-[var(--color-text-muted)] tabular-nums" aria-hidden>
             {parts.map((p, i) => (
               <React.Fragment key={p.role}>
@@ -684,10 +694,14 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
       </header>
       {/* What the map is drawn around, and its layers: one click each. */}
       <div className="px-4 sm:px-5 pt-2 w-full flex flex-wrap items-center gap-x-3 gap-y-2">
+        {/* Named, so the view's Documents and Projects aren't taken for the
+            layer switches of the same name. */}
+        <span aria-hidden className="hidden @[30rem]/site:inline -mr-1 text-caption font-medium text-[var(--color-text-faint)]">View by</span>
         <Segmented label="View the map by" value={focus} onPick={switchFocus} stack
           className="grid grid-cols-4 w-full @[30rem]/site:inline-flex @[30rem]/site:w-auto"
           options={FOCI.map((f) => ({ key: f.key, label: f.label, icon: FOCUS_ICON[f.key], short: f.key === "document" ? "Docs" : undefined }))} />
         <div role="group" aria-label="Show on the map" className="hidden @[30rem]/site:flex flex-wrap items-center gap-1.5">
+          <span aria-hidden className="mr-0.5 text-caption font-medium text-[var(--color-text-faint)]">Layers</span>
           {layers.slice(0, -1).map((l) => <LayerToggle key={l.id} {...l} />)}
           <span aria-hidden className="w-px h-5 bg-[var(--color-border)] mx-0.5" />
           <LayerToggle {...layers[layers.length - 1]} />
@@ -766,7 +780,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
             </button>
           </div>
           <p aria-hidden data-avoid className="absolute right-3 bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden @[46rem]/map:block pointer-events-none">
-            {selected ? "Esc steps up a level · drag to turn · scroll to zoom" : "Point at anything to trace it · drag to turn · scroll to zoom"}
+            {selected ? "Esc steps up a level · drag to turn it any way · scroll to dive in" : "Point at anything to trace it · drag to turn it any way · scroll to dive in"}
           </p>
           {/* A phone: the pick's card is a sheet over the map's foot. */}
           {sheetOn && selected && (
@@ -903,7 +917,81 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
           </div>
         </aside>
       </div>
+      {guide && <MapGuide onClose={() => setGuide(false)} team={!!(teamView && team)} />}
     </section>
+  );
+}
+
+/** The guide's rows: a word, and what it does. */
+function GuideRows({ rows }: { rows: Array<[string, string]> }) {
+  return (
+    <dl className="grid grid-cols-[5.5rem_1fr] sm:grid-cols-[7.5rem_1fr] gap-x-3 gap-y-2">
+      {rows.map(([k, v]) => (
+        <React.Fragment key={k}>
+          <dt className="text-body font-medium text-[var(--color-text)]">{k}</dt>
+          <dd className="text-body text-[var(--color-text-muted)]">{v}</dd>
+        </React.Fragment>
+      ))}
+    </dl>
+  );
+}
+
+/** How to move around the map and what each part is for, in a line each.
+ *  Opened from "How it works" beside the title. */
+function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
+  const coarse = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+  const move: Array<[string, string]> = coarse ? [
+    ["Drag", "Turn it any way, even upside down"],
+    ["Pinch", "Dive in toward that spot"],
+    ["Two fingers", "Slide it"],
+    ["Tap", "What it is and what needs you there"],
+    ["Double-tap", "On empty space: the whole site again"],
+  ] : [
+    ["Drag", "Turn it any way, even upside down"],
+    ["Scroll", "Dive in toward the pointer"],
+    ["Right-drag", "Slide it (or Shift and drag)"],
+    ["Click", "What it is and what needs you there"],
+    ["Double-click", "Opens its page. On empty space: the whole site"],
+  ];
+  const parts: Array<[string, string]> = [
+    ["Needs you", "What's late or waiting on you, and where. Start here."],
+    ["This week", "What changed in the last 7 days."],
+    ["Gaps", "Equipment with no documents, documents on no equipment. Fix these so search and packages find the right drawings."],
+    ["In work", "Drafts and checked-out files, and who has them."],
+    ...(team ? [["Team", "Where your team worked lately, and who did what."] as [string, string]] : []),
+    ["Tour", "Flies to each one in the list and opens its card. Touch the map or Esc to stop."],
+    ["Find", "Type a tag or drawing number; the map flies there."],
+    ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
+    ["Layers", "Turn equipment types, documents, projects and names on or off."],
+  ];
+  const kinds: MapRole[] = ["area", "type", "asset", "project", "document"];
+  const names: Record<string, string> = { area: "Operating areas", type: "Equipment types", asset: "Equipment", project: "Projects", document: "Documents" };
+  return (
+    <Modal onClose={onClose} size="md" labelledBy="map-guide-title">
+      <ModalHeader icon={CircleHelp} title={<span id="map-guide-title">How the map works</span>} onClose={onClose} />
+      <ModalBody className="space-y-5">
+        <section>
+          <h3 className="text-caption font-semibold uppercase tracking-wide text-[var(--color-text-faint)] mb-2">Move around</h3>
+          <GuideRows rows={move} />
+        </section>
+        <section>
+          <h3 className="text-caption font-semibold uppercase tracking-wide text-[var(--color-text-faint)] mb-2">What each part is for</h3>
+          <GuideRows rows={parts} />
+        </section>
+        <section>
+          <h3 className="text-caption font-semibold uppercase tracking-wide text-[var(--color-text-faint)] mb-2">Colors</h3>
+          <p className="text-body text-[var(--color-text-muted)]">Each floor is the color of what stands on it. The same color is the same kind of thing everywhere:</p>
+          <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
+            {kinds.map((k) => (
+              <li key={k} className="inline-flex items-center gap-1.5 text-body text-[var(--color-text)]">
+                <KindMark role={k} size={12} /> {names[k]}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-body text-[var(--color-text-muted)]">Red and amber are only ever status: red is late, amber is your turn or a gap.</p>
+        </section>
+      </ModalBody>
+    </Modal>
   );
 }
 

@@ -884,7 +884,7 @@ function GraphPageInner() {
             <div className="absolute bottom-2 inset-x-3 text-center space-y-1 pointer-events-none">
               <div className="text-body text-[var(--color-text-muted)] max-md:hidden">
                 {settings.mode === "3d"
-                  ? "Drag to orbit, shift-drag or right-drag to pan, scroll to zoom, double-click to open."
+                  ? "Drag to turn it any way, even upside down. Shift-drag or right-drag to slide, scroll to dive in, double-click to open."
                   : settings.mode === "map"
                     ? "Click a unit or equipment to go in, Esc to climb out, scroll to zoom, double-click to open."
                     : "Scroll or pinch to zoom, drag to pan, drag a node to move it, double-click to open."}

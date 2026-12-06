@@ -400,6 +400,13 @@ export default function SiteMap3D(props: SiteMapProps) {
       const floorLines = new THREE.LineSegments(floorGeo, lineMat());
       floorLines.frustumCulled = false; floorLines.renderOrder = -2;
       scene.add(floorLines);
+      // Each floor is a deck in the color of what stands on it: a soft wash
+      // that deepens toward its rim, so the levels read apart from any side.
+      const deckGeo = new THREE.BufferGeometry();
+      const deckMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide });
+      const decks = new THREE.Mesh(deckGeo, deckMat);
+      decks.frustumCulled = false; decks.renderOrder = -3;
+      scene.add(decks);
 
       // ── Ground, territories, contact shadows ───────────────────────────
       const groundTex = groundTexture(THREE);
@@ -498,9 +505,20 @@ export default function SiteMap3D(props: SiteMapProps) {
       const target = new THREE.Vector3();
       const sph = { radius: 2400, theta: 0.7, phi: 1.15 };
       const want = { radius: 2400, theta: 0.7, phi: 1.15, tx: 0, ty: 0, tz: 0 };
-      // From nearly straight down (a plot plan) to nearly eye level (in
-      // among the levels), and close enough to stand beside a ball.
+      // A drag turns it any way: round and round, and over the top or under
+      // the ground and back, with no stop on any axis. The camera's up
+      // follows the turn, so going over the top never snaps or rolls.
+      // Flying to a thing comes back upright: from straight down (a plot
+      // plan) to eye level.
       const PHI_MIN = 0.3, PHI_MAX = 1.52;
+      const TAU = Math.PI * 2;
+      /** The same tilt, as near as it can be to `near` (whole turns apart). */
+      const phiNear = (ph: number, near: number) => ph + TAU * Math.round((near - ph) / TAU);
+      /** The tilt as an upright view: straight down to eye level. */
+      const upright = (ph: number) => {
+        const p = phiNear(ph, 0);                 // -π..π; below 0 is over the top
+        return Math.min(PHI_MAX, Math.max(PHI_MIN, Math.abs(p)));
+      };
       const MIN_R = 18;
       let fit = { radius: 2400, tx: 0, ty: 0, tz: 0 };
       let flight: null | { t0: number; dur: number; ez: (t: number) => number; lift: number; a: { r: number; th: number; ph: number; x: number; y: number; z: number }; b: { r: number; th: number; ph: number; x: number; y: number; z: number } } = null;
@@ -509,21 +527,21 @@ export default function SiteMap3D(props: SiteMapProps) {
       let idleTurned = 0;
       let lastAway = false, awayCheck = 0;
       const applyCamera = () => {
-        camera.position.set(
-          target.x + sph.radius * Math.sin(sph.phi) * Math.sin(sph.theta),
-          target.y + sph.radius * Math.cos(sph.phi),
-          target.z + sph.radius * Math.sin(sph.phi) * Math.cos(sph.theta),
-        );
+        const sp = Math.sin(sph.phi), cp = Math.cos(sph.phi), st = Math.sin(sph.theta), ct = Math.cos(sph.theta);
+        camera.position.set(target.x + sph.radius * sp * st, target.y + sph.radius * cp, target.z + sph.radius * sp * ct);
+        // Up is the way the tilt moves, so it is always square to the view
+        // and turns smoothly past straight down and straight up.
+        camera.up.set(-cp * st, sp, -cp * ct);
         camera.lookAt(target);
         camera.updateMatrixWorld();
       };
       const startFlight = (b: { r: number; th: number; ph: number; x: number; y: number; z: number }, dur?: number, ez = ease.inOut) => {
         const a = { r: sph.radius, th: sph.theta, ph: sph.phi, x: target.x, y: target.y, z: target.z };
-        // The shorter way round.
+        // The shorter way round, for the turn and the tilt.
         let th = b.th;
         while (th - a.th > Math.PI) th -= Math.PI * 2;
         while (th - a.th < -Math.PI) th += Math.PI * 2;
-        const to = { ...b, th };
+        const to = { ...b, th, ph: phiNear(b.ph, a.ph) };
         const viewW = 2 * Math.max(a.r, to.r) * Math.tan((camera.fov * Math.PI) / 360) * Math.max(0.5, camera.aspect);
         const pan = Math.hypot(to.x - a.x, to.y - a.y, to.z - a.z) / Math.max(1, viewW);
         if (reduced) { Object.assign(want, { radius: to.r, theta: to.th, phi: to.ph, tx: to.x, ty: to.y, tz: to.z }); sph.radius = to.r; sph.theta = to.th; sph.phi = to.ph; target.set(to.x, to.y, to.z); flight = null; return; }
@@ -775,20 +793,41 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       const buildFloors = (g: SiteMapProps["globe"]) => {
         const dk = dark();
-        const c = hexLin(dk ? "#9fb0d6" : "#1f2a38");
-        const a = dk ? 0.16 : 0.1;
+        // The rim and the deck take the floor's kind color (C10): Operating
+        // areas petrol, Equipment types deep teal, Equipment teal, Projects
+        // violet. No new hues; the floor's name carries the same mark.
+        const rimA = dk ? 0.7 : 0.6, bandA = dk ? 0.62 : 0.5, deckA = dk ? 0.13 : 0.09;
         const pos: number[] = [], col: number[] = [];
+        const tri: number[] = [], tcol: number[] = [];
+        const quad = (r0: number, r1: number, a0: number, a1: number, c0: number, s0: number, c1: number, s1: number, y: number, c: [number, number, number]) => {
+          tri.push(r0 * c0, y, r0 * s0, r1 * c0, y, r1 * s0, r1 * c1, y, r1 * s1,
+            r0 * c0, y, r0 * s0, r1 * c1, y, r1 * s1, r0 * c1, y, r0 * s1);
+          tcol.push(c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a1,
+            c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a0);
+        };
         for (const f of g.floors) {
-          const seg = 120;
+          const c = hexLin(KIND[dk ? "dark" : "light"][f.role]);
+          const seg = 120, rIn = f.r * 0.72;
+          // The deck's edge: a solid band in the floor's color, so a dark
+          // teal floor and a bright teal floor read as two colors, not two
+          // washes of the same pale tint.
+          const band = Math.max(5, f.r * 0.013), rBand = f.r - band;
           for (let i = 0; i < seg; i++) {
             const u0 = (i / seg) * Math.PI * 2, u1 = ((i + 1) / seg) * Math.PI * 2;
-            pos.push(f.r * Math.cos(u0), f.y, f.r * Math.sin(u0), f.r * Math.cos(u1), f.y, f.r * Math.sin(u1));
-            col.push(c[0], c[1], c[2], a, c[0], c[1], c[2], a);
+            const c0 = Math.cos(u0), s0 = Math.sin(u0), c1 = Math.cos(u1), s1 = Math.sin(u1);
+            pos.push(f.r * c0, f.y, f.r * s0, f.r * c1, f.y, f.r * s1);
+            col.push(c[0], c[1], c[2], rimA, c[0], c[1], c[2], rimA);
+            // The deck: clear at its inner edge, the full wash at the band.
+            quad(rIn, rBand, 0, deckA, c0, s0, c1, s1, f.y, c);
+            quad(rBand, f.r, bandA, bandA, c0, s0, c1, s1, f.y, c);
           }
         }
         floorGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos.length ? pos : [0, 0, 0, 0, 0, 0]), 3));
         floorGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col.length ? col : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
         floorGeo.computeBoundingSphere();
+        deckGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tri.length ? tri : [0, 0, 0, 0, 0, 0, 0, 0, 0]), 3));
+        deckGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(tcol.length ? tcol : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), 4));
+        deckGeo.computeBoundingSphere();
       };
 
       // ── Lights, finds and badges, by index ─────────────────────────────
@@ -1003,6 +1042,7 @@ export default function SiteMap3D(props: SiteMapProps) {
       const pointers = new Map<number, { x: number; y: number }>();
       let drag: { x: number; y: number; moved: number; mode: "orbit" | "pan" } | null = null;
       let pinch = 0;
+      let pinchMid: { x: number; y: number } | null = null;
       let lastTap = { t: 0, x: 0, y: 0 };
       const input = () => {
         lastInput = performance.now();
@@ -1022,7 +1062,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         input();
         el.setPointerCapture(e.pointerId);
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-        if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(b.x - a.x, b.y - a.y); drag = null; return; }
+        if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(b.x - a.x, b.y - a.y); pinchMid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; drag = null; return; }
         drag = { x: e.clientX, y: e.clientY, moved: 0, mode: e.button === 2 || e.shiftKey ? "pan" : "orbit" };
         dragging = true;
         const i = pickAt(e.clientX, e.clientY);
@@ -1033,13 +1073,23 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (pointers.size === 2) {
           const [a, b] = [...pointers.values()];
           const d = Math.hypot(b.x - a.x, b.y - a.y);
+          const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
           if (pinch > 0) {
             const before = want.radius;
             want.radius = Math.min(fit.radius * 3, Math.max(MIN_R, want.radius * (pinch / Math.max(1, d))));
             // Toward the middle of the two fingers.
-            zoomToward((a.x + b.x) / 2, (a.y + b.y) / 2, 1 - want.radius / before);
+            zoomToward(mid.x, mid.y, 1 - want.radius / before);
           }
-          pinch = d;
+          // Two fingers moving together slide the map, as a right-drag does.
+          if (pinchMid) {
+            const mx = mid.x - pinchMid.x, my = mid.y - pinchMid.y;
+            const scale = sph.radius * 0.0016;
+            rightVec.setFromMatrixColumn(camera.matrix, 0); upVec.setFromMatrixColumn(camera.matrix, 1);
+            want.tx += -mx * scale * rightVec.x + my * scale * upVec.x;
+            want.ty += -mx * scale * rightVec.y + my * scale * upVec.y;
+            want.tz += -mx * scale * rightVec.z + my * scale * upVec.z;
+          }
+          pinch = d; pinchMid = mid;
           input();
           return;
         }
@@ -1076,8 +1126,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         lastInput = performance.now();
         wakeUp();
         if (drag.mode === "orbit") {
-          want.theta -= dx * 0.005;
-          want.phi = Math.min(PHI_MAX, Math.max(PHI_MIN, want.phi - dy * 0.004));
+          // Upside down, a drag to the right still moves the map right.
+          want.theta -= dx * 0.005 * (Math.sin(sph.phi) < 0 ? -1 : 1);
+          want.phi -= dy * 0.004;
         } else {
           const scale = sph.radius * 0.0016;
           rightVec.setFromMatrixColumn(camera.matrix, 0); upVec.setFromMatrixColumn(camera.matrix, 1);
@@ -1088,7 +1139,7 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       const onUp = (e: PointerEvent) => {
         pointers.delete(e.pointerId);
-        if (pointers.size < 2) pinch = 0;
+        if (pointers.size < 2) { pinch = 0; pinchMid = null; }
         const d = drag;
         drag = null; dragging = false; press = null;
         wakeUp();
@@ -1273,7 +1324,7 @@ export default function SiteMap3D(props: SiteMapProps) {
               while (d < -Math.PI) d += Math.PI * 2;
               if (Math.abs(d) > Math.PI / 2) th += Math.sign(d) * Math.min(0.8, Math.abs(d) - Math.PI / 2 + 0.3);
             }
-            const ph = Math.min(PHI_MAX, Math.max(PHI_MIN, sph.phi));
+            const ph = upright(sph.phi);
             const v = fitView(known, th, ph, 0.8) ?? { r: fitDistance(b.R), x: b.c.x, y: b.c.y, z: b.c.z };
             const radius = Math.min(fit.radius * 1.05, Math.max(fit.radius * 0.14, v.r));
             startFlight({ r: radius, th, ph, x: v.x, y: v.y, z: v.z });
@@ -1378,7 +1429,8 @@ export default function SiteMap3D(props: SiteMapProps) {
         camera.updateProjectionMatrix();
         if (now - awayCheck > 250) {
           awayCheck = now;
-          const away = Math.abs(sph.radius / Math.max(1, fit.radius) - 1) > 0.2 || Math.hypot(target.x - fit.tx, target.y - fit.ty, target.z - fit.tz) > 0.15 * fit.radius;
+          const away = Math.abs(sph.radius / Math.max(1, fit.radius) - 1) > 0.2 || Math.hypot(target.x - fit.tx, target.y - fit.ty, target.z - fit.tz) > 0.15 * fit.radius
+            || Math.abs(phiNear(sph.phi, 1.15) - 1.15) > 0.6;
           if (away !== lastAway) { lastAway = away; P.onAway?.(away); }
         }
         // Light from the upper left, fixed to the world: highlights slide as
@@ -1756,6 +1808,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         (gridLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
+        deckMat.opacity = groundFade;
         let shc = 0;
         const S = Math.max(1, P.globe.floors[0] ? -P.globe.floors[0].y : 200);
         const shadowRoles = (i: number) => { const r = infoArr[i]?.role; return !!r && r !== "document" && r !== "docgroup" && (STRUCTURAL.has(r) || i === hoverId || i === sel || r === "asset"); };
@@ -2019,7 +2072,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         document.removeEventListener("visibilitychange", onVis);
         for (const id of [...labels.keys()]) dropLabel(id);
         nodeMesh?.geometry.dispose(); nodeMesh?.dispose(); nodeMat.dispose();
-        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
+        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
         (links.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (arcs.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         ground.geometry.dispose(); groundMat.dispose(); groundTex.dispose(); terrMat.dispose();

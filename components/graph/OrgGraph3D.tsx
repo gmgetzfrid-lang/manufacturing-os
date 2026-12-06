@@ -408,11 +408,11 @@ export default function OrgGraph3D({
 
       const applyCamera = () => {
         const { radius, theta, phi } = spherical;
-        camera.position.set(
-          target.x + radius * Math.sin(phi) * Math.sin(theta),
-          target.y + radius * Math.cos(phi),
-          target.z + radius * Math.sin(phi) * Math.cos(theta),
-        );
+        const sp = Math.sin(phi), cp = Math.cos(phi), st = Math.sin(theta), ct = Math.cos(theta);
+        camera.position.set(target.x + radius * sp * st, target.y + radius * cp, target.z + radius * sp * ct);
+        // Up follows the tilt, so a drag can go over the top and under and
+        // keep going, with no snap and no roll (the same as the site map).
+        camera.up.set(-cp * st, sp, -cp * ct);
         camera.lookAt(target);
         camera.updateMatrixWorld();
       };
@@ -521,6 +521,7 @@ export default function OrgGraph3D({
         x: number; y: number; moved: number;
       } | null = null;
       let pinchDist = 0;
+      let pinchMid: { x: number; y: number } | null = null;
 
       const el = renderer.domElement;
 
@@ -531,6 +532,7 @@ export default function OrgGraph3D({
         if (pointers.size === 2) {
           const [p1, p2] = [...pointers.values()];
           pinchDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+          pinchMid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
           drag = null;
           return;
         }
@@ -561,7 +563,16 @@ export default function OrgGraph3D({
           if (pinchDist > 0) {
             desired.radius = Math.min(maxRadius, Math.max(80, desired.radius * (pinchDist / Math.max(1, d))));
           }
-          pinchDist = d;
+          // Two fingers moving together slide the view, as a right-drag does.
+          const mid = { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 };
+          if (pinchMid) {
+            const scale = spherical.radius * 0.0016;
+            const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
+            const up = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 1);
+            desiredTarget.addScaledVector(right, -(mid.x - pinchMid.x) * scale);
+            desiredTarget.addScaledVector(up, (mid.y - pinchMid.y) * scale);
+          }
+          pinchDist = d; pinchMid = mid;
           touched();
           return;
         }
@@ -619,9 +630,10 @@ export default function OrgGraph3D({
           return;
         }
         if (drag.mode === "orbit") {
-          desired.theta -= dx * 0.005;
-          // Clamp off the poles so the view never flips inside out.
-          desired.phi = Math.min(Math.PI - 0.08, Math.max(0.08, desired.phi - dy * 0.005));
+          // No stop on any axis: round and round, over the top and under.
+          // Upside down, a drag to the right still moves the view right.
+          desired.theta -= dx * 0.005 * (Math.sin(spherical.phi) < 0 ? -1 : 1);
+          desired.phi -= dy * 0.005;
         } else {
           const scale = spherical.radius * 0.0016;
           const right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0);
@@ -634,7 +646,7 @@ export default function OrgGraph3D({
       const onUp = (e: PointerEvent) => {
         touched();
         pointers.delete(e.pointerId);
-        if (pointers.size < 2) pinchDist = 0;
+        if (pointers.size < 2) { pinchDist = 0; pinchMid = null; }
         const d = drag;
         drag = null;
         if (!d) return;
@@ -853,7 +865,8 @@ export default function OrgGraph3D({
               desired.radius = Math.max(desired.radius, (R * 0.95) / Math.sin(halfH));
             }
             frameRadius = desired.radius;
-            desired.phi = 1.15;
+            // Upright again, the shorter way (whole turns apart are the same).
+            desired.phi = 1.15 + Math.PI * 2 * Math.round((spherical.phi - 1.15) / (Math.PI * 2));
             touched();
           }
         }
