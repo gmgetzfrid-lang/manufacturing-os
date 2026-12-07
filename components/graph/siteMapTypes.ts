@@ -11,6 +11,9 @@ import type { MapRole } from "@/components/graph/graphTheme";
 /** How serious a lit thing is, worst first. */
 export type LitSev = "late" | "turn" | "gap" | "changed" | "out" | "draft";
 
+/** A move from the camera pad. */
+export type CameraMove = "left" | "right" | "up" | "down" | "in" | "out" | "fit" | "top" | "side";
+
 /** The laid-out site: estateGlobe()'s result. */
 export interface SiteMapGlobe {
   nodes: GraphNode[];
@@ -82,6 +85,25 @@ export interface SiteMapProps {
    *  data-map-pin and data-at="<point id>" is kept over that point (above
    *  the ball), and hidden while the point is off screen or not drawn. */
   pins?: boolean;
+  /** "Only this": everything outside this point's branch steps far back,
+   *  goes unnamed and can't be picked. */
+  isolate?: string | null;
+  /** Points ringed as watched (a dashed ring in the star's color). */
+  watched?: Set<string> | null;
+  /** What's lit glows (night map) or gets a crisp ring in its color (light
+   *  page). On unless false. */
+  glow?: boolean;
+  /** Bundle each parent's links into one header line that branches to its
+   *  things, like a pipe header. On unless false. */
+  bundle?: boolean;
+  /** The tilt a fit looks from (radians from straight down; 1.15 when
+   *  not given). A flat map reads best from higher up. */
+  tilt?: number;
+  /** The camera pad: each new nonce makes the move once. */
+  camera?: { move: CameraMove; nonce: number } | null;
+  /** A new nonce takes a picture of the map (the page's color behind it)
+   *  and hands it to done. */
+  capture?: { nonce: number; done: (png: Blob | null) => void } | null;
   onSelect: (n: GraphNode | null) => void;
   /** Double-click: open the record's page. */
   onOpen: (n: GraphNode) => void;

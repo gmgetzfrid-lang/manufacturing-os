@@ -41,6 +41,9 @@ export const T = {
   BUILD_LEVEL: 110,
   BUILD_SWEEP: 120,
   BUILD_NODE: 420,
+  /** On first open each point flies out of a loose cloud into its place
+   *  (owner, Dec 7: "blows it into the shape"). */
+  BUILD_CLOUD: 900,
   /** The camera's fly-in: from high above and round, down to the site. */
   BUILD_CAMERA: 1600,
   BUILD_GROUND: 300,
@@ -150,7 +153,7 @@ export function arrivalLands(n: number): number {
   return T.ARRIVE_AT + Math.min(Math.max(0, n), T.ARRIVE_MAX - 1) * T.ARRIVE_GAP + T.ARRIVE;
 }
 export function buildLength(levels: number): number {
-  return Math.max(T.BUILD_CAMERA, Math.max(0, levels) * T.BUILD_LEVEL + T.BUILD_SWEEP + T.BUILD_NODE);
+  return Math.max(T.BUILD_CAMERA, Math.max(0, levels) * T.BUILD_LEVEL + T.BUILD_SWEEP + T.BUILD_CLOUD);
 }
 
 /** A camera flight's length: longer for a bigger change of zoom or a

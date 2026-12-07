@@ -53,6 +53,8 @@ export default function TodayHome() {
 
   const proj = projects.data && projects.data.list.length ? projects.data : null;
   const teamRows = team.data && team.data.length ? team.data : null;
+  // Your starred documents are ringed on the site map as watched.
+  const starredIds = React.useMemo(() => (jump.data ?? []).filter((d) => d.starred).map((d) => `doc:${d.id}`), [jump.data]);
   const docs = jump.data ?? [];
   const hasDeck = needs.next.length > 0;
   const hasSide = !limited || setup.show;
@@ -94,7 +96,7 @@ export default function TodayHome() {
           {/* Your site, right after what needs you, across the full width:
               the team's work lives in it (its Team view). It draws nothing
               without a workspace; the box then folds away. */}
-          <div className="min-w-0 order-3 empty:hidden @min-[60rem]/today:col-span-2"><SiteShowcase needs={needs} team={teamRows} /></div>
+          <div className="min-w-0 order-3 empty:hidden @min-[60rem]/today:col-span-2"><SiteShowcase needs={needs} team={teamRows} starred={starredIds} /></div>
           {proj && <div className={`${arrive} order-6 @min-[60rem]/today:col-span-2`}><HomeProjects orgId={activeOrgId} projects={proj} /></div>}
           {docs.length > 0 && <div className={`${arrive} order-8 @min-[60rem]/today:col-span-2`}><JumpBackIn docs={docs} /></div>}
         </div>

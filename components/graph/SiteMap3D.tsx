@@ -80,6 +80,9 @@ const NAME_RANK: Record<MapRole, number> = {
 const ROOM_SHARE = 0.62;
 /** How far past a point's edge the pointer can drift and still be on it. */
 const HOLD_PX = 10;
+/** Where a floor's name sits out from the middle: its ring, or the
+ *  outer edge of an exploded floor's slices. */
+const floorNameR = (f: { r: number; pieces?: Array<{ cx: number; cz: number }> }) => f.r + (f.pieces?.[0] ? Math.hypot(f.pieces[0].cx, f.pieces[0].cz) : 0);
 const STRUCTURAL = new Set<MapRole>(["site", "area", "areaGroup", "type", "eqGroup", "project", "projects", "library", "status", "unplaced", "container"]);
 
 /** One shader draws every point: ball, ring, sheet, diamond, dashed or
@@ -100,7 +103,7 @@ vKind = aKind; vSel = aSel; vPadK = aPadK; vPip = aPip; vIcon = aIcon;`);
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", `#include <common>
 uniform vec3 uBgLight; uniform float uDark; uniform vec2 uRes; uniform vec3 uSel; uniform vec3 uInk; uniform vec3 uHover; uniform vec3 uFind;
-uniform vec3 uSurface; uniform vec3 uLightDir; uniform float uDpr; uniform vec3 uSheetEdge; uniform float uGuard;
+uniform vec3 uSurface; uniform vec3 uLightDir; uniform float uDpr; uniform vec3 uSheetEdge; uniform float uGuard; uniform vec3 uStar;
 uniform sampler2D uAtlas; uniform vec2 uGrid; uniform float uGlyph; uniform float uCell;
 varying vec2 vQ; varying float vPx; varying float vKind; varying vec2 vSel; varying vec2 vPadK; varying vec3 vPip; varying float vIcon;
 vec3 bgAt() {
@@ -130,6 +133,9 @@ vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0
   vec3 c = diffuseColor.rgb;
   vec3 bg = bgAt();
   float kind = vKind;
+  // Packed: shape + 10 lit + 100 glow + 1000 watched.
+  float watch = floor(kind / 1000.0 + 0.001); kind -= watch * 1000.0;
+  float glw = floor(kind / 100.0 + 0.001); kind -= glw * 100.0;
   float lit = floor(kind / 10.0 + 0.01);
   float shp = kind - lit * 10.0;
   int sh = int(shp + 0.5);
@@ -215,6 +221,26 @@ vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0
     o = over(o, vec4(uSurface, rim));
     o = over(o, vec4(vPip, dotM));
   }
+  // A thin rim in the page's color round every point: lines stop short
+  // of it, so each symbol reads crisp on what's behind it.
+  if (sh != 5) o = over(vec4(uDark < 0.5 ? uSurface : bg, (1.0 - smoothstep(1.0 * D - aa, 1.0 * D + aa, sd)) * vPadK.y), o);
+  // On: a soft glow in its own color on the night map; on a light page no
+  // glow (lesson 80), a crisp ring in its color instead.
+  if (glw > 0.5) {
+    if (uDark > 0.5) {
+      float G = max(3.0 * D, 0.5 * vPadK.x * D - 1.0 * D);
+      float h = 1.0 - smoothstep(0.0, G, max(0.0, rr - R));
+      o = over(vec4(mix(c, vec3(1.0), 0.2), h * h * 0.6), o);
+    } else {
+      o = over(o, vec4(c * 0.82, band(rr, R + 2.5 * D, R + 4.0 * D, aa) * 0.95));
+    }
+  }
+  // Watched: a dashed ring in the star's color.
+  if (watch > 0.5) {
+    float wr0 = R + 5.5 * D;
+    float wa = atan(p.y, p.x) / 6.28318 + 0.5;
+    o = over(o, vec4(uStar, band(rr, wr0, wr0 + 2.0 * D, aa) * step(0.38, fract(wa * 12.0))));
+  }
   float mode = vSel.x;
   float st = vSel.y;
   if (mode > 0.5 && mode < 1.5) {
@@ -231,6 +257,9 @@ vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0
   } else if (mode > 2.5) {
     o = over(o, vec4(uFind, band(rr, R + 3.0 * D, R + 4.5 * D, aa) * 0.88));
   }
+  // All but gone ("Only this", arriving, leaving): see-through too, so
+  // it doesn't print a pale dot on a floor's band.
+  o.a *= smoothstep(0.0, 0.25, vPadK.y);
   if (o.a < 0.02) discard;
   vec3 fin = mixSeen(o.rgb, bg, 1.0 - vPadK.y);
   #ifdef USE_FOG
@@ -404,6 +433,14 @@ interface PointState {
   role: MapRole; level: number; px: number; color: [number, number, number]; icon: number;
 }
 
+/** A steady 0..1 from a string (the same point lands in the same place of
+ *  the cloud every time). */
+function hash01(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return ((h >>> 0) % 100000) / 100000;
+}
+
 export default function SiteMap3D(props: SiteMapProps) {
   const { tone } = props;
   const light = tone === "light";
@@ -464,7 +501,7 @@ export default function SiteMap3D(props: SiteMapProps) {
       const atlas = symbolAtlas(THREE);
       const U = {
         uFocal: { value: 600 }, uBgLight: { value: new THREE.Vector3(1, 1, 1) }, uDark: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) },
-        uSel: { value: new THREE.Vector3() }, uInk: { value: new THREE.Vector3() }, uHover: { value: new THREE.Vector3() }, uFind: { value: new THREE.Vector3() },
+        uSel: { value: new THREE.Vector3() }, uStar: { value: new THREE.Vector3() }, uInk: { value: new THREE.Vector3() }, uHover: { value: new THREE.Vector3() }, uFind: { value: new THREE.Vector3() },
         uSurface: { value: new THREE.Vector3(1, 1, 1) }, uLightDir: { value: new THREE.Vector3(0, 0, 1) }, uDpr: { value: 1 },
         uSheetEdge: { value: new THREE.Vector3() }, uGuard: { value: 0 },
         uAtlas: { value: atlas.tex }, uGrid: { value: new THREE.Vector2(atlas.cols, atlas.rows) }, uGlyph: { value: ATLAS_GLYPH / ATLAS_CELL }, uCell: { value: ATLAS_CELL },
@@ -505,7 +542,8 @@ export default function SiteMap3D(props: SiteMapProps) {
       links.frustumCulled = false; links.renderOrder = 0;
       scene.add(links);
       let linkPos = new Float32Array(0), linkCol = new Float32Array(0);
-      let drawnEdges: GraphEdge[] = [];
+      /** The link each drawn segment belongs to (a header's trunk: none). */
+      let drawnEdges: Array<GraphEdge | null> = [];
       const arcGeo = new THREE.BufferGeometry();
       const arcs = new THREE.LineSegments(arcGeo, lineMat());
       arcs.frustumCulled = false; arcs.renderOrder = 0;
@@ -768,6 +806,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           openStagger.set(ids[pi], k + 1);
         }
         const kidCount = new Map<string, number>();
+        const cloudR = Math.max(300, g.ground.R * 0.8), cloudY = g.ground.y * 0.45;
         for (let i = 0; i < ids.length; i++) {
           const id = ids[i];
           const p = g.pos[id];
@@ -776,11 +815,13 @@ export default function SiteMap3D(props: SiteMapProps) {
           let s = st.get(id);
           const role = inf?.role ?? "document";
           if (build) {
-            // Grow out of the parent, a level at a time, in one sweep round.
-            const pi = parentIdx[i];
-            const from = pi >= 0 ? g.pos[ids[pi]] : p;
-            const ang = (Math.atan2(p[2], p[0]) + Math.PI * 2) % (Math.PI * 2);
-            s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (lvl * T.BUILD_LEVEL + (ang / (Math.PI * 2)) * T.BUILD_SWEEP) * TS, dur: T.BUILD_NODE * TS, mode: "build", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: 0, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
+            // Out of a loose cloud round the site, each point flies into its
+            // place, a level at a time: the map blows into its shape.
+            const h1 = hash01(id), h2 = hash01(`${id}~`), h3 = hash01(`${id}^`);
+            const dy = 2 * h1 - 1, ring = Math.sqrt(Math.max(0, 1 - dy * dy)), ang = h2 * Math.PI * 2;
+            const rad = cloudR * (0.45 + 0.55 * Math.cbrt(h3));
+            const from: [number, number, number] = [ring * Math.cos(ang) * rad, cloudY + dy * rad * 0.7, ring * Math.sin(ang) * rad];
+            s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (lvl * T.BUILD_LEVEL + h1 * T.BUILD_SWEEP) * TS, dur: T.BUILD_CLOUD * TS, mode: "build", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: 0, k: 1, em: 1, selT: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
             st.set(id, s);
             continue;
           }
@@ -831,6 +872,11 @@ export default function SiteMap3D(props: SiteMapProps) {
           buildEnd = now + buildLength(maxLevel) * TS;
           groundFade = 0; groundFade0 = now;
         } else if (first) { buildEnd = now; groundFade = 1; }
+        else if (animate && moves > Math.max(8, ids.length * 0.3)) {
+          // A new shape: the floors and ground come back once the points
+          // have mostly landed, instead of jumping ahead of them.
+          groundFade = 0; groundFade0 = now + (T.STAY_DELAY + T.STAY * 0.7 + maxLevel * T.LEVEL_STAGGER) * TS;
+        }
 
         buildGround(g);
         buildFloors(g);
@@ -913,28 +959,35 @@ export default function SiteMap3D(props: SiteMapProps) {
         const rimA = dk ? 0.7 : 0.6, bandA = dk ? 0.62 : 0.5, deckA = dk ? 0.13 : 0.09;
         const pos: number[] = [], col: number[] = [];
         const tri: number[] = [], tcol: number[] = [];
+        let ox = 0, oz = 0; // the arc's middle (an exploded floor's slice)
         const quad = (r0: number, r1: number, a0: number, a1: number, c0: number, s0: number, c1: number, s1: number, y: number, c: [number, number, number]) => {
-          tri.push(r0 * c0, y, r0 * s0, r1 * c0, y, r1 * s0, r1 * c1, y, r1 * s1,
-            r0 * c0, y, r0 * s0, r1 * c1, y, r1 * s1, r0 * c1, y, r0 * s1);
+          tri.push(ox + r0 * c0, y, oz + r0 * s0, ox + r1 * c0, y, oz + r1 * s0, ox + r1 * c1, y, oz + r1 * s1,
+            ox + r0 * c0, y, oz + r0 * s0, ox + r1 * c1, y, oz + r1 * s1, ox + r0 * c1, y, oz + r0 * s1);
           tcol.push(c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a1,
             c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a0);
         };
         for (const f of g.floors) {
           const c = hexLin(KIND[dk ? "dark" : "light"][f.role]);
-          const seg = 120, rIn = f.r * 0.72;
+          const rIn = f.r * 0.72;
           // The deck's edge: a solid band in the floor's color, so a dark
           // teal floor and a bright teal floor read as two colors, not two
           // washes of the same pale tint.
           const band = Math.max(5, f.r * 0.013), rBand = f.r - band;
-          for (let i = 0; i < seg; i++) {
-            const u0 = (i / seg) * Math.PI * 2, u1 = ((i + 1) / seg) * Math.PI * 2;
-            const c0 = Math.cos(u0), s0 = Math.sin(u0), c1 = Math.cos(u1), s1 = Math.sin(u1);
-            pos.push(f.r * c0, f.y, f.r * s0, f.r * c1, f.y, f.r * s1);
-            col.push(c[0], c[1], c[2], rimA, c[0], c[1], c[2], rimA);
-            // The deck: clear at its inner edge, the full wash at the band.
-            quad(rIn, rBand, 0, deckA, c0, s0, c1, s1, f.y, c);
-            quad(rBand, f.r, bandA, bandA, c0, s0, c1, s1, f.y, c);
+          // A whole ring, or (exploded) one arc per area where its slice went.
+          for (const arc of f.pieces ?? [{ a0: 0, a1: Math.PI * 2, cx: 0, cz: 0 }]) {
+            ox = arc.cx; oz = arc.cz;
+            const seg = Math.max(4, Math.round((120 * (arc.a1 - arc.a0)) / (Math.PI * 2)));
+            for (let i = 0; i < seg; i++) {
+              const u0 = arc.a0 + ((arc.a1 - arc.a0) * i) / seg, u1 = arc.a0 + ((arc.a1 - arc.a0) * (i + 1)) / seg;
+              const c0 = Math.cos(u0), s0 = Math.sin(u0), c1 = Math.cos(u1), s1 = Math.sin(u1);
+              pos.push(ox + f.r * c0, f.y, oz + f.r * s0, ox + f.r * c1, f.y, oz + f.r * s1);
+              col.push(c[0], c[1], c[2], rimA, c[0], c[1], c[2], rimA);
+              // The deck: clear at its inner edge, the full wash at the band.
+              quad(rIn, rBand, 0, deckA, c0, s0, c1, s1, f.y, c);
+              quad(rBand, f.r, bandA, bandA, c0, s0, c1, s1, f.y, c);
+            }
           }
+          ox = 0; oz = 0;
         }
         floorGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos.length ? pos : [0, 0, 0, 0, 0, 0]), 3));
         floorGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col.length ? col : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
@@ -1034,6 +1087,37 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (f) for (const id of f) { const i = idx.get(id); if (i !== undefined) { foundArr[i] = 1; anyFound = true; } }
       };
 
+      // ── Watched points, and "Only this" ──────────────────────────────
+      let watchRef: Set<string> | null | undefined = undefined;
+      let watchArr = new Uint8Array(0);
+      const syncWatch = () => {
+        const w = live.current.watched;
+        if (w === watchRef && watchArr.length === ids.length) return;
+        watchRef = w;
+        watchArr = new Uint8Array(ids.length);
+        if (w) for (const id of w) { const i = idx.get(id); if (i !== undefined) watchArr[i] = 1; }
+      };
+      let isoFor = "";
+      let iso: Uint8Array | null = null;
+      const syncIsolate = () => {
+        const one = live.current.isolate ?? null;
+        const key = `${one ?? ""}|${ids.length}`;
+        if (key === isoFor) return;
+        isoFor = key;
+        iso = null;
+        const si = one ? idx.get(one) : undefined;
+        if (si === undefined) return;
+        // Its branch: up to the site, and everything under it.
+        iso = new Uint8Array(ids.length);
+        iso[si] = 1;
+        let p = parentIdx[si];
+        while (p >= 0 && !iso[p]) { iso[p] = 1; p = parentIdx[p]; }
+        let grew = true;
+        while (grew) { grew = false; for (let i = 0; i < ids.length; i++) if (!iso[i] && parentIdx[i] >= 0 && iso[parentIdx[i]] && (parentIdx[i] === si || isUnder(parentIdx[i], si))) { iso[i] = 1; grew = true; } }
+        wakeUp();
+      };
+      const isUnder = (i: number, top: number) => { let c = i, g = 0; while (c >= 0 && g++ < 64) { if (c === top) return true; c = parentIdx[c]; } return false; };
+
       // ── The pick's family, the traced branch, ties across the tree ────
       let focusFor = "";
       let focus: Uint8Array | null = null;
@@ -1115,7 +1199,8 @@ export default function SiteMap3D(props: SiteMapProps) {
         for (const h of raycaster.intersectObject(links, false)) {
           if (h.index === undefined) continue;
           const e = drawnEdges[Math.floor(h.index / 2)];
-          const ia = e ? idx.get(e.a) : undefined, ib = e ? idx.get(e.b) : undefined;
+          if (!e) continue;
+          const ia = idx.get(e.a), ib = idx.get(e.b);
           if (ia === undefined || ib === undefined) continue;
           if (sk[ia] < 0.6 || sk[ib] < 0.6) continue;
           return e;
@@ -1458,12 +1543,16 @@ export default function SiteMap3D(props: SiteMapProps) {
       let lastFrame: GraphNode[] | null = null;
       let seenRefit = live.current.refit ?? 0;
       let lastFly = 0;
+      /** The tilt a fit looks from: the shape's best (flat from higher up). */
+      const tilt0 = () => live.current.tilt ?? 1.15;
+      let lastCam = live.current.camera?.nonce ?? 0;
+      let lastShot = live.current.capture?.nonce ?? 0;
       const flyToFit = (dur?: number, ez = ease.inOut) => {
-        const v = fitView((lastFrame?.map((n) => n.id) ?? ids).filter((id) => idx.has(id)), sph.theta, 1.15, live.current.showcase ? 1 : 0.96);
+        const v = fitView((lastFrame?.map((n) => n.id) ?? ids).filter((id) => idx.has(id)), sph.theta, tilt0(), live.current.showcase ? 1 : 0.96);
         if (!v) return;
         fit = { radius: v.r, tx: v.x, ty: v.y, tz: v.z };
         refDist = v.r;
-        startFlight({ r: v.r, th: sph.theta, ph: 1.15, x: v.x, y: v.y, z: v.z }, dur, ez);
+        startFlight({ r: v.r, th: sph.theta, ph: tilt0(), x: v.x, y: v.y, z: v.z }, dur, ez);
       };
       let refDist = 2400;
       const syncCamera = (now: number) => {
@@ -1473,7 +1562,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (fa && fa !== lastFrame && ids.length) {
           const firstFit = !lastFrame;
           lastFrame = fa;
-          const v = fitView(fa.map((n) => n.id).filter((id) => idx.has(id)), firstFit ? 0.7 : sph.theta, 1.15, live.current.showcase ? 1 : 0.96);
+          const v = fitView(fa.map((n) => n.id).filter((id) => idx.has(id)), firstFit ? 0.7 : sph.theta, tilt0(), live.current.showcase ? 1 : 0.96);
           if (v) {
             const radius = v.r;
             fit = { radius, tx: v.x, ty: v.y, tz: v.z };
@@ -1482,12 +1571,26 @@ export default function SiteMap3D(props: SiteMapProps) {
               const building = now < buildEnd;
               // The entrance: the camera flies in from high above and round,
               // settling as the last level grows in.
-              sph.radius = radius * (building ? 1.9 : 1); sph.theta = 0.7 + (building ? 0.75 : 0); sph.phi = building ? 0.55 : 1.15;
+              sph.radius = radius * (building ? 1.9 : 1); sph.theta = 0.7 + (building ? 0.75 : 0); sph.phi = building ? 0.55 : tilt0();
               target.set(v.x, v.y, v.z);
-              Object.assign(want, { radius, theta: 0.7, phi: 1.15, tx: v.x, ty: v.y, tz: v.z });
-              if (building) { flight = { t0: now, dur: T.BUILD_CAMERA * TS, ez: ease.fluid, lift: 0, a: { r: sph.radius, th: sph.theta, ph: sph.phi, x: v.x, y: v.y, z: v.z }, b: { r: radius, th: 0.7, ph: 1.15, x: v.x, y: v.y, z: v.z } }; }
-            } else startFlight({ r: radius, th: sph.theta, ph: 1.15, x: v.x, y: v.y, z: v.z }, 800);
+              Object.assign(want, { radius, theta: 0.7, phi: tilt0(), tx: v.x, ty: v.y, tz: v.z });
+              if (building) { flight = { t0: now, dur: T.BUILD_CAMERA * TS, ez: ease.fluid, lift: 0, a: { r: sph.radius, th: sph.theta, ph: sph.phi, x: v.x, y: v.y, z: v.z }, b: { r: radius, th: 0.7, ph: tilt0(), x: v.x, y: v.y, z: v.z } }; }
+            } else startFlight({ r: radius, th: sph.theta, ph: tilt0(), x: v.x, y: v.y, z: v.z }, 800);
           }
+        }
+        // The camera pad: one move per press.
+        const cm = live.current.camera;
+        if (cm && cm.nonce !== lastCam) {
+          lastCam = cm.nonce;
+          lastInput = now;
+          const at = { r: sph.radius, th: sph.theta, ph: sph.phi, x: target.x, y: target.y, z: target.z };
+          const lo = Math.max(60, fit.radius * 0.1), hi = fit.radius * 2.5;
+          if (cm.move === "fit") flyToFit(700);
+          else if (cm.move === "left" || cm.move === "right") startFlight({ ...at, th: at.th + (cm.move === "left" ? -0.6 : 0.6) }, 600);
+          else if (cm.move === "up" || cm.move === "down") startFlight({ ...at, ph: Math.max(0.05, Math.min(1.5, upright(at.ph) + (cm.move === "up" ? -0.3 : 0.3))) }, 600);
+          else if (cm.move === "in" || cm.move === "out") startFlight({ ...at, r: Math.max(lo, Math.min(hi, at.r * (cm.move === "in" ? 0.7 : 1.4))) }, 600);
+          else if (cm.move === "top") startFlight({ ...at, ph: 0.05, x: fit.tx, y: fit.ty, z: fit.tz, r: Math.max(at.r, fit.radius) }, 800);
+          else if (cm.move === "side") startFlight({ ...at, ph: 1.45, x: fit.tx, y: fit.ty, z: fit.tz, r: Math.max(at.r, fit.radius) }, 800);
         }
         const fly = live.current.flyTo;
         if (fly && fly.nonce !== lastFly && fly.ids.length && ids.length) {
@@ -1531,6 +1634,8 @@ export default function SiteMap3D(props: SiteMapProps) {
         rebuild();
         syncLights(now);
         syncFound();
+        syncWatch();
+        syncIsolate();
         syncFocus();
         syncCamera(now);
         syncArrivals(now);
@@ -1567,6 +1672,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         U.uSheetEdge.value.set(...hexLin(SHEET_EDGE_LIGHT));
         const brand = dk ? ACCENT.focusOnDark : ACCENT.focus;
         setV3(U.uSel.value, hexLin(brand));
+        setV3(U.uStar.value, hexLin(themeColor("--state-held", "#d97706")));
         setV3(U.uInk.value, hexLin(dk ? "#ffffff" : "#1f2a38"));
         setV3(U.uHover.value, hexLin(dk ? "#ffffff" : "#414a56"));
         setV3(U.uFind.value, hexLin(dk ? "#f1f4f8" : "#1f2733"));
@@ -1610,7 +1716,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (now - awayCheck > 250) {
           awayCheck = now;
           const away = Math.abs(sph.radius / Math.max(1, fit.radius) - 1) > 0.2 || Math.hypot(target.x - fit.tx, target.y - fit.ty, target.z - fit.tz) > 0.15 * fit.radius
-            || Math.abs(phiNear(sph.phi, 1.15) - 1.15) > 0.6;
+            || Math.abs(phiNear(sph.phi, tilt0()) - tilt0()) > 0.6;
           if (away !== lastAway) { lastAway = away; P.onAway?.(away); }
         }
         // Light from the upper left, fixed to the world: highlights slide as
@@ -1705,6 +1811,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           slot++;
         };
         const NONE: [number, number, number] = [0, 0, 0];
+        const glowAll = P.glow !== false;
         const sel = selIdx;
         const branchOn = chain.length > 0;
         for (const i of order) {
@@ -1757,6 +1864,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (anyFound && !isFound && !(focus && focus[i])) kT = Math.min(kT, 0.3);
           if (preview && role !== preview) kT = Math.min(kT, dk ? 0.3 : 0.25);
           if (isSel || isHover) kT = 1;
+          // "Only this": the rest all but gone.
+          const isoOut = !!iso && !iso[i];
+          if (isoOut) kT = dk ? 0.07 : 0.06;
           // Recede fast, come back a beat later.
           if (kT < s.k) { s.k += (kT - s.k) * kRecede; s.kSince = now; }
           else if (now - s.kSince > T.RESTORE_GRACE) s.k += (kT - s.k) * kRestore;
@@ -1777,13 +1887,19 @@ export default function SiteMap3D(props: SiteMapProps) {
           s.selT += (selTarget - s.selT) * chase(dt, reduced ? 1 : selTarget ? T.PICK / 3 : T.UNPICK / 3);
           if (Math.abs(selTarget - s.selT) > 0.01) anim = true;
           const selMode = s.selT > 0.02 ? 1 : isHover ? 2 : isFound ? 3 : 0;
-          const pad = selMode === 1 ? 10 + (1 - s.selT) * 0.6 * px : selMode === 3 ? 12 : selMode === 2 ? 7 : lit ? 10 : 2;
-          writePoint(s, px, pad, kOut, col, shape + lit * 10, selMode, selMode === 1 ? ease.quick(Math.max(0, Math.min(1, s.selT))) : 1, pip);
+          // What's on glows (night) or gets a ring in its color (light);
+          // a watched point a dashed ring. Each needs room round the point.
+          const glowOn = glowAll && !isoOut && kOut > 0.45 && (sev > 0 || (dk && isSel));
+          const watchOn = watchArr[i] === 1 && !isoOut && kOut > 0.3;
+          let pad = selMode === 1 ? 10 + (1 - s.selT) * 0.6 * px : selMode === 3 ? 12 : selMode === 2 ? 7 : lit ? 10 : 2;
+          if (glowOn) pad = Math.max(pad, dk ? Math.min(44, px * 0.9 + 12) : 10);
+          if (watchOn) pad = Math.max(pad, 17);
+          writePoint(s, px, pad, kOut, col, shape + lit * 10 + (glowOn ? 100 : 0) + (watchOn ? 1000 : 0), selMode, selMode === 1 ? ease.quick(Math.max(0, Math.min(1, s.selT))) : 1, pip);
           // Where it is on screen.
           vTmp.set(s.x, s.y, s.z).project(camera);
           const on = vTmp.z < 1 && Math.abs(vTmp.x) < 1.2 && Math.abs(vTmp.y) < 1.2;
           sx[i] = ((vTmp.x + 1) / 2) * W; sy[i] = ((1 - vTmp.y) / 2) * H;
-          sr[i] = on && s.fade > 0.5 && s.mode !== "exit" ? px / 2 : 0;
+          sr[i] = on && s.fade > 0.5 && s.mode !== "exit" && !isoOut ? px / 2 : 0;
           sd[i] = dist; sk[i] = kOut;
         }
         for (const s of exits) {
@@ -1797,7 +1913,34 @@ export default function SiteMap3D(props: SiteMapProps) {
 
         // ── Links ────────────────────────────────────────────────────────
         const es = P.globe.edges;
-        if (linkPos.length < es.length * 6) { linkPos = new Float32Array(es.length * 6 + 6); linkCol = new Float32Array(es.length * 8 + 8); linkGeo.setAttribute("position", new THREE.BufferAttribute(linkPos, 3)); linkGeo.setAttribute("color", new THREE.BufferAttribute(linkCol, 4)); }
+        // Room for each link and, when bundled, one trunk per parent.
+        if (linkPos.length < es.length * 12 + 12) { linkPos = new Float32Array(es.length * 12 + 12); linkCol = new Float32Array(es.length * 16 + 16); linkGeo.setAttribute("position", new THREE.BufferAttribute(linkPos, 3)); linkGeo.setAttribute("color", new THREE.BufferAttribute(linkCol, 4)); }
+        // Headers: a parent with three or more things runs one line to a
+        // junction toward them, and branches from there (a pipe header,
+        // not a starburst). The junction follows the things as they move.
+        const bundleOn = P.bundle !== false;
+        const jSum = new Map<number, [number, number, number, number]>();
+        if (bundleOn) for (const e of es) {
+          const ia = idx.get(e.a), ib = idx.get(e.b);
+          if (ia === undefined || ib === undefined) continue;
+          const parent = parentIdx[ib] === ia ? ia : parentIdx[ia] === ib ? ib : -1;
+          if (parent < 0) continue;
+          const kid = parent === ia ? ib : ia;
+          const sk2 = st.get(ids[kid]);
+          if (!sk2) continue;
+          const t = jSum.get(parent) ?? [0, 0, 0, 0];
+          t[0] += sk2.x; t[1] += sk2.y; t[2] += sk2.z; t[3]++;
+          jSum.set(parent, t);
+        }
+        const junction = new Map<number, [number, number, number]>();
+        for (const [pi, t] of jSum) {
+          if (t[3] < 3) continue;
+          const sp = st.get(ids[pi]);
+          if (!sp) continue;
+          const cx = t[0] / t[3], cy = t[1] / t[3], cz = t[2] / t[3];
+          junction.set(pi, [sp.x + (cx - sp.x) * 0.6, sp.y + (cy - sp.y) * 0.55, sp.z + (cz - sp.z) * 0.6]);
+        }
+        const trunk = new Map<number, { c: [number, number, number]; a: number; ink: boolean }>();
         let li = 0;
         drawnEdges = [];
         const traceRgb = hexLin(dk ? "#e6ebf2" : "#2b3644");
@@ -1811,9 +1954,11 @@ export default function SiteMap3D(props: SiteMapProps) {
           const role = infoArr[child]?.role ?? "document";
           const inChain = branchOn && chainSet[ia] === 1 && chainSet[ib] === 1;
           let c = (dk ? roleRgb.dark : roleRgb.light).get(role)!;
-          let a = (dk ? 0.42 : 0.34) * Math.min(sa.fade, sb.fade);
+          // Hairlines: quiet, so the points carry the picture.
+          let a = (dk ? 0.3 : 0.24) * Math.min(sa.fade, sb.fade);
           if (role === "document" || role === "docgroup") a *= 0.8;
           if (focus && !(focus[ia] && focus[ib])) a *= 0.15;
+          if (iso && !(iso[ia] && iso[ib])) a *= 0.04;
           if (anyFound && !(foundArr[ia] || foundArr[ib])) a *= 0.5;
           if (inChain) {
             // Inked once the pulse has passed it.
@@ -1822,10 +1967,33 @@ export default function SiteMap3D(props: SiteMapProps) {
             if (reached) { c = traceRgb; a = 0.9; }
           }
           if (hoverEdge === e) { c = hexLin(brand); a = 1; }
-          linkPos[li * 6] = sa.x; linkPos[li * 6 + 1] = sa.y; linkPos[li * 6 + 2] = sa.z;
-          linkPos[li * 6 + 3] = sb.x; linkPos[li * 6 + 4] = sb.y; linkPos[li * 6 + 5] = sb.z;
+          // Bundled: from the parent's junction to the thing; the trunk
+          // (parent to junction) is drawn once, below, as strong as its
+          // strongest branch.
+          const pj = child === ib ? ia : ib;
+          const j = parentIdx[child] === pj ? junction.get(pj) : undefined;
+          const from = child === ib ? sa : sb, to = child === ib ? sb : sa;
+          let x0 = from.x, y0 = from.y, z0 = from.z;
+          if (j) {
+            x0 = j[0]; y0 = j[1]; z0 = j[2];
+            const t = trunk.get(pj);
+            const ink = inChain && c === traceRgb;
+            if (!t || a > t.a || ink) trunk.set(pj, { c: ink || !t || !t.ink ? c : t.c, a: Math.max(t?.a ?? 0, a), ink: ink || !!t?.ink });
+          }
+          linkPos[li * 6] = x0; linkPos[li * 6 + 1] = y0; linkPos[li * 6 + 2] = z0;
+          linkPos[li * 6 + 3] = to.x; linkPos[li * 6 + 4] = to.y; linkPos[li * 6 + 5] = to.z;
           linkCol.set([c[0], c[1], c[2], a, c[0], c[1], c[2], a], li * 8);
           drawnEdges.push(e);
+          li++;
+        }
+        for (const [pi, t] of trunk) {
+          const sp = st.get(ids[pi]), j = junction.get(pi);
+          if (!sp || !j) continue;
+          const a = Math.min(1, t.ink ? t.a : t.a * 1.35);
+          linkPos[li * 6] = sp.x; linkPos[li * 6 + 1] = sp.y; linkPos[li * 6 + 2] = sp.z;
+          linkPos[li * 6 + 3] = j[0]; linkPos[li * 6 + 4] = j[1]; linkPos[li * 6 + 5] = j[2];
+          linkCol.set([t.c[0], t.c[1], t.c[2], a, t.c[0], t.c[1], t.c[2], a], li * 8);
+          drawnEdges.push(null);
           li++;
         }
         (linkGeo.getAttribute("position") as InstanceType<Three["BufferAttribute"]>).needsUpdate = true;
@@ -2060,7 +2228,8 @@ export default function SiteMap3D(props: SiteMapProps) {
             const lx = -rightVec.x, lz = -rightVec.z;
             const ll = Math.hypot(lx, lz) || 1;
             P.globe.floors.forEach((f, k) => {
-              vTmp.set((lx / ll) * f.r, f.y, (lz / ll) * f.r).project(camera);
+              const fr = floorNameR(f);
+              vTmp.set((lx / ll) * fr, f.y, (lz / ll) * fr).project(camera);
               if (vTmp.z > 1) return;
               const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
               cands.push({ i: -1, floor: k, pri: 470 - k, x: Math.max(70, x), y: y + 14, d: 0, tier: "base", text: f.label, nodePx: 0, key: `${f.label}|floor|${mode}`, muted: true, markRole: f.role });
@@ -2146,7 +2315,8 @@ export default function SiteMap3D(props: SiteMapProps) {
               // A floor name sits at a screen point: unproject at the floor's depth.
               const f = P.globe.floors[cc.floor!];
               const lx = -rightVec.x, lz = -rightVec.z, ll = Math.hypot(lx, lz) || 1;
-              vTmp.set((lx / ll) * f.r, f.y, (lz / ll) * f.r);
+              const fr = floorNameR(f);
+              vTmp.set((lx / ll) * fr, f.y, (lz / ll) * fr);
               d = camera.position.distanceTo(vTmp);
               vTmp.project(camera);
               const behind = vTmp.z > 1 || vTmp.z < -1;
@@ -2215,6 +2385,24 @@ export default function SiteMap3D(props: SiteMapProps) {
 
         const jsEnd = performance.now();
         renderer.render(scene, camera);
+        // A picture: copied off the canvas right after it's drawn (before
+        // the browser clears it), on the page's color.
+        const shot = P.capture;
+        if (shot && shot.nonce !== lastShot) {
+          lastShot = shot.nonce;
+          try {
+            const c2 = document.createElement("canvas");
+            c2.width = renderer.domElement.width; c2.height = renderer.domElement.height;
+            const x2 = c2.getContext("2d");
+            if (!x2) shot.done(null);
+            else {
+              x2.fillStyle = bgHex;
+              x2.fillRect(0, 0, c2.width, c2.height);
+              x2.drawImage(renderer.domElement, 0, 0);
+              c2.toBlob((b) => shot.done(b), "image/png");
+            }
+          } catch { shot.done(null); }
+        }
         if (debugFrames) { debugFrames.push([jsEnd - now, performance.now() - jsEnd]); if (debugFrames.length > 600) debugFrames.shift(); }
         if (moving || anim || flight || dragging) wakeUp(250);
       };

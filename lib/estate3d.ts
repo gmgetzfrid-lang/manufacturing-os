@@ -54,6 +54,39 @@ export function capDirections(u: V3, k: number, angle: number): V3[] {
   return out;
 }
 
+/** Ring radius per floor, as a share of R0: the rings grow slowly, so a
+ *  lower floor's back edge stays below the floor above it. */
+export const RK = (l: number) => (l <= 0 ? 0 : l === 1 ? 1 : l === 2 ? 1.25 : l === 3 ? 1.45 : l === 4 ? 1.6 : 1.6 + 0.12 * (l - 4));
+
+/** Each point's room: the distance to its nearest neighbour, at least 12
+ *  (on a grid of cells, so a big site stays quick). The map never draws a
+ *  point wider than its room allows. */
+export function roomOf(pos: Record<string, V3>, ids: Iterable<string>): Map<string, number> {
+  const CELL = 80, ROOM_MAX = 240;
+  const grid = new Map<string, string[]>();
+  const cellOf = (p: V3) => [Math.floor(p[0] / CELL), Math.floor(p[1] / CELL), Math.floor(p[2] / CELL)];
+  for (const id of Object.keys(pos)) { const k = cellOf(pos[id]).join(","); const l = grid.get(k); if (l) l.push(id); else grid.set(k, [id]); }
+  const out = new Map<string, number>();
+  for (const id of ids) {
+    const p = pos[id];
+    if (!p) continue;
+    const [cx, cy, cz] = cellOf(p);
+    let best = ROOM_MAX * ROOM_MAX;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      for (const o of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) ?? []) {
+        if (o === id) continue;
+        const q = pos[o];
+        const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
+        if (d < best) best = d;
+      }
+    }
+    // Two points in one spot (a lone document under its owner's ring) don't
+    // squash each other to nothing.
+    out.set(id, Math.max(12, Math.sqrt(best)));
+  }
+  return out;
+}
+
 export type GlobeKind = "site" | "area" | "category" | "asset" | "project" | "group" | "library" | "document" | "docgroup";
 
 /** What the hover card and the side panel say about a node. */
@@ -86,9 +119,15 @@ export interface GlobeInfo {
 }
 
 /** One floor of the map: a ring at a height, with what's on it. */
-export interface GlobeFloor { level: number; y: number; r: number; count: number; role: MapRole; label: string }
+export interface GlobeFloor {
+  level: number; y: number; r: number; count: number; role: MapRole; label: string;
+  /** Drawn as these arcs (radius r around cx, cz) instead of a whole ring: the exploded shape. */
+  pieces?: Array<{ a0: number; a1: number; cx: number; cz: number }>;
+}
 /** A root's wedge on the ground: angles (radians) and radii. */
 export interface GlobeSector { a0: number; a1: number; r0: number; r1: number; role: MapRole }
+/** The sizes a globe was laid out with. */
+export interface GlobeMetrics { R0: number; S: number; top: string | null; firstRing: string[] }
 
 /** Where a tree point opens, when it isn't a record with its own page. */
 export function hrefFor(t: { id: string; kind: string; label: string; parentId: string | null; graphId: string | null; kindLabel?: string }, parent?: { id: string; kind: string; graphId: string | null; label: string } | null): string | null {
@@ -177,6 +216,9 @@ export function estateGlobe(
   ground: { y: number; R: number };
   /** Each first-ring point's wedge: its territory on the ground. */
   sectors: Map<string, GlobeSector>;
+  /** The sizes it was laid out with: ring unit, floor height, and whether
+   *  the site sits on top as a hub (lib/mapShapes reshapes from these). */
+  metrics: GlobeMetrics;
 } {
   const hidden = new Set(opts.hiddenTypes ?? []);
   const open = opts.open ?? new Set<string>();
@@ -251,9 +293,6 @@ export function estateGlobe(
   let eqLevel = 0;
   for (const t of structural) if (t.kind === "asset") eqLevel = Math.max(eqLevel, level.get(t.id) ?? 0);
   for (const t of structural) if (t.kind === "asset") level.set(t.id, eqLevel);
-  // Ring radius per level, as a share of R0: the rings grow slowly, so a
-  // lower floor's back edge stays below the floor above it.
-  const RK = (l: number) => (l <= 0 ? 0 : l === 1 ? 1 : l === 2 ? 1.25 : l === 3 ? 1.45 : l === 4 ? 1.6 : 1.6 + 0.12 * (l - 4));
   const perLevel = new Map<number, number>();
   for (const t of structural) { const l = level.get(t.id)!; perLevel.set(l, (perLevel.get(l) ?? 0) + 1); }
   // Room for the busiest floor: about 44 units of ring per point, so
@@ -261,8 +300,9 @@ export function estateGlobe(
   // between things").
   let R0 = 160 + 40 * Math.sqrt(Math.max(1, roots.length));
   for (const [l, c] of perLevel) if (l > 0) R0 = Math.max(R0, (c * 44) / (2 * Math.PI * RK(l)));
-  /** Height between floors. */
-  const S = Math.max(160, Math.min(420, 0.55 * R0));
+  /** Height between floors: tall enough that one floor's names never
+   *  sit on the next (owner, Dec 6: "we cant cramp it"). */
+  const S = Math.max(190, Math.min(500, 0.68 * R0));
 
   const outNodes: GraphNode[] = [];
   const outEdges: GraphEdge[] = [];
@@ -450,31 +490,11 @@ export function estateGlobe(
     while (up && !pos[up]) up = treeById.get(up) ? parentOf(treeById.get(up)!) : null;
     if (up) where.set(key, up);
   }
-  // Each point's room: the distance to its nearest neighbour (on a grid of
-  // cells, so a big site stays quick).
-  const CELL = 80, ROOM_MAX = 240;
-  const grid = new Map<string, string[]>();
-  const cellOf = (p: V3) => [Math.floor(p[0] / CELL), Math.floor(p[1] / CELL), Math.floor(p[2] / CELL)];
-  for (const id of Object.keys(pos)) { const k = cellOf(pos[id]).join(","); const l = grid.get(k); if (l) l.push(id); else grid.set(k, [id]); }
-  for (const [id, i] of info) {
-    const p = pos[id];
-    if (!p) continue;
-    const [cx, cy, cz] = cellOf(p);
-    let best = ROOM_MAX * ROOM_MAX;
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      for (const o of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) ?? []) {
-        if (o === id) continue;
-        const q = pos[o];
-        const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
-        if (d < best) best = d;
-      }
-    }
-    // Two points in one spot (a lone document under its owner's ring) don't
-    // squash each other to nothing.
-    i.room = Math.max(12, Math.sqrt(best));
-  }
+  // Each point's room: the distance to its nearest neighbour.
+  for (const [id, r] of roomOf(pos, info.keys())) info.get(id)!.room = r;
   return {
     nodes: outNodes, edges: outEdges, pos, info, place: where, floors, sectors,
     ground: { y: minY - 0.35 * S, R: Math.max(200, maxR * 1.12) },
+    metrics: { R0, S, top: hasHub ? HUB : ordered[0]?.id ?? null, firstRing: firstRing.map((f) => f.id) },
   };
 }

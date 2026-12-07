@@ -25,16 +25,23 @@
 //   This week   documents changed in the last 7 days
 //   Gaps        equipment with no documents, documents tied to no equipment
 //   In work     checked out and drafts
-// Find anything (a tag, a drawing, a type, "draft", a person, a library):
-// every match is ringed on the map, Enter flies to them all, a row flies
-// to one. Tap a point for its record and act on it from the card. Light
-// page, light map: never a dark slab on white (lesson 77); the night scene
-// only in dark mode. Motion can be paused, and stops with reduced motion.
+// Find anything (a tag, a drawing, a type, "draft", a person, a library)
+// or say it ("pumps in crude", "drafts changed this week"): what it
+// understood shows as chips you can take off, one line answers, every
+// match is ringed on the map, Enter flies to them all, a row flies to
+// one; "flatten" or "tour" are commands, a question goes on to
+// Intelligence. Tap a point for its record and act on it from the card
+// (Center, Only this, Watch, Picture). The map takes five shapes (lib/
+// mapShapes) and glides between them; a camera pad, Present (the tour,
+// full screen with captions) and Explain this view sit around it. Light
+// page, light map: never a dark slab on white (lesson 77) unless you
+// turn on the night map yourself. Motion can be paused, and stops with
+// reduced motion.
 
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, Pause, Play, Route, Square, CircleHelp, type LucideIcon } from "lucide-react";
+import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Pause, Play, Route, Square, CircleHelp, RotateCcw, RotateCw, ZoomIn, ZoomOut, Scan, ArrowDownToDot, ImageDown, LocateFixed, Focus as FocusIcon, Eye, EyeOff, MonitorPlay, MessageSquareText, Moon, Sparkles, type LucideIcon } from "lucide-react";
 import { Modal, ModalHeader, ModalBody } from "@/components/ui/Modal";
 import { useEscapeClose, escapeStackBusy } from "@/hooks/useEscapeClose";
 import { useRole } from "@/components/providers/RoleContext";
@@ -49,7 +56,9 @@ import { themeColor, TYPE_ROLE, type MapRole } from "@/components/graph/graphThe
 import { KindMark } from "@/components/graph/KindMark";
 import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
 import { categoryOf } from "@/lib/estateTree";
-import type { LitSev } from "@/components/graph/siteMapTypes";
+import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
+import { reshape, SHAPES, isShape, type MapShapeName } from "@/lib/mapShapes";
+import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, type QueryChip, type MapCommand } from "@/lib/mapQuery";
 import { siteFacts, lensItems, lensSummary, teamLens, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
 import MapCrumbs, { type Crumb } from "./MapCrumbs";
@@ -70,8 +79,8 @@ const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, do
 /** The view you left it on (this browser only): focus, layers, names,
  *  and whether motion is paused. */
 const VIEW_KEY = SITE_VIEW_KEY;
-type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean };
-const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false };
+type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean; shape: MapShapeName; night: boolean };
+const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", night: false };
 function readView(): SavedView {
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null") as Partial<SavedView> | null;
@@ -81,6 +90,8 @@ function readView(): SavedView {
       aspects: v.aspects && typeof v.aspects === "object" ? v.aspects : {},
       names: v.names !== false,
       still: v.still === true,
+      shape: isShape(v.shape) ? v.shape : "tower",
+      night: v.night === true,
     };
   } catch { return NO_VIEW; }
 }
@@ -105,9 +116,21 @@ const fine = (e: React.PointerEvent) => e.pointerType !== "touch" && typeof wind
 
 /** A tour stops this long at each one: the flight, then a look. */
 const TOUR_STOP = 3600;
+/** Presenting: long enough to say something at each stop. */
+const PRESENT_STOP = 7000;
+/** What you watch on the map (this browser): records by id. */
+const WATCH_KEY = "site-map-watch";
+function readWatch(): Set<string> {
+  try { const v = JSON.parse(localStorage.getItem(WATCH_KEY) ?? "[]"); return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 200) : []); }
+  catch { return new Set(); }
+}
+/** The tilt each shape is framed from (a flat map from higher up). */
+const SHAPE_TILT: Record<MapShapeName, number> = { tower: 1.15, flat: 0.62, exploded: 1.12, ball: 1.08, vase: 1.15 };
 
-export default function SiteShowcase({ needs, team = null, className = "" }: {
+export default function SiteShowcase({ needs, team = null, starred = null, className = "" }: {
   needs: TodayNeeds;
+  /** Documents you starred (graph ids): ringed on the map as watched. */
+  starred?: string[] | null;
   /** What the team did lately: the map's Team view (faces where the work
    *  happened). Viewers and contractors have none. */
   team?: TeamEntry[] | null;
@@ -140,9 +163,31 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   const [aspects, setAspects] = React.useState<Partial<Record<Focus, AspectState>>>(saved.aspects);
   const [names, setNames] = React.useState(saved.names);
   const [still, setStill] = React.useState(saved.still);
+  /** The map's shape (Tower, Flat, Exploded, Ball, Vase) and the night map
+   *  (a dark sky on a light page, only when asked for). */
+  const [shape, setShape] = React.useState<MapShapeName>(saved.shape);
+  const [night, setNight] = React.useState(saved.night);
   React.useEffect(() => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still })); } catch { /* a remembered view is a nicety */ }
-  }, [focus, aspects, names, still]);
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still, shape, night })); } catch { /* a remembered view is a nicety */ }
+  }, [focus, aspects, names, still, shape, night]);
+  // What you watch (this browser), with your starred documents.
+  const [watch, setWatch] = React.useState<Set<string>>(() => (typeof window === "undefined" ? new Set() : readWatch()));
+  const toggleWatch = React.useCallback((id: string) => {
+    setWatch((w) => {
+      const x = new Set(w);
+      if (x.has(id)) x.delete(id); else x.add(id);
+      try { localStorage.setItem(WATCH_KEY, JSON.stringify([...x])); } catch { /* kept for this visit */ }
+      return x;
+    });
+  }, []);
+  // "Only this", the camera pad, a picture, Present, Explain.
+  const [isolate, setIsolate] = React.useState<string | null>(null);
+  const [cam, setCam] = React.useState<{ move: CameraMove; nonce: number } | null>(null);
+  const move = React.useCallback((m: CameraMove) => setCam({ move: m, nonce: Date.now() + Math.random() }), []);
+  const [shot, setShot] = React.useState<{ nonce: number; done: (png: Blob | null) => void } | null>(null);
+  const [shotSaid, setShotSaid] = React.useState<string | null>(null);
+  const [present, setPresent] = React.useState(false);
+  const [explain, setExplain] = React.useState(false);
   const [assemble] = React.useState(() => !builtThisLoad);
   React.useEffect(() => { if (graph) builtThisLoad = true; }, [graph]);
 
@@ -206,7 +251,15 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
     seeded.current = holders;
     setOpen(new Set(holders));
   }, [holders]);
-  const globe = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { open, tree }) : null), [graph, tree, open]);
+  const towerGlobe = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { open, tree }) : null), [graph, tree, open]);
+  // The same site in the shape you chose: the points glide there.
+  const globe = React.useMemo(() => (towerGlobe ? reshape(towerGlobe, shape) : null), [towerGlobe, shape]);
+  const shapeSeen = React.useRef(shape);
+  React.useEffect(() => {
+    if (shapeSeen.current === shape) return;
+    shapeSeen.current = shape;
+    setRefit((r) => r + 1);
+  }, [shape]);
   // Framed once per view, not every time something opens.
   const frame = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { tree, open: holders ?? undefined }).nodes : null), [graph, tree, holders]);
   const drawn = React.useMemo(() => new Map((globe?.nodes ?? []).map((n) => [n.id, n])), [globe]);
@@ -366,7 +419,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
 
   const clearPick = React.useCallback(() => { remember(selected?.id, null); setSelected(null); }, [selected, remember]);
   /** "Site": let go and frame the whole site again. */
-  const goSite = React.useCallback(() => { clearPick(); setRefit((r) => r + 1); }, [clearPick]);
+  const goSite = React.useCallback(() => { clearPick(); setIsolate(null); setRefit((r) => r + 1); }, [clearPick]);
 
   /** Go to anything in the graph: a folded document opens what it sits in
    *  first, then is picked when it appears. */
@@ -464,8 +517,17 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   }, [full]);
 
   // ── Find ────────────────────────────────────────────────────────────
+  // It reads a sentence ("pumps in crude", "drafts changed this week"):
+  // what it understood shows as chips you can take off, then one line
+  // that answers, then the matches. A few words alone are a command
+  // ("flatten", "tour"); a question goes on to Intelligence.
   const searching = q.trim().length >= 2;
-  const hits = React.useMemo(() => (graph && searching && qd.trim().length >= 2 ? findOnMap(qd, graph.nodes, graph.edges) : []), [graph, searching, qd]);
+  const vocab = React.useMemo(() => (graph ? queryVocab(graph.nodes, graph.edges) : null), [graph]);
+  const examples = React.useMemo(() => (vocab ? queryExamples(vocab) : []), [vocab]);
+  const parsed = React.useMemo(() => (vocab && searching && qd.trim().length >= 2 ? parseMapQuery(qd, vocab) : null), [vocab, searching, qd]);
+  const ran = React.useMemo(() => (graph && parsed && !parsed.command ? runMapQuery(parsed, graph.nodes, graph.edges) : null), [graph, parsed]);
+  const hits = React.useMemo(() => ran?.hits ?? [], [ran]);
+  const [findFocus, setFindFocus] = React.useState(false);
   /** Matches by where they are now: drawn, folded into something, or not
    *  in this view at all. */
   const placed = React.useMemo(() => {
@@ -483,6 +545,8 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   }, [hits, globe, drawn]);
   const findRows = findAll ? placed.list : placed.list.slice(0, FIND_ROWS);
   const clearFind = () => { setQ(""); setQd(""); setActive(-1); setFindAll(false); setTraceId(null); };
+  /** Type it in for them (an example, or a chip taken off). */
+  const setFind = (text: string) => { setQ(text); setQd(text); setActive(-1); setFindAll(false); };
   // A phone stacks the list under the map: picking from the list brings the
   // map back on screen, or the pick and its flight happen out of sight.
   const showMap = () => {
@@ -494,7 +558,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
 
   // Tour: fly to each one in the view's list in turn, a look at each, then
   // back to the whole site. A touch on the map, Esc or Stop ends it.
-  const [tour, setTour] = React.useState<{ ids: string[]; i: number } | null>(null);
+  const [tour, setTour] = React.useState<{ ids: string[]; i: number; held?: boolean } | null>(null);
   const tourIds = React.useMemo(() => {
     const seen = new Set<string>(), out: string[] = [];
     if (lensNow === "team") {
@@ -504,30 +568,72 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   }, [lensNow, team, teamView, items]);
   const goToRef = React.useRef(goTo), goSiteRef = React.useRef(goSite);
   React.useEffect(() => { goToRef.current = goTo; goSiteRef.current = goSite; });
+  // Each stop flies once; holding (Present) doesn't fly again.
+  const tourAt = tour ? `${tour.i}|${tour.ids.join(",")}` : "";
   React.useEffect(() => {
     if (!tour) return;
     goToRef.current(tour.ids[tour.i]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tourAt]);
+  React.useEffect(() => {
+    if (!tour || tour.held) return;
     const t = window.setTimeout(() => {
-      if (tour.i + 1 >= tour.ids.length) { setTour(null); goSiteRef.current(); }
-      else setTour({ ids: tour.ids, i: tour.i + 1 });
-    }, TOUR_STOP);
+      // Presenting holds on the last one; a tour goes back to the site.
+      if (tour.i + 1 >= tour.ids.length) { if (present) setTour({ ...tour, held: true }); else { setTour(null); goSiteRef.current(); } }
+      else setTour({ ...tour, i: tour.i + 1 });
+    }, present ? PRESENT_STOP : TOUR_STOP);
     return () => window.clearTimeout(t);
-  }, [tour]);
+  }, [tour, present]);
+  // Present: full screen, the tour with a caption at each stop. The
+  // arrows step (and hold), Space plays or holds, Esc ends it.
+  const presentIds = React.useMemo(() => (tourIds.length ? tourIds : globe ? [...globe.info].filter(([, i]) => i.parentId === HUB || (i.parentId === null && i.level === 0 && i.kind !== "site")).map(([id]) => id).slice(0, 12) : []), [tourIds, globe]);
+  const wasFull = React.useRef(false);
+  const startPresent = () => {
+    if (!presentIds.length) return;
+    wasFull.current = full;
+    setFull(true); setPresent(true); setExplain(false);
+    setTour({ ids: presentIds, i: 0 });
+  };
+  const endPresent = React.useCallback(() => {
+    setPresent(false); setTour(null);
+    if (!wasFull.current) setFull(false);
+    goSiteRef.current();
+  }, []);
+  const step = React.useCallback((d: number) => setTour((t) => (t ? { ...t, i: Math.max(0, Math.min(t.ids.length - 1, t.i + d)), held: true } : t)), []);
   React.useEffect(() => {
     if (!tour || !mapEl) return;
-    const stop = () => setTour(null);
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") stop(); };
+    // A touch on the map: a tour stops; Present holds where it is.
+    const stop = () => { if (present) setTour((t) => (t && !t.held ? { ...t, held: true } : t)); else setTour(null); };
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (present) endPresent(); else setTour(null); return; }
+      if (!present) return;
+      if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); e.stopPropagation(); step(1); }
+      else if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); e.stopPropagation(); step(-1); }
+      else if (e.key === " ") { e.preventDefault(); setTour((x) => (x ? { ...x, held: !x.held } : x)); }
+    };
     mapEl.addEventListener("pointerdown", stop, true);
     window.addEventListener("keydown", onKey, true);
     return () => { mapEl.removeEventListener("pointerdown", stop, true); window.removeEventListener("keydown", onKey, true); };
-  }, [tour, mapEl]);
+  }, [tour, mapEl, present, endPresent, step]);
+  /** A command typed in Find. */
+  const runCommand = (c: MapCommand) => {
+    clearFind();
+    if (c.verb === "shape") setShape(c.shape);
+    else if (c.verb === "tour") { if (tourIds.length > 1) setTour({ ids: tourIds, i: 0 }); }
+    else if (c.verb === "present") startPresent();
+    else if (c.verb === "reset") goSite();
+    else move(c.verb);
+  };
   const pickLens = (l: Lens) => { setLens(l); setShowAll(false); clearPick(); setTour(null); if (l === "team") setTeamNonce((n) => n + 1); };
   /** Enter with no row picked: fly to every match. A few folded ones are
    *  opened first so they show as themselves. */
   const flyToAll = () => {
     if (!globe || !graph) return;
     // Enter can beat the search's short wait: search what's typed now.
-    const list = qd === q ? placed.list : findOnMap(q, graph.nodes, graph.edges).filter((h) => globe.place.has(h.id));
+    const now = qd === q || !vocab ? null : parseMapQuery(q, vocab);
+    const list = !now ? placed.list : (now.chips.length ? runMapQuery(now, graph.nodes, graph.edges).hits : findOnMap(q, graph.nodes, graph.edges)).filter((h) => globe.place.has(h.id));
     if (!list.length) return;
     const ids = list.map((h) => h.id);
     const folded = ids.filter((id) => { const at = globe.place.get(id)!; return at !== id && drawn.get(at)?.ref !== id; });
@@ -553,6 +659,50 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
       if (box && row) { scrollNearest(box, row, reduced); return; }
     }
   }, [hoverAt, reduced]);
+
+  // Watched: what you watch here and the documents you starred, ringed
+  // where they sit on the map.
+  const watched = React.useMemo(() => {
+    if (!globe) return null;
+    const out = new Set<string>();
+    for (const id of [...watch, ...(starred ?? [])]) {
+      const at = globe.info.has(id) ? id : globe.place.get(id);
+      if (at) out.add(at);
+    }
+    return out.size ? out : null;
+  }, [globe, watch, starred]);
+
+  // A picture of the map: copied to paste into an email or a report (or
+  // saved, where copying a picture isn't allowed). The clipboard is asked
+  // while the click is still fresh, with the picture to follow.
+  const takePicture = React.useCallback(() => {
+    let give: (b: Blob) => void = () => {}, fail: () => void = () => {};
+    const png = new Promise<Blob>((res, rej) => { give = res; fail = () => rej(new Error("No picture")); });
+    let clip: Promise<void> | null = null;
+    try {
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) clip = navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    } catch { clip = null; }
+    clip?.catch(() => { /* saved instead, below */ });
+    const save = (b: Blob) => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(b);
+      a.download = `site-map-${new Date().toISOString().slice(0, 10)}.png`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      setShotSaid("Picture saved to your downloads.");
+    };
+    setShot({ nonce: Date.now(), done: (b) => {
+      if (!b) { fail(); setShotSaid("The picture didn't take. Try again."); return; }
+      give(b);
+      if (!clip) { save(b); return; }
+      clip.then(() => setShotSaid("Picture copied. Paste it into an email or a report."), () => save(b));
+    } });
+  }, []);
+  React.useEffect(() => {
+    if (!shotSaid) return;
+    const t = window.setTimeout(() => setShotSaid(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [shotSaid]);
 
   // ── The phone sheet, and what lies over the map ──────────────────────
   const sheetOn = narrow && !full && !!selected && !!globe;
@@ -623,6 +773,19 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   // tall list in a side column).
   const listCols = "space-y-0.5 @[56rem]/site:space-y-0 @[56rem]/site:grid @[56rem]/site:grid-cols-2 @[72rem]/site:grid-cols-3 @[56rem]/site:gap-x-3 @[56rem]/site:gap-y-0.5";
   const fold = full && wide && !fullList;
+  /** The night map: a dark sky behind the map on a light page, only when
+   *  asked for (dark mode has it anyway). */
+  const nightMap = night && !deep;
+  const explainLines = explainView({
+    shape, floors: globe.floors, lens: lensSummary(lensNow, view?.total ?? 0, items.length), glows: deep || nightMap,
+    biggest: (() => {
+      let best: [string, number] | undefined;
+      for (const [id, i] of globe.info) if (i.parentId === HUB && i.equipment > (best?.[1] ?? 0)) best = [clean(drawn.get(id)?.label ?? ""), i.equipment];
+      return best;
+    })(),
+    picked: selected ? clean(selected.label) : null, only: isolate ? clean(drawn.get(isolate)?.label ?? "") : null,
+    watched: watched?.size ?? 0, answer: ran?.answer ?? null,
+  });
   const foldButton = full && wide ? (
     <button type="button" onClick={() => setFullList((v) => !v)} aria-expanded={!fold}
       className="ml-2 inline-flex items-center gap-0.5 min-h-8 pointer-coarse:min-h-11 font-medium text-[var(--color-link)] hover:underline">
@@ -630,7 +793,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
     </button>
   ) : null;
   const layers = [
-    ...ASPECTS[focus].map((a) => ({ id: `${focus}:${a.key}`, on: on[a.key], usual: a.on, label: a.label, title: a.title, onClick: () => toggleAspect(a.key), role: a.role as MapRole | null, hollow: a.hollow, faded: a.faded })),
+    ...ASPECTS[focus].map((a) => ({ id: `${focus}:${a.key}`, on: on[a.key], usual: a.on, label: a.label, title: a.title, onClick: () => toggleAspect(a.key), role: a.role as MapRole | null, hollow: a.hollow, faded: a.faded, count: on[a.key] && !a.hollow && !a.faded ? parts.find((p) => p.role === a.role)?.count : undefined })),
     { id: "names", on: names, usual: true, label: "Names", title: "Names on the map. Off, only what you pick or point at is named", onClick: () => setNames((v) => !v), role: null as MapRole | null, hollow: false, faded: false },
   ];
 
@@ -652,6 +815,14 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   const card = (inSheet: boolean) => selected && (
     <PickedCard key={selected.id} node={selected} full={selRec} info={selInfo} lines={selLines} words={selWords} items={selItems} ties={ties}
       inSheet={inSheet} onClose={clearPick} onGo={goTo} onTrace={setTraceId}
+      tools={{
+        center: () => setFlyFor({ id: selected.id, nonce: Date.now() }),
+        only: isolate === selected.id,
+        onOnly: () => { setIsolate((x) => (x === selected.id ? null : selected.id)); setFlyFor({ id: selected.id, nonce: Date.now() }); },
+        watching: watch.has(selected.ref ?? selected.id),
+        onWatch: () => toggleWatch(selected.ref ?? selected.id),
+        picture: takePicture,
+      }}
       onNeedOpened={(key) => { const r = needs.rows.find((x) => x.key === key); if (r) needs.opened(r); }}
       needLink={(key) => needs.rows.find((x) => x.key === key)?.link ?? null} />
   );
@@ -674,6 +845,12 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
               className="inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 min-w-8 pointer-coarse:min-w-11 justify-center px-1.5 @[36rem]/site:px-2 rounded-md text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
               <CircleHelp aria-hidden className="w-4 h-4" />
               <span className="sr-only @[36rem]/site:not-sr-only">How it works</span>
+            </button>
+            {/* What you're looking at right now, in plain words. */}
+            <button type="button" onClick={() => setExplain((v) => !v)} aria-pressed={explain} title="What this view shows, in a few lines"
+              className={`inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 min-w-8 pointer-coarse:min-w-11 justify-center px-1.5 @[36rem]/site:px-2 rounded-md text-body font-medium hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] ${explain ? "text-[var(--color-text)] bg-[var(--color-surface-2)]" : "text-[var(--color-text-muted)]"}`}>
+              <MessageSquareText aria-hidden className="w-4 h-4" />
+              <span className="sr-only @[36rem]/site:not-sr-only">Explain this view</span>
             </button>
           </div>
           <p className="mt-0.5 text-body text-[var(--color-text-muted)] tabular-nums" aria-hidden>
@@ -704,6 +881,14 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
               <span className="hidden @[30rem]/site:inline tabular-nums">{tour ? `${tour.i + 1} of ${tour.ids.length}` : "Tour"}</span>
             </button>
           )}
+          {presentIds.length > 0 && !present && (
+            <button type="button" onClick={startPresent} aria-label="Present: full screen, each one in turn with a caption"
+              title="Full screen, each one in turn with a caption. Arrows step, Space holds, Esc ends"
+              className={`${heroQuiet} @max-[36rem]/site:!px-0 @max-[36rem]/site:w-10 @max-[36rem]/site:pointer-coarse:w-11`}>
+              <MonitorPlay aria-hidden className="w-4 h-4" />
+              <span className="hidden @[36rem]/site:inline">Present</span>
+            </button>
+          )}
           {!reduced && (
             <button type="button" onClick={() => setStill((s) => !s)} aria-pressed={still} aria-label="Pause motion"
               title={still ? "Play motion" : "Pause motion"} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}>
@@ -717,7 +902,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
         </div>
       </header>
       {/* What the map is drawn around, and its layers: one click each. */}
-      <div className="px-4 sm:px-5 pt-2 w-full flex flex-wrap items-center gap-x-3 gap-y-2">
+      <div className={`px-4 sm:px-5 pt-2 w-full ${present ? "hidden" : "flex"} flex-wrap items-center gap-x-3 gap-y-2`}>
         {/* Named, so the view's Documents and Projects aren't taken for the
             layer switches of the same name. */}
         <span aria-hidden className="hidden @[30rem]/site:inline -mr-1 text-caption font-medium text-[var(--color-text-faint)]">View by</span>
@@ -730,17 +915,21 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
           <span aria-hidden className="w-px h-5 bg-[var(--color-border)] mx-0.5" />
           <LayerToggle {...layers[layers.length - 1]} />
         </div>
+        <div className="hidden @[30rem]/site:block @[56rem]/site:ml-auto">
+          <ShapeMenu shape={shape} onShape={setShape} night={night} onNight={deep ? null : setNight} />
+        </div>
       </div>
 
       <div className={`mt-3 flex flex-col min-h-0 ${full ? "flex-1" : ""}`}>
         {/* The map: the panel's whole width. On a desk what it lights and
             Find sit in a row above it and its list runs under it in columns;
             on a phone they follow it, as before. */}
-        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 order-1 @[56rem]/site:order-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[360px] sm:h-[440px] @[56rem]/site:h-[600px]"}`}>
+        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 order-1 @[56rem]/site:order-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[360px] sm:h-[440px] @[56rem]/site:h-[600px]"} ${nightMap ? "dark text-[var(--color-text)]" : ""}`}>
 
           <Suspense fallback={<span aria-hidden className="site-loading absolute inset-4 rounded-xl" />}>
             <SiteMap3D
-              globe={globe} frame={frame} refit={refit} flyTo={fly} tone={deep ? "dark" : "light"}
+              globe={globe} frame={frame} refit={refit} flyTo={fly} tone={deep || nightMap ? "dark" : "light"}
+              isolate={isolate} watched={watched} camera={cam} capture={shot} tilt={SHAPE_TILT[shape]}
               selectedId={selected?.id ?? null}
               lights={view?.lights} lightSev={view?.lightSev} rippleOrder={lensNow === "team" ? undefined : view?.ripple}
               arrivals={lensNow === "team" && teamView ? { key: `team:${teamNonce}:${teamView.ripple.join(",")}`, ids: teamView.ripple } : null}
@@ -758,7 +947,90 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
             onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} clear={crumbClear} />
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
-          <div data-avoid className="absolute right-3 top-3 z-20"><LayersPicker items={layers} /></div>
+          <div data-avoid className="absolute right-3 top-3 z-20 flex items-start gap-2 @[30rem]/site:hidden">
+            <ShapeMenu shape={shape} onShape={setShape} night={night} onNight={deep ? null : setNight} compact />
+            <LayersPicker items={layers} />
+          </div>
+          {/* The camera pad: turn, tilt, zoom, straight down, the whole site,
+              a picture. A desk only (fingers have the gestures). */}
+          {!present && (
+            <div data-avoid role="group" aria-label="Move the camera"
+              className={`absolute top-1/2 -translate-y-1/2 z-20 hidden @[30rem]/site:flex flex-col gap-1 p-1 rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_88%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] ${floatCard ? "right-[364px]" : "right-3"}`}>
+              {([
+                ["in", ZoomIn, "Zoom in"], ["out", ZoomOut, "Zoom out"], null,
+                ["left", RotateCcw, "Turn left"], ["right", RotateCw, "Turn right"],
+                ["up", ChevronUp, "Look from higher"], ["down", ChevronDown, "Look from lower"], null,
+                ["top", ArrowDownToDot, "Look straight down"], ["fit", Scan, "The whole site in view"],
+              ] as Array<[CameraMove, LucideIcon, string] | null>).map((b, k) => b ? (
+                <button key={b[0]} type="button" onClick={() => move(b[0])} aria-label={b[2]} title={b[2]}
+                  className={`w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
+                  {React.createElement(b[1], { "aria-hidden": true, className: "w-4 h-4" })}
+                </button>
+              ) : <span key={`s${k}`} aria-hidden className="mx-1.5 h-px bg-[var(--color-border)]" />)}
+              <span aria-hidden className="mx-1.5 h-px bg-[var(--color-border)]" />
+              <button type="button" onClick={takePicture} aria-label="Copy a picture of the map" title="Copy a picture of the map, to paste into an email or a report"
+                className={`w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
+                <ImageDown aria-hidden className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+          {/* What this view shows, in a few lines. */}
+          {explain && !present && (
+            <div data-avoid role="note" aria-label="This view"
+              className={`absolute left-3 top-14 z-20 w-[min(380px,calc(100%-24px))] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-[var(--shadow-card)] animate-[float-in_.16s_var(--ease-out-quick)_backwards] motion-reduce:animate-none`}>
+              <div className="flex items-start gap-2">
+                <p className="flex-1 text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">This view</p>
+                <button type="button" onClick={() => setExplain(false)} aria-label="Close" className={`-mt-1.5 -mr-1.5 w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
+                  <X aria-hidden className="w-4 h-4" />
+                </button>
+              </div>
+              <ul className="mt-1 space-y-1.5">
+                {explainLines.map((l) => <li key={l} className="text-body text-[var(--color-text)]">{l}</li>)}
+              </ul>
+            </div>
+          )}
+          {/* Only this: say so, and the way back. */}
+          {isolate && !present && (
+            <div data-avoid className="absolute left-1/2 -translate-x-1/2 bottom-16 z-20 flex items-center gap-1 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] pl-3 pr-1 py-1 shadow-[var(--shadow-card)]">
+              <FocusIcon aria-hidden className="w-4 h-4 text-[var(--color-text-muted)]" />
+              <span className="text-body font-medium text-[var(--color-text)] whitespace-nowrap max-w-[50vw] truncate">Only {clean(drawn.get(isolate)?.label ?? "this")}</span>
+              <button type="button" onClick={() => setIsolate(null)} className="ml-1 h-8 pointer-coarse:h-11 px-3 rounded-full text-body font-medium text-[var(--color-link)] hover:underline">Show everything</button>
+            </div>
+          )}
+          {/* Present: a caption for each stop, and the controls. */}
+          {present && tour && (() => {
+            const id = tour.ids[tour.i];
+            const it = items.find((x) => x.id === id);
+            const n = byId.get(id) ?? drawn.get(id);
+            const at = globe.place.get(id) ?? id;
+            const inf = globe.info.get(at);
+            const title = clean(it?.title ?? n?.label ?? "");
+            const line = it?.detail ?? (meta.get(id) ?? records.get(id) ?? []).slice(0, 2).join(" · ");
+            return (
+              <div data-avoid className="absolute inset-x-3 bottom-3 z-30 flex justify-center pointer-events-none">
+                <div className="pointer-events-auto w-full max-w-2xl rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] animate-[settle_.2s_var(--ease-fluid)_backwards] motion-reduce:animate-none" key={id}>
+                  <p className="flex items-center gap-1.5 text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">
+                    {inf && <KindMark role={inf.role} icon={inf.icon} size={14} />}
+                    <span className="truncate">{inf?.kindLabel ?? (n ? kindWord(n) : "")}</span>
+                    <span className="ml-auto tabular-nums normal-case tracking-normal">{tour.i + 1} of {tour.ids.length}</span>
+                  </p>
+                  <h3 className="mt-0.5 font-display text-title font-semibold leading-tight text-[var(--color-text)] break-words">{title}</h3>
+                  {line && <p className="mt-1 flex items-start gap-2 text-reading text-[var(--color-text-muted)]">{it && <span aria-hidden className="mt-2 w-2.5 h-2.5 rounded-full shrink-0" style={{ background: it.color }} />}<span className="min-w-0 break-words">{line}</span></p>}
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button type="button" onClick={() => step(-1)} disabled={tour.i === 0} className={`${heroQuiet} disabled:opacity-50`}><ChevronLeft aria-hidden className="w-4 h-4" /> Back</button>
+                    <button type="button" onClick={() => setTour((t) => (t ? { ...t, held: !t.held } : t))} className={heroQuiet} aria-label={tour.held ? "Play" : "Hold here"}>
+                      {tour.held ? <Play aria-hidden className="w-4 h-4" /> : <Pause aria-hidden className="w-4 h-4" />}<span className="hidden @[30rem]/site:inline">{tour.held ? "Play" : "Hold"}</span>
+                    </button>
+                    <button type="button" onClick={() => step(1)} disabled={tour.i >= tour.ids.length - 1} className={`${heroQuiet} disabled:opacity-50`}>Next <ChevronRight aria-hidden className="w-4 h-4" /></button>
+                    <button type="button" onClick={endPresent} className={`${heroQuiet} ml-auto`}><X aria-hidden className="w-4 h-4" /> End</button>
+                  </div>
+                  <p className="mt-1.5 hidden @[36rem]/site:block text-caption text-[var(--color-text-faint)]">Arrows step · Space holds · Esc ends</p>
+                </div>
+              </div>
+            );
+          })()}
+          {/* A picture was copied (or saved). */}
+          <p role="status" aria-live="polite" className={`absolute left-1/2 -translate-x-1/2 top-3 z-30 rounded-full bg-[var(--color-text)] px-3.5 py-1.5 text-body font-medium text-[var(--color-surface)] shadow-[var(--shadow-card)] transition-opacity duration-150 ${shotSaid ? "opacity-100" : "opacity-0 pointer-events-none"}`}>{shotSaid ?? ""}</p>
           {/* The Team view: who worked where, a face on each place (the
               newest there), landing as its light arrives. */}
           {lensNow === "team" && teamView && team && (() => {
@@ -806,11 +1078,11 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
               <span className="hidden @[26rem]/site:inline-flex"><Sparkline values={facts.spark} width={64} height={24} color="var(--color-current)" fill ariaLabel={`Changes per day this week: ${facts.spark.join(", ")}`} /></span>
             </button>
           </div>
-          <p aria-hidden data-avoid className={`absolute bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden @[46rem]/map:block pointer-events-none ${floatCard ? "right-[364px]" : "right-3"}`}>
+          <p aria-hidden data-avoid className={`absolute bottom-3 z-10 text-caption text-[var(--color-text-faint)] hidden ${present ? "" : "@[46rem]/map:block"} pointer-events-none ${floatCard && !present ? "right-[364px]" : "right-3"}`}>
             {selected ? "Esc steps up a level · drag to turn it any way · scroll to dive in" : "Point at anything to trace it · drag to turn it any way · scroll to dive in"}
           </p>
           {/* A phone: the pick's card is a sheet over the map's foot. */}
-          {sheetOn && selected && (
+          {sheetOn && selected && !present && (
             <PhoneSheet title={clean(selected.label)} kindLine={kindLine} up={up.label}
               onUp={() => (up.id ? select(up.id) : goSite())}
               href={(selRec ?? selected).href} onClose={clearPick} mapH={mapBox.h} deep={deep} reduced={reduced} onHeight={setSheetH}>
@@ -819,7 +1091,7 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
           )}
           {/* A desk: the pick's card floats on the map's right edge, so the
               map keeps its width; names and bubbles keep clear of it. */}
-          {floatCard && (
+          {floatCard && !present && (
             <div data-avoid className={`absolute right-3 top-3 z-20 w-[340px] max-h-[calc(100%-24px)] overflow-y-auto overscroll-contain rounded-xl border p-3 shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] animate-[float-in_.16s_var(--ease-out-quick)_backwards] motion-reduce:animate-none border-[var(--color-border)] bg-[var(--color-surface)]`}>
               {card(false)}
             </div>
@@ -827,14 +1099,14 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
         </div>
 
         {/* What the map lights, and Find. */}
-        <div className="order-2 @[56rem]/site:order-1 relative z-30 border-t @[56rem]/site:border-t-0 border-[var(--color-border)] p-3 sm:p-4 pb-2 @[56rem]/site:px-5 @[56rem]/site:pt-0 @[56rem]/site:pb-3 flex flex-col @[56rem]/site:flex-row @[56rem]/site:items-center gap-2.5 @[56rem]/site:gap-4">
+        <div className={`order-2 @[56rem]/site:order-1 relative z-30 border-t @[56rem]/site:border-t-0 border-[var(--color-border)] p-3 sm:p-4 pb-2 @[56rem]/site:px-5 @[56rem]/site:pt-0 @[56rem]/site:pb-3 ${present ? "hidden" : "flex"} flex-col @[56rem]/site:flex-row @[56rem]/site:items-center gap-2.5 @[56rem]/site:gap-4`}>
           <span aria-hidden className="hidden @[56rem]/site:inline -mr-2.5 text-caption font-medium text-[var(--color-text-faint)]">Light up</span>
           <Segmented label="What the map lights" value={lensNow} onPick={pickLens}
             className="grid grid-cols-2 @[30rem]/site:grid-cols-4 w-full @[56rem]/site:flex @[56rem]/site:w-auto"
             options={[
-              ...LENSES.map((l) => ({ key: l.key as Lens, label: l.label, count: views?.[l.key].total ?? 0 })),
+              ...LENSES.map((l) => ({ key: l.key as Lens, label: l.label, count: views?.[l.key].total ?? 0, dot: LENS_DOT[l.key](colors) })),
               ...(teamView && team ? [{
-                key: "team" as Lens, label: "Team", count: teamView.total, wide: true,
+                key: "team" as Lens, label: "Team", count: teamView.total, wide: true, dot: colors.changed,
                 extra: <span aria-hidden className="flex -space-x-2 mr-0.5">{[...new Map(team.map((e) => [e.who.uid ?? e.who.email ?? e.id, e])).values()].slice(0, 3).map((e) => (
                   <UserAvatar key={e.id} uid={e.who.uid} name={e.who.name} email={e.who.email} size={24} className="ring-2 ring-[var(--color-surface-2)]" />
                 ))}</span>,
@@ -842,16 +1114,22 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
             ]} />
           <div className="relative @[56rem]/site:ml-auto @[56rem]/site:w-[min(360px,36%)]">
             <label className="relative block">
-              <span className="sr-only">Find on the map: a tag, a drawing, a type, a status or a person</span>
+              <span className="sr-only">Find on the map: a tag, a drawing, or a sentence like pumps in crude</span>
               <Search aria-hidden className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
               <input value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); setFindAll(false); }}
-                placeholder="Find a tag, drawing or type" type="search" enterKeyHint="search" autoComplete="off"
+                onFocus={() => setFindFocus(true)} onBlur={() => setFindFocus(false)}
+                placeholder="Find, or say it: pumps in crude" type="search" enterKeyHint="search" autoComplete="off"
                 role="combobox" aria-expanded={searching} aria-controls={`${findId}-list`} aria-autocomplete="list"
                 aria-activedescendant={searching && active >= 0 ? optId(active) : undefined}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown" && searching) { e.preventDefault(); moveActive(Math.min(active + 1, findRows.length - 1)); }
                   else if (e.key === "ArrowUp" && searching) { e.preventDefault(); moveActive(Math.max(active - 1, -1)); }
-                  else if (e.key === "Enter" && searching) { e.preventDefault(); if (active >= 0 && findRows[active]) pickHit(findRows[active]); else flyToAll(); }
+                  else if (e.key === "Enter" && searching) {
+                    e.preventDefault();
+                    const c = (qd === q ? parsed : vocab ? parseMapQuery(q, vocab) : null)?.command;
+                    if (c) runCommand(c);
+                    else if (active >= 0 && findRows[active]) pickHit(findRows[active]); else flyToAll();
+                  }
                   else if (e.key === "Escape" && q) { e.preventDefault(); clearFind(); }
                 }}
                 className="w-full h-11 pl-10 pr-11 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] text-reading text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] [&::-webkit-search-cancel-button]:hidden" />
@@ -862,16 +1140,54 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                 </button>
               )}
             </label>
+            {/* Focused and empty: what it understands, from your own site. */}
+            {findFocus && !q && examples.length > 0 && (
+              <div className="pt-2 @[56rem]/site:pt-0 @[56rem]/site:absolute @[56rem]/site:right-0 @[56rem]/site:top-full @[56rem]/site:mt-1.5 @[56rem]/site:w-[420px] @[56rem]/site:max-w-[70vw] @[56rem]/site:rounded-xl @[56rem]/site:border @[56rem]/site:border-[var(--color-border)] @[56rem]/site:bg-[var(--color-surface)] @[56rem]/site:p-2 @[56rem]/site:shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))]">
+                <p className="px-1 pb-1 text-caption font-medium text-[var(--color-text-muted)]">Type a tag, or say what you want. Try:</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {examples.map((ex) => (
+                    <button key={ex} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setFind(ex)}
+                      className="inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-full border border-[var(--color-border)] text-body font-medium text-[var(--color-text)] hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]">
+                      <Sparkles aria-hidden className="w-3.5 h-3.5 text-[var(--color-text-faint)]" />{ex}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {/* Found: right under the box (over the map on a desk). */}
             {searching && (
               <div ref={findRef} className="pt-2 @[56rem]/site:pt-1.5 @[56rem]/site:absolute @[56rem]/site:right-0 @[56rem]/site:top-full @[56rem]/site:mt-1.5 @[56rem]/site:w-[420px] @[56rem]/site:max-w-[70vw] @[56rem]/site:max-h-[440px] @[56rem]/site:overflow-y-auto @[56rem]/site:overscroll-contain @[56rem]/site:rounded-xl @[56rem]/site:border @[56rem]/site:border-[var(--color-border)] @[56rem]/site:bg-[var(--color-surface)] @[56rem]/site:p-2 @[56rem]/site:shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))]">
-                <p aria-live="polite" className="px-1 pb-1.5 text-body text-[var(--color-text-muted)] tabular-nums">
-                  {placed.list.length ? [
+                {/* What it understood: each part a chip you can take off. */}
+                {parsed && parsed.chips.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 px-1 pb-2" aria-label="Understood as">
+                    {parsed.chips.map((c) => (
+                      <span key={c.key} className="inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-2.5 pr-0.5 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)]">
+                        {CHIP_ROLE[c.kind] && <KindMark role={CHIP_ROLE[c.kind]!} size={12} />}
+                        {c.label}
+                        <button type="button" onClick={() => setFind(dropChip(qd, c))} aria-label={`Take off ${c.label}`}
+                          className="w-7 h-7 pointer-coarse:w-10 pointer-coarse:h-10 grid place-items-center rounded-full text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+                          <X aria-hidden className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {/* A command: Enter does it. */}
+                {parsed?.command && (
+                  <button type="button" onClick={() => runCommand(parsed.command!)}
+                    className={`w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 min-h-11 text-left text-body font-medium text-[var(--color-text)] ${tint}`}>
+                    <Sparkles aria-hidden className="w-4 h-4 text-[var(--color-accent-text)]" />
+                    <span className="flex-1">{commandWords(parsed.command)}</span>
+                    <kbd className="text-caption text-[var(--color-text-faint)]">Enter</kbd>
+                  </button>
+                )}
+                {!parsed?.command && <p aria-live="polite" className="px-1 pb-1.5 text-body text-[var(--color-text-muted)] tabular-nums">
+                  {ran?.answer ? <span className="text-[var(--color-text)] font-medium">{ran.answer}{placed.away ? ` ${placed.away.toLocaleString("en-US")} not in this view.` : ""}</span> : placed.list.length ? [
                     placed.drawnN ? `${placed.drawnN.toLocaleString("en-US")} on the map` : "",
                     placed.folded ? `${placed.folded.toLocaleString("en-US")} folded` : "",
                     placed.away ? `${placed.away.toLocaleString("en-US")} not in this view` : "",
                   ].filter(Boolean).join(" · ") : placed.away ? `None in this view (${placed.away.toLocaleString("en-US")} in other views).` : qd.trim().length >= 2 ? "Nothing on the map by that name." : " "}
-                </p>
+                </p>}
                 <ul id={`${findId}-list`} role="listbox" aria-label="Found on the map" className="space-y-0.5">
                   {findRows.map((h, i) => {
                     const at = globe.place.get(h.id)!;
@@ -896,13 +1212,23 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
                     {findAll ? "Show fewer" : `Show all ${placed.list.length.toLocaleString("en-US")}`}
                   </button>
                 )}
+                {/* A question, or a sentence the map can't answer: Intelligence
+                    reads the documents themselves. */}
+                {!parsed?.command && qd.trim().length >= 2 && (parsed?.question || (!placed.list.length && qd.trim().split(/\s+/).length >= 2)) && (
+                  <Link href={`/assistant?q=${encodeURIComponent(qd.trim())}`}
+                    className={`mt-1 flex items-center gap-2.5 rounded-lg px-2.5 py-2 min-h-11 text-body font-medium text-[var(--color-link)] ${hoverTint}`}>
+                    <MessageSquareText aria-hidden className="w-4 h-4 shrink-0" />
+                    <span className="min-w-0 truncate">Ask Intelligence: &ldquo;{qd.trim()}&rdquo;</span>
+                    <ArrowUpRight aria-hidden className="w-4 h-4 shrink-0 ml-auto" />
+                  </Link>
+                )}
               </div>
             )}
           </div>
         </div>
 
         {/* The view's list (or the pick's card between a phone and a desk). */}
-        {!(searching && !wide) && (
+        {!(searching && !wide) && !present && (
           <div ref={listRef} className={`order-3 border-t border-[var(--color-border)] px-3 sm:px-4 @[56rem]/site:px-5 pt-3 ${fold ? "pb-2" : "pb-3"} ${full ? "max-h-[32dvh] overflow-y-auto" : ""}`}>
             {selected && !sheetOn && !floatCard ? (
               card(false)
@@ -964,6 +1290,121 @@ export default function SiteShowcase({ needs, team = null, className = "" }: {
   );
 }
 
+/** Each view's color on its switch: the color it lights things in. */
+const LENS_DOT: Record<Exclude<Lens, "team">, (c: LensColors) => string> = {
+  needs: (c) => c.late, week: (c) => c.changed, gaps: (c) => c.gap, work: (c) => c.out,
+};
+/** The mark on a Find chip: the kind of thing it narrows to. */
+const CHIP_ROLE: Partial<Record<QueryChip["kind"], MapRole>> = { area: "area", type: "asset", project: "project", library: "library", status: "status" };
+
+/** What a typed command does, in words (Enter does it). */
+function commandWords(c: MapCommand): string {
+  switch (c.verb) {
+    case "shape": return `Change the shape to ${SHAPES.find((s) => s.key === c.shape)?.label ?? c.shape}`;
+    case "tour": return "Start the tour";
+    case "present": return "Present the map";
+    case "reset": return "Show the whole site again";
+    case "fit": return "Fit the whole site in view";
+    case "top": return "Look straight down";
+    case "side": return "Look from the side";
+    default: return "Do it";
+  }
+}
+
+/** Explain this view: what the map shows right now, in a few lines. */
+function explainView(v: { shape: MapShapeName; glows: boolean; floors: Array<{ label: string }>; lens: string; biggest?: [string, number]; picked: string | null; only: string | null; watched: number; answer: string | null }): string[] {
+  const sh = SHAPES.find((s) => s.key === v.shape)!;
+  const floors = v.floors.map((f) => { const [w, n] = f.label.split(" · "); return n ? `${n} ${w.toLowerCase()}` : w.toLowerCase(); });
+  const out = [`${sh.label} shape. ${sh.hint.replace(/: /, ", ")}.`];
+  if (floors.length) out.push(`From the top: ${floors.length > 1 ? `${floors.slice(0, -1).join(", ")} and ${floors[floors.length - 1]}` : floors[0]}.`);
+  if (v.biggest && v.biggest[1] > 0) out.push(`Most equipment: ${v.biggest[0]} (${v.biggest[1].toLocaleString("en-US")}).`);
+  out.push(v.lens);
+  out.push(`Red is late, amber is your turn or a gap, blue is news. What's lit ${v.glows ? "glows" : "is ringed"} in its color.`);
+  if (v.answer) out.push(`Find: ${v.answer}`);
+  if (v.only) out.push(`Only ${v.only} is shown. Show everything brings the rest back.`);
+  else if (v.picked) out.push(`Picked: ${v.picked}. Esc steps up a level.`);
+  if (v.watched) out.push(`${v.watched.toLocaleString("en-US")} watched (dashed ring).`);
+  return out;
+}
+
+/** Each shape's silhouette, small, for its menu. */
+function ShapeGlyph({ shape, className = "w-4 h-4" }: { shape: MapShapeName; className?: string }) {
+  const p = { fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const };
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className={className}>
+      {shape === "tower" && <><ellipse cx="8" cy="3.5" rx="3" ry="1.2" {...p} /><ellipse cx="8" cy="8" rx="4.8" ry="1.6" {...p} /><ellipse cx="8" cy="12.8" rx="6.3" ry="1.9" {...p} /></>}
+      {shape === "flat" && <><ellipse cx="8" cy="8.5" rx="6.8" ry="3.6" {...p} /><ellipse cx="8" cy="8.5" rx="4.2" ry="2.2" {...p} /><circle cx="8" cy="8.5" r="0.9" fill="currentColor" /></>}
+      {shape === "exploded" && <><rect x="1.5" y="2" width="5" height="4" rx="1" {...p} /><rect x="9.5" y="2" width="5" height="4" rx="1" {...p} /><rect x="1.5" y="10" width="5" height="4" rx="1" {...p} /><rect x="9.5" y="10" width="5" height="4" rx="1" {...p} /></>}
+      {shape === "ball" && <><circle cx="8" cy="8" r="6.3" {...p} /><ellipse cx="8" cy="8" rx="6.3" ry="2.2" {...p} /><path d="M8 1.7v12.6" {...p} /></>}
+      {shape === "vase" && <path d="M5.5 1.8h5M6.2 1.8c0 2.2-3.7 3.6-3.7 7.2 0 3 2.4 5.2 5.5 5.2s5.5-2.2 5.5-5.2c0-3.6-3.7-5-3.7-7.2" {...p} />}
+    </svg>
+  );
+}
+
+/** The map's shape, and the night map: one small menu. The points glide
+ *  to the new shape; the choice is remembered. */
+function ShapeMenu({ shape, onShape, night, onNight, compact = false }: {
+  shape: MapShapeName; onShape: (s: MapShapeName) => void; night: boolean; onNight: ((on: boolean) => void) | null; compact?: boolean;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const box = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent | TouchEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("touchstart", away);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("touchstart", away); };
+  }, [open]);
+  useEscapeClose(() => setOpen(false), open);
+  const now = SHAPES.find((s) => s.key === shape)!;
+  return (
+    // On a phone the menu hangs from the map's corner (both buttons), not
+    // from this button, so it stays on screen; its rows are one line.
+    <div ref={box} className={compact ? "" : "relative"}>
+      <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)} title="The map's shape: tower, flat, exploded, ball or vase"
+        className={compact ? heroQuiet : "inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-2 pr-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-surface-2)]"}
+        aria-label={`Shape: ${now.label}`}>
+        <ShapeGlyph shape={shape} />
+        {compact ? "Shape" : <><span className="text-[var(--color-text-muted)]">Shape</span> {now.label}</>}
+        <ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <div className={`ui-float ui-float-in absolute right-0 top-full mt-1.5 z-40 ${compact ? "w-60 max-h-[296px] overflow-y-auto overscroll-contain" : "w-72"} max-w-[calc(100vw-3rem)] origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1`}>
+          <div role="radiogroup" aria-label="The map's shape">
+            {SHAPES.map((s) => (
+              <button key={s.key} type="button" role="radio" aria-checked={s.key === shape} onClick={() => { onShape(s.key); setOpen(false); }}
+                className={`w-full flex items-start gap-2.5 px-2.5 py-2 min-h-11 rounded-lg text-left ${s.key === shape ? tint : hoverTint}`}>
+                <ShapeGlyph shape={s.key} className="w-5 h-5 mt-0.5 shrink-0 text-[var(--color-text)]" />
+                <span className="min-w-0">
+                  <span className="block text-body font-medium text-[var(--color-text)]">{s.label}</span>
+                  {!compact && <span className="block text-caption text-[var(--color-text-muted)]">{s.hint}</span>}
+                </span>
+                {s.key === shape && <Check aria-hidden className="w-4 h-4 ml-auto mt-0.5 shrink-0 text-[var(--color-text)]" />}
+              </button>
+            ))}
+          </div>
+          {onNight && (
+            <>
+              <div aria-hidden className="my-1 h-px bg-[var(--color-border)]" />
+              <button type="button" aria-pressed={night} onClick={() => onNight(!night)}
+                className={`w-full flex items-start gap-2.5 px-2.5 py-2 min-h-11 rounded-lg text-left ${hoverTint}`}>
+                <Moon aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--color-text)]" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-body font-medium text-[var(--color-text)]">Night map</span>
+                  {!compact && <span className="block text-caption text-[var(--color-text-muted)]">A dark sky behind the map, so what&apos;s lit glows</span>}
+                </span>
+                <span aria-hidden className={`mt-0.5 shrink-0 w-9 h-5 rounded-full p-0.5 transition-colors ${night ? "bg-[var(--color-text)]" : "bg-[var(--color-border-strong)]"}`}>
+                  <span className={`block w-4 h-4 rounded-full bg-[var(--color-surface)] transition-transform ${night ? "translate-x-4" : ""}`} />
+                </span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** The guide's rows: a word, and what it does. */
 function GuideRows({ rows }: { rows: Array<[string, string]> }) {
   return (
@@ -1003,7 +1444,13 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["In work", "Drafts and checked-out files, and who has them."],
     ...(team ? [["Team", "Where your team worked lately, and who did what."] as [string, string]] : []),
     ["Tour", "Flies to each one in the list and opens its card. Touch the map or Esc to stop."],
-    ["Find", "Type a tag or drawing number; the map flies there."],
+    ["Present", "Full screen, each one in turn with a big caption. Arrows step, Space holds, Esc ends."],
+    ["Find", "A tag or drawing number, or say it: \u201cpumps in crude\u201d, \u201cdrafts changed this week\u201d, \u201cchecked out\u201d. What it understood shows as chips; take one off to widen it. Words like \u201cflatten\u201d or \u201ctour\u201d are commands. A question goes on to Intelligence."],
+    ["Shape", "Tower, Flat, Exploded, Ball or Vase: the same site moved into another shape. The menu also has the night map."],
+    ...(coarse ? [] : [["Camera", "The buttons on the map's right edge: zoom, turn, tilt, straight down, the whole site, and a picture to paste into an email."] as [string, string]]),
+    ["Explain", "Beside the title: what this view shows, in a few lines."],
+    ["Only this", "On a picked thing's card: only its branch, the rest set aside. Show everything brings it back."],
+    ["Watch", "On the card: a dashed ring marks it on the map. Your starred documents are ringed too."],
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
   ];
@@ -1045,7 +1492,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
         <section>
           <h3 className="text-caption font-semibold uppercase tracking-wide text-[var(--color-text-faint)] mb-2">Bubbles</h3>
           <p className="text-body text-[var(--color-text-muted)]">A bubble beside a point counts what&apos;s inside it. &ldquo;3 need you&rdquo; means three things under it are late or waiting on you. The other views say &ldquo;changed&rdquo;, &ldquo;gaps&rdquo; or &ldquo;in work&rdquo;.</p>
-          <p className="mt-2 text-body text-[var(--color-text-muted)]">Red and amber are only ever status: red is late, amber is your turn or a gap, blue is news.</p>
+          <p className="mt-2 text-body text-[var(--color-text-muted)]">Red and amber are only ever status: red is late, amber is your turn or a gap, blue is news. What&apos;s lit gets a ring in its color (a soft glow on the night map).</p>
         </section>
       </ModalBody>
     </Modal>
@@ -1073,7 +1520,7 @@ function kindWord(n: GraphNode): string {
  *  around, and what it lights. Wraps to two rows on a narrow phone. */
 function Segmented<K extends string>({ label, value, options, onPick, className, stack = false }: {
   label: string; value: K; onPick: (k: K) => void; className: string;
-  options: Array<{ key: K; label: string; icon?: LucideIcon; count?: number; short?: string; wide?: boolean; extra?: React.ReactNode }>;
+  options: Array<{ key: K; label: string; icon?: LucideIcon; count?: number; short?: string; wide?: boolean; extra?: React.ReactNode; dot?: string }>;
   /** On a phone: icon over a short word, four across in one row. */
   stack?: boolean;
 }) {
@@ -1105,7 +1552,15 @@ function Segmented<K extends string>({ label, value, options, onPick, className,
             {Icon && <Icon aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${now ? "scale-110" : ""}`} />}
             {o.extra}
             {o.short ? <><span className="@[30rem]/site:hidden">{o.short}</span><span className="hidden @[30rem]/site:inline">{o.label}</span></> : o.label}
-            {!!o.count && <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{o.count.toLocaleString("en-US")}</span>}
+            {/* Color shows what's on: the chosen one's count sits in its
+                color; the others carry a small dot of theirs. */}
+            {!!o.count && (o.dot ? (
+              <span className={`inline-flex items-center gap-1 tabular-nums text-caption font-semibold rounded-full transition-[background-color,box-shadow,padding] duration-200 motion-reduce:transition-none ${now ? "px-1.5 py-px text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}
+                style={now ? { background: `color-mix(in srgb, ${o.dot} 22%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${o.dot} 55%, transparent)` } : undefined}>
+                {!now && <span aria-hidden className="w-2 h-2 rounded-full" style={{ background: o.dot }} />}
+                {o.count.toLocaleString("en-US")}
+              </span>
+            ) : <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{o.count.toLocaleString("en-US")}</span>)}
           </button>
         );
       })}
@@ -1131,11 +1586,11 @@ function Knob({ on, role, hollow, faded }: { on: boolean; role: MapRole | null; 
   );
 }
 
-type LayerItem = { id: string; on: boolean; usual: boolean; label: string; title: string; onClick: () => void; role: MapRole | null; hollow?: boolean; faded?: boolean };
+type LayerItem = { id: string; on: boolean; usual: boolean; label: string; title: string; onClick: () => void; role: MapRole | null; hollow?: boolean; faded?: boolean; count?: number };
 
 /** A layer that switches on and off in one click: a quiet pill whose knob
  *  shows what it draws when it's on. */
-function LayerToggle({ on, label, title, onClick, role, hollow, faded }: LayerItem) {
+function LayerToggle({ on, label, title, onClick, role, hollow, faded, count }: LayerItem) {
   return (
     <button type="button" aria-pressed={on} title={title} onClick={onClick}
       className={`inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-1.5 pr-2.5 rounded-full border text-body font-medium transition-[background-color,border-color,color,box-shadow] duration-150 active:scale-[0.98] ${on
@@ -1143,6 +1598,7 @@ function LayerToggle({ on, label, title, onClick, role, hollow, faded }: LayerIt
         : "border-[var(--color-border)] bg-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]"}`}>
       <Knob on={on} role={role} hollow={hollow} faded={faded} />
       {label}
+      {on && !!count && <span className="tabular-nums text-caption font-medium text-[var(--color-text-muted)]">{count.toLocaleString("en-US")}</span>}
     </button>
   );
 }
@@ -1310,7 +1766,8 @@ function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, redu
 /** What you picked: its record, what's lit in or under it, what else it's
  *  tied to, and what to do with it. In the phone sheet its head and Open
  *  are the sheet's own. */
-function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink }: {
+function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink, tools }: {
+  tools: { center: () => void; only: boolean; onOnly: () => void; watching: boolean; onWatch: () => void; picture: () => void };
   node: GraphNode; full: GraphNode | null; info: GlobeInfo | null;
   lines: string[]; words: { text: string; color: string } | null; items: LitItem[];
   ties: Array<{ id: string; label: string; role: MapRole | null; at: string }>;
@@ -1416,7 +1873,24 @@ function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onCl
           {allItems ? "Show fewer" : `Show all ${items.length.toLocaleString("en-US")}`}
         </button>
       )}
-      <div className="mt-4 flex flex-wrap gap-2">
+      {/* On the map: fly back to it, show only its branch, watch it (a
+          dashed ring), take a picture. */}
+      <div role="group" aria-label="On the map" className="mt-3 flex flex-wrap gap-1.5">
+        {([
+          [LocateFixed, "Center", "Fly back to it", tools.center, undefined],
+          [FocusIcon, tools.only ? "Show all" : "Only this", tools.only ? "Bring the rest of the site back" : "Show only this and what's under it", tools.onOnly, tools.only],
+          [tools.watching ? EyeOff : Eye, tools.watching ? "Unwatch" : "Watch", tools.watching ? "Stop watching it" : "Watch it: a dashed ring marks it on the map", tools.onWatch, tools.watching],
+          [ImageDown, "Picture", "Copy a picture of the map", tools.picture, undefined],
+        ] as Array<[LucideIcon, string, string, () => void, boolean | undefined]>).map(([Icon, label, title, run, pressed]) => (
+          <button key={title} type="button" onClick={run} title={title} aria-pressed={pressed}
+            className={`inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 px-2.5 rounded-lg border text-body font-medium transition-colors ${pressed
+              ? "border-[var(--color-border-strong)] bg-[var(--color-surface-2)] text-[var(--color-text)]"
+              : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]"}`}>
+            <Icon aria-hidden className="w-4 h-4" />{label}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
         {!inSheet && href && <Link href={href} className={heroQuiet}>{openWord(href)} <ArrowUpRight aria-hidden className="w-4 h-4" /></Link>}
         {(rec.type === "document" || rec.type === "asset") && (
           <button type="button" onClick={copy} className={`${heroQuiet} min-w-[7.5rem]`} aria-live="polite">
