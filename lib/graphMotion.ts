@@ -82,7 +82,8 @@ export const T = {
    *  so a turn of the map never blinks). */
   FOLD: 300,
   UNFOLD: 520,
-  /** While the map turns by itself, folding is a slow fade, like haze. */
+  /** While the map turns by itself, opening out is a slow fade, like
+   *  haze (folding stays quick, so nothing shows on top of another). */
   FOLD_TURN: 1400,
   // A slow turn when nobody is touching it: about 150 s a turn.
   IDLE_START: 6000,

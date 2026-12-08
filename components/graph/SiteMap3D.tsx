@@ -231,9 +231,9 @@ vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0
     o = over(o, vec4(uSurface, rim));
     o = over(o, vec4(vPip, dotM));
   }
-  // A thin rim in the page's color round every point: lines stop short
-  // of it, so each symbol reads crisp on what's behind it.
-  if (sh != 5) o = over(vec4(uDark < 0.5 ? uSurface : bg, (1.0 - smoothstep(1.0 * D - aa, 1.0 * D + aa, sd)) * vPadK.y), o);
+  // A rim in the page's color round every point: lines, and a floor's
+  // edge, stop short of it, so each symbol reads crisp on what's behind it.
+  if (sh != 5) o = over(vec4(uDark < 0.5 ? uSurface : bg, (1.0 - smoothstep(2.0 * D - aa, 2.0 * D + aa, sd)) * vPadK.y), o);
   // On: a soft glow in its own color on the night map; on a light page no
   // glow (lesson 80), a crisp ring in its color instead.
   if (glw > 0.5) {
@@ -783,6 +783,9 @@ export default function SiteMap3D(props: SiteMapProps) {
       /** When the view last moved (the camera, or points on their way
        *  somewhere): a view held still gets the full room to open. */
       let stillSince = 0, transitSeen = false;
+      /** Map units per screen px at the whole view, when the floors were
+       *  last built: their colored edge keeps a lane clear of the things. */
+      let floorPerPx = 0;
       const camWas = new Float64Array(6);
       let lastAway = false, awayCheck = 0;
       const applyCamera = () => {
@@ -1074,8 +1077,12 @@ export default function SiteMap3D(props: SiteMapProps) {
         const dk = dark();
         // The rim and the deck take the floor's kind color (C10): Operating
         // areas petrol, Equipment types deep teal, Equipment teal, Projects
-        // violet. No new hues; the floor's name carries the same mark.
-        const rimA = dk ? 0.7 : 0.6, bandA = dk ? 0.62 : 0.5, deckA = dk ? 0.13 : 0.09;
+        // violet. No new hues; the floor's name carries the same mark. The
+        // edge is a lighter tint than the things on it, and runs just outside
+        // them on a clear lane, never through a symbol (owner, Dec 8: "the
+        // line on the floor is the same color as the icons its terrible").
+        const rimA = dk ? 0.5 : 0.42, bandA = dk ? 0.42 : 0.3, deckA = dk ? 0.13 : 0.09;
+        const lane = 14 * (floorPerPx || 2400 / Math.max(1, focalCss()));
         const pos: number[] = [], col: number[] = [];
         const tri: number[] = [], tcol: number[] = [];
         let ox = 0, oz = 0; // the arc's middle (an exploded floor's slice)
@@ -1091,7 +1098,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           // The deck's edge: a solid band in the floor's color, so a dark
           // teal floor and a bright teal floor read as two colors, not two
           // washes of the same pale tint.
-          const band = Math.max(5, f.r * 0.013), rBand = f.r - band;
+          const band = Math.max(5, f.r * 0.013), rOut = f.r + lane + band, rBand = f.r + lane;
           // A whole ring, or (exploded) one arc per area where its slice went.
           for (const arc of f.pieces ?? [{ a0: 0, a1: Math.PI * 2, cx: 0, cz: 0 }]) {
             ox = arc.cx; oz = arc.cz;
@@ -1099,11 +1106,11 @@ export default function SiteMap3D(props: SiteMapProps) {
             for (let i = 0; i < seg; i++) {
               const u0 = arc.a0 + ((arc.a1 - arc.a0) * i) / seg, u1 = arc.a0 + ((arc.a1 - arc.a0) * (i + 1)) / seg;
               const c0 = Math.cos(u0), s0 = Math.sin(u0), c1 = Math.cos(u1), s1 = Math.sin(u1);
-              pos.push(ox + f.r * c0, f.y, oz + f.r * s0, ox + f.r * c1, f.y, oz + f.r * s1);
+              pos.push(ox + rOut * c0, f.y, oz + rOut * s0, ox + rOut * c1, f.y, oz + rOut * s1);
               col.push(c[0], c[1], c[2], rimA, c[0], c[1], c[2], rimA);
               // The deck: clear at its inner edge, the full wash at the band.
               quad(rIn, rBand, 0, deckA, c0, s0, c1, s1, f.y, c);
-              quad(rBand, f.r, bandA, bandA, c0, s0, c1, s1, f.y, c);
+              quad(rBand, rOut, bandA, bandA, c0, s0, c1, s1, f.y, c);
             }
           }
           ox = 0; oz = 0;
@@ -1724,6 +1731,15 @@ export default function SiteMap3D(props: SiteMapProps) {
             } else startFlight({ r: radius, th: sph.theta, ph: tilt0(), x: v.x, y: v.y, z: v.z }, 800);
           }
         }
+        // The floors' clear lane is sized to the whole view on this screen
+        // and to the tilt (a ring seen at a slant squeezes the lane at its
+        // near and far sides by cos of the tilt), so the edge stays clear
+        // of the things all the way round: build them again when that
+        // changes (a new fit, a new size, a new tilt).
+        if (H > 0 && live.current.globe) {
+          const pp = refDist / focalCss() / Math.max(0.35, Math.abs(Math.cos(sph.phi)));
+          if (Math.abs(pp - floorPerPx) > floorPerPx * 0.15) { floorPerPx = pp; buildFloors(live.current.globe); }
+        }
         // The camera pad: one move per press.
         const cm = live.current.camera;
         if (cm && cm.nonce !== lastCam) {
@@ -2064,11 +2080,15 @@ export default function SiteMap3D(props: SiteMapProps) {
            *  its smallest readable size first, the rest goes by size. */
           const share = (i: number, j: number) => {
             const wi = sWant[i] * ext(i), wj = sWant[j] * ext(j), d = Math.hypot(sx[j] - sx[i], sy[j] - sy[i]);
+            // What stands is drawn at least readable (the site's own marks
+            // may go smaller), so that floor is counted first.
+            const floorOf = (k: number, w: number) => (ANCHOR.has(infoArr[k]?.role ?? "site") ? Math.min(w, rMin(k)) : rMin(k));
+            const mi = floorOf(i, wi), mj = floorOf(j, wj);
             const room = d - GAP * STAY;
-            if (room >= wi + wj || wi + wj <= 0) return;
-            const mi = Math.min(wi, rMin(i)), mj = Math.min(wj, rMin(j));
-            const extra = Math.max(0, room - mi - mj), over = wi + wj - mi - mj;
-            const ri = mi + (over > 0 ? ((wi - mi) / over) * extra : 0), rj = mj + (over > 0 ? ((wj - mj) / over) * extra : 0);
+            if (room >= Math.max(wi, mi) + Math.max(wj, mj) || wi + wj <= 0) return;
+            const gi = Math.max(0, wi - mi), gj = Math.max(0, wj - mj), over = gi + gj;
+            const extra = Math.max(0, room - mi - mj);
+            const ri = mi + (over > 0 ? (gi / over) * extra : 0), rj = mj + (over > 0 ? (gj / over) * extra : 0);
             sCap[i] = Math.min(sCap[i], ri / ext(i)); sCap[j] = Math.min(sCap[j], rj / ext(j));
           };
           const inFolded = (i: number) => { const p = parentIdx[i]; return p >= 0 && sOn[p] === 1 && foldTo[p] === 1; };
@@ -2220,7 +2240,10 @@ export default function SiteMap3D(props: SiteMapProps) {
           // Folded for want of room: it shrinks into its place and fades
           // (quick to make room, a beat slower to open out).
           const foldTarget = foldTo.length === n ? foldTo[i] : 0;
-          s.fold += (foldTarget - s.fold) * chase(dt, reduced ? 0 : now - spinAt < 200 ? T.FOLD_TURN / 3 : foldTarget ? T.FOLD / 3 : T.UNFOLD / 3);
+          // Out of room it folds quickly, even while the view turns, so two
+          // points never show on top of each other; opening is slower, and
+          // slower still while the view turns, so the turn stays calm.
+          s.fold += (foldTarget - s.fold) * chase(dt, reduced ? 0 : foldTarget ? T.FOLD / 3 : now - spinAt < 200 ? T.FOLD_TURN / 3 : T.UNFOLD / 3);
           if (Math.abs(foldTarget - s.fold) > 0.01) anim = true;
           px *= 1 - 0.5 * s.fold;
           // Presence (entering, leaving) and the entrance's growth.
@@ -2276,7 +2299,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           // Find's ring is sized to the point: a small point a fine ring
           // close in, so a row of matches never piles into one smear.
           const findPad = Math.max(7, Math.min(14, 4 + px * 0.3)) + (dk ? 10 : 0);
-          let pad = selMode === 1 ? 10 + (1 - s.selT) * 0.6 * px : selMode === 3 ? findPad + (1 - s.findT) * 0.5 * px : selMode === 2 ? 7 : lit ? 10 : 2;
+          let pad = selMode === 1 ? 10 + (1 - s.selT) * 0.6 * px : selMode === 3 ? findPad + (1 - s.findT) * 0.5 * px : selMode === 2 ? 7 : lit ? 10 : 5;
           if (glowOn) pad = Math.max(pad, dk ? Math.min(44, px * 0.9 + 12) : 10);
           if (watchOn) pad = Math.max(pad, 17);
           writePoint(s, px, pad, kOut, col, shape + lit * 10 + (glowOn ? 100 : 0) + (watchOn ? 1000 : 0), selMode, selMode === 1 ? ease.quick(Math.max(0, Math.min(1, s.selT))) : selMode === 3 ? ease.quick(Math.max(0, Math.min(1, s.findT))) : 1, pip);
@@ -3001,8 +3024,8 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       // Every point drawn as itself: where, how big, what (screen tests).
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
-        const out: Array<[string, string, number, number, number, number]> = [];
-        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2)]);
+        const out: Array<[string, string, number, number, number, number, number, number]> = [];
+        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10]);
         return out;
       };
       // Where a named point is on the page (screen tests point at it).
