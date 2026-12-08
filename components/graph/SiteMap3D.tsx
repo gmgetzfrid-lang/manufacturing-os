@@ -1737,7 +1737,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         // of the things all the way round: build them again when that
         // changes (a new fit, a new size, a new tilt).
         if (H > 0 && live.current.globe) {
-          const pp = refDist / focalCss() / Math.max(0.35, Math.abs(Math.cos(sph.phi)));
+          const pp = refDist / focalCss() / Math.max(0.18, Math.abs(Math.cos(sph.phi)));
           if (Math.abs(pp - floorPerPx) > floorPerPx * 0.15) { floorPerPx = pp; buildFloors(live.current.globe); }
         }
         // The camera pad: one move per press.
