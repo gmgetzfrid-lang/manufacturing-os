@@ -1029,7 +1029,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         ground.position.set(0, g.ground.y, 0);
         ground.scale.setScalar(g.ground.R);
         groundMat.color.setRGB(...hexLin(dk ? "#9fb0d6" : "#1f2a38"));
-        groundMat.opacity = dk ? 0.1 : 0.045;
+        groundMat.opacity = dk ? 0.05 : 0.022;
         const tri: number[] = [], col: number[] = [], ln: number[] = [], lc: number[] = [];
         let n = 0;
         const y = g.ground.y + 0.4;
@@ -1038,8 +1038,10 @@ export default function SiteMap3D(props: SiteMapProps) {
           const base = hexLin(KIND[dk ? "dark" : "light"][s.role]);
           const fam = ROLE[s.role].family;
           const stone = fam === "document";
-          // Light washes stay at 11% or less (rule C9), stone included.
-          const a = (n++ % 2 ? (dk ? (stone ? 0.1 : 0.16) : stone ? 0.1 : 0.11) : (dk ? (stone ? 0.075 : 0.12) : stone ? 0.075 : 0.08));
+          // Washes stay faint (rule C9): a hint of the area, never a shaded
+          // block (owner, Dec 8: "if you do do shading it has to be way more
+          // subtle").
+          const a = (n++ % 2 ? (dk ? (stone ? 0.04 : 0.06) : stone ? 0.035 : 0.04) : (dk ? (stone ? 0.03 : 0.045) : stone ? 0.025 : 0.03));
           const dashed = s.role === "unplaced";
           const gap = (s.a1 - s.a0) * 0.015;
           const a0 = s.a0 + gap, a1 = s.a1 - gap;
@@ -1097,7 +1099,10 @@ export default function SiteMap3D(props: SiteMapProps) {
         // edge is a lighter tint than the things on it, and runs just outside
         // them on a clear lane, never through a symbol (owner, Dec 8: "the
         // line on the floor is the same color as the icons its terrible").
-        const rimA = dk ? 0.5 : 0.42, bandA = dk ? 0.42 : 0.3, deckA = dk ? 0.13 : 0.09;
+        // Fills stay faint: the line carries the floor, the wash only hints
+        // at it (owner, Dec 8: "in the ball or things the shading is a
+        // distraction", "it has to be way more subtle").
+        const rimA = dk ? 0.5 : 0.42, bandA = dk ? 0.16 : 0.11, deckA = dk ? 0.045 : 0.03;
         const lane = 14 * (floorPerPx || 2400 / Math.max(1, focalCss()));
         const pos: number[] = [], col: number[] = [];
         const tri: number[] = [], tcol: number[] = [];
@@ -2411,6 +2416,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         // (owner, Dec 8: "why is the line from the epicenter of site off
         // senter it appears its only going to one thing").
         const jSum = new Map<number, [number, number, number, number, number, number]>();
+        // How far the things sit from the map's middle, so a parent on the
+        // middle (the site, whose areas ring it) never leans at all.
+        const kidR = new Map<number, number>();
         if (bundleOn) for (const e of es) {
           const ia = idx.get(e.a), ib = idx.get(e.b);
           if (ia === undefined || ib === undefined) continue;
@@ -2424,6 +2432,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           const hx = sk2.x - sp2.x, hz = sk2.z - sp2.z, hl = Math.hypot(hx, hz);
           if (hl > 1e-3) { t[4] += hx / hl; t[5] += hz / hl; }
           jSum.set(parent, t);
+          kidR.set(parent, (kidR.get(parent) ?? 0) + Math.hypot(sk2.x, sk2.z));
         }
         const junction = new Map<number, [number, number, number]>();
         for (const [pi, t] of jSum) {
@@ -2433,8 +2442,11 @@ export default function SiteMap3D(props: SiteMapProps) {
           const cx = t[0] / t[3], cy = t[1] / t[3], cz = t[2] / t[3];
           // How one-sided the things are: 1 all one way, 0 all round.
           const side = Math.min(1, Math.hypot(t[4], t[5]) / t[3]);
-          const lean = 0.6 * ease.quick(Math.max(0, Math.min(1, (side - 0.3) / 0.5)));
-          junction.set(pi, [sp.x + (cx - sp.x) * lean, sp.y + (cy - sp.y) * 0.55, sp.z + (cz - sp.z) * lean]);
+          const onAxis = Math.hypot(sp.x, sp.z) < 0.2 * ((kidR.get(pi) ?? 0) / t[3]);
+          const lean = onAxis ? 0 : 0.6 * ease.quick(Math.max(0, Math.min(1, (side - 0.3) / 0.5)));
+          // On the middle, the split drops into the open middle of the
+          // ring, clear of the names along its back edge.
+          junction.set(pi, [sp.x + (cx - sp.x) * lean, sp.y + (cy - sp.y) * (onAxis ? 0.72 : 0.55), sp.z + (cz - sp.z) * lean]);
         }
         const trunk = new Map<number, { c: [number, number, number]; a: number; ink: boolean }>();
         let li = 0;
@@ -2765,13 +2777,13 @@ export default function SiteMap3D(props: SiteMapProps) {
           anim = true;
         }
         const gy = P.globe.ground.y;
-        groundMat.opacity = (dk ? 0.1 : 0.045) * groundFade;
+        groundMat.opacity = (dk ? 0.05 : 0.022) * groundFade;
         terrMat.opacity = groundFade;
         (gridLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         deckMat.opacity = groundFade;
-        shellMat.uniforms.uA.value = (dk ? 0.42 : 0.3) * groundFade;
+        shellMat.uniforms.uA.value = (dk ? 0.14 : 0.1) * groundFade;
         let shc = 0;
         const S = Math.max(1, P.globe.floors[0] ? -P.globe.floors[0].y : 200);
         const shadowRoles = (i: number) => { const r = infoArr[i]?.role; return !!r && r !== "document" && r !== "docgroup" && (STRUCTURAL.has(r) || i === hoverId || i === sel || r === "asset"); };
@@ -2791,7 +2803,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           vScale.set(w * 1.6, 1, w * 1.6);
           m4.compose(vPos, qId, vScale);
           shadows.setMatrixAt(shc, m4);
-          shadowAlpha[shc] = (dk ? 0.32 : 0.16) * (1 - Math.min(0.75, h / (4 * S))) * groundFade * s.fade * Math.max(0.35, s.k) * (i === sel ? 0.6 : 1);
+          shadowAlpha[shc] = (dk ? 0.14 : 0.07) * (1 - Math.min(0.75, h / (4 * S))) * groundFade * s.fade * Math.max(0.35, s.k) * (i === sel ? 0.6 : 1);
           shc++;
         }
         shadows.count = shc;
