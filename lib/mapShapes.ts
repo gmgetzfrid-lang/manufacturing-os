@@ -9,29 +9,36 @@
 //
 //   Flat      every floor laid on the ground, inner ring to outer: the
 //             whole site at once, best seen from above.
-//   Exploded  the areas pulled apart and the floors spread out: where
-//             one area ends and the next begins is plain.
 //   Ball      the floors wrapped around a ball: small and round, the
-//             site at the top.
+//             site at the top, drawn as a ball (a shell and a grid
+//             between its floors, never flat plates).
 //   Vase      each floor as wide as what it holds: the outline says
 //             where the bulk is.
+//
+// Pull apart works on every shape: each area slides out from the middle
+// along its own wedge, like slices pulled from a pie, so there is more
+// room between things and where one area ends and the next begins is
+// plain (owner, Dec 8: "its different shape should have an exploded view
+// like a toggle to give more space").
 //
 // The map glides between shapes (a point's target moved), so changing
 // shape is one smooth move, not a jump.
 
 import { RK, roomOf, type GlobeInfo, type GlobeFloor, type GlobeSector, type GlobeMetrics } from "@/lib/estate3d";
 
-export type MapShapeName = "tower" | "flat" | "exploded" | "ball" | "vase";
+export type MapShapeName = "tower" | "flat" | "ball" | "vase";
 
 export const SHAPES: Array<{ key: MapShapeName; label: string; hint: string }> = [
   { key: "tower", label: "Tower", hint: "Floors stacked: the site on top, each level one floor down" },
   { key: "flat", label: "Flat", hint: "Every floor laid out on the ground, inner ring to outer" },
-  { key: "exploded", label: "Exploded", hint: "Areas pulled apart and floors spread out" },
   { key: "ball", label: "Ball", hint: "The floors wrapped around a ball, the site on top" },
   { key: "vase", label: "Vase", hint: "Each floor as wide as what it holds" },
 ];
 
 export const isShape = (s: unknown): s is MapShapeName => typeof s === "string" && SHAPES.some((x) => x.key === s);
+/** A saved shape, read back: the old "exploded" is the tower pulled apart. */
+export const shapeFromSaved = (s: unknown): { shape: MapShapeName; apart: boolean } | null =>
+  s === "exploded" ? { shape: "tower", apart: true } : isShape(s) ? { shape: s, apart: false } : null;
 
 type V3 = [number, number, number];
 
@@ -43,9 +50,12 @@ export interface Shapeable {
   ground: { y: number; R: number };
   sectors: Map<string, GlobeSector>;
   metrics?: GlobeMetrics;
+  /** The ball itself (its middle's height and radius), when the map is a
+   *  ball and in one piece: drawn as a shell so it reads as a ball. */
+  shell?: { y: number; r: number };
 }
 
-const cache = new WeakMap<object, Map<MapShapeName, unknown>>();
+const cache = new WeakMap<object, Map<string, unknown>>();
 const isDoc = (i: GlobeInfo | undefined) => i?.kind === "document" || i?.kind === "docgroup";
 
 /** A local frame at a point: out (along the ring, away from the middle),
@@ -59,11 +69,12 @@ const flatFrame = (a: number, down: V3): Frame => ({ out: [Math.cos(a), 0, Math.
  *  wedges and room; the same points, links and names. The tower (or a
  *  globe with no metrics) comes back as it is. Kept per globe, so
  *  switching back and forth costs nothing. */
-export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
-  if (shape === "tower" || !g.metrics) return g;
+export function reshape<G extends Shapeable>(g: G, shape: MapShapeName, apart = false): G & Pick<Shapeable, "shell"> {
+  if ((shape === "tower" && !apart) || !g.metrics) return g;
   let byShape = cache.get(g);
   if (!byShape) { byShape = new Map(); cache.set(g, byShape); }
-  const hit = byShape.get(shape) as G | undefined;
+  const key = apart ? `${shape}+apart` : shape;
+  const hit = byShape.get(key) as G | undefined;
   if (hit) return hit;
 
   const { R0, S, firstRing } = g.metrics;
@@ -108,16 +119,16 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
   const floorAt = (l: number): { y: number; r: number } => {
     switch (shape) {
       case "flat": return { y: -0.06 * S * l, r: l <= 0 ? 0 : ringR(l) + 0.5 * R0 * (l - 1) };
-      case "exploded": return { y: -1.9 * S * l, r: l <= 0 ? 0 : ringR(l) * (1 + 0.1 * (l - 1)) };
       case "ball": return { y: ballR * Math.cos(theta(l)) - ballR, r: ballR * Math.sin(theta(l)) };
-      case "vase": return { y: -1.1 * S * l, r: vaseR(l) };
-      default: return { y: -S * l, r: ringR(l) };
+      case "vase": return { y: -1.1 * (apart ? 1.3 : 1) * S * l, r: vaseR(l) };
+      // Pulled apart, the tower's floors also spread a little, down and out.
+      default: return apart ? { y: -1.4 * S * l, r: l <= 0 ? 0 : ringR(l) * (1 + 0.1 * (l - 1)) } : { y: -S * l, r: ringR(l) };
     }
   };
 
-  // Exploded: each area slides out from the middle along its own
+  // Pulled apart: each area slides out from the middle along its own
   // wedge, like slices pulled from a pie, so the gaps are plain.
-  const PUSH = 0.7 * R0;
+  const PUSH = shape === "ball" ? 0.45 * ballR : shape === "flat" ? 0.9 * R0 : 0.7 * R0;
   const pieceSpan = new Map<string, [number, number]>(); // level|root -> lo, hi around the wedge middle
 
   const out: Record<string, V3> = {};
@@ -136,9 +147,11 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
       newFrame.set(id, shape === "ball" ? { out: [1, 0, 0], along: [0, 0, 1], down: [0, 1, 0] } : flatFrame(a, [0, -1, 0]));
       return;
     }
-    if (shape === "exploded") {
-      // The area's things close up toward the middle of its wedge and the
-      // whole wedge slides out, so a clear gap opens between areas.
+    // Pulled apart: the area's things close up toward the middle of its
+    // wedge and the whole wedge slides out, so a clear gap opens between
+    // areas.
+    let px = 0, pz = 0;
+    if (apart) {
       const root = findRoot(id);
       const m = root != null ? mids.get(root) : undefined;
       if (root != null && m != null) {
@@ -146,16 +159,13 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
         a = m + d;
         const k = `${l}|${root}`, sp = pieceSpan.get(k);
         pieceSpan.set(k, sp ? [Math.min(sp[0], d), Math.max(sp[1], d)] : [d, d]);
-        const R = f.r * q;
-        out[id] = [R * Math.cos(a) + PUSH * Math.cos(m), f.y, R * Math.sin(a) + PUSH * Math.sin(m)];
-        newFrame.set(id, flatFrame(a, [0, -1, 0]));
-        return;
+        px = PUSH * Math.cos(m); pz = PUSH * Math.sin(m);
       }
     }
     if (shape === "ball") {
       const t = theta(l);
       const R = ballR * q;
-      out[id] = [R * Math.sin(t) * Math.cos(a), R * Math.cos(t) - ballR, R * Math.sin(t) * Math.sin(a)];
+      out[id] = [R * Math.sin(t) * Math.cos(a) + px, R * Math.cos(t) - ballR, R * Math.sin(t) * Math.sin(a) + pz];
       // On the ball, "down" is away from its middle (documents hang
       // outside it) and "out" runs toward the bottom.
       const n: V3 = [Math.sin(t) * Math.cos(a), Math.cos(t), Math.sin(t) * Math.sin(a)];
@@ -163,13 +173,13 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
       return;
     }
     const R = f.r * q;
-    out[id] = [R * Math.cos(a), f.y, R * Math.sin(a)];
+    out[id] = [R * Math.cos(a) + px, f.y, R * Math.sin(a) + pz];
     newFrame.set(id, flatFrame(a, [0, -1, 0]));
   };
 
   // How far documents hang in each shape (flat: they lie nearly flat).
-  const hang = shape === "flat" ? 0.25 : shape === "exploded" ? 1.4 : shape === "ball" ? 0.6 : 1;
-  const spread = shape === "exploded" ? 1.15 : 1;
+  const hang = shape === "flat" ? 0.25 : shape === "ball" ? 0.6 : apart ? 1.2 : 1;
+  const spread = apart ? 1.15 : 1;
   const placeDoc = (id: string): void => {
     if (out[id]) return;
     const i = info.get(id)!;
@@ -200,9 +210,9 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
   // Floors, ground, wedges and room, measured again in the new shape.
   const floors: GlobeFloor[] = g.floors.map((f) => {
     const nf: GlobeFloor = { ...f, ...floorAt(f.level) };
-    if (shape !== "exploded") return nf;
-    // An exploded floor is a ring broken into one arc per area, each arc
-    // where its slice went.
+    if (!apart) return nf;
+    // A floor pulled apart is a ring broken into one arc per area, each
+    // arc where its slice went.
     const pieces: NonNullable<GlobeFloor["pieces"]> = [];
     for (const [root, m] of mids) {
       const sp = pieceSpan.get(`${f.level}|${root}`);
@@ -216,7 +226,7 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
   for (const id of ids) { const p = out[id]; minY = Math.min(minY, p[1]); maxR = Math.max(maxR, Math.hypot(p[0], p[2])); }
   const sectors = new Map<string, GlobeSector>();
   for (const [fid, s0] of g.sectors) {
-    if (shape === "ball") {
+    if (shape === "ball" && !apart) {
       // Under the ball, each area's side of the ground, whole: the ball
       // has no floors to lay wedges on.
       sectors.set(fid, { ...s0, r0: 0.12 * ballR, r1: 1.04 * ballR });
@@ -244,7 +254,8 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName): G {
   const res = {
     ...g, pos: out, info: info2, floors, sectors,
     ground: { y: minY - 0.35 * S, R: Math.max(200, maxR * 1.12) },
+    shell: shape === "ball" && !apart ? { y: -ballR, r: ballR } : undefined,
   } as G;
-  byShape.set(shape, res);
+  byShape.set(key, res);
   return res;
 }

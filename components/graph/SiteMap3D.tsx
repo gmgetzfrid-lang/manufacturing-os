@@ -658,6 +658,18 @@ export default function SiteMap3D(props: SiteMapProps) {
       const decks = new THREE.Mesh(deckGeo, deckMat);
       decks.frustumCulled = false; decks.renderOrder = -3;
       scene.add(decks);
+      // The Ball's shell: clear in the middle, a soft edge all round, so the
+      // shape reads as a ball from any side (owner, Dec 8: "this is not a
+      // ball"). Only drawn while the map is a ball in one piece.
+      const shellMat = new THREE.ShaderMaterial({
+        uniforms: { uCol: { value: new THREE.Color() }, uA: { value: 0 } },
+        vertexShader: "varying vec3 vN; varying vec3 vV; void main() { vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }",
+        fragmentShader: "uniform vec3 uCol; uniform float uA; varying vec3 vN; varying vec3 vV; void main() { float f = 1.0 - abs(dot(normalize(vN), normalize(vV))); gl_FragColor = vec4(uCol, uA * (0.12 + 0.88 * pow(f, 2.6))); \n#include <colorspace_fragment>\n }",
+        transparent: true, depthWrite: false,
+      });
+      const shell = new THREE.Mesh(new THREE.SphereGeometry(1, 72, 36), shellMat);
+      shell.frustumCulled = false; shell.renderOrder = -3; shell.visible = false;
+      scene.add(shell);
 
       // ── Ground, territories, contact shadows ───────────────────────────
       const groundTex = groundTexture(THREE);
@@ -780,6 +792,9 @@ export default function SiteMap3D(props: SiteMapProps) {
       let idleTurned = 0;
       /** Last frame the slow turn moved the map. */
       let spinAt = 0;
+      /** Play was pressed: keep turning (not just once round) until Pause
+       *  or a touch. */
+      let playing = false, spinSeen = live.current.spin ?? 0, turningWas = false;
       /** When the view last moved (the camera, or points on their way
        *  somewhere): a view held still gets the full room to open. */
       let stillSince = 0, transitSeen = false;
@@ -1018,7 +1033,8 @@ export default function SiteMap3D(props: SiteMapProps) {
         const tri: number[] = [], col: number[] = [], ln: number[] = [], lc: number[] = [];
         let n = 0;
         const y = g.ground.y + 0.4;
-        for (const [, s] of g.sectors) {
+        // Under the Ball, no wedges: they read as a fan, not a ball's shadow.
+        for (const [, s] of g.shell ? [] : g.sectors) {
           const base = hexLin(KIND[dk ? "dark" : "light"][s.role]);
           const fam = ROLE[s.role].family;
           const stone = fam === "document";
@@ -1085,6 +1101,53 @@ export default function SiteMap3D(props: SiteMapProps) {
         const lane = 14 * (floorPerPx || 2400 / Math.max(1, focalCss()));
         const pos: number[] = [], col: number[] = [];
         const tri: number[] = [], tcol: number[] = [];
+        shell.visible = !!g.shell;
+        if (g.shell) {
+          // The Ball: each floor is a band round the ball in its own color,
+          // with a thin line between floors and between areas, like a
+          // globe's grid: the lines run between things, never through them.
+          const { y: cy, r: R } = g.shell;
+          shell.position.set(0, cy, 0); shell.scale.setScalar(R);
+          shellMat.uniforms.uCol.value.setRGB(...hexLin(dk ? "#9fb0d6" : "#1f2a38"));
+          const fl = g.floors.filter((f) => f.level > 0).sort((a, b) => a.level - b.level);
+          const ts = fl.map((f) => Math.atan2(f.r, f.y - cy));
+          const at = (t: number, u: number): [number, number, number] => [R * Math.sin(t) * Math.cos(u), cy + R * Math.cos(t), R * Math.sin(t) * Math.sin(u)];
+          const NU = 96;
+          const ink = hexLin(dk ? "#9fb0d6" : "#1f2a38"), inkA = dk ? 0.2 : 0.14;
+          fl.forEach((f, k) => {
+            const c = hexLin(KIND[dk ? "dark" : "light"][f.role]);
+            const lo = k === 0 ? ts[0] / 2 : (ts[k - 1] + ts[k]) / 2;
+            const hi = k === fl.length - 1 ? (ts[k] + Math.PI) / 2 : (ts[k] + ts[k + 1]) / 2;
+            const nT = Math.max(2, Math.round((hi - lo) / 0.07));
+            for (let a = 0; a < nT; a++) for (let b = 0; b < NU; b++) {
+              const t0 = lo + ((hi - lo) * a) / nT, t1 = lo + ((hi - lo) * (a + 1)) / nT;
+              const u0 = (Math.PI * 2 * b) / NU, u1 = (Math.PI * 2 * (b + 1)) / NU;
+              const p00 = at(t0, u0), p01 = at(t0, u1), p10 = at(t1, u0), p11 = at(t1, u1);
+              tri.push(...p00, ...p10, ...p11, ...p00, ...p11, ...p01);
+              for (let q = 0; q < 6; q++) tcol.push(c[0], c[1], c[2], deckA);
+            }
+            // The line at the band's top edge, in the band's color.
+            for (let b = 0; b < NU; b++) {
+              const u0 = (Math.PI * 2 * b) / NU, u1 = (Math.PI * 2 * (b + 1)) / NU;
+              pos.push(...at(lo, u0), ...at(lo, u1));
+              col.push(c[0], c[1], c[2], rimA * 0.7, c[0], c[1], c[2], rimA * 0.7);
+              if (k === fl.length - 1) { pos.push(...at(hi, u0), ...at(hi, u1)); col.push(c[0], c[1], c[2], rimA * 0.7, c[0], c[1], c[2], rimA * 0.7); }
+            }
+          });
+          // Between areas: a line from the top band to the bottom one.
+          if (fl.length) {
+            const tTop = ts[0] / 2, tBot = (ts[ts.length - 1] + Math.PI) / 2;
+            const cuts = new Set<number>();
+            for (const [, sct] of g.sectors) cuts.add(+sct.a0.toFixed(4));
+            if (cuts.size > 1) for (const u of cuts) {
+              const nT = 40;
+              for (let a = 0; a < nT; a++) {
+                pos.push(...at(tTop + ((tBot - tTop) * a) / nT, u), ...at(tTop + ((tBot - tTop) * (a + 1)) / nT, u));
+                col.push(ink[0], ink[1], ink[2], inkA, ink[0], ink[1], ink[2], inkA);
+              }
+            }
+          }
+        }
         let ox = 0, oz = 0; // the arc's middle (an exploded floor's slice)
         const quad = (r0: number, r1: number, a0: number, a1: number, c0: number, s0: number, c1: number, s1: number, y: number, c: [number, number, number]) => {
           tri.push(ox + r0 * c0, y, oz + r0 * s0, ox + r1 * c0, y, oz + r1 * s0, ox + r1 * c1, y, oz + r1 * s1,
@@ -1092,7 +1155,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           tcol.push(c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a1,
             c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a0);
         };
-        for (const f of g.floors) {
+        for (const f of g.shell ? [] : g.floors) {
           const c = hexLin(KIND[dk ? "dark" : "light"][f.role]);
           const rIn = f.r * 0.72;
           // The deck's edge: a solid band in the floor's color, so a dark
@@ -1445,6 +1508,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         lastInput = performance.now();
         movedAt = lastInput;
         idleTurned = 0;
+        playing = false;
         cancelFlight();
         // Pressing ends the entrance at once: the map is yours.
         if (performance.now() < buildEnd) endBuild();
@@ -1846,8 +1910,20 @@ export default function SiteMap3D(props: SiteMapProps) {
         syncFocus();
         syncCamera(now);
         syncArrivals(now);
+        // Play: the turn starts now (no wait) and keeps going.
+        const spinNow = live.current.spin ?? 0;
+        if (spinNow !== spinSeen) {
+          spinSeen = spinNow;
+          playing = true; idleTurned = 0; lastInput = Math.min(lastInput, now - T.IDLE_START);
+          if (now < buildEnd) endBuild();
+          wakeUp(600);
+        }
+        if (live.current.motion === false) playing = false;
+        // Tell the button whether the map is turning by itself.
+        const turningNow = now - spinAt < 300;
+        if (turningNow !== turningWas) { turningWas = turningNow; live.current.onTurnChange?.(turningNow); }
         // The slow turn starts by itself: wake for it once it's due.
-        if (now > wakeUntil && !flight && !anyAnimating && now > buildEnd && idleTurned < Math.PI * 2 && now - lastInput > T.IDLE_START) {
+        if (now > wakeUntil && !flight && !anyAnimating && now > buildEnd && (idleTurned < Math.PI * 2 || playing) && now - lastInput > T.IDLE_START) {
           const P0 = live.current;
           if (P0.motion !== false && !reduced && !P0.selectedId && hoverId === null && !pointerIn && !P0.traceId) wakeUp(300);
         }
@@ -1902,7 +1978,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           // A slow turn when nobody has touched it for a while: once round.
           const idle = now - lastInput;
           const sel = P.selectedId;
-          const canTurn = P.motion !== false && !reduced && !sel && hoverId === null && !pointerIn && !P.traceId && now > buildEnd && idleTurned < Math.PI * 2 && !anyAnimating;
+          const canTurn = P.motion !== false && !reduced && !sel && hoverId === null && !pointerIn && !P.traceId && now > buildEnd && (idleTurned < Math.PI * 2 || playing) && !anyAnimating;
           if (canTurn && idle > T.IDLE_START) {
             const ramp = Math.min(1, (idle - T.IDLE_START) / T.IDLE_RAMP);
             const step = (T.IDLE_SPEED / 1000) * dt * ramp;
@@ -2328,17 +2404,25 @@ export default function SiteMap3D(props: SiteMapProps) {
         // junction toward them, and branches from there (a pipe header,
         // not a starburst). The junction follows the things as they move.
         const bundleOn = P.bundle !== false;
-        const jSum = new Map<number, [number, number, number, number]>();
+        // [x, y, z, n, ux, uz]: the things' sum, how many, and the sum of
+        // their directions round the parent (flat), so a parent with its
+        // things all round it (the site over its areas) drops its header
+        // straight down instead of toward wherever most of them crowd
+        // (owner, Dec 8: "why is the line from the epicenter of site off
+        // senter it appears its only going to one thing").
+        const jSum = new Map<number, [number, number, number, number, number, number]>();
         if (bundleOn) for (const e of es) {
           const ia = idx.get(e.a), ib = idx.get(e.b);
           if (ia === undefined || ib === undefined) continue;
           const parent = parentIdx[ib] === ia ? ia : parentIdx[ia] === ib ? ib : -1;
           if (parent < 0) continue;
           const kid = parent === ia ? ib : ia;
-          const sk2 = st.get(ids[kid]);
-          if (!sk2) continue;
-          const t = jSum.get(parent) ?? [0, 0, 0, 0];
+          const sk2 = st.get(ids[kid]), sp2 = st.get(ids[parent]);
+          if (!sk2 || !sp2) continue;
+          const t = jSum.get(parent) ?? [0, 0, 0, 0, 0, 0];
           t[0] += sk2.x; t[1] += sk2.y; t[2] += sk2.z; t[3]++;
+          const hx = sk2.x - sp2.x, hz = sk2.z - sp2.z, hl = Math.hypot(hx, hz);
+          if (hl > 1e-3) { t[4] += hx / hl; t[5] += hz / hl; }
           jSum.set(parent, t);
         }
         const junction = new Map<number, [number, number, number]>();
@@ -2347,7 +2431,10 @@ export default function SiteMap3D(props: SiteMapProps) {
           const sp = st.get(ids[pi]);
           if (!sp) continue;
           const cx = t[0] / t[3], cy = t[1] / t[3], cz = t[2] / t[3];
-          junction.set(pi, [sp.x + (cx - sp.x) * 0.6, sp.y + (cy - sp.y) * 0.55, sp.z + (cz - sp.z) * 0.6]);
+          // How one-sided the things are: 1 all one way, 0 all round.
+          const side = Math.min(1, Math.hypot(t[4], t[5]) / t[3]);
+          const lean = 0.6 * ease.quick(Math.max(0, Math.min(1, (side - 0.3) / 0.5)));
+          junction.set(pi, [sp.x + (cx - sp.x) * lean, sp.y + (cy - sp.y) * 0.55, sp.z + (cz - sp.z) * lean]);
         }
         const trunk = new Map<number, { c: [number, number, number]; a: number; ink: boolean }>();
         let li = 0;
@@ -2684,6 +2771,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         deckMat.opacity = groundFade;
+        shellMat.uniforms.uA.value = (dk ? 0.42 : 0.3) * groundFade;
         let shc = 0;
         const S = Math.max(1, P.globe.floors[0] ? -P.globe.floors[0].y : 200);
         const shadowRoles = (i: number) => { const r = infoArr[i]?.role; return !!r && r !== "document" && r !== "docgroup" && (STRUCTURAL.has(r) || i === hoverId || i === sel || r === "asset"); };
@@ -3053,7 +3141,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         document.removeEventListener("visibilitychange", onVis);
         for (const id of [...labels.keys()]) dropLabel(id);
         nodeMesh?.geometry.dispose(); nodeMesh?.dispose(); nodeMat.dispose();
-        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); atlas.tex.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
+        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); shell.geometry.dispose(); shellMat.dispose(); atlas.tex.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
         (links.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (arcs.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         ground.geometry.dispose(); groundMat.dispose(); groundTex.dispose(); terrMat.dispose();

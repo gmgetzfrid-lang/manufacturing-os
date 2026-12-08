@@ -13,7 +13,7 @@ import { categoryOf } from "@/lib/estateTree";
 
 export type ChipKind = "kind" | "type" | "area" | "project" | "library" | "status" | "person" | "time" | "gap" | "text";
 export interface QueryChip { key: string; kind: ChipKind; label: string; /** [start, end) of the words it came from in the typed text (character offsets) */ span: [number, number] }
-export type MapCommand = { verb: "shape"; shape: "tower" | "flat" | "exploded" | "ball" | "vase" } | { verb: "tour" } | { verb: "present" } | { verb: "reset" } | { verb: "fit" } | { verb: "top" } | { verb: "side" };
+export type MapCommand = { verb: "shape"; shape: "tower" | "flat" | "ball" | "vase" } | { verb: "apart"; on: boolean } | { verb: "tour" } | { verb: "present" } | { verb: "reset" } | { verb: "fit" } | { verb: "top" } | { verb: "side" };
 export interface ParsedQuery { chips: QueryChip[]; /** leftover words, searched as text */ rest: string; command: MapCommand | null; /** reads like a question for the AI ("why…", "what…", ends with ?) */ question: boolean }
 /** Areas the busiest first (a unit drawn twice is one; `code` lets "unit 20"
  *  find it); types, statuses and people the most common first. */
@@ -150,7 +150,7 @@ const SYNONYMS: Array<[string, string]> = [
 
 const COMMANDS = new Map<string, MapCommand>();
 for (const [words, c] of [
-  ["flat|flatten|flattened|lay flat|2d", { verb: "shape", shape: "flat" }], ["explode|exploded|spread|spread out", { verb: "shape", shape: "exploded" }],
+  ["flat|flatten|flattened|lay flat|2d", { verb: "shape", shape: "flat" }], ["explode|exploded|spread|spread out|pull apart|apart|more space|more room", { verb: "apart", on: true }], ["together|close up|put back together", { verb: "apart", on: false }],
   ["ball|sphere|round|globe", { verb: "shape", shape: "ball" }], ["vase", { verb: "shape", shape: "vase" }], ["tower|stack|stacked", { verb: "shape", shape: "tower" }],
   ["tour|guided tour", { verb: "tour" }], ["present|presentation", { verb: "present" }], ["reset|clear|start over", { verb: "reset" }],
   ["fit|fit all|zoom fit|fit screen", { verb: "fit" }], ["top|top view|from above|top down|overhead|plan view", { verb: "top" }], ["side|side view|from side|eye level", { verb: "side" }],

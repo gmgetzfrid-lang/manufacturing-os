@@ -57,7 +57,7 @@ import { KindMark } from "@/components/graph/KindMark";
 import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
 import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
-import { reshape, SHAPES, isShape, type MapShapeName } from "@/lib/mapShapes";
+import { reshape, SHAPES, shapeFromSaved, type MapShapeName } from "@/lib/mapShapes";
 import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, queryFacets, type QueryChip, type MapCommand, type QueryFacet } from "@/lib/mapQuery";
 import { siteFacts, lensItems, lensSummary, teamLens, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
@@ -79,8 +79,8 @@ const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, do
 /** The view you left it on (this browser only): focus, layers, names,
  *  and whether motion is paused. */
 const VIEW_KEY = SITE_VIEW_KEY;
-type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean; shape: MapShapeName; night: boolean };
-const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", night: false };
+type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean; shape: MapShapeName; apart: boolean; night: boolean };
+const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", apart: false, night: false };
 function readView(): SavedView {
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null") as Partial<SavedView> | null;
@@ -90,7 +90,8 @@ function readView(): SavedView {
       aspects: v.aspects && typeof v.aspects === "object" ? v.aspects : {},
       names: v.names !== false,
       still: v.still === true,
-      shape: isShape(v.shape) ? v.shape : "tower",
+      shape: shapeFromSaved(v.shape)?.shape ?? "tower",
+      apart: v.apart === true || shapeFromSaved(v.shape)?.apart === true,
       night: v.night === true,
     };
   } catch { return NO_VIEW; }
@@ -129,7 +130,7 @@ function readWatch(): Set<string> {
   catch { return new Set(); }
 }
 /** The tilt each shape is framed from (a flat map from higher up). */
-const SHAPE_TILT: Record<MapShapeName, number> = { tower: 1.15, flat: 0.62, exploded: 1.12, ball: 1.08, vase: 1.15 };
+const SHAPE_TILT: Record<MapShapeName, number> = { tower: 1.15, flat: 0.62, ball: 1.08, vase: 1.15 };
 
 export default function SiteShowcase({ needs, team = null, starred = null, className = "" }: {
   needs: TodayNeeds;
@@ -167,13 +168,19 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [aspects, setAspects] = React.useState<Partial<Record<Focus, AspectState>>>(saved.aspects);
   const [names, setNames] = React.useState(saved.names);
   const [still, setStill] = React.useState(saved.still);
-  /** The map's shape (Tower, Flat, Exploded, Ball, Vase) and the night map
-   *  (a dark sky on a light page, only when asked for). */
+  // Play starts the slow turn now; the button shows what the map is doing
+  // (owner, Dec 8: "pause and playy button does nothing").
+  const [spin, setSpin] = React.useState(0);
+  const [turning, setTurning] = React.useState(false);
+  /** The map's shape (Tower, Flat, Ball, Vase), pulled apart or not (any
+   *  shape, for more room), and the night map (a dark sky on a light page,
+   *  only when asked for). */
   const [shape, setShape] = React.useState<MapShapeName>(saved.shape);
+  const [apart, setApart] = React.useState(saved.apart);
   const [night, setNight] = React.useState(saved.night);
   React.useEffect(() => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still, shape, night })); } catch { /* a remembered view is a nicety */ }
-  }, [focus, aspects, names, still, shape, night]);
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still, shape, apart, night })); } catch { /* a remembered view is a nicety */ }
+  }, [focus, aspects, names, still, shape, apart, night]);
   // What you watch (this browser), with your starred documents.
   const [watch, setWatch] = React.useState<Set<string>>(() => (typeof window === "undefined" ? new Set() : readWatch()));
   const toggleWatch = React.useCallback((id: string) => {
@@ -265,7 +272,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   }, [holders]);
   const towerGlobe = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { open, tree }) : null), [graph, tree, open]);
   // The same site in the shape you chose: the points glide there.
-  const globe = React.useMemo(() => (towerGlobe ? reshape(towerGlobe, shape) : null), [towerGlobe, shape]);
+  const globe = React.useMemo(() => (towerGlobe ? reshape(towerGlobe, shape, apart) : null), [towerGlobe, shape, apart]);
   const shapeSeen = React.useRef(shape);
   React.useEffect(() => {
     if (shapeSeen.current === shape) return;
@@ -657,6 +664,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const runCommand = (c: MapCommand) => {
     clearFind();
     if (c.verb === "shape") setShape(c.shape);
+    else if (c.verb === "apart") setApart(c.on);
     else if (c.verb === "tour") { if (tourIds.length > 1) setTour({ ids: tourIds, i: 0 }); }
     else if (c.verb === "present") startPresent();
     else if (c.verb === "reset") goSite();
@@ -832,7 +840,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
    *  asked for (dark mode has it anyway). */
   const nightMap = night && !deep;
   const explainLines = explainView({
-    shape, floors: globe.floors, lens: lensSummary(lensNow, view?.total ?? 0, items.length), glows: deep || nightMap,
+    shape, apart, floors: globe.floors, lens: lensSummary(lensNow, view?.total ?? 0, items.length), glows: deep || nightMap,
     biggest: (() => {
       let best: [string, number] | undefined;
       for (const [id, i] of globe.info) if (i.parentId === HUB && i.equipment > (best?.[1] ?? 0)) best = [clean(drawn.get(id)?.label ?? ""), i.equipment];
@@ -945,9 +953,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
             </button>
           )}
           {!reduced && (
-            <button type="button" onClick={() => setStill((s) => !s)} aria-pressed={still} aria-label="Pause motion"
-              title={still ? "Play motion" : "Pause motion"} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}>
-              {still ? <Play aria-hidden className="w-4 h-4" /> : <Pause aria-hidden className="w-4 h-4" />}
+            <button type="button" onClick={() => { if (turning) { setStill(true); setTurning(false); } else { setStill(false); setSpin((n) => n + 1); } }}
+              aria-label={turning ? "Pause: stop the map turning" : "Play: turn the map slowly"}
+              title={turning ? "Pause: stop the map turning" : "Play: turn the map slowly"} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}>
+              {turning ? <Pause aria-hidden className="w-4 h-4" /> : <Play aria-hidden className="w-4 h-4" />}
             </button>
           )}
           <button type="button" onClick={() => setFull((f) => !f)} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}
@@ -970,8 +979,13 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           <span aria-hidden className="w-px h-5 bg-[var(--color-border)] mx-0.5" />
           <LayerToggle {...layers[layers.length - 1]} />
         </div>
-        <div className="hidden @[30rem]/site:block @[56rem]/site:ml-auto">
-          <ShapeMenu shape={shape} onShape={setShape} night={night} onNight={deep ? null : setNight} />
+        <div className="hidden @[30rem]/site:flex items-center gap-1.5 @[56rem]/site:ml-auto">
+          {/* Pull apart: any shape, the areas slid out for more room. */}
+          <button type="button" aria-pressed={apart} onClick={() => setApart((a) => !a)} title={apart ? "Put the areas back together" : "Pull the areas apart, for more room between things"}
+            className={`inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 px-2.5 rounded-full border text-body font-medium shadow-[var(--shadow-xs)] ${apart ? "border-[var(--color-text)] bg-[var(--color-surface-2)] text-[var(--color-text)]" : "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"}`}>
+            <ApartGlyph className="w-4 h-4" /> Pull apart
+          </button>
+          <ShapeMenu shape={shape} onShape={setShape} apart={apart} onApart={setApart} night={night} onNight={deep ? null : setNight} />
         </div>
       </div>
 
@@ -991,7 +1005,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               pins={lensNow === "team"}
               found={searching && placed.ring.size ? placed.ring : null} traceId={traceId}
               frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
-              meta={meta} labels={names} motion={!still} entrance={assemble}
+              meta={meta} labels={names} motion={!still} spin={spin} onTurnChange={setTurning} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid}
               preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
               onSelect={onSelect} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
@@ -1004,7 +1018,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
           <div data-avoid className="absolute right-3 top-3 z-20 flex items-start gap-2 @[30rem]/site:hidden">
-            <ShapeMenu shape={shape} onShape={setShape} night={night} onNight={deep ? null : setNight} compact />
+            <ShapeMenu shape={shape} onShape={setShape} apart={apart} onApart={setApart} night={night} onNight={deep ? null : setNight} compact />
             <LayersPicker items={layers} />
           </div>
           {/* The camera pad: turn, tilt, zoom, straight down, the whole site,
@@ -1392,6 +1406,7 @@ const FACET_ROLE: Partial<Record<QueryFacet["kind"], MapRole>> = { area: "area",
 function commandWords(c: MapCommand): string {
   switch (c.verb) {
     case "shape": return `Change the shape to ${SHAPES.find((s) => s.key === c.shape)?.label ?? c.shape}`;
+    case "apart": return c.on ? "Pull the areas apart" : "Put the areas back together";
     case "tour": return "Start the tour";
     case "present": return "Present the map";
     case "reset": return "Show the whole site again";
@@ -1403,10 +1418,10 @@ function commandWords(c: MapCommand): string {
 }
 
 /** Explain this view: what the map shows right now, in a few lines. */
-function explainView(v: { shape: MapShapeName; glows: boolean; floors: Array<{ label: string }>; lens: string; biggest?: [string, number]; picked: string | null; only: string | null; watched: number; answer: string | null }): string[] {
+function explainView(v: { shape: MapShapeName; apart?: boolean; glows: boolean; floors: Array<{ label: string }>; lens: string; biggest?: [string, number]; picked: string | null; only: string | null; watched: number; answer: string | null }): string[] {
   const sh = SHAPES.find((s) => s.key === v.shape)!;
   const floors = v.floors.map((f) => { const [w, n] = f.label.split(" · "); return n ? `${n} ${w.toLowerCase()}` : w.toLowerCase(); });
-  const out = [`${sh.label} shape. ${sh.hint.replace(/: /, ", ")}.`];
+  const out = [`${sh.label} shape${v.apart ? ", pulled apart" : ""}. ${sh.hint.replace(/: /, ", ")}.`];
   if (floors.length) out.push(`From the top: ${floors.length > 1 ? `${floors.slice(0, -1).join(", ")} and ${floors[floors.length - 1]}` : floors[0]}.`);
   if (v.biggest && v.biggest[1] > 0) out.push(`Most equipment: ${v.biggest[0]} (${v.biggest[1].toLocaleString("en-US")}).`);
   out.push(v.lens);
@@ -1425,17 +1440,44 @@ function ShapeGlyph({ shape, className = "w-4 h-4" }: { shape: MapShapeName; cla
     <svg aria-hidden viewBox="0 0 16 16" className={className}>
       {shape === "tower" && <><ellipse cx="8" cy="3.5" rx="3" ry="1.2" {...p} /><ellipse cx="8" cy="8" rx="4.8" ry="1.6" {...p} /><ellipse cx="8" cy="12.8" rx="6.3" ry="1.9" {...p} /></>}
       {shape === "flat" && <><ellipse cx="8" cy="8.5" rx="6.8" ry="3.6" {...p} /><ellipse cx="8" cy="8.5" rx="4.2" ry="2.2" {...p} /><circle cx="8" cy="8.5" r="0.9" fill="currentColor" /></>}
-      {shape === "exploded" && <><rect x="1.5" y="2" width="5" height="4" rx="1" {...p} /><rect x="9.5" y="2" width="5" height="4" rx="1" {...p} /><rect x="1.5" y="10" width="5" height="4" rx="1" {...p} /><rect x="9.5" y="10" width="5" height="4" rx="1" {...p} /></>}
       {shape === "ball" && <><circle cx="8" cy="8" r="6.3" {...p} /><ellipse cx="8" cy="8" rx="6.3" ry="2.2" {...p} /><path d="M8 1.7v12.6" {...p} /></>}
       {shape === "vase" && <path d="M5.5 1.8h5M6.2 1.8c0 2.2-3.7 3.6-3.7 7.2 0 3 2.4 5.2 5.5 5.2s5.5-2.2 5.5-5.2c0-3.6-3.7-5-3.7-7.2" {...p} />}
     </svg>
   );
 }
 
-/** The map's shape, and the night map: one small menu. The points glide
- *  to the new shape; the choice is remembered. */
-function ShapeMenu({ shape, onShape, night, onNight, compact = false }: {
-  shape: MapShapeName; onShape: (s: MapShapeName) => void; night: boolean; onNight: ((on: boolean) => void) | null; compact?: boolean;
+/** Pull apart's mark: four slices pulled away from the middle. */
+function ApartGlyph({ className = "w-4 h-4" }: { className?: string }) {
+  const p = { fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className={className}>
+      <path d="M7 1.5A5.5 5.5 0 0 0 1.5 7H7Z" {...p} /><path d="M9 1.5A5.5 5.5 0 0 1 14.5 7H9Z" {...p} />
+      <path d="M7 14.5A5.5 5.5 0 0 1 1.5 9H7Z" {...p} /><path d="M9 14.5A5.5 5.5 0 0 0 14.5 9H9Z" {...p} />
+    </svg>
+  );
+}
+
+/** A switch row in the shape menu (Pull apart, Night map). */
+function MenuSwitch({ on, onToggle, icon, label, hint, compact }: { on: boolean; onToggle: () => void; icon: React.ReactNode; label: string; hint: string; compact: boolean }) {
+  return (
+    <button type="button" aria-pressed={on} onClick={onToggle}
+      className={`w-full flex items-start gap-2.5 px-2.5 py-2 min-h-11 rounded-lg text-left ${hoverTint}`}>
+      {icon}
+      <span className="min-w-0 flex-1">
+        <span className="block text-body font-medium text-[var(--color-text)]">{label}</span>
+        {!compact && <span className="block text-caption text-[var(--color-text-muted)]">{hint}</span>}
+      </span>
+      <span aria-hidden className={`mt-0.5 shrink-0 w-9 h-5 rounded-full p-0.5 transition-colors ${on ? "bg-[var(--color-text)]" : "bg-[var(--color-border-strong)]"}`}>
+        <span className={`block w-4 h-4 rounded-full bg-[var(--color-surface)] transition-transform ${on ? "translate-x-4" : ""}`} />
+      </span>
+    </button>
+  );
+}
+
+/** The map's shape, pulled apart or not, and the night map: one small
+ *  menu. The points glide to the new shape; the choice is remembered. */
+function ShapeMenu({ shape, onShape, apart, onApart, night, onNight, compact = false }: {
+  shape: MapShapeName; onShape: (s: MapShapeName) => void; apart: boolean; onApart: (on: boolean) => void; night: boolean; onNight: ((on: boolean) => void) | null; compact?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
   const box = React.useRef<HTMLDivElement | null>(null);
@@ -1452,11 +1494,11 @@ function ShapeMenu({ shape, onShape, night, onNight, compact = false }: {
     // On a phone the menu hangs from the map's corner (both buttons), not
     // from this button, so it stays on screen; its rows are one line.
     <div ref={box} className={compact ? "" : "relative"}>
-      <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)} title="The map's shape: tower, flat, exploded, ball or vase"
+      <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)} title="The map's shape: tower, flat, ball or vase, and pull apart"
         className={compact ? heroQuiet : "inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-2 pr-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-surface-2)]"}
         aria-label={`Shape: ${now.label}`}>
         <ShapeGlyph shape={shape} />
-        {compact ? "Shape" : <><span className="text-[var(--color-text-muted)]">Shape</span> {now.label}</>}
+        {compact ? "Shape" : <><span className="text-[var(--color-text-muted)]">Shape</span> {now.label}{apart ? ", apart" : ""}</>}
         <ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
@@ -1474,21 +1516,14 @@ function ShapeMenu({ shape, onShape, night, onNight, compact = false }: {
               </button>
             ))}
           </div>
+          <div aria-hidden className="my-1 h-px bg-[var(--color-border)]" />
+          <MenuSwitch on={apart} onToggle={() => onApart(!apart)} compact={compact} label="Pull apart"
+            hint="Any shape, each area slid out from the middle, for more room"
+            icon={<ApartGlyph className="w-5 h-5 mt-0.5 shrink-0 text-[var(--color-text)]" />} />
           {onNight && (
-            <>
-              <div aria-hidden className="my-1 h-px bg-[var(--color-border)]" />
-              <button type="button" aria-pressed={night} onClick={() => onNight(!night)}
-                className={`w-full flex items-start gap-2.5 px-2.5 py-2 min-h-11 rounded-lg text-left ${hoverTint}`}>
-                <Moon aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--color-text)]" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-body font-medium text-[var(--color-text)]">Night map</span>
-                  {!compact && <span className="block text-caption text-[var(--color-text-muted)]">A dark sky behind the map, so what&apos;s lit glows</span>}
-                </span>
-                <span aria-hidden className={`mt-0.5 shrink-0 w-9 h-5 rounded-full p-0.5 transition-colors ${night ? "bg-[var(--color-text)]" : "bg-[var(--color-border-strong)]"}`}>
-                  <span className={`block w-4 h-4 rounded-full bg-[var(--color-surface)] transition-transform ${night ? "translate-x-4" : ""}`} />
-                </span>
-              </button>
-            </>
+            <MenuSwitch on={night} onToggle={() => onNight(!night)} compact={compact} label="Night map"
+              hint="A dark sky behind the map, so what's lit glows"
+              icon={<Moon aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--color-text)]" />} />
           )}
         </div>
       )}

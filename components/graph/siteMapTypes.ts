@@ -29,6 +29,8 @@ export interface SiteMapGlobe {
   /** Where each record sits on the map (itself, or what it's folded
    *  into): ties across the tree land here. */
   place?: Map<string, string>;
+  /** The ball itself (middle's height, radius), when the map is a ball. */
+  shell?: { y: number; r: number };
 }
 
 export interface SiteMapProps {
@@ -67,6 +69,13 @@ export interface SiteMapProps {
   /** false = Pause motion: no idle turn, no ripples that start by
    *  themselves, no entrance. What you start yourself still moves. */
   motion?: boolean;
+  /** Bumped by Play: the slow turn starts now and keeps going until
+   *  Pause, or until you touch the map (owner, Dec 8: "pause and playy
+   *  button does nothing"). */
+  spin?: number;
+  /** Whether the map is turning by itself now, for the Play / Pause
+   *  button to show what it will do. */
+  onTurnChange?: (turning: boolean) => void;
   /** Build the site in, level by level (once per app open). */
   entrance?: boolean;
   /** The kind the view is about: a little larger, named first. */

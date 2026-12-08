@@ -183,7 +183,9 @@ describe("commands and questions", () => {
     const c = (q: string) => parseMapQuery(q, vocab).command;
     expect(c("flatten")).toEqual({ verb: "shape", shape: "flat" });
     expect(c("Make it flat")).toEqual({ verb: "shape", shape: "flat" });
-    expect(c("explode")).toEqual({ verb: "shape", shape: "exploded" });
+    expect(c("explode")).toEqual({ verb: "apart", on: true });
+    expect(c("pull apart")).toEqual({ verb: "apart", on: true });
+    expect(c("put back together")).toEqual({ verb: "apart", on: false });
     expect(c("sphere")).toEqual({ verb: "shape", shape: "ball" });
     expect(c("take a tour")).toEqual({ verb: "tour" });
     expect(c("reset")).toEqual({ verb: "reset" });

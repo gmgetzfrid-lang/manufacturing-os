@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { estateGlobe, HUB } from "@/lib/estate3d";
-import { reshape, SHAPES, isShape } from "@/lib/mapShapes";
+import { reshape, SHAPES, isShape, shapeFromSaved } from "@/lib/mapShapes";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
 const N = (id: string, type: GraphNode["type"], label: string, category?: string): GraphNode => ({ id, type, label, href: "#", degree: 0, ...(category ? { category } : {}) });
@@ -20,7 +20,7 @@ const wrap = (d: number) => Math.atan2(Math.sin(d), Math.cos(d));
 
 describe("the map in other shapes", () => {
   it("knows its shapes, and the tower is the layout as it is", () => {
-    expect(SHAPES.map((s) => s.key)).toEqual(["tower", "flat", "exploded", "ball", "vase"]);
+    expect(SHAPES.map((s) => s.key)).toEqual(["tower", "flat", "ball", "vase"]);
     expect(isShape("ball")).toBe(true);
     expect(isShape("blob")).toBe(false);
     expect(reshape(base, "tower")).toBe(base);
@@ -55,15 +55,16 @@ describe("the map in other shapes", () => {
     expect(r(2)).toBeGreaterThan(r(1) + 0.3 * base.metrics.R0);
   });
 
-  it("an area keeps its side of the map in every shape (only exploded closes it up a little)", () => {
+  it("an area keeps its side of the map in every shape (only pulled apart closes it up a little)", () => {
     for (const s of ["flat", "ball", "vase"] as const) {
       const g = reshape(base, s);
       for (const id of ["cbunit:10", "asset:3", "asset:7"]) expect(Math.abs(wrap(angle(g.pos[id]) - angle(base.pos[id])))).toBeLessThan(1e-6);
     }
   });
 
-  it("exploded opens a gap between areas and spreads the floors", () => {
-    const g = reshape(base, "exploded");
+  it("pull apart opens a gap between areas in every shape", () => {
+    for (const s of SHAPES) {
+    const g = reshape(base, s.key, true);
     const gap = (G: typeof base) => {
       // The smallest angle between two pieces of equipment in different areas.
       const eq = Object.keys(G.pos).filter((id) => G.info.get(id)?.kind === "asset");
@@ -72,9 +73,26 @@ describe("the map in other shapes", () => {
       for (const a of eq) for (const b of eq) if (a < b && area(a) !== area(b)) best = Math.min(best, Math.abs(wrap(angle(G.pos[a]) - angle(G.pos[b]))));
       return best;
     };
-    expect(gap(g)).toBeGreaterThan(gap(base));
-    const depth = (G: typeof base) => Math.min(...Object.values(G.pos).map((p) => p[1]));
-    expect(depth(g)).toBeLessThan(depth(base) * 1.3);
+    // Each area's things slide out from the middle: farther from the axis.
+    const out = (G: typeof base, id: string) => Math.hypot(G.pos[id][0], G.pos[id][2]);
+    const whole = reshape(base, s.key);
+    expect(out(g, "asset:3")).toBeGreaterThan(out(whole, "asset:3"));
+    if (s.key === "tower") expect(gap(g)).toBeGreaterThan(gap(base));
+    // Every floor is drawn as one arc per area.
+    for (const f of g.floors) if (f.level > 0) expect(f.pieces?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("reads an old saved Exploded as the tower pulled apart", () => {
+    expect(shapeFromSaved("exploded")).toEqual({ shape: "tower", apart: true });
+    expect(shapeFromSaved("ball")).toEqual({ shape: "ball", apart: false });
+    expect(shapeFromSaved("blob")).toBeNull();
+  });
+
+  it("the ball is drawn as a ball: a shell, only while in one piece", () => {
+    expect(reshape(base, "ball").shell?.r).toBeGreaterThan(0);
+    expect(reshape(base, "ball", true).shell).toBeUndefined();
+    expect(reshape(base, "flat").shell).toBeUndefined();
   });
 
   it("ball keeps the site on top and every floor on one ball", () => {
