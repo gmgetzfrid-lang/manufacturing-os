@@ -146,7 +146,12 @@ export const ROLE_ICON: Record<MapRole, MapIcon | null> = {
  *  its ring ("ring": a group, showing what it holds), or not at all. */
 export const ICON_MODE: Record<MapRole, "solid" | "ring" | "none"> = {
   site: "solid", area: "solid", asset: "solid", project: "solid", library: "solid", document: "solid",
-  areaGroup: "ring", type: "ring", eqGroup: "ring", projects: "ring", status: "ring", docgroup: "ring", unplaced: "ring",
+  // An equipment type wears its own symbol whole, in its own color, never
+  // small inside a ring (owner, Dec 8: "the circles around the equipment
+  // icons is what makes or atleast contributes to them being
+  // indistinguishable"); its name says how many it holds.
+  type: "solid",
+  areaGroup: "ring", eqGroup: "ring", projects: "ring", status: "ring", docgroup: "ring", unplaced: "ring",
   container: "none",
 };
 

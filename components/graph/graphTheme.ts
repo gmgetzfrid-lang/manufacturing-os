@@ -68,6 +68,33 @@ export const KIND: Record<"light" | "dark", Record<MapRole, string>> = {
     document: "#887764", container: "#94a3b8",
   },
 };
+/** Each type of equipment its own color, the same on its type and on every
+ *  piece of it (owner, Dec 8: "each different type of equipment should be a
+ *  different color and the icons are very har to distinguish"). Twelve
+ *  colors can only sit so far apart with no red, amber, green or pink, so
+ *  each also has its own lightness, and its symbol carries the rest. Found
+ *  by search and held by lib/__tests__/graphPalette.test.ts: at least 9
+ *  apart (OKLab x 100), at least 6 for color-blind eyes, 3:1 on the map,
+ *  clear of the status colors. The equipment floor keeps its kind's teal
+ *  for its deck and name; "equipment" is the color for a type not known. */
+export type EquipKind = "pump" | "compressor" | "exchanger" | "heater" | "column" | "tank" | "vessel" | "reactor" | "filter" | "mixer" | "valve" | "equipment";
+export const EQUIP: Record<"light" | "dark", Record<EquipKind, string>> = {
+  light: {
+    pump: "#3581e5", compressor: "#165e7e", exchanger: "#00878b", heater: "#512e1c", column: "#7164a9", tank: "#737735",
+    vessel: "#193c4d", reactor: "#3a2770", filter: "#6f968a", mixer: "#8386b5", valve: "#666666", equipment: "#4c4c4c",
+  },
+  dark: {
+    pump: "#327feb", compressor: "#54c9fa", exchanger: "#96fbe8", heater: "#eacbb8", column: "#ac8bfe", tank: "#aeb765",
+    vessel: "#b9d8f3", reactor: "#8573bf", filter: "#70a996", mixer: "#8f9bc8", valve: "#76848c", equipment: "#b4b7b7",
+  },
+};
+const isEquipKind = (icon: string | null | undefined): icon is EquipKind => !!icon && icon in EQUIP.light;
+/** A point's color: its equipment type's color when it is a piece of
+ *  equipment or an equipment type and its symbol is known, else its kind's. */
+export function markHex(role: MapRole, icon: string | null | undefined, dark: boolean): string {
+  if ((role === "asset" || role === "type") && isEquipKind(icon)) return EQUIP[dark ? "dark" : "light"][icon];
+  return KIND[dark ? "dark" : "light"][role];
+}
 /** A sheet's 1 px edge on the light page (the fill alone is pale paper). */
 export const SHEET_EDGE_LIGHT = "#806e58";
 

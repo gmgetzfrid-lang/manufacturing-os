@@ -14,7 +14,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  KIND, ROLE, STATUS_HEX, MAP_BG, SHEET_EDGE_LIGHT, deltaE, oklab, brandNeedsGuard, type MapRole,
+  KIND, ROLE, STATUS_HEX, MAP_BG, SHEET_EDGE_LIGHT, EQUIP, deltaE, oklab, brandNeedsGuard, markHex, type MapRole, type EquipKind,
 } from "@/components/graph/graphTheme";
 
 type Mode = "light" | "dark";
@@ -139,6 +139,48 @@ describe("the map palette (design rule C10)", () => {
           // Green (done).
           expect(!(h >= 135 && h <= 165 && c > 0.04), where).toBe(true);
         }
+      });
+    });
+  }
+});
+
+describe("the equipment type colors (owner, Dec 8: each type its own color)", () => {
+  const KINDS = Object.keys(EQUIP.light) as EquipKind[];
+  for (const mode of MODES) {
+    describe(`${mode} mode`, () => {
+      const e = EQUIP[mode];
+      it("has a color for every type", () => {
+        for (const k of KINDS) expect(e[k], k).toMatch(/^#[0-9a-f]{6}$/i);
+      });
+      it("keeps every two types apart (OKLab x100 at least 9, color-blind at least 6)", () => {
+        for (const [a, b] of pairs(KINDS)) {
+          expect(deltaE(e[a], e[b]), `${a} vs ${b}`).toBeGreaterThanOrEqual(9);
+          for (const cvd of Object.keys(MACHADO) as Cvd[]) {
+            expect(deltaE(simulate(e[a], cvd), simulate(e[b], cvd)), `${a} vs ${b}, ${cvd}`).toBeGreaterThanOrEqual(6);
+          }
+        }
+      });
+      it("can be seen on the map (3:1) and stays clear of red, amber and green (at least 11)", () => {
+        for (const k of KINDS) {
+          expect(contrast(e[k], MAP_BG[mode]), k).toBeGreaterThanOrEqual(3);
+          for (const s of STATUS_HEX[mode]) expect(deltaE(e[k], s), `${k} vs ${s}`).toBeGreaterThanOrEqual(11);
+        }
+      });
+      it("has nothing pink, no status hue and no near-green", () => {
+        for (const k of KINDS) {
+          const [, c, h] = oklch(e[k]);
+          const where = `${k} ${e[k]}: hue ${h.toFixed(0)}, chroma ${c.toFixed(3)}`;
+          expect(!((h >= 300 || h <= 15) && c > 0.03), where).toBe(true);
+          expect(!(h > 15 && h <= 110 && c > 0.06), where).toBe(true);
+          expect(!(h >= 135 && h <= 165 && c > 0.04), where).toBe(true);
+        }
+      });
+      it("colors a pump and the Pumps type alike, and anything else by its kind", () => {
+        const dark = mode === "dark";
+        expect(markHex("asset", "pump", dark)).toBe(e.pump);
+        expect(markHex("type", "pump", dark)).toBe(e.pump);
+        expect(markHex("asset", null, dark)).toBe(KIND[mode].asset);
+        expect(markHex("area", "unit", dark)).toBe(KIND[mode].area);
       });
     });
   }

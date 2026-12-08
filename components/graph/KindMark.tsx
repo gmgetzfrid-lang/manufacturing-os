@@ -9,7 +9,7 @@
 
 import React from "react";
 import { useTheme } from "@/components/providers/ThemeProvider";
-import { KIND, MAP_BG, ROLE, mixHex, type MapRole } from "@/components/graph/graphTheme";
+import { KIND, MAP_BG, ROLE, markHex, mixHex, type MapRole } from "@/components/graph/graphTheme";
 import { ICON_MODE, ROLE_ICON, SYMBOLS, type MapIcon } from "@/components/graph/mapSymbols";
 
 /** One symbol in a 24 box: its body in `fill`, its cut parts cut out. */
@@ -47,7 +47,8 @@ export function KindMark({ role, icon, size = 12, hollow = false, faded = false,
 }) {
   const { mode } = useTheme();
   const dark = mode === "dark";
-  const fill = KIND[dark ? "dark" : "light"][role];
+  // A pump in the pump's color, a column in the column's (graphTheme EQUIP).
+  const fill = icon ? markHex(role, icon, dark) : KIND[dark ? "dark" : "light"][role];
   const bg = dark ? MAP_BG.dark : MAP_BG.light;
   const cutId = `km${React.useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const sym = icon ?? ROLE_ICON[role];

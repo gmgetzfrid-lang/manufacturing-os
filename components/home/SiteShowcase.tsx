@@ -52,7 +52,7 @@ import { heroQuiet } from "@/components/ui/PageHero";
 import { buildOrgGraph, type GraphNode, type OrgGraph } from "@/lib/orgGraph";
 import { estateGlobe, HUB, type GlobeInfo } from "@/lib/estate3d";
 import { globalGraphHref } from "@/lib/estate/lenses";
-import { themeColor, TYPE_ROLE, type MapRole } from "@/components/graph/graphTheme";
+import { themeColor, TYPE_ROLE, EQUIP, KIND, ROLE, type MapRole, type EquipKind } from "@/components/graph/graphTheme";
 import { KindMark } from "@/components/graph/KindMark";
 import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
 import { categoryOf } from "@/lib/estateTree";
@@ -79,8 +79,8 @@ const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, do
 /** The view you left it on (this browser only): focus, layers, names,
  *  and whether motion is paused. */
 const VIEW_KEY = SITE_VIEW_KEY;
-type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean; shape: MapShapeName; apart: boolean; night: boolean };
-const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", apart: false, night: false };
+type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean; shape: MapShapeName; apart: boolean; night: boolean; key: boolean };
+const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", apart: false, night: false, key: true };
 function readView(): SavedView {
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null") as Partial<SavedView> | null;
@@ -93,6 +93,7 @@ function readView(): SavedView {
       shape: shapeFromSaved(v.shape)?.shape ?? "tower",
       apart: v.apart === true || shapeFromSaved(v.shape)?.apart === true,
       night: v.night === true,
+      key: v.key !== false,
     };
   } catch { return NO_VIEW; }
 }
@@ -178,9 +179,12 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [shape, setShape] = React.useState<MapShapeName>(saved.shape);
   const [apart, setApart] = React.useState(saved.apart);
   const [night, setNight] = React.useState(saved.night);
+  /** The color key on the map's edge: open until you fold it (owner, Dec 8:
+   *  "i dont see a legend for color site unit equipment etc etc"). */
+  const [keyOn, setKeyOn] = React.useState(saved.key);
   React.useEffect(() => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still, shape, apart, night })); } catch { /* a remembered view is a nicety */ }
-  }, [focus, aspects, names, still, shape, apart, night]);
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still, shape, apart, night, key: keyOn })); } catch { /* a remembered view is a nicety */ }
+  }, [focus, aspects, names, still, shape, apart, night, keyOn]);
   // What you watch (this browser), with your starred documents.
   const [watch, setWatch] = React.useState<Set<string>>(() => (typeof window === "undefined" ? new Set() : readWatch()));
   const toggleWatch = React.useCallback((id: string) => {
@@ -246,6 +250,9 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [mapBox, setMapBox] = React.useState({ w: 0, h: 0 });
   const [overlays, setOverlays] = React.useState<Rect[]>([]);
   const [sheetH, setSheetH] = React.useState(0);
+  // A tapped bubble asks for its group's list: the phone sheet opens all
+  // the way for that pick (each tap a new number).
+  const [sheetAll, setSheetAll] = React.useState<{ id: string; n: number } | null>(null);
   const listRef = React.useRef<HTMLDivElement | null>(null);
   const findRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -326,6 +333,29 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     : views?.needs.total ? "needs" : views?.week.total || !teamView ? "week" : "team";
   const view = lensNow === "team" ? teamView : views?.[lensNow] ?? null;
   const items = React.useMemo(() => view?.items ?? [], [view]);
+  /** The key: what this view draws, in the colors it draws them. */
+  const keyData = React.useMemo<KeyData | null>(() => {
+    if (!globe) return null;
+    const roles = new Set<MapRole>();
+    const kinds = new Map<EquipKind, number>();
+    for (const inf of globe.info.values()) {
+      roles.add(inf.role);
+      const ic = inf.icon as EquipKind | null | undefined;
+      if ((inf.role === "asset" || inf.role === "type") && ic && ic in EQUIP.light) kinds.set(ic, (kinds.get(ic) ?? 0) + (inf.role === "asset" ? 1 : 0));
+    }
+    const lit: KeyLit[] = lensNow === "needs" ? [{ color: colors.late, label: "Late", how: "fill" }, { color: colors.turn, label: "Waiting on you", how: "fill" }]
+      : lensNow === "gaps" ? [{ color: colors.gap, label: "A gap: no documents, or on no equipment", how: "outline" }]
+      : lensNow === "week" ? [{ color: colors.changed, label: "Changed this week", how: "dot" }]
+      : lensNow === "work" ? [{ color: colors.out, label: "Checked out", how: "dot" }, { color: colors.draft, label: "Draft", how: "ring" }]
+      : [];
+    return {
+      kinds: KEY_KINDS.filter((r) => roles.has(r)),
+      equip: [...kinds].sort((a, b) => b[1] - a[1] || SYMBOLS[a[0]].label.localeCompare(SYMBOLS[b[0]].label)).map(([k]) => k),
+      groups: [...roles].some((r) => RING_ROLES.has(r)),
+      unplaced: roles.has("unplaced"),
+      lit,
+    };
+  }, [globe, lensNow, colors]);
   /** What's lit, counted on every group above it. */
   const roll = React.useMemo(() => (globe ? rollUp(items, globe.info) : new Map<string, SevTally>()), [globe, items]);
 
@@ -436,7 +466,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     setFlyFor({ id, nonce: Date.now() });
   }, [drawn, selected, remember]);
 
-  const clearPick = React.useCallback(() => { remember(selected?.id, null); setSelected(null); }, [selected, remember]);
+  const clearPick = React.useCallback(() => { remember(selected?.id, null); setSelected(null); setSheetAll(null); }, [selected, remember]);
   /** "Site": let go and frame the whole site again. */
   const goSite = React.useCallback(() => { clearPick(); setIsolate(null); setRefit((r) => r + 1); }, [clearPick]);
 
@@ -866,7 +896,11 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const recId = selected ? selected.ref ?? selected.id : null;
   const selItems = selected ? items.filter((it) => it.id === recId || below?.has(it.at)) : [];
   const selRoll = selected && selInfo && STRUCTURAL.has(selInfo.role) ? roll.get(selected.id) ?? null : null;
-  const selWords = selRoll ? { text: rollWords(selRoll), color: colors[worstSev(selRoll)] } : null;
+  // Gaps say which kind: "it just tells me there's gaps, I can't click and
+  // find out what it's talking about".
+  const selGaps = gapWords(selItems);
+  const selWords = selGaps && selRoll && worstSev(selRoll) === "gap" ? { text: selGaps, color: colors.gap }
+    : selRoll ? { text: rollWords(selRoll), color: colors[worstSev(selRoll)] } : null;
   const selLines = selected && selected.type !== "document" ? records.get(recId!) ?? [] : [];
   const chain: Crumb[] | null = selected ? chainIds.filter((id) => id !== HUB).map((id) => ({ id, label: clean(drawn.get(id)?.label ?? id) })) : null;
   const parentId = selInfo?.parentId ?? null;
@@ -931,15 +965,18 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           {/* What's in view, read out when it changes. */}
           <p className="sr-only" aria-live="polite">{inView}</p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <Link href="/graph" className={heroQuiet} title="The full map: every link, paths between things, insights">
+        {/* On a 320 px phone the row has to fit 254 px: tighter gaps, a
+            narrower Full map, and Tour steps aside (Present does the same
+            walk, full screen, with captions). */}
+        <div className="flex items-center gap-1.5 @[30rem]/site:gap-2 shrink-0">
+          <Link href="/graph" className={`${heroQuiet} @max-[30rem]/site:px-2.5`} title="The full map: every link, paths between things, insights">
             Full map <ArrowUpRight aria-hidden className="w-4 h-4" />
           </Link>
           {tourIds.length > 1 && (
             <button type="button" onClick={() => setTour((t) => (t ? null : { ids: tourIds, i: 0 }))} aria-pressed={!!tour}
               aria-label={tour ? `Stop the tour (${tour.i + 1} of ${tour.ids.length})` : "Tour: fly to each one in the list"}
               title={tour ? "Stop the tour" : "Fly to each one in the list, one after another"}
-              className={`${heroQuiet} @max-[30rem]/site:!px-0 @max-[30rem]/site:w-10 @max-[30rem]/site:pointer-coarse:w-11`}>
+              className={`${heroQuiet} @max-[30rem]/site:!px-0 @max-[30rem]/site:w-10 @max-[30rem]/site:pointer-coarse:w-11 ${tour || !presentIds.length ? "" : "@max-[20rem]/site:hidden"}`}>
               {tour ? <Square aria-hidden className="w-4 h-4" /> : <Route aria-hidden className="w-4 h-4" />}
               <span className="hidden @[30rem]/site:inline tabular-nums">{tour ? `${tour.i + 1} of ${tour.ids.length}` : "Tour"}</span>
             </button>
@@ -1008,7 +1045,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               meta={meta} labels={names} motion={!still} spin={spin} onTurnChange={setTurning} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid}
               preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
-              onSelect={onSelect} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
+              onSelect={onSelect} onBadge={(n) => { onSelect(n); setSheetAll((x) => ({ id: n.id, n: (x?.n ?? 0) + 1 })); }} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
             />
           </Suspense>
           {/* Where you are: the pick's chain, Back; or the way back to the
@@ -1020,7 +1057,34 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           <div data-avoid className="absolute right-3 top-3 z-20 flex items-start gap-2 @[30rem]/site:hidden">
             <ShapeMenu shape={shape} onShape={setShape} apart={apart} onApart={setApart} night={night} onNight={deep ? null : setNight} compact />
             <LayersPicker items={layers} />
+            {keyData && <KeyPicker data={keyData} />}
           </div>
+          {/* The color key, on the edge across from the camera pad: what
+              each color and symbol is, for what this view draws. */}
+          {keyData && !present && !explain && (
+            <div data-avoid className="absolute left-3 top-1/2 -translate-y-1/2 z-20 hidden @[30rem]/site:block">
+              {keyOn ? (
+                <div role="region" aria-label="Color key"
+                  className="w-48 overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_92%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] p-2.5"
+                  style={{ maxHeight: Math.max(160, Math.min(460, (mapBox.h || 600) - 150)) }}>
+                  <div className="flex items-center gap-1 -mt-1 -mr-1.5">
+                    <p className="flex-1 text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">Key</p>
+                    <button type="button" onClick={() => setKeyOn(false)} aria-label="Fold the key away" title="Fold the key away"
+                      className={`w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
+                      <ChevronLeft aria-hidden className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <MapKeyBody data={keyData} />
+                </div>
+              ) : (
+                <button type="button" onClick={() => setKeyOn(true)} aria-label="Show the color key" title="What each color and symbol is"
+                  className="site-chip pointer-events-auto">
+                  <KeySwatches data={keyData} />
+                  <span className="text-body font-medium text-[var(--color-text)]">Key</span>
+                </button>
+              )}
+            </div>
+          )}
           {/* The camera pad: turn, tilt, zoom, straight down, the whole site,
               a picture. A desk only (fingers have the gestures). */}
           {!present && !(findOpen && wide) && (
@@ -1153,7 +1217,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           </p>
           {/* A phone: the pick's card is a sheet over the map's foot. */}
           {sheetOn && selected && !present && (
-            <PhoneSheet title={clean(selected.label)} kindLine={kindLine} up={up.label}
+            <PhoneSheet title={clean(selected.label)} kindLine={kindLine} up={up.label} openAll={sheetAll?.id === selected.id ? sheetAll.n : 0}
               onUp={() => (up.id ? select(up.id) : goSite())}
               href={(selRec ?? selected).href} onClose={clearPick} mapH={mapBox.h} deep={deep} reduced={reduced} onHeight={setSheetH}>
               {card(true)}
@@ -1476,6 +1540,11 @@ function MenuSwitch({ on, onToggle, icon, label, hint, compact }: { on: boolean;
 
 /** The map's shape, pulled apart or not, and the night map: one small
  *  menu. The points glide to the new shape; the choice is remembered. */
+/** The map's phone corner: Shape, Layers and Key side by side on a 320 px
+ *  phone. Narrower sides than a page button, no chevron; still 44 px tall
+ *  on touch. */
+const mapChip = heroQuiet.replace("px-3.5", "px-2.5");
+
 function ShapeMenu({ shape, onShape, apart, onApart, night, onNight, compact = false }: {
   shape: MapShapeName; onShape: (s: MapShapeName) => void; apart: boolean; onApart: (on: boolean) => void; night: boolean; onNight: ((on: boolean) => void) | null; compact?: boolean;
 }) {
@@ -1495,11 +1564,11 @@ function ShapeMenu({ shape, onShape, apart, onApart, night, onNight, compact = f
     // from this button, so it stays on screen; its rows are one line.
     <div ref={box} className={compact ? "" : "relative"}>
       <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)} title="The map's shape: tower, flat, ball or vase, and pull apart"
-        className={compact ? heroQuiet : "inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-2 pr-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-surface-2)]"}
+        className={compact ? mapChip : "inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-2 pr-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-surface-2)]"}
         aria-label={`Shape: ${now.label}`}>
         <ShapeGlyph shape={shape} />
         {compact ? "Shape" : <><span className="text-[var(--color-text-muted)]">Shape</span> {now.label}{apart ? ", apart" : ""}</>}
-        <ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
+        {!compact && <ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />}
       </button>
       {open && (
         <div className={`ui-float ui-float-in absolute right-0 top-full mt-1.5 z-40 ${compact ? "w-60 max-h-[296px] overflow-y-auto overscroll-contain" : "w-72"} max-w-[calc(100vw-3rem)] origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1`}>
@@ -1567,6 +1636,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Needs you", "What's late or waiting on you, and where. Start here."],
     ["This week", "What changed in the last 7 days."],
     ["Gaps", "Equipment with no documents, documents on no equipment. Fix these so search and packages find the right drawings."],
+    ["Bubbles", "\u201c3 need you\u201d, \u201c26 gaps\u201d: tap one to see each thing it counts. A gap's Tie it opens it on the Full map to link it."],
     ["In work", "Drafts and checked-out files, and who has them."],
     ...(team ? [["Team", "Where your team worked lately, and who did what."] as [string, string]] : []),
     ["Tour", "Flies to each one in the list and opens its card. Touch the map or Esc to stop."],
@@ -1581,6 +1651,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Watch", "On the card: a dashed ring marks it on the map. Your starred documents are ringed too."],
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
+    ["Key", "What each color and symbol is, for this view. Each equipment type has its own color."],
   ];
   const kinds: MapRole[] = ["area", "type", "asset", "document", "library", "status", "project"];
   const names: Record<string, string> = { area: "Operating areas", type: "Equipment types", asset: "Equipment", document: "Documents", library: "Libraries", status: "Document status", project: "Projects" };
@@ -1733,6 +1804,116 @@ function LayerToggle({ on, label, title, onClick, role, hollow, faded, count }: 
 
 /** The layers as one picker (a phone): "Layers", then the same one-click
  *  switches in a small panel that stays open while you flip them. */
+/** The color key's rows (owner, Dec 8: "i dont see a legend for color site
+ *  unit equipment etc etc"): the kinds this view draws, each equipment type
+ *  in its own color, a ring for a group, and what the lit colors mean. */
+type KeyLit = { color: string; label: string; how: "fill" | "outline" | "dot" | "ring" };
+type KeyData = { kinds: MapRole[]; equip: EquipKind[]; groups: boolean; unplaced: boolean; lit: KeyLit[] };
+const KEY_KINDS: MapRole[] = ["site", "area", "project", "library", "status", "document"];
+const RING_ROLES = new Set<MapRole>(["areaGroup", "eqGroup", "projects", "docgroup"]);
+const KEY_NAME: Partial<Record<MapRole, string>> = { site: "Site", area: "Operating area", project: "Project", library: "Library", status: "Document status", document: "Document" };
+const equipName = (k: EquipKind) => (k === "equipment" ? "Other equipment" : SYMBOLS[k].label);
+
+function MapKeyBody({ data }: { data: KeyData }) {
+  const row = "flex items-center gap-2 min-h-6 text-caption text-[var(--color-text)]";
+  return (
+    <div className="space-y-2">
+      <ul className="space-y-0.5">
+        {data.kinds.map((r) => <li key={r} className={row}><KindMark role={r} size={14} />{KEY_NAME[r] ?? ROLE[r].label}</li>)}
+        {data.groups && (
+          <li className={row}>
+            <svg aria-hidden width={14} height={14} viewBox="0 0 24 24" className="shrink-0 text-[var(--color-text-muted)]"><circle cx={12} cy={12} r={9.5} fill="none" stroke="currentColor" strokeWidth={3} /></svg>
+            A group: its name says how many
+          </li>
+        )}
+        {data.unplaced && <li className={row}><KindMark role="unplaced" size={14} />Not placed yet</li>}
+      </ul>
+      {data.equip.length > 0 && (
+        <div>
+          <p className="text-caption font-medium text-[var(--color-text-muted)]">Equipment, by type</p>
+          <ul className="mt-0.5 grid grid-cols-1 gap-y-0.5">
+            {data.equip.map((k) => <li key={k} className={row}><KindMark role="asset" icon={k} size={14} />{equipName(k)}</li>)}
+          </ul>
+          <p className="mt-0.5 text-caption text-[var(--color-text-faint)]">The type is the larger one.</p>
+        </div>
+      )}
+      {data.lit.length > 0 && (
+        <div>
+          <p className="text-caption font-medium text-[var(--color-text-muted)]">Lit up</p>
+          <ul className="mt-0.5 space-y-0.5">
+            {data.lit.map((l) => (
+              <li key={l.label} className={row}>
+                <svg aria-hidden width={14} height={14} viewBox="0 0 24 24" className="shrink-0">
+                  {l.how === "fill" && <circle cx={12} cy={12} r={9} fill={l.color} />}
+                  {l.how === "outline" && <circle cx={12} cy={12} r={8.5} fill="none" stroke={l.color} strokeWidth={3} />}
+                  {l.how === "dot" && <><circle cx={12} cy={12} r={9} fill="none" stroke="var(--color-border-strong)" strokeWidth={2} /><circle cx={18} cy={6} r={5} fill={l.color} /></>}
+                  {l.how === "ring" && <><circle cx={12} cy={12} r={9} fill="none" stroke="var(--color-border-strong)" strokeWidth={2} /><circle cx={18} cy={6} r={4} fill="none" stroke={l.color} strokeWidth={2.5} /></>}
+                </svg>
+                <span className="min-w-0">{l.label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The folded key: a few of its colors, so you know what it is. */
+function KeySwatches({ data }: { data: KeyData }) {
+  return (
+    <span aria-hidden className="inline-flex items-center -space-x-0.5">
+      {data.kinds.slice(1, 2).map((r) => <KindMark key={r} role={r} size={14} />)}
+      {data.equip.slice(0, 3).map((k) => <KindMark key={k} role="asset" icon={k} size={14} />)}
+    </span>
+  );
+}
+
+/** The phone's Key button: three of the map's colors in a small cluster,
+ *  the width of an icon. */
+function KeyDots({ data }: { data: KeyData }) {
+  const dark = useTheme().mode === "dark";
+  const cols = [
+    ...data.equip.slice(0, 2).map((k) => EQUIP[dark ? "dark" : "light"][k]),
+    ...data.kinds.slice(1).map((r) => KIND[dark ? "dark" : "light"][r]),
+  ].slice(0, 3);
+  return (
+    <span aria-hidden className="relative inline-block w-4 h-4 shrink-0">
+      {cols.map((c, i) => (
+        <span key={i} className="absolute w-2 h-2 rounded-full" style={{ background: c, left: i === 1 ? 8 : i === 2 ? 4 : 0, top: i === 2 ? 8 : 1 }} />
+      ))}
+    </span>
+  );
+}
+
+/** A phone: the key behind a button on the map's corner, beside Layers. */
+function KeyPicker({ data }: { data: KeyData }) {
+  const [open, setOpen] = React.useState(false);
+  const box = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent | TouchEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("touchstart", away);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("touchstart", away); };
+  }, [open]);
+  useEscapeClose(() => setOpen(false), open);
+  return (
+    <div ref={box} className="relative @[30rem]/site:hidden">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={mapChip} aria-label="Color key" title="What each color and symbol is">
+        <KeyDots data={data} />
+        Key
+      </button>
+      {open && (
+        <div role="region" aria-label="Color key"
+          className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-60 max-w-[calc(100vw-3rem)] max-h-[60vh] overflow-y-auto overscroll-contain origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+          <MapKeyBody data={data} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function LayersPicker({ items }: { items: LayerItem[] }) {
   const [open, setOpen] = React.useState(false);
   const box = React.useRef<HTMLDivElement | null>(null);
@@ -1749,7 +1930,7 @@ function LayersPicker({ items }: { items: LayerItem[] }) {
   const off = items.filter((i) => i.on !== i.usual).length;
   return (
     <div ref={box} className="relative @[30rem]/site:hidden">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={heroQuiet}
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={mapChip}
         aria-label={off ? `Layers, ${off} changed` : "Layers"} title={off ? `${off} layer${off === 1 ? "" : "s"} changed` : "What the map shows"}>
         {/* A changed layer shows as a small dot on the icon: the button
             keeps its width on a 320 px phone. */}
@@ -1758,7 +1939,6 @@ function LayersPicker({ items }: { items: LayerItem[] }) {
           {off > 0 && <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[var(--color-text)] ring-2 ring-[var(--color-surface)]" />}
         </span>
         Layers
-        <ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
         <div role="group" aria-label="Show on the map"
@@ -1795,11 +1975,16 @@ function TiedRing({ pct }: { pct: number }) {
  *  a level, Open, close; the name; its kind and first fact. Tap the grab
  *  bar or the name for all of it (85% of the map); swipe down to go back
  *  to the peek, and again to let go. */
-function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, reduced, onHeight, children }: {
+function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, reduced, onHeight, openAll = 0, children }: {
   title: string; kindLine: string; up: string; onUp: () => void; href: string; onClose: () => void;
-  mapH: number; deep: boolean; reduced: boolean; onHeight: (px: number) => void; children: React.ReactNode;
+  mapH: number; deep: boolean; reduced: boolean; onHeight: (px: number) => void;
+  /** Each new number opens the sheet all the way (a tapped bubble asked
+   *  for the list). */
+  openAll?: number; children: React.ReactNode;
 }) {
-  const [all, setAll] = React.useState(false);
+  const [all, setAll] = React.useState(openAll > 0);
+  const [seenOpen, setSeenOpen] = React.useState(openAll);
+  if (openAll !== seenOpen) { setSeenOpen(openAll); if (openAll > 0) setAll(true); }
   const [closing, setClosing] = React.useState(false);
   const [drag, setDrag] = React.useState(0);
   const head = React.useRef<HTMLDivElement | null>(null);
@@ -1894,6 +2079,20 @@ function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, redu
 /** What you picked: its record, what's lit in or under it, what else it's
  *  tied to, and what to do with it. In the phone sheet its head and Open
  *  are the sheet's own. */
+/** What a group's gaps are, in words: "5 gaps here: 3 equipment with no
+ *  documents, 2 documents on no equipment". Null when none are gaps. */
+function gapWords(items: LitItem[]): string | null {
+  let bare = 0, untied = 0;
+  for (const it of items) { if (it.gap === "bare") bare++; else if (it.gap === "untied") untied++; }
+  const n = bare + untied;
+  if (!n) return null;
+  const parts = [
+    bare ? `${bare.toLocaleString("en-US")} equipment with no documents` : "",
+    untied ? `${untied.toLocaleString("en-US")} document${untied === 1 ? "" : "s"} on no equipment` : "",
+  ].filter(Boolean);
+  return `${n.toLocaleString("en-US")} gap${n === 1 ? "" : "s"} here: ${parts.join(", ")}`;
+}
+
 function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink, tools }: {
   tools: { center: () => void; only: boolean; onOnly: () => void; watching: boolean; onWatch: () => void; picture: () => void };
   node: GraphNode; full: GraphNode | null; info: GlobeInfo | null;
@@ -1977,10 +2176,14 @@ function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onCl
           </div>
         </div>
       )}
+      {/* How a gap closes, once, above the list. */}
+      {items.some((it) => it.gap) && (
+        <p className="mt-2 text-caption text-[var(--color-text-muted)]">Tie it opens the Full map with it picked. Press Link there, then pick the other end.</p>
+      )}
       {items.length > 0 && (
         <ul className="mt-3 space-y-0.5">
           {shownItems.map((it) => {
-            const link = it.needKey ? needLink(it.needKey) : it.href;
+            const link = it.needKey ? needLink(it.needKey) : it.gap ? globalGraphHref(it.id) : it.href;
             return (
               <li key={`${it.id}:${it.needKey ?? ""}`} className="flex items-start gap-1" {...trace(it.at)}>
                 <button type="button" onClick={() => onGo(it.id)} className={`min-w-0 flex-1 flex items-start gap-2.5 text-left rounded-lg px-2 py-1.5 -ml-2 min-h-11 ${hoverTint}`}>
@@ -1990,7 +2193,9 @@ function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onCl
                     <span className="block text-caption text-[var(--color-text-muted)]">{it.detail}</span>
                   </span>
                 </button>
-                {link && link !== "#" && <Link href={link} onClick={() => { if (it.needKey) onNeedOpened(it.needKey); }} className="shrink-0 text-body font-medium text-[var(--color-link)] hover:underline min-h-11 inline-flex items-start pt-2 px-1">Open</Link>}
+                {link && link !== "#" && <Link href={link} onClick={() => { if (it.needKey) onNeedOpened(it.needKey); }}
+                  title={it.gap ? (it.gap === "bare" ? "Opens it on the Full map: press Link, then pick a document" : "Opens it on the Full map: press Link, then pick its equipment") : undefined}
+                  className="shrink-0 text-body font-medium text-[var(--color-link)] hover:underline min-h-11 inline-flex items-start pt-2 px-1">{it.gap ? "Tie it" : "Open"}</Link>}
               </li>
             );
           })}

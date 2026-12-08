@@ -123,6 +123,9 @@ export interface SiteMapProps {
    *  and hands it to done. */
   capture?: { nonce: number; done: (png: Blob | null) => void } | null;
   onSelect: (n: GraphNode | null) => void;
+  /** A tap on a count bubble ("26 gaps"): pick its group and show the
+   *  list in full. Falls back to onSelect. */
+  onBadge?: (n: GraphNode) => void;
   /** Double-click: open the record's page. */
   onOpen: (n: GraphNode) => void;
   /** The point under the pointer (for the side list to mark its row). */

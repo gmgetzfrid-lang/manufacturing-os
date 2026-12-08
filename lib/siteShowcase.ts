@@ -130,6 +130,9 @@ export interface LitItem {
   href: string;
   /** The Today item behind it, for "Needs you". */
   needKey?: string;
+  /** A gap's kind: equipment with no documents ("bare"), or a document on
+   *  no equipment ("untied"). */
+  gap?: "bare" | "untied";
 }
 
 export interface NeedLike {
@@ -157,11 +160,11 @@ export function lensItems(lens: Lens, args: {
   const { nodes, facts, place, needs, colors } = args;
   const items: LitItem[] = [];
   let offMap = 0;
-  const add = (id: string, sev: LitSev, detail: string, needKey?: string, title?: string) => {
+  const add = (id: string, sev: LitSev, detail: string, needKey?: string, title?: string, gap?: LitItem["gap"]) => {
     const n = nodes.get(id);
     const at = place.get(id);
     if (!n || !at) { offMap++; return; }
-    items.push({ id, at, title: title ?? n.label, detail, color: colors[sev], sev, href: n.href, needKey });
+    items.push({ id, at, title: title ?? n.label, detail, color: colors[sev], sev, href: n.href, needKey, ...(gap ? { gap } : {}) });
   };
   if (lens === "needs") {
     for (const r of needs) {
@@ -177,8 +180,8 @@ export function lensItems(lens: Lens, args: {
       add(id, "changed", at ? `Changed ${agoShort(Date.parse(at), now)}` : "Changed this week");
     }
   } else if (lens === "gaps") {
-    for (const id of facts.bare) add(id, "gap", "No documents tied to it");
-    for (const id of facts.untied) add(id, "gap", "Not tied to any equipment");
+    for (const id of facts.bare) add(id, "gap", "No documents tied to it", undefined, undefined, "bare");
+    for (const id of facts.untied) add(id, "gap", "Not tied to any equipment", undefined, undefined, "untied");
   } else {
     const out = new Set(facts.out);
     for (const id of facts.out) add(id, "out", `Checked out to ${nodes.get(id)?.meta?.checkedOutBy ?? "someone"}`);

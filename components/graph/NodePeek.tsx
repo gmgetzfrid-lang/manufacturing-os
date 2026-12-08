@@ -184,7 +184,7 @@ export default function NodePeek({
           {onConnect && (
             <button onClick={onConnect} title="Draw a connection: click this node, then the other one" aria-label="Draw a connection"
               className="pointer-coarse:min-h-11 inline-flex items-center justify-center gap-1 text-body font-medium text-[var(--color-text)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 hover:bg-[var(--color-surface-2)]">
-              <Link2 className="w-3.5 h-3.5" />
+              <Link2 aria-hidden className="w-3.5 h-3.5" /> Link
             </button>
           )}
         </div>

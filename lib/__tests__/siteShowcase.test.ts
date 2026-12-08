@@ -131,6 +131,8 @@ describe("what each view lights", () => {
     const g = lensItems("gaps", { nodes: byId, facts, place: shut.place, needs: [], colors });
     expect(g.items.map((i) => i.id).sort()).toEqual(["asset:e", "doc:lost"]);
     expect(g.items.every((i) => i.sev === "gap")).toBe(true);
+    // Each says which kind of gap it is, so the card can say what's missing.
+    expect(Object.fromEntries(g.items.map((i) => [i.id, i.gap]))).toEqual({ "asset:e": "bare", "doc:lost": "untied" });
     const w = lensItems("work", { nodes: byId, facts, place: shut.place, needs: [], colors });
     expect(w.items.map((i) => [i.id, i.detail, i.sev])).toEqual([["doc:t", "Checked out to Rosa K.", "out"], ["doc:lost", "Draft", "draft"]]);
   });

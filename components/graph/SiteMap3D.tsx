@@ -37,7 +37,7 @@ import React from "react";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 import type { SiteMapProps, LitSev } from "@/components/graph/siteMapTypes";
-import { KIND, MAP_BG, ROLE, SHEET_EDGE_LIGHT, ACCENT, themeColor, brandNeedsGuard, type MapRole } from "@/components/graph/graphTheme";
+import { KIND, MAP_BG, ROLE, SHEET_EDGE_LIGHT, ACCENT, themeColor, brandNeedsGuard, markHex, type MapRole } from "@/components/graph/graphTheme";
 import { HUB, type GlobeInfo } from "@/lib/estate3d";
 import { T, ease, chase, motionScale, rippleStarts, buildLength, flightLength, flightLift, traceLength } from "@/lib/graphMotion";
 import { KindMark } from "@/components/graph/KindMark";
@@ -528,7 +528,7 @@ export default function SiteMap3D(props: SiteMapProps) {
   const [ready, setReady] = React.useState(false);
   const [failed, setFailed] = React.useState<string | null>(null);
   const mountRef = React.useRef<HTMLDivElement | null>(null);
-  const badgeEls = React.useRef(new Map<string, HTMLSpanElement>());
+  const badgeEls = React.useRef(new Map<string, HTMLElement>());
   /** Find's matches off the view: a marker on each edge toward them. */
   const edgeEls = React.useRef<Array<HTMLButtonElement | null>>([null, null, null, null]);
   const frameFoundRef = React.useRef<() => void>(() => {});
@@ -894,8 +894,17 @@ export default function SiteMap3D(props: SiteMapProps) {
       const foldBig: number[] = [];
 
       const dark = () => live.current.tone !== "light";
-      const roleRgb = { light: new Map<MapRole, [number, number, number]>(), dark: new Map<MapRole, [number, number, number]>() };
-      for (const r of Object.keys(ROLE) as MapRole[]) { roleRgb.light.set(r, hexLin(KIND.light[r])); roleRgb.dark.set(r, hexLin(KIND.dark[r])); }
+      // A point's own color: a pump in the pump's color, an exchanger in the
+      // exchanger's (graphTheme EQUIP); anything else in its kind's.
+      const markRgb = { light: new Map<string, [number, number, number]>(), dark: new Map<string, [number, number, number]>() };
+      const pointRgb = (i: number, dk: boolean): [number, number, number] => {
+        const inf = infoArr[i];
+        const role = inf?.role ?? "document", icon = inf?.icon ?? null;
+        const key = `${role}|${icon ?? ""}`, m = dk ? markRgb.dark : markRgb.light;
+        let c = m.get(key);
+        if (!c) { c = hexLin(markHex(role, icon, dk)); m.set(key, c); }
+        return c;
+      };
 
       const rebuild = () => {
         const g = live.current.globe;
@@ -2355,7 +2364,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           const kOut = s.k * s.fade * (1 - s.fold);
           // Fill: its kind; late and your turn take the status color; a gap
           // is a hollow amber ring; the pick a step deeper.
-          let col = (dk ? roleRgb.dark : roleRgb.light).get(role)!;
+          let col = pointRgb(i, dk);
           let shape: number = ROLE[role].shape;
           if (sev === 1 || sev === 2) col = [litCol[i * 3], litCol[i * 3 + 1], litCol[i * 3 + 2]];
           else if (sev === 3) { col = [litCol[i * 3], litCol[i * 3 + 1], litCol[i * 3 + 2]]; shape = 5; }
@@ -2462,7 +2471,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           const child = parentIdx[ib] === ia ? ib : ia;
           const role = infoArr[child]?.role ?? "document";
           const inChain = branchOn && chainSet[ia] === 1 && chainSet[ib] === 1;
-          let c = (dk ? roleRgb.dark : roleRgb.light).get(role)!;
+          let c = pointRgb(child, dk);
           // Hairlines: quiet, so the points carry the picture.
           let a = (dk ? 0.3 : 0.24) * Math.min(sa.fade * (1 - sa.fold), sb.fade * (1 - sb.fold));
           if (role === "document" || role === "docgroup") a *= 0.8;
@@ -2604,7 +2613,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           for (let i = 0; i < n && kids < 160; i++) {
             if (parentIdx[i] !== sel || (iso && !iso[i])) continue;
             kids++;
-            const c = (dk ? roleRgb.dark : roleRgb.light).get(infoArr[i]?.role ?? "document")!;
+            const c = pointRgb(i, dk);
             ribLink(sel, i, c, dk ? 0.85 : 0.8, 1.5, pT, trunks);
           }
           const ss = st.get(ids[sel]);
@@ -2904,7 +2913,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (!e) {
             const role = c.i >= 0 ? infoArr[c.i]?.role ?? "document" : c.markRole ?? null;
             const icon = role ? (c.i >= 0 ? infoArr[c.i]?.icon : null) ?? ROLE_ICON[role] : null;
-            const mark = role ? { color: KIND[mode][role], shape: ROLE[role].shape, icon: ICON_MODE[role] === "none" ? null : icon, ring: ICON_MODE[role] === "ring" } : null;
+            const mark = role ? { color: c.i >= 0 ? markHex(role, infoArr[c.i]?.icon, dk) : KIND[mode][role], shape: ROLE[role].shape, icon: ICON_MODE[role] === "none" ? null : icon, ring: ICON_MODE[role] === "ring" } : null;
             const sprite = makeLabel(THREE, c.text, c.tier, dk, mark, c.muted);
             labelLayer.add(sprite);
             e = { sprite, key: c.key, alpha: 0, used: now, shownAt: now };
@@ -2971,8 +2980,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         const spots = badgeSpots(P.badges, W);
         for (const [id, span] of badgeEls.current) {
           const at = spots.get(id);
-          if (!at) { span.style.opacity = "0"; continue; }
+          if (!at) { span.style.opacity = "0"; span.style.pointerEvents = "none"; continue; }
           span.style.opacity = "1";
+          span.style.pointerEvents = "auto";
           span.style.transform = `translate3d(${at[0]}px, ${at[1]}px, 0)`;
         }
 
@@ -3169,6 +3179,8 @@ export default function SiteMap3D(props: SiteMapProps) {
   }, []);
 
   const badges = props.badges;
+  // A bubble's group, so a tap on the bubble opens it.
+  const nodeOf = React.useMemo(() => new Map((props.globe?.nodes ?? []).map((n) => [n.id, n])), [props.globe]);
   return (
     <div ref={mountRef} className="absolute inset-0 overflow-hidden"
       style={{ background: light ? "transparent" : "radial-gradient(120% 90% at 50% 35%, #16204a 0%, #0d1330 45%, #05070f 100%)" }}>
@@ -3186,15 +3198,27 @@ export default function SiteMap3D(props: SiteMapProps) {
           <span data-n className="tabular-nums" />
         </button>
       ))}
-      {/* Counts on what holds lit things: the app's own badge. */}
+      {/* Counts on what holds lit things: the app's own badge. Each is a
+          button: a tap opens that group's card, which lists each one it
+          counts and what it is ("it just tells me there's gaps, I can't
+          click and find out"). Only a bubble on screen takes a tap. */}
+      {/* A pointer shortcut: the keyboard and a screen reader get the same
+          list under the map (the Light up chips), so these stay out of the
+          tab order and out of the reading order. */}
       <div aria-hidden className="absolute inset-0 pointer-events-none overflow-hidden">
-        {badges && [...badges.entries()].sort((a, b) => badgeRank(a[1]) - badgeRank(b[1])).slice(0, 30).map(([id, b]) => (
-          <span key={id} ref={(el) => { if (el) badgeEls.current.set(id, el); else badgeEls.current.delete(id); }}
-            className={`ui-badge whitespace-nowrap absolute left-0 top-0 opacity-0 transition-opacity duration-150 motion-reduce:transition-none ring-[1.5px] ring-[var(--color-surface)] ${b.sev === "late" ? "" : b.sev === "turn" || b.sev === "gap" ? "is-warn" : "is-info"}`}
-            style={{ willChange: "transform" }}>
-            {badgeText(b.n, b.sev)}
-          </span>
-        ))}
+        {badges && [...badges.entries()].sort((a, b) => badgeRank(a[1]) - badgeRank(b[1])).slice(0, 30).map(([id, b]) => {
+          const node = nodeOf.get(id);
+          return (
+            <button key={id} type="button" tabIndex={-1} ref={(el) => { if (el) badgeEls.current.set(id, el); else badgeEls.current.delete(id); }}
+              onClick={() => { if (node) (props.onBadge ?? props.onSelect)(node); }}
+              aria-label={`${badgeWords(b.n, b.sev)}${node ? `: ${node.label.replace(/ · \d+ docs?$/, "")}` : ""}. Show the list`}
+              title={`${badgeWords(b.n, b.sev)}. Show the list`}
+              className={`ui-badge whitespace-nowrap absolute left-0 top-0 opacity-0 pointer-events-none cursor-pointer transition-[opacity,filter] duration-150 motion-reduce:transition-none ring-[1.5px] ring-[var(--color-surface)] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus,currentColor)] after:absolute after:-inset-x-1 after:-inset-y-1 pointer-coarse:after:-inset-y-3 ${b.sev === "late" ? "" : b.sev === "turn" || b.sev === "gap" ? "is-warn" : "is-info"}`}
+              style={{ willChange: "transform" }}>
+              {badgeText(b.n, b.sev)}
+            </button>
+          );
+        })}
       </div>
       {hover && !linkCard && (
         <div className={`absolute z-20 pointer-events-none max-w-[280px] rounded-lg border px-2.5 py-1.5 text-body shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))] animate-[float-in_.14s_var(--ease-out-quick)_backwards] motion-reduce:animate-none ${light
