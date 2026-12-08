@@ -1735,16 +1735,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         // and to the tilt (a ring seen at a slant squeezes the lane at its
         // near and far sides by cos of the tilt), so the edge stays clear
         // of the things all the way round: build them again when that
-        // changes (a new fit, a new size, a new tilt). Up close, the far
-        // side of a ring is seen at a grazing angle from where the camera
-        // really is: there it keeps at least the 8 px clear space too.
+        // changes (a new fit, a new size, a new tilt).
         if (H > 0 && live.current.globe) {
-          const fc = focalCss(), cp = camera.position;
-          let pp = refDist / fc / Math.max(0.18, Math.abs(Math.cos(sph.phi)));
-          for (const f of live.current.globe.floors) {
-            const d = Math.hypot(cp.x, cp.z) + f.r, h = Math.abs(cp.y - f.y), D = Math.hypot(d, h);
-            pp = Math.max(pp, ((8 / 14) * D) / fc / Math.max(0.18, h / Math.max(1, D)));
-          }
+          const pp = refDist / focalCss() / Math.max(0.18, Math.abs(Math.cos(sph.phi)));
           if (Math.abs(pp - floorPerPx) > floorPerPx * 0.15) { floorPerPx = pp; buildFloors(live.current.globe); }
         }
         // The camera pad: one move per press.
