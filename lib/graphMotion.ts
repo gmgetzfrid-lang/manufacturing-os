@@ -72,6 +72,18 @@ export const T = {
   PRESS: 30,
   PICK: 240,
   UNPICK: 160,
+  /** A pick's own links and ties draw in from it (data, so 600 ms). */
+  PICK_LINKS: 600,
+  /** Find: the way down from the site to each match draws in, level by
+   *  level, once a search starts (not on every letter). */
+  FIND_PATH: 700,
+  /** A thing with no room on screen folds into its group (quick: it
+   *  makes room) and opens out again as you come close (a beat slower,
+   *  so a turn of the map never blinks). */
+  FOLD: 300,
+  UNFOLD: 520,
+  /** While the map turns by itself, folding is a slow fade, like haze. */
+  FOLD_TURN: 1400,
   // A slow turn when nobody is touching it: about 150 s a turn.
   IDLE_START: 6000,
   IDLE_RAMP: 1600,

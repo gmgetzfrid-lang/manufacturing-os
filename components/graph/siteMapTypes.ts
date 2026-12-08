@@ -47,8 +47,17 @@ export interface SiteMapProps {
   lightSev?: Map<string, LitSev>;
   /** Lit ids in the side list's order: they ripple once in this order. */
   rippleOrder?: string[];
-  /** Find's matches on the map (ringed in ink, the rest steps back). */
+  /** Find's matches on the map (ringed in ink, the path from the site to
+   *  each drawn firm, the rest steps back). */
   found?: Set<string> | null;
+  /** Find's framing: a new number frames its matches (the search
+   *  settled, or Back to results); null when there's no search, and then
+   *  the camera goes back to where it was before, unless you moved it. */
+  frameFound?: number | null;
+  /** A panel open over the map's right side (Find's results, a pick's
+   *  card): px from the right edge, and how far down. Framing a pick or
+   *  Find's matches keeps them clear of it. */
+  sideRoom?: { right: number; bottom: number } | null;
   /** Trace this point's branch (a list row pointed at), no camera move. */
   traceId?: string | null;
   /** Extra hover-card lines by record id. */

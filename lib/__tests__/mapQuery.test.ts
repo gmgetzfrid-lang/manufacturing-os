@@ -2,7 +2,7 @@
 // back as chips, the rest is searched as text, and one line answers.
 
 import { describe, it, expect } from "vitest";
-import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples } from "@/lib/mapQuery";
+import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, queryFacets } from "@/lib/mapQuery";
 import { findOnMap } from "@/lib/siteShowcase";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
@@ -286,5 +286,29 @@ describe("the answer line", () => {
     const v = queryVocab(big, bigEdges);
     for (const q of ["pumps in crude", "drafts changed this week", "pumps with drafts", "equipment with no documents", "crude", "P-50"]) runMapQuery(parseMapQuery(q, v), big, bigEdges, { now: NOW });
     expect(performance.now() - t0).toBeLessThan(1500);
+  });
+});
+
+describe("narrowing what Find matched", () => {
+  it("splits equipment by area and type, and each split's words narrow the sentence to it", () => {
+    const p = parseMapQuery("equipment", vocab);
+    const hits = runMapQuery(p, nodes, edges, { now: NOW }).hits;
+    const f = queryFacets(hits, p, nodes, edges);
+    const area = f.filter((x) => x.kind === "area");
+    expect(area.map((x) => [x.label, x.n])).toEqual([["Crude Unit", 4], ["Unit 200 Hydrotreater", 2]]);
+    const pumps = f.find((x) => x.kind === "type" && x.label === "Pumps")!;
+    expect(pumps.n).toBe(3);
+    // Tapping it adds its words: the sentence still reads, and narrows.
+    const narrowed = runMapQuery(parseMapQuery(`equipment ${pumps.words} ${area[0].words}`, vocab), nodes, edges, { now: NOW }).hits;
+    expect(narrowed.map((h) => h.id).sort()).toEqual(["asset:p1", "asset:p2"]);
+  });
+  it("leaves out what the sentence already says, and a split that isn't one", () => {
+    const p = parseMapQuery("pumps in crude", vocab);
+    const hits = runMapQuery(p, nodes, edges, { now: NOW }).hits;
+    expect(queryFacets(hits, p, nodes, edges)).toEqual([]);
+    const d = parseMapQuery("documents", vocab);
+    const f = queryFacets(runMapQuery(d, nodes, edges, { now: NOW }).hits, d, nodes, edges);
+    expect(f.some((x) => x.kind === "kind")).toBe(false);
+    expect(f.filter((x) => x.kind === "status").map((x) => [x.label, x.n])).toEqual([["Draft", 3], ["Issued", 3]]);
   });
 });

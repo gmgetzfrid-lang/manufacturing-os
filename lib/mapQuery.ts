@@ -554,3 +554,55 @@ export function queryExamples(vocab: QueryVocab): string[] {
   if (out.length < 3) out.push("documents with no equipment");
   return [...out.slice(0, 3), vocab.types.length ? "equipment with no documents" : "documents with no equipment"].filter((x, i, a) => a.indexOf(x) === i);
 }
+
+// ── Narrowing: how the matches split ───────────────────────────────────
+export interface QueryFacet {
+  kind: "area" | "type" | "kind" | "status";
+  label: string;
+  /** How many of the matches it keeps. */
+  n: number;
+  /** The words added to the sentence to narrow to it (so the chips and
+   *  the sentence stay the one truth). */
+  words: string;
+}
+
+/** Ways to narrow what Find matched, each with how many it keeps: by
+ *  operating area, equipment type, kind and status. A way shows only when
+ *  it truly splits the matches (two or more groups) and the sentence
+ *  doesn't already say it. The biggest groups first, a few each. */
+export function queryFacets(hits: Array<{ id: string; type: GraphNodeType }>, p: ParsedQuery, nodes: GraphNode[], edges: GraphEdge[], per = 4): QueryFacet[] {
+  if (hits.length < 4) return [];
+  const ix = indexOf(nodes, edges);
+  const said = new Set(p.chips.map((c) => c.kind));
+  const out: QueryFacet[] = [];
+  const group = (kind: QueryFacet["kind"], keyOf: (id: string, t: GraphNodeType) => Array<{ key: string; label: string; words: string }>) => {
+    const m = new Map<string, QueryFacet>();
+    let covered = 0;
+    for (const h of hits) {
+      const ks = keyOf(h.id, h.type);
+      if (ks.length) covered++;
+      for (const k of ks) { const was = m.get(k.key); if (was) was.n++; else m.set(k.key, { kind, label: k.label, n: 1, words: k.words }); }
+    }
+    // A split, not one group holding everything.
+    const list = [...m.values()].filter((f) => f.n < hits.length || covered < hits.length);
+    if (list.length < 2 && !(list.length === 1 && list[0].n < hits.length)) return;
+    out.push(...list.sort((a, b) => b.n - a.n || byLabel(a.label, b.label)).slice(0, per));
+  };
+  if (!said.has("area")) group("area", (id) => {
+    const at = ix.byId.get(id)?.type === "asset" ? ix.assetArea.get(id) : ix.docArea.get(id) ?? (ix.area.get(id) ? new Set([ix.area.get(id)!]) : undefined);
+    return [...(at ?? [])].map((a) => ix.byId.get(a)).filter((a): a is GraphNode => !!a).map((a) => ({ key: a.id, label: a.label, words: `in ${a.label}` }));
+  });
+  if (!said.has("type") && !said.has("kind")) group("kind", (_id, t) => (t === "asset" || t === "document" ? [{ key: t, label: KIND_LABEL[t], words: t === "asset" ? "equipment" : "documents" }] : []));
+  if (!said.has("type")) group("type", (id, t) => {
+    if (t !== "asset") return [];
+    const ty = ix.type.get(id);
+    if (!ty) return [];
+    const first = lowerTitle(ty.split(/\s*\/\s*/)[0]);
+    return [{ key: squash(ty), label: ty, words: first.endsWith("s") ? first : `${first}s` }];
+  });
+  if (!said.has("status")) group("status", (id, t) => {
+    const st = t === "document" ? ix.byId.get(id)?.meta?.status?.trim() : undefined;
+    return st ? [{ key: squash(st), label: st, words: st.toLowerCase() }] : [];
+  });
+  return out;
+}

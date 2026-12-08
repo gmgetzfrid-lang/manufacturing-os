@@ -58,7 +58,7 @@ import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSy
 import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
 import { reshape, SHAPES, isShape, type MapShapeName } from "@/lib/mapShapes";
-import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, type QueryChip, type MapCommand } from "@/lib/mapQuery";
+import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, queryFacets, type QueryChip, type MapCommand, type QueryFacet } from "@/lib/mapQuery";
 import { siteFacts, lensItems, lensSummary, teamLens, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
 import MapCrumbs, { type Crumb } from "./MapCrumbs";
@@ -101,6 +101,10 @@ const EMPTY_FIX: Partial<Record<Focus, { key: AspectKey; on: boolean; label: str
   equipment: { key: "bareOnly", on: false, label: "Show all equipment" },
   document: { key: "untiedOnly", on: false, label: "Show all documents" },
 };
+/** The pick's card on a desk floats over the map's right edge, the camera
+ *  pad beside it: this much of the width, from the right. A flight keeps
+ *  the pick clear of both. */
+const CARD_ROOM = 410;
 /** Find lists this many before "Show all". */
 const FIND_ROWS = 8;
 /** Enter opens folded matches to show them, up to this many. */
@@ -208,6 +212,14 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [active, setActive] = React.useState(-1);
   const [findAll, setFindAll] = React.useState(false);
   const [flyAll, setFlyAll] = React.useState<{ ids: string[]; nonce: number } | null>(null);
+  /** The results close once you pick one; the search stays on the map
+   *  (its count in the box takes you back). */
+  const [findShut, setFindShut] = React.useState(false);
+  /** Find's framing: a new number frames the matches; null, no search. */
+  const [findFrame, setFindFrame] = React.useState<number | null>(null);
+  /** Where the open results sit over the map (they frame clear of it). */
+  const [findRect, setFindRect] = React.useState<Rect | null>(null);
+  const findInputRef = React.useRef<HTMLInputElement | null>(null);
   React.useEffect(() => { const t = window.setTimeout(() => setQd(q), 120); return () => window.clearTimeout(t); }, [q]);
   const findId = React.useId();
   const optId = (i: number) => `${findId}-opt-${i}`;
@@ -471,6 +483,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     goTo(backTo.id, { back: true });
   }, [backTo, goTo]);
 
+  /** Back to Find's results, while a search is held after a pick. */
+  const heldFind = React.useRef<(() => void) | null>(null);
   // Esc steps up a level (folding what the pick had open), then lets go,
   // then leaves full screen; Alt+← goes back. Never while typing or while
   // a dialog or menu is open.
@@ -491,6 +505,12 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
         if (!full && (!r || r.bottom <= 0 || r.top >= window.innerHeight)) return;
         e.preventDefault();
         goBack();
+        return;
+      }
+      if (selected && heldFind.current) {
+        // Picked from Find's results: Esc goes back to them.
+        e.preventDefault();
+        heldFind.current();
         return;
       }
       if (selected) {
@@ -544,9 +564,20 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     return { list, ring, drawnN, folded: list.length - drawnN, away: hits.length - list.length };
   }, [hits, globe, drawn]);
   const findRows = findAll ? placed.list : placed.list.slice(0, FIND_ROWS);
-  const clearFind = () => { setQ(""); setQd(""); setActive(-1); setFindAll(false); setTraceId(null); };
-  /** Type it in for them (an example, or a chip taken off). */
-  const setFind = (text: string) => { setQ(text); setQd(text); setActive(-1); setFindAll(false); };
+  const clearFind = () => { setQ(""); setQd(""); setActive(-1); setFindAll(false); setTraceId(null); setFindShut(false); };
+  /** Type it in for them (an example, a chip taken off, a way to narrow). */
+  const setFind = (text: string) => { setQ(text); setQd(text); setActive(-1); setFindAll(false); setFindShut(false); };
+  const findOpen = searching && !findShut;
+  // Once the matches settle, the camera frames them (not on every letter).
+  const ringKey = React.useMemo(() => [...placed.ring].sort().join("|"), [placed.ring]);
+  React.useEffect(() => {
+    if (!searching) { setFindFrame(null); return; }
+    if (!ringKey) return;
+    const t = window.setTimeout(() => setFindFrame(Date.now()), 450);
+    return () => window.clearTimeout(t);
+  }, [searching, ringKey]);
+  /** Ways to narrow the matches (area, type, kind, status), with counts. */
+  const facets = React.useMemo<QueryFacet[]>(() => (graph && parsed && !parsed.command && placed.list.length >= 4 ? queryFacets(placed.list, parsed, graph.nodes, graph.edges, wide ? 4 : 3) : []), [graph, parsed, placed.list, wide]);
   // A phone stacks the list under the map: picking from the list brings the
   // map back on screen, or the pick and its flight happen out of sight.
   const showMap = () => {
@@ -554,7 +585,12 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     const r = mapEl.getBoundingClientRect();
     if (r.top < 0 || r.bottom > window.innerHeight) mapEl.scrollIntoView({ block: "start", behavior: reduced ? "auto" : "smooth" });
   };
-  const pickHit = (h: FindHit) => { goTo(h.id); clearFind(); showMap(); };
+  // Picking a match keeps the search: the list closes, the matches keep
+  // their rings, and the count in the box (or Esc) goes back to them.
+  const pickHit = (h: FindHit) => { goTo(h.id); setFindShut(true); setActive(-1); setTraceId(null); findInputRef.current?.blur(); showMap(); };
+  const backToResults = () => { clearPick(); setFindShut(false); setFindFrame(Date.now()); };
+  const holding = searching && findShut && placed.list.length > 0;
+  React.useEffect(() => { heldFind.current = holding ? backToResults : null; });
 
   // Tour: fly to each one in the view's list in turn, a look at each, then
   // back to the whole site. A touch on the map, Esc or Stop ends it.
@@ -728,7 +764,26 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     mapEl.querySelectorAll("[data-avoid]").forEach((el) => ro.observe(el));
     return () => ro.disconnect();
   }, [mapEl, layoutKey]);
-  const avoid = React.useMemo(() => (sheetOn && sheetH ? [...overlays, { x: 0, y: mapBox.h - sheetH, w: mapBox.w, h: sheetH }] : overlays), [overlays, sheetOn, sheetH, mapBox]);
+  // Where Find's open results lie over the map (a desk): names and the
+  // framing keep clear of them.
+  React.useLayoutEffect(() => {
+    const el = findRef.current;
+    if (!findOpen || !wide || !el || !mapEl) { setFindRect((r) => (r ? null : r)); return; }
+    const measure = () => {
+      const a = el.getBoundingClientRect(), m = mapEl.getBoundingClientRect();
+      const top = Math.max(0, a.top - m.top), bottom = Math.min(m.height, a.bottom - m.top);
+      const next = bottom > top ? { x: Math.round(a.left - m.left), y: Math.round(top), w: Math.round(a.width), h: Math.round(bottom - top) } : null;
+      setFindRect((r) => (r && next && r.x === next.x && r.y === next.y && r.w === next.w && r.h === next.h ? r : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el); ro.observe(mapEl);
+    return () => ro.disconnect();
+  }, [findOpen, wide, mapEl]);
+  const avoid = React.useMemo(() => {
+    const out = sheetOn && sheetH ? [...overlays, { x: 0, y: mapBox.h - sheetH, w: mapBox.w, h: sheetH }] : overlays;
+    return findRect ? [...out, findRect] : out;
+  }, [overlays, sheetOn, sheetH, mapBox, findRect]);
   // How much of the map's width the crumbs leave clear: both 12 px edges,
   // or, with something on the top-right corner (the phone's Layers), up to
   // 8 px short of it.
@@ -935,6 +990,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               arrivals={lensNow === "team" && teamView ? { key: `team:${teamNonce}:${teamView.ripple.join(",")}`, ids: teamView.ripple } : null}
               pins={lensNow === "team"}
               found={searching && placed.ring.size ? placed.ring : null} traceId={traceId}
+              frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
               meta={meta} labels={names} motion={!still} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid}
               preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
@@ -953,7 +1009,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           </div>
           {/* The camera pad: turn, tilt, zoom, straight down, the whole site,
               a picture. A desk only (fingers have the gestures). */}
-          {!present && (
+          {!present && !(findOpen && wide) && (
             <div data-avoid role="group" aria-label="Move the camera"
               className={`absolute top-1/2 -translate-y-1/2 z-20 hidden @[30rem]/site:flex flex-col gap-1 p-1 rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_88%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] ${floatCard ? "right-[364px]" : "right-3"}`}>
               {([
@@ -1116,11 +1172,11 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
             <label className="relative block">
               <span className="sr-only">Find on the map: a tag, a drawing, or a sentence like pumps in crude</span>
               <Search aria-hidden className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-faint)] pointer-events-none" />
-              <input value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); setFindAll(false); }}
-                onFocus={() => setFindFocus(true)} onBlur={() => setFindFocus(false)}
+              <input ref={findInputRef} value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); setFindAll(false); setFindShut(false); }}
+                onFocus={() => { setFindFocus(true); setFindShut(false); }} onBlur={() => setFindFocus(false)}
                 placeholder="Find, or say it: pumps in crude" type="search" enterKeyHint="search" autoComplete="off"
-                role="combobox" aria-expanded={searching} aria-controls={`${findId}-list`} aria-autocomplete="list"
-                aria-activedescendant={searching && active >= 0 ? optId(active) : undefined}
+                role="combobox" aria-expanded={findOpen} aria-controls={`${findId}-list`} aria-autocomplete="list"
+                aria-activedescendant={findOpen && active >= 0 ? optId(active) : undefined}
                 onKeyDown={(e) => {
                   if (e.key === "ArrowDown" && searching) { e.preventDefault(); moveActive(Math.min(active + 1, findRows.length - 1)); }
                   else if (e.key === "ArrowUp" && searching) { e.preventDefault(); moveActive(Math.max(active - 1, -1)); }
@@ -1128,11 +1184,24 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
                     e.preventDefault();
                     const c = (qd === q ? parsed : vocab ? parseMapQuery(q, vocab) : null)?.command;
                     if (c) runCommand(c);
-                    else if (active >= 0 && findRows[active]) pickHit(findRows[active]); else flyToAll();
+                    else if (active >= 0 && findRows[active]) pickHit(findRows[active]);
+                    // One match: straight to it.
+                    else if (qd === q && placed.list.length === 1) pickHit(placed.list[0]);
+                    else flyToAll();
                   }
                   else if (e.key === "Escape" && q) { e.preventDefault(); clearFind(); }
                 }}
-                className="w-full h-11 pl-10 pr-11 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] text-reading text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] [&::-webkit-search-cancel-button]:hidden" />
+                className={`w-full h-11 pl-10 ${holding ? (placed.list.length > 999 ? "pr-[9rem] pointer-coarse:pr-[9.5rem]" : "pr-[8rem] pointer-coarse:pr-[8.5rem]") : "pr-11"} rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] text-reading text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] [&::-webkit-search-cancel-button]:hidden`} />
+              {/* Picked one: the search stays, its count takes you back. */}
+              {holding && (
+                <button type="button" onClick={backToResults} aria-label={`Back to the ${placed.list.length.toLocaleString("en-US")} found`} title="Back to the results (Esc)"
+                  className="group absolute right-10 pointer-coarse:right-12 top-1/2 -translate-y-1/2 h-9 pointer-coarse:h-11 px-0.5 grid place-items-center rounded-full">
+                  {/* The pill is small; the tap area is the field's full height. */}
+                  <span className="h-7 pointer-coarse:h-8 px-2.5 inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface-2)] text-caption font-semibold text-[var(--color-text)] tabular-nums whitespace-nowrap group-hover:border-[var(--color-border-strong)]">
+                    {placed.list.length.toLocaleString("en-US")} found
+                  </span>
+                </button>
+              )}
               {q && (
                 <button type="button" onClick={clearFind} aria-label="Clear the search"
                   className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
@@ -1155,8 +1224,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               </div>
             )}
             {/* Found: right under the box (over the map on a desk). */}
-            {searching && (
-              <div ref={findRef} className="pt-2 @[56rem]/site:pt-1.5 @[56rem]/site:absolute @[56rem]/site:right-0 @[56rem]/site:top-full @[56rem]/site:mt-1.5 @[56rem]/site:w-[420px] @[56rem]/site:max-w-[70vw] @[56rem]/site:max-h-[440px] @[56rem]/site:overflow-y-auto @[56rem]/site:overscroll-contain @[56rem]/site:rounded-xl @[56rem]/site:border @[56rem]/site:border-[var(--color-border)] @[56rem]/site:bg-[var(--color-surface)] @[56rem]/site:p-2 @[56rem]/site:shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))]">
+            {findOpen && (
+              <div ref={findRef} className="pt-2 @[56rem]/site:pt-1.5 @[56rem]/site:absolute @[56rem]/site:right-0 @[56rem]/site:top-full @[56rem]/site:mt-1.5 @[56rem]/site:w-[360px] @[56rem]/site:max-w-[70vw] @[56rem]/site:max-h-[400px] @[56rem]/site:overflow-y-auto @[56rem]/site:overscroll-contain @[56rem]/site:rounded-xl @[56rem]/site:border @[56rem]/site:border-[var(--color-border)] @[56rem]/site:bg-[var(--color-surface)] @[56rem]/site:p-2 @[56rem]/site:shadow-[var(--shadow-md,0_8px_24px_rgba(15,23,42,.12))]">
                 {/* What it understood: each part a chip you can take off. */}
                 {parsed && parsed.chips.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 px-1 pb-2" aria-label="Understood as">
@@ -1188,8 +1257,27 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
                     placed.away ? `${placed.away.toLocaleString("en-US")} not in this view` : "",
                   ].filter(Boolean).join(" · ") : placed.away ? `None in this view (${placed.away.toLocaleString("en-US")} in other views).` : qd.trim().length >= 2 ? "Nothing on the map by that name." : " "}
                 </p>}
+                {/* Ways to narrow it, with how many each keeps: a tap adds
+                    the words to the sentence. */}
+                {facets.length > 0 && (
+                  <div role="group" aria-label="Narrow it down" className="flex items-center gap-1.5 px-1 pb-2 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [mask-image:linear-gradient(to_right,#000_calc(100%-28px),transparent)] pr-6">
+                    <span aria-hidden className="shrink-0 text-caption font-medium text-[var(--color-text-faint)] mr-0.5">Narrow</span>
+                    {facets.slice(0, wide ? 10 : 6).map((f) => (
+                      <button key={`${f.kind}:${f.label}`} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => setFind(`${qd.trim()} ${f.words}`)}
+                        aria-label={`Narrow to ${f.label}: ${f.n.toLocaleString("en-US")}`}
+                        className="shrink-0 inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 px-2.5 rounded-full border border-dashed border-[var(--color-border-strong)] text-body font-medium text-[var(--color-text)] hover:border-solid hover:bg-[var(--color-surface-2)]">
+                        {FACET_ROLE[f.kind] && <KindMark role={FACET_ROLE[f.kind]!} size={12} />}
+                        <span className="max-w-[11rem] truncate">{f.label}</span>
+                        <span className="text-caption text-[var(--color-text-muted)] tabular-nums">{f.n.toLocaleString("en-US")}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <ul id={`${findId}-list`} role="listbox" aria-label="Found on the map" className="space-y-0.5">
-                  {findRows.map((h, i) => {
+                  {findRows.map((h, i, all) => {
+                    // The answer line says what they all are: no need to
+                    // say it again on every row.
+                    const sameWhy = all.length > 1 && all.every((x) => x.why === all[0].why);
                     const at = globe.place.get(h.id)!;
                     const role = TYPE_ROLE[h.type];
                     const icon = h.type === "asset" ? equipmentIcon(byId.get(h.id)) : null;
@@ -1201,7 +1289,9 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
                         {role && <KindMark role={role} icon={icon} size={14} className="mt-1" />}
                         <span className="min-w-0">
                           <span className="block text-body font-medium text-[var(--color-text)] truncate">{h.label}</span>
-                          <span className="block text-caption text-[var(--color-text-muted)] truncate">{h.why}{at !== h.id && drawn.get(at)?.ref !== h.id ? ` · in ${clean(drawn.get(at)?.label ?? "")}` : ""}</span>
+                          {(!sameWhy || (at !== h.id && drawn.get(at)?.ref !== h.id)) && (
+                            <span className="block text-caption text-[var(--color-text-muted)] truncate">{sameWhy ? "" : h.why}{at !== h.id && drawn.get(at)?.ref !== h.id ? `${sameWhy ? "" : " · "}in ${clean(drawn.get(at)?.label ?? "")}` : ""}</span>
+                          )}
                         </span>
                       </li>
                     );
@@ -1228,7 +1318,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
         </div>
 
         {/* The view's list (or the pick's card between a phone and a desk). */}
-        {!(searching && !wide) && !present && (
+        {!(findOpen && !wide) && !present && (
           <div ref={listRef} className={`order-3 border-t border-[var(--color-border)] px-3 sm:px-4 @[56rem]/site:px-5 pt-3 ${fold ? "pb-2" : "pb-3"} ${full ? "max-h-[32dvh] overflow-y-auto" : ""}`}>
             {selected && !sheetOn && !floatCard ? (
               card(false)
@@ -1296,6 +1386,7 @@ const LENS_DOT: Record<Exclude<Lens, "team">, (c: LensColors) => string> = {
 };
 /** The mark on a Find chip: the kind of thing it narrows to. */
 const CHIP_ROLE: Partial<Record<QueryChip["kind"], MapRole>> = { area: "area", type: "asset", project: "project", library: "library", status: "status" };
+const FACET_ROLE: Partial<Record<QueryFacet["kind"], MapRole>> = { area: "area", type: "asset", status: "status" };
 
 /** What a typed command does, in words (Enter does it). */
 function commandWords(c: MapCommand): string {
