@@ -1735,9 +1735,16 @@ export default function SiteMap3D(props: SiteMapProps) {
         // and to the tilt (a ring seen at a slant squeezes the lane at its
         // near and far sides by cos of the tilt), so the edge stays clear
         // of the things all the way round: build them again when that
-        // changes (a new fit, a new size, a new tilt).
+        // changes (a new fit, a new size, a new tilt). Up close, the far
+        // side of a ring is seen at a grazing angle from where the camera
+        // really is: there it keeps at least the 8 px clear space too.
         if (H > 0 && live.current.globe) {
-          const pp = refDist / focalCss() / Math.max(0.18, Math.abs(Math.cos(sph.phi)));
+          const fc = focalCss(), cp = camera.position;
+          let pp = refDist / fc / Math.max(0.18, Math.abs(Math.cos(sph.phi)));
+          for (const f of live.current.globe.floors) {
+            const d = Math.hypot(cp.x, cp.z) + f.r, h = Math.abs(cp.y - f.y), D = Math.hypot(d, h);
+            pp = Math.max(pp, ((8 / 14) * D) / fc / Math.max(0.18, h / Math.max(1, D)));
+          }
           if (Math.abs(pp - floorPerPx) > floorPerPx * 0.15) { floorPerPx = pp; buildFloors(live.current.globe); }
         }
         // The camera pad: one move per press.
@@ -3020,7 +3027,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         for (let i = 0; i < ids.length; i++) { if (sOn[i]) { on++; if (foldTo[i]) fTo++; if ((st.get(ids[i])?.fold ?? 0) > 0.5) fNow++; } }
         const crowd = { visible: vis.length, overlap, touch, tight, minGap: Number.isFinite(minGap) ? Math.round(minGap * 10) / 10 : null, byRole, ex, fold: { on, to: fTo, now: fNow, links: dbgFoldLinks, flips: dbgFlips, back: [...dbgFlipBy.values()].filter((v) => v >= 3).length, who: [...dbgFlipBy].filter(([, v]) => v >= 3).slice(0, 8).map(([i, v]) => `${nodeArr[i]?.label ?? ""}:${infoArr[i]?.role}:${v}`) } };
         dbgFlipBy.clear();
-        return { crowd, probe, anyLit, anyFound, findCam: { pre: !!preFind, movedAt: Math.round(movedAt), flownAt: Math.round(findFlownAt), seen: seenFindFrame, ff: live.current.frameFound ?? null, room: live.current.sideRoom ?? null }, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, Math.round(f.r), f.role, f.label]), ground: live.current.globe.ground };
+        return { crowd, probe, anyLit, anyFound, findCam: { pre: !!preFind, movedAt: Math.round(movedAt), flownAt: Math.round(findFlownAt), seen: seenFindFrame, ff: live.current.frameFound ?? null, room: live.current.sideRoom ?? null }, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, Math.round(f.r), f.role, f.label]), floorLanePx: +(14 * floorPerPx * focalCss() / Math.max(1, sph.radius)).toFixed(1), ground: live.current.globe.ground };
       };
       // Every point drawn as itself: where, how big, what (screen tests).
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
