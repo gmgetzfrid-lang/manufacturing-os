@@ -90,6 +90,11 @@ export const T = {
   IDLE_RAMP: 1600,
   /** rad/s (2.4°/s, under the 6°/s limit). */
   IDLE_SPEED: 0.042,
+  /** With Play on: the turn picks up again this long after a drag, a
+   *  scroll or a click, and this beat after the pointer leaves a thing
+   *  or a pick ends, easing in over IDLE_RAMP. */
+  PLAY_REST: 2500,
+  PLAY_BEAT: 700,
   // The camera following your hand.
   CAM_TAU: 110,
   CAM_TAU_DRAG: 70,

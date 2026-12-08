@@ -25,9 +25,10 @@
 //   new grows out of what it sits in. The camera flies (ease in and out,
 //   rising on a far jump). A pulse runs once down the branch you point at
 //   or tap, then the branch stays inked. What needs you ripples once in
-//   the list's order, then holds still. A slow turn after 6 s untouched.
-//   Pause motion stops whatever starts by itself; reduced motion swaps
-//   instantly.
+//   the list's order, then holds still. With Play on, a slow turn that
+//   holds while you use the map and picks up again by itself; without
+//   Play, one slow turn after 6 s untouched. Pause motion stops whatever
+//   starts by itself; reduced motion swaps instantly.
 // How you use it:
 //   Fingertip picking (the nearest point within reach), a card on hover
 //   with the point's path, counts (badges) on what holds lit things, Find
@@ -885,9 +886,10 @@ export default function SiteMap3D(props: SiteMapProps) {
       let idleTurned = 0;
       /** Last frame the slow turn moved the map. */
       let spinAt = 0;
-      /** Play was pressed: keep turning (not just once round) until Pause
-       *  or a touch. */
-      let playing = false, spinSeen = live.current.spin ?? 0, turningWas = false;
+      /** Play: the last frame something held the turn (the pointer on a
+       *  thing or a line, a pick, a Find trace, a drag, a view change). */
+      let heldAt = 0, spinSeen = live.current.spin ?? 0;
+      const playOn = () => live.current.play === true && live.current.motion !== false && !reduced;
       /** Map units per screen px at the whole view, when the floors were
        *  last built: their colored edge keeps a lane clear of the things. */
       let floorPerPx = 0;
@@ -1680,7 +1682,6 @@ export default function SiteMap3D(props: SiteMapProps) {
         lastInput = performance.now();
         movedAt = lastInput;
         idleTurned = 0;
-        playing = false;
         cancelFlight();
         // Pressing ends the entrance at once: the map is yours.
         if (performance.now() < buildEnd) endBuild();
@@ -1729,7 +1730,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           return;
         }
         if (!drag) {
-          if (e.pointerType !== "touch" && !pointerIn) { pointerIn = true; lastInput = performance.now(); }
+          // Without Play, the pointer on the map holds the idle turn back;
+          // with Play on, only the pointer on a thing or a line holds it.
+          if (e.pointerType !== "touch" && !pointerIn) { pointerIn = true; if (!playOn()) lastInput = performance.now(); }
           const { x, y } = local(e.clientX, e.clientY);
           let i = pickAt(e.clientX, e.clientY);
           // The point you're on stays yours while the pointer is on it or
@@ -1844,7 +1847,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         hoverId = null; hoverEdge = null; edgeAt = null; extra.current.setHover(null);
         live.current.onHoverChange?.(null);
         // The slow turn waits its usual while after the pointer leaves.
-        if (pointerIn) { pointerIn = false; lastInput = performance.now(); }
+        if (pointerIn) { pointerIn = false; if (!playOn()) lastInput = performance.now(); }
         if (!dragging) el.style.cursor = "grab";
         wakeUp();
       };
@@ -2082,22 +2085,24 @@ export default function SiteMap3D(props: SiteMapProps) {
         syncFocus();
         syncCamera(now);
         syncArrivals(now);
-        // Play: the turn starts now (no wait) and keeps going.
+        // Play pressed: the turn starts now (no wait).
         const spinNow = live.current.spin ?? 0;
         if (spinNow !== spinSeen) {
           spinSeen = spinNow;
-          playing = true; idleTurned = 0; lastInput = Math.min(lastInput, now - T.IDLE_START);
+          idleTurned = 0; heldAt = 0; lastInput = Math.min(lastInput, now - T.PLAY_REST);
           if (now < buildEnd) endBuild();
           wakeUp(600);
         }
-        if (live.current.motion === false) playing = false;
-        // Tell the button whether the map is turning by itself.
-        const turningNow = now - spinAt < 300;
-        if (turningNow !== turningWas) { turningWas = turningNow; live.current.onTurnChange?.(turningNow); }
         // The slow turn starts by itself: wake for it once it's due.
-        if (now > wakeUntil && !flight && !anyAnimating && now > buildEnd && (idleTurned < Math.PI * 2 || playing) && now - lastInput > T.IDLE_START) {
+        if (now > wakeUntil && !flight && !anyAnimating && now > buildEnd) {
           const P0 = live.current;
-          if (P0.motion !== false && !reduced && !P0.selectedId && hoverId === null && !pointerIn && !P0.traceId) wakeUp(300);
+          if (playOn()) {
+            // Held by something on the map: wait a beat after it lets go.
+            if (P0.selectedId || hoverId !== null || hoverEdge || P0.traceId || dragging) heldAt = now;
+            else if (now - lastInput > T.PLAY_REST && now - heldAt > T.PLAY_BEAT) wakeUp(300);
+          } else if (idleTurned < Math.PI * 2 && now - lastInput > T.IDLE_START) {
+            if (P0.motion !== false && !reduced && !P0.selectedId && hoverId === null && !pointerIn && !P0.traceId) wakeUp(300);
+          }
         }
         if (now > wakeUntil) return;
         if (!nodeMesh) return;
@@ -2137,6 +2142,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         // ── Camera ───────────────────────────────────────────────────────
         let moving = false;
         if (flight) {
+          heldAt = now;   // a flight holds Play's turn too
           const t = Math.min(1, (now - flight.t0) / flight.dur);
           const e = flight.ez(t);
           const a = flight.a, b = flight.b;
@@ -2147,16 +2153,34 @@ export default function SiteMap3D(props: SiteMapProps) {
           moving = true;
           if (t >= 1) { flight = null; Object.assign(want, { radius: b.r, theta: b.th, phi: b.ph, tx: b.x, ty: b.y, tz: b.z }); }
         } else {
-          // A slow turn when nobody has touched it for a while: once round.
           const idle = now - lastInput;
           const sel = P.selectedId;
-          const canTurn = P.motion !== false && !reduced && !sel && hoverId === null && !pointerIn && !P.traceId && now > buildEnd && (idleTurned < Math.PI * 2 || playing) && !anyAnimating;
-          if (canTurn && idle > T.IDLE_START) {
-            const ramp = Math.min(1, (idle - T.IDLE_START) / T.IDLE_RAMP);
-            const step = (T.IDLE_SPEED / 1000) * dt * ramp;
-            want.theta += step; idleTurned += step;
-            moving = true;
-            spinAt = now;
+          if (playOn()) {
+            // Play: turning until Pause. Using the map holds the turn (the
+            // pointer on a thing or a line, a pick, a Find trace, a drag, a
+            // view change); it picks up again by itself, easing in, 2.5 s
+            // after a drag, a scroll or a click and a beat after the rest
+            // let go. Nothing here turns Play off.
+            const held = !!sel || hoverId !== null || !!hoverEdge || !!P.traceId || dragging || anyAnimating || now <= buildEnd;
+            if (held) heldAt = now;
+            const since = Math.min(idle - T.PLAY_REST, now - heldAt - T.PLAY_BEAT);
+            if (!held && since > 0) {
+              const step = (T.IDLE_SPEED / 1000) * dt * Math.min(1, since / T.IDLE_RAMP);
+              want.theta += step;
+              moving = true;
+              spinAt = now;
+            }
+          } else {
+            // Without Play: a slow turn when nobody has touched it for a
+            // while, once round.
+            const canTurn = P.motion !== false && !reduced && !sel && hoverId === null && !pointerIn && !P.traceId && now > buildEnd && idleTurned < Math.PI * 2 && !anyAnimating;
+            if (canTurn && idle > T.IDLE_START) {
+              const ramp = Math.min(1, (idle - T.IDLE_START) / T.IDLE_RAMP);
+              const step = (T.IDLE_SPEED / 1000) * dt * ramp;
+              want.theta += step; idleTurned += step;
+              moving = true;
+              spinAt = now;
+            }
           }
           const k = chase(dt, dragging ? T.CAM_TAU_DRAG : T.CAM_TAU);
           const dr = want.radius - sph.radius, dth = want.theta - sph.theta, dph = want.phi - sph.phi;

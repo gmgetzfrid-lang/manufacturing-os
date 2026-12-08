@@ -72,13 +72,15 @@ export interface SiteMapProps {
   /** false = Pause motion: no idle turn, no ripples that start by
    *  themselves, no entrance. What you start yourself still moves. */
   motion?: boolean;
-  /** Bumped by Play: the slow turn starts now and keeps going until
-   *  Pause, or until you touch the map (owner, Dec 8: "pause and playy
-   *  button does nothing"). */
+  /** Play is on: the map keeps turning slowly until Pause. Using it holds
+   *  the turn (a drag, a scroll, a pick, a Find trace, the pointer on a
+   *  thing or a line) and it picks up again by itself a moment after you
+   *  let go; nothing but Pause turns it off (owner, Dec 8: "the default
+   *  should be play. any time i click play it just turns off on its
+   *  own"). Off or unset: one slow turn after 6 s untouched. */
+  play?: boolean;
+  /** Bumped by Play: the turn starts now, with no wait. */
   spin?: number;
-  /** Whether the map is turning by itself now, for the Play / Pause
-   *  button to show what it will do. */
-  onTurnChange?: (turning: boolean) => void;
   /** Build the site in, level by level (once per app open). */
   entrance?: boolean;
   /** The kind the view is about: a little larger, named first. */

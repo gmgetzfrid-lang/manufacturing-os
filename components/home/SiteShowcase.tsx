@@ -80,10 +80,11 @@ const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, do
 /** The view you left it on (this browser only): focus, layers, names,
  *  and whether motion is paused. */
 const VIEW_KEY = SITE_VIEW_KEY;
-type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean; shape: MapShapeName; apart: boolean; night: boolean; key: boolean };
+type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; play: boolean; shape: MapShapeName; apart: boolean; night: boolean; key: boolean };
 /** Pulled apart is how the map starts (owner, Dec 8: "the pulled apart
- *  state should be default"). */
-const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", apart: true, night: false, key: true };
+ *  state should be default"), and playing (owner, Dec 8: "the default
+ *  should be play"). */
+const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, play: true, shape: "tower", apart: true, night: false, key: true };
 /** The saved view's version: one saved before Pull apart became the
  *  start opens pulled apart once, then keeps whatever you choose. */
 const VIEW_V = 2;
@@ -95,7 +96,8 @@ function readView(): SavedView {
       focus: FOCI.some((f) => f.key === v.focus) ? (v.focus as Focus) : "area",
       aspects: v.aspects && typeof v.aspects === "object" ? v.aspects : {},
       names: v.names !== false,
-      still: v.still === true,
+      // Playing unless you pressed Pause (an old saved "still" opens playing).
+      play: v.play !== false,
       shape: shapeFromSaved(v.shape)?.shape ?? "tower",
       apart: (v as { v?: unknown }).v === VIEW_V ? v.apart === true || shapeFromSaved(v.shape)?.apart === true : true,
       night: v.night === true,
@@ -174,11 +176,13 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [focus, setFocus] = React.useState<Focus>(saved.focus);
   const [aspects, setAspects] = React.useState<Partial<Record<Focus, AspectState>>>(saved.aspects);
   const [names, setNames] = React.useState(saved.names);
-  const [still, setStill] = React.useState(saved.still);
-  // Play starts the slow turn now; the button shows what the map is doing
-  // (owner, Dec 8: "pause and playy button does nothing").
+  // Play is a switch: on when the map opens, off only by Pause. Using the
+  // map holds the turn for a moment, never turns Play off, and the button
+  // shows the switch, not whether the map moves this instant (owner,
+  // Dec 8: "any time i click play it just turns off on its own").
+  const [play, setPlay] = React.useState(saved.play);
+  /** Bumped by Play so the turn starts at once. */
   const [spin, setSpin] = React.useState(0);
-  const [turning, setTurning] = React.useState(false);
   /** The map's shape (Tower, Flat, Ball, Vase), pulled apart or not (any
    *  shape, for more room), and the night map (a dark sky on a light page,
    *  only when asked for). */
@@ -189,8 +193,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
    *  "i dont see a legend for color site unit equipment etc etc"). */
   const [keyOn, setKeyOn] = React.useState(saved.key);
   React.useEffect(() => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ v: VIEW_V, focus, aspects, names, still, shape, apart, night, key: keyOn })); } catch { /* a remembered view is a nicety */ }
-  }, [focus, aspects, names, still, shape, apart, night, keyOn]);
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ v: VIEW_V, focus, aspects, names, play, shape, apart, night, key: keyOn })); } catch { /* a remembered view is a nicety */ }
+  }, [focus, aspects, names, play, shape, apart, night, keyOn]);
   // What you watch (this browser), with your starred documents.
   const [watch, setWatch] = React.useState<Set<string>>(() => (typeof window === "undefined" ? new Set() : readWatch()));
   const toggleWatch = React.useCallback((id: string) => {
@@ -997,10 +1001,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
             </button>
           )}
           {!reduced && (
-            <button type="button" onClick={() => { if (turning) { setStill(true); setTurning(false); } else { setStill(false); setSpin((n) => n + 1); } }}
-              aria-label={turning ? "Pause: stop the map turning" : "Play: turn the map slowly"}
-              title={turning ? "Pause: stop the map turning" : "Play: turn the map slowly"} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}>
-              {turning ? <Pause aria-hidden className="w-4 h-4" /> : <Play aria-hidden className="w-4 h-4" />}
+            <button type="button" onClick={() => { if (play) setPlay(false); else { setPlay(true); setSpin((n) => n + 1); } }}
+              aria-label={play ? "Pause: stop the map turning" : "Play: turn the map slowly"}
+              title={play ? "Pause: stop the map turning" : "Play: turn the map slowly"} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}>
+              {play ? <Pause aria-hidden className="w-4 h-4" /> : <Play aria-hidden className="w-4 h-4" />}
             </button>
           )}
           <button type="button" onClick={() => setFull((f) => !f)} className={`${heroQuiet} !px-0 w-10 pointer-coarse:w-11`}
@@ -1049,7 +1053,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               pins={lensNow === "team"}
               found={searching && placed.ring.size ? placed.ring : null} traceId={traceId}
               frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
-              meta={meta} labels={names} motion={!still} spin={spin} onTurnChange={setTurning} entrance={assemble}
+              meta={meta} labels={names} motion={play} play={play} spin={spin} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid}
               preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
               onSelect={onSelect} onBadge={(n) => { onSelect(n); setSheetAll((x) => ({ id: n.id, n: (x?.n ?? 0) + 1 })); }} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
@@ -1654,7 +1658,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Shape", "Tower, Flat, Ball or Vase: the same site moved into another shape. Ball is an orb: the site in the middle, each floor a shell round it. The menu also has the night map."],
     ["Pull apart", "On when the map opens: each area moved out like a slice, in any shape, for more room between things. Press it to put the areas back together."],
     ["Sizes", "Everything on one floor is drawn the same size. Where two would crowd, one folds into its group until you come closer. Turning the map never folds anything: what stands depends on how close you are, not the angle."],
-    ["Play", "Turns the map slowly until you press Pause or touch it."],
+    ["Pause", "The map turns slowly from the start. It holds while you point at, pick or move something, and picks up again by itself. Pause stops it; Play starts it again."],
     ...(coarse ? [] : [["Camera", "The buttons on the map's right edge: zoom, turn, tilt, straight down, the whole site, and a picture to paste into an email."] as [string, string]]),
     ["Explain", "Beside the title: what this view shows, in a few lines."],
     ["Only this", "On a picked thing's card: only its branch, the rest set aside. Show everything brings it back."],
