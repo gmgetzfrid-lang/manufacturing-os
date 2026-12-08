@@ -9,6 +9,8 @@ import {
   DraftingCompass, Library, Folder, FolderOpen, HardDrive, Factory, Cpu, FolderKanban, Tag, Globe, type LucideIcon,
 } from "lucide-react";
 import type { FileIconKey, FileTypeInfo } from "@/lib/fileFinder/fileTypes";
+import { SYMBOLS, type MapIcon } from "@/components/graph/mapSymbols";
+import { EQUIP, type EquipKind } from "@/components/graph/graphTheme";
 
 export const ICONS: Record<FileIconKey, LucideIcon> = {
   pdf: FileText, cad: DraftingCompass, sheet: FileSpreadsheet, doc: FileText, code: FileCode,
@@ -51,6 +53,29 @@ export function useIconImages(): { images: Map<string, HTMLImageElement>; hostRe
   return { images, hostRef: host };
 }
 
+/** The site map's symbol for one kind of equipment (a pump, a column),
+ *  solid in `fill`, its cut parts open, for the canvas: "eq:<kind>". */
+function EquipSymbol({ kind, fill, id }: { kind: MapIcon; fill: string; id: string }) {
+  const sym = SYMBOLS[kind];
+  return (
+    <svg data-icon={id} width={48} height={48} viewBox="-1 -1 26 26">
+      {sym.cut && (
+        <defs>
+          <mask id={`m-${id.replace(/[^a-z]/gi, "")}`} maskUnits="userSpaceOnUse" x="-1" y="-1" width="26" height="26">
+            <rect x="-1" y="-1" width="26" height="26" fill="#fff" />
+            {sym.cut.map((c, i) => c.w
+              ? <path key={i} d={c.d} fill="none" stroke="#000" strokeWidth={c.w} strokeLinecap="round" strokeLinejoin="round" />
+              : <path key={i} d={c.d} fill="#000" />)}
+          </mask>
+        </defs>
+      )}
+      <g fill={fill} mask={sym.cut ? `url(#m-${id.replace(/[^a-z]/gi, "")})` : undefined}>{sym.body.map((d, i) => <path key={i} d={d} />)}</g>
+    </svg>
+  );
+}
+
+const EQUIP_KINDS = Object.keys(EQUIP.light) as EquipKind[];
+
 /** Mount once near the canvas. Invisible. */
 export const IconHost = React.forwardRef<HTMLDivElement>(function IconHost(_, ref) {
   return (
@@ -64,6 +89,12 @@ export const IconHost = React.forwardRef<HTMLDivElement>(function IconHost(_, re
           </React.Fragment>
         );
       })}
+      {EQUIP_KINDS.map((k) => (
+        <React.Fragment key={`eq-${k}`}>
+          <EquipSymbol kind={k} fill="#ffffff" id={`eq:${k}`} />
+          <EquipSymbol kind={k} fill="#0f1420" id={`ink:eq:${k}`} />
+        </React.Fragment>
+      ))}
     </div>
   );
 });

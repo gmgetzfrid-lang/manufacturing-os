@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { estateGlobe, capDirections, groupDocuments, HUB, hrefFor } from "@/lib/estate3d";
+import { estateGlobe, capDirections, groupDocuments, HUB, hrefFor, spreadRing, wedgeAround } from "@/lib/estate3d";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
 const N = (id: string, type: GraphNode["type"], label: string): GraphNode => ({ id, type, label, href: "#", degree: 0 });
@@ -73,3 +73,48 @@ describe("the estate as a globe in 3D", () => {
     expect(hrefFor({ id: "__projects__", kind: "group", label: "Projects", parentId: null, graphId: null })).toBe("/projects");
   });
 });
+
+describe("room on every ring (owner, Dec 8: \"its dumb that some are smaller than others\")", () => {
+  const gapOf = (a: number[]) => {
+    const t = a.map((x) => ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)).sort((p, q) => p - q);
+    let g = t[0] + 2 * Math.PI - t[t.length - 1];
+    for (let i = 1; i < t.length; i++) g = Math.min(g, t[i] - t[i - 1]);
+    return g;
+  };
+
+  it("steps crowded points apart, keeps their order, and leaves spread ones alone", () => {
+    const tight = [0, 0.01, 0.02, 0.03, 3];
+    const out = spreadRing(tight, 0.5);
+    expect(gapOf(out)).toBeGreaterThanOrEqual(0.5 - 1e-4);
+    for (let i = 1; i < 4; i++) expect(out[i]).toBeGreaterThan(out[i - 1]);
+    // The lone point far off barely moves.
+    expect(Math.abs(out[4] - 3)).toBeLessThan(0.05);
+    const even = [0, 1, 2, 3, 4, 5];
+    expect(spreadRing(even, 0.5)).toEqual(even);
+    // A gap too big for the ring is cut to fit, never looping forever.
+    const many = Array.from({ length: 40 }, (_, i) => i * 0.01);
+    expect(gapOf(spreadRing(many, 1))).toBeGreaterThan(0.9 * (2 * Math.PI) / 40);
+  });
+
+  it("gives a wedge round a point from what it holds, never too thin", () => {
+    const [w0, w1] = wedgeAround(-0.3, 0.5);
+    expect(w0).toBeCloseTo(-0.34, 9);
+    expect(w1).toBeCloseTo(0.54, 9);
+    const [a, b] = wedgeAround(0, 0);
+    expect(b - a).toBeCloseTo(0.24, 9);
+  });
+
+  it("a type with one thing in it never sits cramped beside the next small type", () => {
+    // One big type and five small ones: the small ones' points would sit
+    // shoulder to shoulder on their ring; spread, they have room.
+    const nodes: GraphNode[] = [];
+    const edges: GraphEdge[] = [];
+    const add = (cat: string, n: number) => { for (let i = 0; i < n; i++) { const id = `asset:${cat}${i}`; nodes.push({ ...N(id, "asset", `${cat}-${i}`), category: cat }); } };
+    add("Exchangers", 60); for (const c of ["Columns", "Reactors", "Heaters", "Filters", "Compressors"]) add(c, 1);
+    const g = estateGlobe(nodes, edges);
+    const ring = [...g.info].filter(([, i]) => i.level === 1 && i.kind !== "document").map(([id]) => Math.atan2(g.pos[id][2], g.pos[id][0]));
+    expect(ring.length).toBeGreaterThan(1);
+    expect(gapOf(ring)).toBeGreaterThanOrEqual(0.8 * (2 * Math.PI) / ring.length - 1e-6);
+  });
+});
+

@@ -16,7 +16,8 @@ import React from "react";
 import type { GraphNode, GraphEdge, GraphNodeType, GraphEdgeType } from "@/lib/orgGraph";
 import { GraphSim } from "@/lib/graphSim";
 import { groupColorFor, type GraphSettings } from "@/lib/graphSettings";
-import { NODE_COLORS_ON_DARK as NODE_COLORS, NODE_COLORS as NODE_COLORS_LIGHT, EDGE_RGB, ACCENT, rgbOf, themeColor } from "@/components/graph/graphTheme";
+import { EDGE_RGB, ACCENT, rgbOf, themeColor } from "@/components/graph/graphTheme";
+import { graphNodeColor } from "@/components/graph/equipColor";
 import { HUB, type GlobeInfo, type GlobeKind } from "@/lib/estate3d";
 
 // three is heavy; keep it out of every other route's bundle.
@@ -499,7 +500,7 @@ export default function OrgGraph3D({
         // second project) says what the equipment itself says.
         const extra = live.current.meta?.get(n.ref ?? n.id) ?? [];
         const lightNow = live.current.tone === "light";
-        if (!inf) return { title, lines: [n.sub ?? n.type, `${n.degree} connection${n.degree === 1 ? "" : "s"}`, ...extra], hint: "Click for details · double-click to open", color: (lightNow ? NODE_COLORS_LIGHT : NODE_COLORS)[n.type] };
+        if (!inf) return { title, lines: [n.sub ?? n.type, `${n.degree} connection${n.degree === 1 ? "" : "s"}`, ...extra], hint: "Click for details · double-click to open", color: graphNodeColor(n, !lightNow) };
         const lines: string[] = [];
         const sub = n.type === "project" && n.sub ? n.sub.charAt(0).toUpperCase() + n.sub.slice(1) : n.sub;
         if (sub && sub !== inf.kindLabel && sub !== title) lines.push(sub);
@@ -1058,7 +1059,7 @@ export default function OrgGraph3D({
             : isGold || isGap ? ACCENT.found
             : litFill ? litHex!
             : gi ? (isRoot ? (lightNow ? GLOBE_LIGHT.area : GLOBE_STYLE.area.color) : lightNow ? GLOBE_LIGHT[gi.kind] : GLOBE_STYLE[gi.kind].color)
-            : (groupColorFor(n, st.groups) ?? (lightNow ? NODE_COLORS_LIGHT : NODE_COLORS)[n.type]);
+            : (groupColorFor(n, st.groups) ?? graphNodeColor(n, !lightNow));
           let [r, g, b] = hexToRgb(hex);
           // Subject ink: a step darker on a light page, lighter at night.
           if (isSubject && !litHex && !isSpot && !inPath && !isGold && !isGap) [r, g, b] = mix3([r, g, b], lightNow ? [0.07, 0.09, 0.13] : [1, 1, 1], 0.42);
@@ -1388,7 +1389,7 @@ export default function OrgGraph3D({
           }
           const tier = labelTier(n);
           if (!sprite) {
-            sprite = makeLabelSprite(THREE, text, lightNow ? (NODE_COLORS_LIGHT[n.type]) : tier < 2 ? NODE_COLORS[n.type] : "#f1f5f9", maxAniso, { worldHeight: 1, haloColor: lightNow ? "rgba(255,255,255,0.9)" : undefined });
+            sprite = makeLabelSprite(THREE, text, lightNow || tier < 2 ? graphNodeColor(n, !lightNow) : "#f1f5f9", maxAniso, { worldHeight: 1, haloColor: lightNow ? "rgba(255,255,255,0.9)" : undefined });
             (sprite.userData as { text?: string; aspect?: number }).text = text;
             (sprite.userData as { aspect?: number }).aspect = sprite.scale.x / sprite.scale.y;
             labelCache.set(id, sprite);

@@ -34,7 +34,8 @@ export interface NodePeekProps {
   focused: boolean;
   /** How many steps back the peek can go. */
   historyDepth: number;
-  colorFor: (t: GraphNode["type"]) => string;
+  /** A record's color: equipment in its type's color, the rest by kind. */
+  colorFor: (n: GraphNode) => string;
   labelFor: (t: GraphNode["type"]) => string;
   onSelect: (n: GraphNode) => void;
   onBack: () => void;
@@ -85,7 +86,7 @@ export default function NodePeek({
             <ArrowLeft className="w-3.5 h-3.5" />
           </button>
         )}
-        <span className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: colorFor(node.type) }} />
+        <span className="mt-1.5 w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: colorFor(node) }} />
         <div className="flex-1 min-w-0">
           <div className="text-body font-medium text-[var(--color-text)] break-words">{node.label}</div>
           {node.sub && <div className="text-body text-[var(--color-text-muted)] break-words">{node.sub}</div>}
@@ -153,7 +154,7 @@ export default function NodePeek({
               {connections.map((c) => (
                 <button key={c.id} onClick={() => onSelect(c)}
                   className="w-full flex items-start gap-1.5 px-1.5 py-1 rounded-lg hover:bg-[var(--color-surface-2)] text-left group">
-                  <span className="mt-1 w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: colorFor(c.type) }} />
+                  <span className="mt-1 w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: colorFor(c) }} />
                   <span className="flex-1 min-w-0">
                     <span className="block text-body font-medium text-[var(--color-text)] truncate">{c.label}</span>
                     {reasons?.get(c.id) && <span className="block text-body text-[var(--color-text-muted)] leading-snug">{reasons.get(c.id)}</span>}

@@ -15,6 +15,9 @@ export interface FileTypeInfo {
   /** Ring colour on the map and chip colour in lists. */
   color: string;
   ext: string;
+  /** The symbol drawn on the map's disc, when it says more than the key:
+   *  "eq:pump" for a pump (the site map's own symbols). */
+  symbol?: string;
 }
 
 const BY_EXT: Record<string, { key: FileIconKey; label: string; color: string }> = {

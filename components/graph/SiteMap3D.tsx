@@ -76,18 +76,35 @@ const NAME_RANK: Record<MapRole, number> = {
   site: 60, area: 95, areaGroup: 70, type: 55, eqGroup: 70, project: 80, projects: 75, library: 70, status: 60, unplaced: 70, container: 60,
   asset: 45, docgroup: 42, document: 20,
 };
-/** A symbol is at most this share of the gap to its nearest neighbour, so
- *  two side by side always leave clear space between them. */
-const ROOM_SHARE = 0.62;
 /** How far past a point's edge the pointer can drift and still be on it. */
 const HOLD_PX = 10;
 /** Where a floor's name sits out from the middle: its ring, or the
  *  outer edge of an exploded floor's slices. */
 const floorNameR = (f: { r: number; pieces?: Array<{ cx: number; cz: number }> }) => f.r + (f.pieces?.[0] ? Math.hypot(f.pieces[0].cx, f.pieces[0].cz) : 0);
+/** Where a floor's name sits, toward the camera's left (lx, lz): at the
+ *  ring's left end, or on an orb's shell up and to the left, so each
+ *  shell's name sits on its own ring round the site. */
+const floorNameAt = (f: { y: number; r: number; ball?: boolean; pieces?: Array<{ cx: number; cz: number }> }, lx: number, lz: number): [number, number, number] => {
+  const ll = Math.hypot(lx, lz) || 1;
+  if (f.ball) return [(lx / ll) * f.r * 0.72, f.y + f.r * 0.69, (lz / ll) * f.r * 0.72];
+  const fr = floorNameR(f);
+  return [(lx / ll) * fr, f.y, (lz / ll) * fr];
+};
 const STRUCTURAL = new Set<MapRole>(["site", "area", "areaGroup", "type", "eqGroup", "project", "projects", "library", "status", "unplaced", "container"]);
+/** How big each kind is drawn, at the view's own distance (owner, Dec 8:
+ *  "i think icons should be bigger"). Every point on one floor is drawn
+ *  the size of what that floor holds, so no symbol is smaller than its
+ *  neighbours (owner, Dec 8: "its dumb that some are smaller than
+ *  others"); where there isn't room for it at that size, it folds into
+ *  its group instead of shrinking. */
+const SIZE: Record<MapRole, number> = {
+  site: 28, area: 26, areaGroup: 24, type: 24, asset: 18, eqGroup: 22, project: 22, projects: 22, library: 22, status: 20, docgroup: 16, unplaced: 20, document: 14, container: 18,
+};
 /** The smallest a thing is drawn as itself: under this its symbol can't be
  *  read or hit, so it folds into its group instead. */
 const readPx = (role: MapRole) => (role === "document" ? 8 : role === "asset" ? 9 : 10);
+/** The least a point is drawn, folded or far off: never dust. */
+const minPxOf = (role: MapRole) => (role === "document" ? 4 : role === "asset" ? 5 : 6);
 /** What always stands on the map, however little room there is (the rest
  *  folds into these until you come close). */
 const ANCHOR = new Set<MapRole>(["site", "areaGroup", "projects", "status"]);
@@ -342,6 +359,56 @@ void main() {
   if (a * vCol.a < 0.01) discard;
   vec3 col = (vCol.rgb * core + uEdge * edge * (1.0 - core)) / max(a, 1e-4);
   gl_FragColor = vec4(col, a * vCol.a);
+  #include <colorspace_fragment>
+}`,
+  });
+}
+
+/** The map's links: smooth lines as wide and as deep in color as what
+ *  they carry, the strongest with a soft glow in their own color (owner,
+ *  Dec 8: "the link lines should be easier to see and have a darker or
+ *  glow or something showing when links are stronger than others"). */
+function linkGlowMaterial(THREE: Three, U: { uRes: { value: unknown }; uDpr: { value: unknown } }) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uRes: U.uRes, uDpr: U.uDpr },
+    transparent: true, depthWrite: false, depthTest: true, fog: false,
+    vertexShader: `
+attribute vec3 aA; attribute vec3 aB; attribute vec4 aCol; attribute vec2 aW;
+uniform vec2 uRes; uniform float uDpr;
+varying vec4 vCol; varying float vX; varying float vCore; varying float vHalf; varying float vG;
+void main() {
+  vCol = aCol; vG = aW.y;
+  vec4 a = modelViewMatrix * vec4(aA, 1.0);
+  vec4 b = modelViewMatrix * vec4(aB, 1.0);
+  float nz = -2.0;
+  if ((a.z > nz && b.z > nz) || aCol.a <= 0.0) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); vCol.a = 0.0; vX = 0.0; vCore = 0.0; vHalf = 1.0; return; }
+  if (a.z > nz) a = mix(a, b, (a.z - nz) / (a.z - b.z));
+  if (b.z > nz) b = mix(b, a, (b.z - nz) / (b.z - a.z));
+  vec4 ca = projectionMatrix * a, cb = projectionMatrix * b;
+  vec2 sa = ca.xy / ca.w * 0.5 * uRes, sb = cb.xy / cb.w * 0.5 * uRes;
+  vec2 d = sb - sa;
+  float len = length(d);
+  vec2 dir = len > 0.001 ? d / len : vec2(1.0, 0.0);
+  vec2 nrm = vec2(-dir.y, dir.x);
+  vCore = aW.x * 0.5 * uDpr;
+  vHalf = vCore + (1.0 + aW.y * 5.0) * uDpr + 1.0;
+  bool head = position.x > 0.5;
+  vec4 c = head ? cb : ca;
+  vec2 sp = (head ? sb : sa) + nrm * position.y * vHalf;
+  vX = position.y * vHalf;
+  gl_Position = vec4(sp / (0.5 * uRes) * c.w, c.z, c.w);
+}`,
+    fragmentShader: `
+uniform float uDpr;
+varying vec4 vCol; varying float vX; varying float vCore; varying float vHalf; varying float vG;
+void main() {
+  float r = abs(vX);
+  float aa = 0.75;
+  float core = 1.0 - smoothstep(vCore - aa, vCore + aa, r);
+  float glow = vG * 0.42 * exp(-pow(max(0.0, r - vCore) / (2.4 * uDpr), 2.0));
+  float a = core + glow * (1.0 - core);
+  if (a * vCol.a < 0.004) discard;
+  gl_FragColor = vec4(vCol.rgb, a * vCol.a);
   #include <colorspace_fragment>
 }`,
   });
@@ -620,9 +687,23 @@ export default function SiteMap3D(props: SiteMapProps) {
       // ── Links (tree), ties across the tree, floors ─────────────────────
       const lineMat = () => new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, fog: true });
       const linkGeo = new THREE.BufferGeometry();
+      // The hairlines stay as the pointer's target (a link under the
+      // pointer); what you see is drawn by the link ribbons below.
       const links = new THREE.LineSegments(linkGeo, lineMat());
       links.frustumCulled = false; links.renderOrder = 0;
+      (links.material as InstanceType<Three["LineBasicMaterial"]>).visible = false;
       scene.add(links);
+      const lnkGeo = new THREE.InstancedBufferGeometry();
+      lnkGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 0, 1, 0, 1, 1, 0]), 3));
+      lnkGeo.setIndex([0, 1, 2, 2, 1, 3]);
+      let lnkA = new Float32Array(0), lnkB = new Float32Array(0), lnkC = new Float32Array(0), lnkW = new Float32Array(0);
+      const lnkMat = linkGlowMaterial(THREE, U);
+      const lnks = new THREE.Mesh(lnkGeo, lnkMat);
+      lnks.frustumCulled = false; lnks.renderOrder = 0;
+      scene.add(lnks);
+      /** How much each point's link to its parent carries, 0 to 1: the
+       *  documents and equipment under it, against the biggest. */
+      let linkS = new Float32Array(0);
       let linkPos = new Float32Array(0), linkCol = new Float32Array(0);
       /** The link each drawn segment belongs to (a header's trunk: none). */
       let drawnEdges: Array<GraphEdge | null> = [];
@@ -670,6 +751,15 @@ export default function SiteMap3D(props: SiteMapProps) {
       const shell = new THREE.Mesh(new THREE.SphereGeometry(1, 72, 36), shellMat);
       shell.frustumCulled = false; shell.renderOrder = -3; shell.visible = false;
       scene.add(shell);
+      // The Ball's orb: a shell per floor round the site, in the floor's
+      // color, clear in the middle with a soft edge, so the layers read as
+      // rings round the site from any side (owner, Dec 8: "the ball still
+      // isnt a orb with the site as an epicenter"). Pulled apart, each
+      // area's segment of every shell slides out with it.
+      const orbGroup = new THREE.Group();
+      scene.add(orbGroup);
+      const orbMats: Array<InstanceType<Three["ShaderMaterial"]>> = [];
+      const orbA: number[] = [];
 
       // ── Ground, territories, contact shadows ───────────────────────────
       const groundTex = groundTexture(THREE);
@@ -887,7 +977,9 @@ export default function SiteMap3D(props: SiteMapProps) {
       const dbgOn = /[?&]mapdebug/.test(window.location.search);
       let dbgFoldLinks = 0, dbgFlips = 0;
       const dbgFlipBy = new Map<number, number>();
-      let sOn = new Uint8Array(0), sCap = new Float32Array(0), sWant = new Float32Array(0), foldTo = new Uint8Array(0), standIn = new Uint8Array(0);
+      let sOn = new Uint8Array(0), sCap = new Float32Array(0), sWant = new Float32Array(0), sRest = new Float32Array(0), foldTo = new Uint8Array(0), standIn = new Uint8Array(0);
+      /** Each point's size at the view's distance: its floor's. */
+      let basePx = new Float32Array(0);
       const leafOrder: number[] = [];
       let kidsN = new Uint16Array(0);
       const foldGrid = new Map<number, number[]>();
@@ -921,8 +1013,30 @@ export default function SiteMap3D(props: SiteMapProps) {
         maxLevel = 0;
         ids.forEach((id, i) => { const p = infoArr[i]?.parentId; parentIdx[i] = p ? idx.get(p) ?? -1 : -1; maxLevel = Math.max(maxLevel, infoArr[i]?.level ?? 0); });
         ensureCap(ids.length + 64);
+        // One size per floor: the size of what most of the floor holds
+        // (the first floor, the site's own ring, a little bigger); the
+        // documents and their groups each one size wherever they hang.
+        {
+          const floorRole = new Map<number, MapRole>(g.floors.map((f) => [f.level, f.role]));
+          basePx = new Float32Array(ids.length);
+          ids.forEach((id, i) => {
+            const inf = infoArr[i];
+            const role: MapRole = inf?.role ?? "document";
+            const doc = role === "document" || role === "docgroup";
+            const lvl = inf?.level ?? 0;
+            let b = SIZE[doc || lvl <= 0 ? role : floorRole.get(lvl) ?? role];
+            const isRoot = !!inf && (inf.parentId === HUB || (inf.parentId === null && role !== "site"));
+            if (isRoot && !doc) b *= 1.12;
+            basePx[i] = b;
+          });
+          const load = (i: number) => { const inf = infoArr[i]; return inf ? 1 + (inf.docs ?? 0) + 3 * (inf.equipment ?? 0) + (inf.role === "asset" ? 3 : 0) : 1; };
+          let most = 1;
+          ids.forEach((_, i) => { if (parentIdx[i] >= 0) most = Math.max(most, load(i)); });
+          linkS = new Float32Array(ids.length);
+          ids.forEach((_, i) => { linkS[i] = Math.min(1, Math.log(load(i)) / Math.log(Math.max(2, most))); });
+        }
         sx = new Float32Array(ids.length); sy = new Float32Array(ids.length); sr = new Float32Array(ids.length); sd = new Float32Array(ids.length); sk = new Float32Array(ids.length);
-        sOn = new Uint8Array(ids.length); sCap = new Float32Array(ids.length).fill(1e6); sWant = new Float32Array(ids.length); foldTo = new Uint8Array(ids.length); standIn = new Uint8Array(ids.length); kidsN = new Uint16Array(ids.length);
+        sOn = new Uint8Array(ids.length); sCap = new Float32Array(ids.length).fill(1e6); sWant = new Float32Array(ids.length); sRest = new Float32Array(ids.length); foldTo = new Uint8Array(ids.length); standIn = new Uint8Array(ids.length); kidsN = new Uint16Array(ids.length);
         hoverId = null; hoverSince = 0;
         extra.current.setHover(null);
 
@@ -1043,7 +1157,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         let n = 0;
         const y = g.ground.y + 0.4;
         // Under the Ball, no wedges: they read as a fan, not a ball's shadow.
-        for (const [, s] of g.shell ? [] : g.sectors) {
+        for (const [, s] of g.shell || g.orb ? [] : g.sectors) {
           const base = hexLin(KIND[dk ? "dark" : "light"][s.role]);
           const fam = ROLE[s.role].family;
           const stone = fam === "document";
@@ -1115,48 +1229,57 @@ export default function SiteMap3D(props: SiteMapProps) {
         const lane = 14 * (floorPerPx || 2400 / Math.max(1, focalCss()));
         const pos: number[] = [], col: number[] = [];
         const tri: number[] = [], tcol: number[] = [];
-        shell.visible = !!g.shell;
-        if (g.shell) {
-          // The Ball: each floor is a band round the ball in its own color,
-          // with a thin line between floors and between areas, like a
-          // globe's grid: the lines run between things, never through them.
-          const { y: cy, r: R } = g.shell;
-          shell.position.set(0, cy, 0); shell.scale.setScalar(R);
-          shellMat.uniforms.uCol.value.setRGB(...hexLin(dk ? "#9fb0d6" : "#1f2a38"));
-          const fl = g.floors.filter((f) => f.level > 0).sort((a, b) => a.level - b.level);
-          const ts = fl.map((f) => Math.atan2(f.r, f.y - cy));
-          const at = (t: number, u: number): [number, number, number] => [R * Math.sin(t) * Math.cos(u), cy + R * Math.cos(t), R * Math.sin(t) * Math.sin(u)];
-          const NU = 96;
-          const ink = hexLin(dk ? "#9fb0d6" : "#1f2a38"), inkA = dk ? 0.2 : 0.14;
-          fl.forEach((f, k) => {
-            const c = hexLin(KIND[dk ? "dark" : "light"][f.role]);
-            const lo = k === 0 ? ts[0] / 2 : (ts[k - 1] + ts[k]) / 2;
-            const hi = k === fl.length - 1 ? (ts[k] + Math.PI) / 2 : (ts[k] + ts[k + 1]) / 2;
-            const nT = Math.max(2, Math.round((hi - lo) / 0.07));
-            for (let a = 0; a < nT; a++) for (let b = 0; b < NU; b++) {
-              const t0 = lo + ((hi - lo) * a) / nT, t1 = lo + ((hi - lo) * (a + 1)) / nT;
-              const u0 = (Math.PI * 2 * b) / NU, u1 = (Math.PI * 2 * (b + 1)) / NU;
-              const p00 = at(t0, u0), p01 = at(t0, u1), p10 = at(t1, u0), p11 = at(t1, u1);
-              tri.push(...p00, ...p10, ...p11, ...p00, ...p11, ...p01);
-              for (let q = 0; q < 6; q++) tcol.push(c[0], c[1], c[2], deckA);
+        shell.visible = false;
+        for (const m of [...orbGroup.children]) { orbGroup.remove(m); (m as InstanceType<Three["Mesh"]>).geometry.dispose(); }
+        for (const m of orbMats) m.dispose();
+        orbMats.length = 0; orbA.length = 0;
+        if (g.orb) {
+          const { y: cy, shells, slices } = g.orb;
+          const parts = slices.length > 1 ? slices : [{ id: "", a0: 0, a1: Math.PI * 2, push: [0, 0, 0] as [number, number, number] }];
+          const whole = parts.every((sl) => sl.push[0] === 0 && sl.push[2] === 0);
+          shells.forEach((sh, k) => {
+            const P: number[] = [], N: number[] = [], I: number[] = [];
+            for (const sl of parts) {
+              const nA = Math.max(3, Math.round((64 * (sl.a1 - sl.a0)) / (Math.PI * 2))), nT = 32;
+              const base = P.length / 3;
+              for (let t = 0; t <= nT; t++) {
+                const th = (Math.PI * t) / nT, z = Math.cos(th), c = Math.sin(th);
+                for (let a = 0; a <= nA; a++) {
+                  const u = sl.a0 + ((sl.a1 - sl.a0) * a) / nA;
+                  const nx = c * Math.cos(u), nz = c * Math.sin(u);
+                  P.push(sl.push[0] + sh.r * nx, cy + sl.push[1] + sh.r * z, sl.push[2] + sh.r * nz);
+                  N.push(nx, z, nz);
+                }
+              }
+              for (let t = 0; t < nT; t++) for (let a = 0; a < nA; a++) {
+                const q = base + t * (nA + 1) + a;
+                I.push(q, q + nA + 1, q + 1, q + 1, q + nA + 1, q + nA + 2);
+              }
             }
-            // The line at the band's top edge, in the band's color.
-            for (let b = 0; b < NU; b++) {
-              const u0 = (Math.PI * 2 * b) / NU, u1 = (Math.PI * 2 * (b + 1)) / NU;
-              pos.push(...at(lo, u0), ...at(lo, u1));
-              col.push(c[0], c[1], c[2], rimA * 0.7, c[0], c[1], c[2], rimA * 0.7);
-              if (k === fl.length - 1) { pos.push(...at(hi, u0), ...at(hi, u1)); col.push(c[0], c[1], c[2], rimA * 0.7, c[0], c[1], c[2], rimA * 0.7); }
-            }
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(P), 3));
+            geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(N), 3));
+            geo.setIndex(I);
+            const mat = shellMat.clone();
+            mat.uniforms.uCol.value.setRGB(...hexLin(KIND[dk ? "dark" : "light"][sh.role]));
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.frustumCulled = false; mesh.renderOrder = -3;
+            orbGroup.add(mesh);
+            orbMats.push(mat);
+            // The outer shell a touch stronger: it is the orb's skin.
+            orbA.push(k === shells.length - 1 ? 1 : 0.8);
           });
-          // Between areas: a line from the top band to the bottom one.
-          if (fl.length) {
-            const tTop = ts[0] / 2, tBot = (ts[ts.length - 1] + Math.PI) / 2;
-            const cuts = new Set<number>();
-            for (const [, sct] of g.sectors) cuts.add(+sct.a0.toFixed(4));
-            if (cuts.size > 1) for (const u of cuts) {
+          // In one piece, a faint line between areas on the outer shell,
+          // pole to pole, like an orange's segments.
+          const outer = shells[shells.length - 1];
+          if (whole && outer && parts.length > 1) {
+            const ink = hexLin(dk ? "#9fb0d6" : "#1f2a38"), inkA = dk ? 0.16 : 0.11;
+            for (const sl of parts) {
               const nT = 40;
-              for (let a = 0; a < nT; a++) {
-                pos.push(...at(tTop + ((tBot - tTop) * a) / nT, u), ...at(tTop + ((tBot - tTop) * (a + 1)) / nT, u));
+              for (let t = 0; t < nT; t++) {
+                const t0 = (Math.PI * t) / nT, t1 = (Math.PI * (t + 1)) / nT;
+                pos.push(outer.r * Math.sin(t0) * Math.cos(sl.a0), cy + outer.r * Math.cos(t0), outer.r * Math.sin(t0) * Math.sin(sl.a0),
+                  outer.r * Math.sin(t1) * Math.cos(sl.a0), cy + outer.r * Math.cos(t1), outer.r * Math.sin(t1) * Math.sin(sl.a0));
                 col.push(ink[0], ink[1], ink[2], inkA, ink[0], ink[1], ink[2], inkA);
               }
             }
@@ -1169,7 +1292,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           tcol.push(c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a1,
             c[0], c[1], c[2], a0, c[0], c[1], c[2], a1, c[0], c[1], c[2], a0);
         };
-        for (const f of g.shell ? [] : g.floors) {
+        for (const f of g.shell || g.orb ? [] : g.floors) {
           const c = hexLin(KIND[dk ? "dark" : "light"][f.role]);
           const rIn = f.r * 0.72;
           // The deck's edge: a solid band in the floor's color, so a dark
@@ -2157,7 +2280,12 @@ export default function SiteMap3D(props: SiteMapProps) {
            *  a pump, a sheet) is drawn square, so its corners reach past the
            *  circle; the room is measured to what you see. */
           const ext = (i: number) => reachOf(infoArr[i]?.role ?? "document");
-          const rMin = (i: number) => (readPx(infoArr[i]?.role ?? "document") / 2) * ext(i);
+          /** The least that can still be read and hit (what always stands
+           *  may be drawn this small to fit). */
+          const rRead = (i: number) => (readPx(infoArr[i]?.role ?? "document") / 2) * ext(i);
+          /** A point's own size, its floor's: it stands at that size or
+           *  folds, never shrinks below its neighbours. */
+          const rMin = (i: number) => Math.max(rRead(i), sRest[i] * ext(i));
           /** A standing point's radius for the room test: its full size, so
            *  what stands never hangs on how much a neighbour shrank. */
           const bigR = (j: number) => withRing(j, Math.max(rMin(j), sWant[j] * ext(j)));
@@ -2170,9 +2298,10 @@ export default function SiteMap3D(props: SiteMapProps) {
            *  its smallest readable size first, the rest goes by size. */
           const share = (i: number, j: number) => {
             const wi = sWant[i] * ext(i), wj = sWant[j] * ext(j), d = Math.hypot(sx[j] - sx[i], sy[j] - sy[i]);
-            // What stands is drawn at least readable (the site's own marks
-            // may go smaller), so that floor is counted first.
-            const floorOf = (k: number, w: number) => (ANCHOR.has(infoArr[k]?.role ?? "site") ? Math.min(w, rMin(k)) : rMin(k));
+            // What always stands may shrink to fit, down to readable (the
+            // site's own marks smaller still); anything else keeps its own
+            // size, which it was given room for.
+            const floorOf = (k: number, w: number) => (tierOf(k) === 0 ? (ANCHOR.has(infoArr[k]?.role ?? "site") ? Math.min(w, rRead(k)) : rRead(k)) : Math.min(w, rMin(k)));
             const mi = floorOf(i, wi), mj = floorOf(j, wj);
             const room = d - GAP * STAY;
             if (room >= Math.max(wi, mi) + Math.max(wj, mj) || wi + wj <= 0) return;
@@ -2196,8 +2325,8 @@ export default function SiteMap3D(props: SiteMapProps) {
           for (const i of groups) {
             const gap = GAP * (foldTo[i] || settled ? OPEN : STAY);
             let ok = !inFolded(i);
-            // A group shrinks to fit beside its neighbours (they share the
-            // room), down to its smallest; only below that does it fold.
+            // A group stands at its own size, clear of what already stands,
+            // or folds.
             if (ok) for (const j of foldBig) {
               if (Math.hypot(sx[j] - sx[i], sy[j] - sy[i]) - gap < withRing(i, rMin(i)) + withRing(j, rMin(j))) { ok = false; break; }
             }
@@ -2215,7 +2344,10 @@ export default function SiteMap3D(props: SiteMapProps) {
           for (let tier = 2; tier <= 5; tier++) {
             leafOrder.length = 0;
             for (let i = 0; i < ids.length; i++) if (sOn[i] && tierOf(i) === tier) leafOrder.push(i);
-            leafOrder.sort((a, b) => foldTo[a] - foldTo[b] || (infoArr[b]?.docs ?? 0) - (infoArr[a]?.docs ?? 0) || a - b);
+            // The near side before the far side (the orb's back half shows
+            // through its front), then the ones holding most.
+            const mid = Math.max(1, sph.radius);
+            leafOrder.sort((a, b) => foldTo[a] - foldTo[b] || (sd[a] > mid ? 1 : 0) - (sd[b] > mid ? 1 : 0) || (infoArr[b]?.docs ?? 0) - (infoArr[a]?.docs ?? 0) || a - b);
             for (const i of leafOrder) {
               if (inFolded(i)) { foldTo[i] = 1; continue; }
               const gap = GAP * (foldTo[i] || settled ? OPEN : STAY), ri = withRing(i, rMin(i));
@@ -2226,7 +2358,7 @@ export default function SiteMap3D(props: SiteMapProps) {
                 if (free < ri) { ok = false; break; }
                 cap = Math.min(cap, free);
               }
-              // And of its neighbours: half the room each.
+              // And of its neighbours, each at its own size.
               const cx = Math.floor(sx[i] / C), cy = Math.floor(sy[i] / C);
               const near: number[] = [];
               if (ok) for (let gx = cx - 2; gx <= cx + 2 && ok; gx++) for (let gy = cy - 2; gy <= cy + 2 && ok; gy++) {
@@ -2234,8 +2366,9 @@ export default function SiteMap3D(props: SiteMapProps) {
                 if (!cell) continue;
                 for (const j of cell) {
                   const d = Math.hypot(sx[j] - sx[i], sy[j] - sy[i]);
-                  if (d - gap < ri + withRing(j, rMin(j))) { ok = false; break; }
-                  cap = Math.min(cap, (d - gap) / 2);
+                  const rj = withRing(j, rMin(j));
+                  if (d - gap < ri + rj) { ok = false; break; }
+                  cap = Math.min(cap, d - gap - rj);
                   near.push(j, d);
                 }
               }
@@ -2243,7 +2376,7 @@ export default function SiteMap3D(props: SiteMapProps) {
               foldTo[i] = ok ? 0 : 1;
               if (!ok) continue;
               sCap[i] = cap / ext(i);
-              for (let k = 0; k < near.length; k += 2) sCap[near[k]] = Math.min(sCap[near[k]], (near[k + 1] - gap) / 2 / ext(near[k]));
+              for (let k = 0; k < near.length; k += 2) sCap[near[k]] = Math.min(sCap[near[k]], (near[k + 1] - gap - ri) / ext(near[k]));
               const key = cx * 100003 + cy, cell = foldGrid.get(key);
               if (cell) cell.push(i); else foldGrid.set(key, [i]);
             }
@@ -2287,33 +2420,30 @@ export default function SiteMap3D(props: SiteMapProps) {
             }
           }
         }
+        const camR = Math.max(1, sph.radius);
+        const zoomK = Math.max(0.62, Math.min(3.2, Math.pow(refDist / camR, 0.6)));
         for (const i of order) {
           const s = st.get(ids[i])!;
           if (s.mode !== "rest") transitSeen = true;
           const inf = infoArr[i];
           const role: MapRole = inf?.role ?? "document";
-          const isRoot = !!inf && (inf.parentId === HUB || (inf.parentId === null && role !== "site"));
           const sev = litSev[i] ?? 0;
           const isSel = sel === i;
           const isHover = hoverId === i;
           const isFound = anyFound && foundArr[i] === 1;
           const inChain = branchOn && chainSet[i] === 1;
-          // Size: by kind, true to its distance: small far off (never dust),
-          // filling the view as you move in close.
-          let base = ROLE[role].px;
-          if (role === "asset") base *= 1 + Math.min(0.5, Math.sqrt(inf?.docs ?? 0) * 0.09);
-          if (isRoot) base = Math.max(base * 1.2, 15);
+          // Size: its floor's. It grows as you move in, slower than the
+          // gaps between things, so they open out with room between them
+          // (owner, Dec 6: "we cant cramp it"); across the view, near or
+          // far, it is the same, so one floor is one size (owner, Dec 8:
+          // "its dumb that some are smaller than others"). No count or
+          // status makes one bigger than its neighbours: what needs you is
+          // lit, not swollen.
           const dist = Math.max(1, depthOf[i]);
-          let px = base * Math.max(0.65, Math.min(7, refDist / dist)) * phoneK;
-          // Never wider than its room: up close every symbol keeps a clear
-          // gap to its neighbour (owner, Dec 6: "we cant cramp it").
-          if (inf?.room) px = Math.min(px, (inf.room * ROOM_SHARE * fc) / dist);
-          // Emphasis, after the size.
+          let px = basePx[i] * zoomK * phoneK;
+          if (sCap.length === n) sRest[i] = Math.max(minPxOf(role), Math.min(150, px)) / 2;
+          // Emphasis, after the size: only while you point at it or pick it.
           let emT = 1;
-          if (subj.includes(role)) emT *= 1.12;
-          if (sev === 1 || sev === 2) emT *= 1.25;
-          if (sev === 3) emT *= 1.35;
-          if (isFound) emT *= 1.2;
           if (isHover) emT *= 1.18;
           if (isSel) emT *= 1.3;
           if (preview && role === preview) emT *= 1.15;
@@ -2323,8 +2453,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           // And never wider than its room on screen, where depth can bring
           // two neighbours close (a ring's side seen edge on).
           if (sCap.length === n) { sWant[i] = px / 2; if (sCap[i] < 1e5) px = Math.min(px, 2 * sCap[i]); }
-          const minPx = role === "document" ? 4 : role === "asset" ? 5 : 6;
-          px = Math.max(minPx, Math.min(150, px));
+          px = Math.max(minPxOf(role), Math.min(150, px));
           // What stands is drawn big enough to read its symbol and hit it.
           if (foldTo.length === n && sOn[i] && !foldTo[i] && !ANCHOR.has(role)) px = Math.max(px, readPx(role));
           // Folded for want of room: it shrinks into its place and fades
@@ -2459,6 +2588,31 @@ export default function SiteMap3D(props: SiteMapProps) {
         }
         const trunk = new Map<number, { c: [number, number, number]; a: number; ink: boolean }>();
         let li = 0;
+        if (lnkA.length < es.length * 6 + 6) {
+          const m = es.length * 2 + 2;
+          lnkA = new Float32Array(m * 3); lnkB = new Float32Array(m * 3); lnkC = new Float32Array(m * 4); lnkW = new Float32Array(m * 2);
+          lnkGeo.setAttribute("aA", new THREE.InstancedBufferAttribute(lnkA, 3));
+          lnkGeo.setAttribute("aB", new THREE.InstancedBufferAttribute(lnkB, 3));
+          lnkGeo.setAttribute("aCol", new THREE.InstancedBufferAttribute(lnkC, 4));
+          lnkGeo.setAttribute("aW", new THREE.InstancedBufferAttribute(lnkW, 2));
+        }
+        let ln = 0;
+        const lnkInk = hexLin(dk ? "#eef2f8" : "#1b2533");
+        /** One link as you see it: wider, deeper and (strong ones) glowing
+         *  by what it carries, fading with the haze far off. */
+        const lnk = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, c: readonly number[], a: number, str: number, firm: boolean) => {
+          if (a <= 0.004 || ln * 3 + 3 > lnkA.length) return;
+          const d = Math.hypot((x0 + x1) / 2 - camera.position.x, (y0 + y1) / 2 - camera.position.y, (z0 + z1) / 2 - camera.position.z);
+          const deep = firm ? 0 : (dk ? 0.3 : 0.5) * str;
+          const o3 = ln * 3, o4 = ln * 4;
+          lnkA[o3] = x0; lnkA[o3 + 1] = y0; lnkA[o3 + 2] = z0;
+          lnkB[o3] = x1; lnkB[o3 + 1] = y1; lnkB[o3 + 2] = z1;
+          lnkC[o4] = c[0] + (lnkInk[0] - c[0]) * deep; lnkC[o4 + 1] = c[1] + (lnkInk[1] - c[1]) * deep; lnkC[o4 + 2] = c[2] + (lnkInk[2] - c[2]) * deep;
+          lnkC[o4 + 3] = Math.min(0.92, a * (firm ? 1 : 1.25 + 1.5 * str)) * (1 - 0.6 * fogAt(d));
+          lnkW[ln * 2] = firm ? 1.6 : 1.1 + 2.3 * str * str;
+          lnkW[ln * 2 + 1] = firm ? 0 : Math.max(0, (str - 0.45) / 0.55) * (dk ? 1 : 0.75);
+          ln++;
+        };
         dbgFoldLinks = 0;
         drawnEdges = [];
         const traceRgb = hexLin(dk ? "#e6ebf2" : "#2b3644");
@@ -2502,6 +2656,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           linkPos[li * 6] = x0; linkPos[li * 6 + 1] = y0; linkPos[li * 6 + 2] = z0;
           linkPos[li * 6 + 3] = to.x; linkPos[li * 6 + 4] = to.y; linkPos[li * 6 + 5] = to.z;
           linkCol.set([c[0], c[1], c[2], a, c[0], c[1], c[2], a], li * 8);
+          lnk(x0, y0, z0, to.x, to.y, to.z, c, a, linkS[child] ?? 0, c === traceRgb || hoverEdge === e);
           drawnEdges.push(e);
           li++;
         }
@@ -2512,9 +2667,13 @@ export default function SiteMap3D(props: SiteMapProps) {
           linkPos[li * 6] = sp.x; linkPos[li * 6 + 1] = sp.y; linkPos[li * 6 + 2] = sp.z;
           linkPos[li * 6 + 3] = j[0]; linkPos[li * 6 + 4] = j[1]; linkPos[li * 6 + 5] = j[2];
           linkCol.set([t.c[0], t.c[1], t.c[2], a, t.c[0], t.c[1], t.c[2], a], li * 8);
+          // A header carries everything under its parent.
+          lnk(sp.x, sp.y, sp.z, j[0], j[1], j[2], t.c, t.a, linkS[pi] ?? 1, t.ink);
           drawnEdges.push(null);
           li++;
         }
+        lnkGeo.instanceCount = ln;
+        if (ln) for (const a of ["aA", "aB", "aCol", "aW"]) (lnkGeo.getAttribute(a) as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true;
         (linkGeo.getAttribute("position") as InstanceType<Three["BufferAttribute"]>).needsUpdate = true;
         (linkGeo.getAttribute("color") as InstanceType<Three["BufferAttribute"]>).needsUpdate = true;
         linkGeo.setDrawRange(0, li * 2);
@@ -2793,14 +2952,17 @@ export default function SiteMap3D(props: SiteMapProps) {
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).opacity = groundFade;
         deckMat.opacity = groundFade;
         shellMat.uniforms.uA.value = (dk ? 0.14 : 0.1) * groundFade;
+        orbMats.forEach((m, k) => { m.uniforms.uA.value = (dk ? 0.2 : 0.14) * orbA[k] * groundFade; });
         let shc = 0;
-        const S = Math.max(1, P.globe.floors[0] ? -P.globe.floors[0].y : 200);
+        const S = Math.max(1, P.globe.floors[0] && !P.globe.orb ? -P.globe.floors[0].y : 200);
         const shadowRoles = (i: number) => { const r = infoArr[i]?.role; return !!r && r !== "document" && r !== "docgroup" && (STRUCTURAL.has(r) || i === hoverId || i === sel || r === "asset"); };
         // Structural points first, then equipment near the pick or hover.
         const shadowList: number[] = [];
         for (const i of order) if (shadowRoles(i) && STRUCTURAL.has(infoArr[i]!.role)) shadowList.push(i);
         if (hoverId !== null && !shadowList.includes(hoverId)) shadowList.push(hoverId);
         if (sel !== null && !shadowList.includes(sel)) shadowList.push(sel);
+        // The orb floats: no shadows on the ground under it.
+        if (P.globe.orb) shadowList.length = 0;
         for (const i of shadowList) {
           if (shc >= SHADOW_MAX) break;
           const s = st.get(ids[i]);
@@ -2859,10 +3021,8 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (namesOn) {
             rightVec.setFromMatrixColumn(camera.matrixWorld, 0);
             const lx = -rightVec.x, lz = -rightVec.z;
-            const ll = Math.hypot(lx, lz) || 1;
             P.globe.floors.forEach((f, k) => {
-              const fr = floorNameR(f);
-              vTmp.set((lx / ll) * fr, f.y, (lz / ll) * fr).project(camera);
+              vTmp.set(...floorNameAt(f, lx, lz)).project(camera);
               if (vTmp.z > 1) return;
               const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
               cands.push({ i: -1, floor: k, pri: 470 - k, x: Math.max(70, x), y: y + 14, d: 0, tier: "base", text: f.label, nodePx: 0, key: `${f.label}|floor|${mode}`, muted: true, markRole: f.role });
@@ -2923,6 +3083,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         }
         rightVec.setFromMatrixColumn(camera.matrixWorld, 0);
         upVec.setFromMatrixColumn(camera.matrixWorld, 1);
+        camera.getWorldDirection(camDir);
         for (const [id, e] of labels) {
           const c = placed.get(id);
           const shown = !!c;
@@ -2939,7 +3100,11 @@ export default function SiteMap3D(props: SiteMapProps) {
             if (cc.i >= 0) {
               const s = st.get(ids[cc.i]);
               if (!s) { e.sprite.visible = false; continue; }
-              d = sd[cc.i];
+              // Its depth straight ahead of the camera, not its distance:
+              // a name at the side of the view reads the same size as one
+              // in the middle.
+              d = (s.x - camera.position.x) * camDir.x + (s.y - camera.position.y) * camDir.y + (s.z - camera.position.z) * camDir.z;
+              if (d < 1) { e.sprite.visible = false; continue; }
               wx = s.x; wy = s.y; wz = s.z;
               const lift = ((cc.nodePx + 3 + (e.sprite.userData.h as number) / 2) * d) / fcNow;
               const side = ((cc.x - sx[cc.i]) * d) / fcNow;
@@ -2947,9 +3112,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             } else {
               // A floor name sits at a screen point: unproject at the floor's depth.
               const f = P.globe.floors[cc.floor!];
-              const lx = -rightVec.x, lz = -rightVec.z, ll = Math.hypot(lx, lz) || 1;
-              const fr = floorNameR(f);
-              vTmp.set((lx / ll) * fr, f.y, (lz / ll) * fr);
+              vTmp.set(...floorNameAt(f, -rightVec.x, -rightVec.z));
               d = camera.position.distanceTo(vTmp);
               vTmp.project(camera);
               const behind = vTmp.z > 1 || vTmp.z < -1;
@@ -3134,8 +3297,8 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       // Every point drawn as itself: where, how big, what (screen tests).
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
-        const out: Array<[string, string, number, number, number, number, number, number]> = [];
-        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10]);
+        const out: Array<[string, string, number, number, number, number, number, number, number]> = [];
+        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1]);
         return out;
       };
       // Where a named point is on the page (screen tests point at it).
@@ -3163,7 +3326,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         document.removeEventListener("visibilitychange", onVis);
         for (const id of [...labels.keys()]) dropLabel(id);
         nodeMesh?.geometry.dispose(); nodeMesh?.dispose(); nodeMat.dispose();
-        linkGeo.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); shell.geometry.dispose(); shellMat.dispose(); atlas.tex.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
+        linkGeo.dispose(); lnkGeo.dispose(); lnkMat.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); shell.geometry.dispose(); shellMat.dispose(); for (const m of orbGroup.children) (m as InstanceType<Three["Mesh"]>).geometry.dispose(); for (const m of orbMats) m.dispose(); atlas.tex.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
         (links.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (arcs.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         ground.geometry.dispose(); groundMat.dispose(); groundTex.dispose(); terrMat.dispose();

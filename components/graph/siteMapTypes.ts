@@ -31,6 +31,9 @@ export interface SiteMapGlobe {
   place?: Map<string, string>;
   /** The ball itself (middle's height, radius), when the map is a ball. */
   shell?: { y: number; r: number };
+  /** The Ball's orb: a shell per floor round the site, and each area's
+   *  segment (slid out when pulled apart). */
+  orb?: { y: number; zMax: number; shells: Array<{ level: number; r: number; role: MapRole }>; slices: Array<{ id: string; a0: number; a1: number; push: [number, number, number] }> };
 }
 
 export interface SiteMapProps {

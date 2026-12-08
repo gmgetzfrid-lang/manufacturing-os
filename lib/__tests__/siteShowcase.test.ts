@@ -142,6 +142,7 @@ describe("what each view lights", () => {
     expect(lensSummary("needs", 1, 1)).toBe("1 needs you. It's on the map.");
     expect(lensSummary("needs", 4, 4)).toBe("4 need you. All 4 are on the map.");
     expect(lensSummary("needs", 3, 0)).toBe("3 need you. None are in this view.");
+    expect(lensSummary("gaps", 0, 0)).toBe("No gaps: every document is on equipment, and all equipment has documents.");
     expect(lensSummary("needs", 0, 0)).toBe("Nothing needs you right now.");
     expect(lensSummary("week", 12, 11)).toBe("12 documents changed in the last 7 days. 11 are on the map in this view, 1 elsewhere.");
     expect(lensSummary("work", 1, 0)).toBe("1 checked out or in draft. None is in this view.");

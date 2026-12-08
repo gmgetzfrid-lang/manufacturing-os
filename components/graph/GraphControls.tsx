@@ -13,7 +13,8 @@ import {
   RotateCcw, Boxes, Square,
   Map as MapIcon,
 } from "lucide-react";
-import type { GraphNodeType } from "@/lib/orgGraph";
+import type { GraphNode, GraphNodeType } from "@/lib/orgGraph";
+import { equipIconOf } from "@/components/graph/equipColor";
 import {
   DEFAULT_GRAPH_SETTINGS, GROUP_PALETTE,
   type GraphSettings, type ColorGroup,
@@ -31,10 +32,12 @@ const TYPE_ORDER: GraphNodeType[] = ["unit", "asset", "document", "library", "pr
 /** A record kind's mark, the shape and color the map draws it in (a
  *  finding, which has no kind on the map, keeps a dot in the held color).
  *  Used on the filters here and in the lists on /graph. */
-export function TypeMark({ type, size = 12 }: { type: GraphNodeType; size?: number }) {
+export function TypeMark({ type, size = 12, node }: { type: GraphNodeType; size?: number;
+  /** The record itself: equipment then shows its own symbol in its type's color. */
+  node?: GraphNode }) {
   const { mode } = useTheme();
   const role = TYPE_ROLE[type];
-  if (role) return <KindMark role={role} size={size} />;
+  if (role) return <KindMark role={role} size={size} icon={node && type === "asset" ? equipIconOf(node) : null} />;
   return <span aria-hidden className="rounded-full shrink-0" style={{ width: size, height: size, backgroundColor: nodeColorFor(type, mode === "dark") }} />;
 }
 
@@ -94,12 +97,14 @@ function Toggle({ label, checked, onChange, hint }: {
 }
 
 export default function GraphControls({
-  settings, onChange, counts, onReset,
+  settings, onChange, counts, onReset, extra,
 }: {
   settings: GraphSettings;
   onChange: (patch: Partial<GraphSettings>) => void;
   counts: Record<GraphNodeType, number>;
   onReset: () => void;
+  /** Beside Settings: the map's color key. */
+  extra?: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
 
@@ -162,6 +167,7 @@ export default function GraphControls({
             ))}
           </div>
         )}
+        {extra}
         <button onClick={() => setOpen((v) => !v)}
           className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11 rounded-full border text-body font-semibold shadow-sm ${
             open ? "border-[var(--color-text)] text-[var(--color-text)] bg-[var(--color-surface)]"

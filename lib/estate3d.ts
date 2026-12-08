@@ -58,6 +58,48 @@ export function capDirections(u: V3, k: number, angle: number): V3[] {
  *  lower floor's back edge stays below the floor above it. */
 export const RK = (l: number) => (l <= 0 ? 0 : l === 1 ? 1 : l === 2 ? 1.25 : l === 3 ? 1.45 : l === 4 ? 1.6 : 1.6 + 0.12 * (l - 4));
 
+/** Points on a ring (angles, in any order) stepped apart so no two are
+ *  closer than `gap` round the ring, each moving as little as it can and
+ *  none passing another. A gap too big for the ring is cut to fit. */
+export function spreadRing(angles: number[], gap: number): number[] {
+  const n = angles.length;
+  if (n < 2) return angles.slice();
+  const TAU = Math.PI * 2;
+  const g = Math.min(gap, (0.98 * TAU) / n);
+  const order = angles.map((a, i) => [((a % TAU) + TAU) % TAU, i] as const).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const t = order.map((o) => o[0]);
+  for (let sweep = 0; sweep < 600; sweep++) {
+    let worst = 0;
+    for (let k = 0; k < n; k++) {
+      const k2 = (k + 1) % n;
+      const b = k2 === 0 ? t[0] + TAU : t[k2];
+      const short = g - (b - t[k]);
+      if (short <= 1e-9) continue;
+      worst = Math.max(worst, short);
+      t[k] -= short / 2;
+      t[k2] += short / 2;
+    }
+    if (worst < 1e-6) break;
+  }
+  const out = new Array<number>(n);
+  order.forEach((o, k) => {
+    // Back near where it started (the same turn of the circle).
+    let d = t[k] - o[0];
+    d -= TAU * Math.round(d / TAU);
+    out[o[1]] = angles[o[1]] + d;
+  });
+  return out;
+}
+
+/** A wedge round a point from its things' spread either side of it (lo
+ *  at most 0, hi at least 0), with a little margin and never too thin. */
+export function wedgeAround(lo: number, hi: number): [number, number] {
+  let w0 = lo - 0.04, w1 = hi + 0.04;
+  const short = 0.24 - (w1 - w0);
+  if (short > 0) { w0 -= short / 2; w1 += short / 2; }
+  return [w0, w1];
+}
+
 /** Each point's room: the distance to its nearest neighbour, at least 12
  *  (on a grid of cells, so a big site stays quick). The map never draws a
  *  point wider than its room allows. */
@@ -123,6 +165,8 @@ export interface GlobeFloor {
   level: number; y: number; r: number; count: number; role: MapRole; label: string;
   /** Drawn as these arcs (radius r around cx, cz) instead of a whole ring: the exploded shape. */
   pieces?: Array<{ a0: number; a1: number; cx: number; cz: number }>;
+  /** A shell of the Ball's orb (radius r round its middle at y), not a ring. */
+  ball?: boolean;
 }
 /** A root's wedge on the ground: angles (radians) and radii. */
 export interface GlobeSector { a0: number; a1: number; r0: number; r1: number; role: MapRole }
@@ -435,6 +479,49 @@ export function estateGlobe(
     ordered.forEach((r, i) => place(r, HUB, parts[i][0] + turn, parts[i][1] + turn));
   } else if (ordered[0]) place(ordered[0], null, Math.PI / 2 - 0.7 - Math.PI, Math.PI / 2 - 0.7 + Math.PI);
 
+  // Room on every ring: a group with little in it gets a thin slice, so
+  // it can sit right beside the next small group while a big group has
+  // room to spare. Each ring's points step apart along it until no two
+  // are closer than most of an even share of the ring, so every point
+  // on a floor has room to be drawn the same size (owner, Dec 8: "its
+  // dumb that some are smaller than others"). The equipment ring is
+  // spread evenly already, so this moves the groups; documents hanging
+  // off a point move with it.
+  {
+    const rings = new Map<number, string[]>();
+    for (const [id, i] of info) {
+      if (i.kind === "document" || i.kind === "docgroup" || i.level < 1) continue;
+      const l = rings.get(i.level); if (l) l.push(id); else rings.set(i.level, [id]);
+    }
+    const turn = new Map<string, number>();
+    for (const [, list] of rings) {
+      if (list.length < 2) continue;
+      const before = list.map((id) => Math.atan2(pos[id][2], pos[id][0]));
+      const after = spreadRing(before, (0.8 * 2 * Math.PI) / list.length);
+      list.forEach((id, k) => { const d = after[k] - before[k]; if (Math.abs(d) > 1e-9) turn.set(id, d); });
+    }
+    if (turn.size) {
+      const spin = (id: string, d: number) => {
+        const p = pos[id], c = Math.cos(d), s2 = Math.sin(d);
+        pos[id] = [p[0] * c - p[2] * s2, p[1], p[0] * s2 + p[2] * c];
+      };
+      for (const [id, i] of info) {
+        let d = turn.get(id);
+        if (d == null && (i.kind === "document" || i.kind === "docgroup")) {
+          // A document turns with what it hangs off.
+          let up: string | null | undefined = i.parentId, guard = 0;
+          while (up && guard++ < 16) {
+            const u = info.get(up);
+            if (!u) break;
+            if (u.kind !== "document" && u.kind !== "docgroup") { d = turn.get(up); break; }
+            up = u.parentId;
+          }
+        }
+        if (d) spin(id, d);
+      }
+    }
+  }
+
   // Territories: each first-ring point's wedge, out to its farthest point.
   const firstRing = hasHub ? ordered : kidsOf.get(ordered[0]?.id ?? "") ?? [];
   const under = new Map<string, string>();
@@ -457,8 +544,8 @@ export function estateGlobe(
       while (d < -Math.PI) d += Math.PI * 2;
       lo = Math.min(lo, d); hi = Math.max(hi, d);
     }
-    const half = Math.max(0.12, Math.max(-lo, hi) + 0.04);
-    sectors.set(f.id, { a0: a - half, a1: a + half, r0: R0 * 0.9, r1: (reach.get(f.id) ?? R0) + 40, role: roleOf(f) });
+    const [w0, w1] = wedgeAround(lo, hi);
+    sectors.set(f.id, { a0: a + w0, a1: a + w1, r0: R0 * 0.9, r1: (reach.get(f.id) ?? R0) + 40, role: roleOf(f) });
   }
 
   // The floors, top down: a ring per occupied level, named for what most

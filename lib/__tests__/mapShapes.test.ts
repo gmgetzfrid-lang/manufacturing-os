@@ -56,9 +56,20 @@ describe("the map in other shapes", () => {
   });
 
   it("an area keeps its side of the map in every shape (only pulled apart closes it up a little)", () => {
-    for (const s of ["flat", "ball", "vase"] as const) {
+    for (const s of ["flat", "vase"] as const) {
       const g = reshape(base, s);
       for (const id of ["cbunit:10", "asset:3", "asset:7"]) expect(Math.abs(wrap(angle(g.pos[id]) - angle(base.pos[id])))).toBeLessThan(1e-6);
+    }
+    // The orb: each area's segment sits on its side, and its things inside it.
+    const g = reshape(base, "ball");
+    for (const sl of g.orb!.slices) {
+      expect(Math.abs(wrap((sl.a0 + sl.a1) / 2 - angle(base.pos[sl.id])))).toBeLessThan(0.7);
+      for (const [id, i] of g.info) {
+        if (i.parentId !== sl.id) continue;
+        const d = wrap(angle(g.pos[id]) - sl.a0);
+        expect(d).toBeGreaterThanOrEqual(-1e-9);
+        expect(d).toBeLessThanOrEqual(sl.a1 - sl.a0 + 1e-9);
+      }
     }
   });
 
@@ -78,8 +89,10 @@ describe("the map in other shapes", () => {
     const whole = reshape(base, s.key);
     expect(out(g, "asset:3")).toBeGreaterThan(out(whole, "asset:3"));
     if (s.key === "tower") expect(gap(g)).toBeGreaterThan(gap(base));
-    // Every floor is drawn as one arc per area.
-    for (const f of g.floors) if (f.level > 0) expect(f.pieces?.length).toBeGreaterThan(0);
+    // Every floor is drawn as one arc per area (the orb: one segment per
+    // area, each slid out).
+    if (s.key === "ball") for (const sl of g.orb!.slices) expect(Math.hypot(sl.push[0], sl.push[2])).toBeGreaterThan(0);
+    else for (const f of g.floors) if (f.level > 0) expect(f.pieces?.length).toBeGreaterThan(0);
     }
   });
 
@@ -95,14 +108,31 @@ describe("the map in other shapes", () => {
     expect(reshape(base, "flat").shell).toBeUndefined();
   });
 
-  it("ball keeps the site on top and every floor on one ball", () => {
+  it("the ball is an orb: the site in the middle, each floor a shell round it, deeper ones farther out", () => {
     const g = reshape(base, "ball");
     expect(g.pos[HUB]).toEqual([0, 0, 0]);
-    const ys = g.floors.map((f) => f.y);
-    for (let i = 1; i < ys.length; i++) expect(ys[i]).toBeLessThan(ys[i - 1]);
-    // Floors sit on one sphere: r² + (y - c)² is the same for each.
-    const c = g.floors[0].y - (g.floors[0].y - g.floors[g.floors.length - 1].y) / 2;
-    expect(c).toBeLessThan(0);
+    const shells = g.orb!.shells;
+    expect(shells.map((x) => x.level)).toEqual(g.floors.map((f) => f.level));
+    for (let k = 1; k < shells.length; k++) expect(shells[k].r).toBeGreaterThan(shells[k - 1].r);
+    // No shell huddles at the middle: each has at least an even share of the orb's face.
+    const outer = shells[shells.length - 1].r;
+    shells.forEach((x, k) => expect(x.r).toBeGreaterThanOrEqual(outer * Math.sqrt((k + 1) / shells.length) - 1e-9));
+    const rOf = new Map(shells.map((x) => [x.level, x.r]));
+    for (const [id, i] of g.info) {
+      if (i.kind === "document" || i.kind === "docgroup" || i.level < 1) continue;
+      const p = g.pos[id];
+      expect(Math.hypot(p[0], p[1], p[2])).toBeCloseTo(rOf.get(i.level)!, 6);
+      // Off the poles, where everything would crowd.
+      expect(Math.abs(p[1]) / rOf.get(i.level)!).toBeLessThanOrEqual(0.87);
+    }
+    // Floors are shells round the middle, named as such.
+    for (const f of g.floors) { expect(f.ball).toBe(true); expect(f.y).toBe(0); }
+    // Documents hang outward, away from the middle.
+    const own = Math.hypot(...g.pos["asset:0"]);
+    for (let i = 0; i < 5; i++) expect(Math.hypot(...g.pos[`doc:${i}`])).toBeGreaterThan(own);
+    // Pulled apart: every point moves straight out with its area.
+    const a = reshape(base, "ball", true);
+    for (const id of ["cbunit:10", "asset:3"]) expect(Math.hypot(a.pos[id][0], a.pos[id][2])).toBeGreaterThan(Math.hypot(g.pos[id][0], g.pos[id][2]));
   });
 
   it("documents keep hanging off what they belong to", () => {

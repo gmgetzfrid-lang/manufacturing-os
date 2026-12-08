@@ -41,7 +41,9 @@ import {
 import {
   loadSettings, saveSettings, DEFAULT_GRAPH_SETTINGS, type GraphSettings,
 } from "@/lib/graphSettings";
-import { EDGE_LABELS, nodeColorFor } from "@/components/graph/graphTheme";
+import { EDGE_LABELS } from "@/components/graph/graphTheme";
+import { graphNodeColor } from "@/components/graph/equipColor";
+import { GraphKey } from "@/components/graph/MapKey";
 import { KindMark } from "@/components/graph/KindMark";
 import GraphControls, { TypeMark } from "@/components/graph/GraphControls";
 import OrgGraph2D from "@/components/graph/OrgGraph2D";
@@ -720,6 +722,7 @@ function GraphPageInner() {
               onChange={patchSettings}
               counts={counts}
               onReset={resetSettings}
+              extra={<GraphKey nodes={view.nodes} />}
             />
 
             {/* Insights */}
@@ -770,7 +773,7 @@ function GraphPageInner() {
                           {insights.orphans.slice(0, 100).map((n) => (
                             <button key={n.id} onClick={() => spotlight([n.id], n)}
                               className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-lg hover:bg-[var(--color-surface-2)] text-left">
-                              <TypeMark type={n.type} />
+                              <TypeMark type={n.type} node={n} />
                               <span className="flex-1 min-w-0 text-body font-medium text-[var(--color-text)] truncate">{n.label}</span>
                               <ArrowUpRight className="w-3 h-3 text-[var(--color-text-faint)] shrink-0" />
                             </button>
@@ -793,7 +796,7 @@ function GraphPageInner() {
                           {insights.hubs.map((h) => (
                             <button key={h.node.id} onClick={() => spotlight([h.node.id], h.node)}
                               className="w-full flex items-center gap-1.5 px-1.5 py-1 rounded-lg hover:bg-[var(--color-surface-2)] text-left">
-                              <TypeMark type={h.node.type} />
+                              <TypeMark type={h.node.type} node={h.node} />
                               <span className="flex-1 min-w-0 text-body font-medium text-[var(--color-text)] truncate">{h.node.label}</span>
                               <span className="shrink-0 ui-count !h-5 !text-caption">{h.degree}</span>
                             </button>
@@ -816,10 +819,10 @@ function GraphPageInner() {
                             <button key={`${b.a.id}|${b.b.id}`} onClick={() => { spotlight([b.a.id, b.b.id]); setSelected(null); }}
                               className="w-full px-1.5 py-1.5 rounded-lg hover:bg-[var(--color-surface-2)] text-left">
                               <div className="flex items-center gap-1.5 min-w-0">
-                                <TypeMark type={b.a.type} />
+                                <TypeMark type={b.a.type} node={b.a} />
                                 <span className="text-body font-medium text-[var(--color-text)] truncate">{b.a.label}</span>
                                 <span className="text-body text-[var(--color-text-muted)] font-medium shrink-0">↔</span>
-                                <TypeMark type={b.b.type} />
+                                <TypeMark type={b.b.type} node={b.b} />
                                 <span className="text-body font-medium text-[var(--color-text)] truncate">{b.b.label}</span>
                               </div>
                               <div className="text-body text-[var(--color-text-faint)] mt-0.5">
@@ -864,7 +867,7 @@ function GraphPageInner() {
                     </div>
                     {path?.hops.map((h, i) => (
                       <div key={h.node.id} className="flex items-center gap-1.5">
-                        <TypeMark type={h.node.type} />
+                        <TypeMark type={h.node.type} node={h.node} />
                         <span className="flex-1 min-w-0 text-body font-medium text-[var(--color-text)] truncate">{h.node.label}</span>
                         {i > 0 && <span className="shrink-0 text-body text-[var(--color-text-muted)]">{h.via}</span>}
                       </div>
@@ -1016,7 +1019,7 @@ function GraphPageInner() {
                 reasons={reasons}
                 focused={!!focusId}
                 historyDepth={trail.length}
-                colorFor={(t) => nodeColorFor(t, mode === "dark")}
+                colorFor={(n) => graphNodeColor(n, mode === "dark")}
                 labelFor={(t) => TYPE_LABELS[t].replace(/s$/, "")}
                 onSelect={handleSelect}
                 onBack={peekBack}

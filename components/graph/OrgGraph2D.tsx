@@ -12,7 +12,8 @@ import type { GraphNode, GraphEdge, GraphNodeType, GraphEdgeType } from "@/lib/o
 import type { GraphSim } from "@/lib/graphSim";
 import { groupColorFor, type GraphSettings } from "@/lib/graphSettings";
 import { useTheme } from "@/components/providers/ThemeProvider";
-import { EDGE_RGB, ACCENT, ROLE, SHEET_EDGE_LIGHT, TYPE_ROLE, nodeColorFor, mixHex, rgbOf, themeColor } from "@/components/graph/graphTheme";
+import { EDGE_RGB, ACCENT, ROLE, SHEET_EDGE_LIGHT, TYPE_ROLE, mixHex, rgbOf, themeColor } from "@/components/graph/graphTheme";
+import { graphNodeColor } from "@/components/graph/equipColor";
 
 const BASE_R: Record<GraphNodeType, number> = {
   document: 3.5, asset: 4, unit: 7, library: 6, project: 6, plant: 8, plot: 6, finding: 4.5,
@@ -254,7 +255,7 @@ export default function OrgGraph2D({
         const color = inPath ? ACCENT.path
           : isSpot ? ACCENT.focus
           : isGold ? ACCENT.found
-          : (groupColorFor(n, st.groups) ?? nodeColorFor(n.type, dark));
+          : (groupColorFor(n, st.groups) ?? graphNodeColor(n, dark));
         const role = TYPE_ROLE[n.type];
         const shape = role ? ROLE[role].shape : 0;
 

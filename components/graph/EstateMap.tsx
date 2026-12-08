@@ -7,7 +7,9 @@
 // to go in, Esc to climb out. A document's other ties are drawn only when
 // it is picked, never as a web over the whole view.
 
-import { KIND, type MapRole } from "@/components/graph/graphTheme";
+import { EQUIP, KIND, markHex, type MapRole } from "@/components/graph/graphTheme";
+import { iconForCategory } from "@/components/graph/mapSymbols";
+import { equipIconOf } from "@/components/graph/equipColor";
 import { useTheme } from "@/components/providers/ThemeProvider";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import FileGraph, { type FileGraphNode, type FileGraphHandle, type FileGraphLight } from "@/components/documents/FileGraph";
@@ -48,7 +50,7 @@ interface Props {
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
 // Every kind in its own color, the same fixed table as the site map and
 // its legends (graphTheme KIND, design rule C10): operating areas petrol,
-// equipment teal, projects violet, documents stone, a group in the color
+// equipment in its type's color (EQUIP), projects violet, documents stone, a group in the color
 // of what it holds. The main color stays for what you pick (rule C1), and
 // red, amber and green for state, so a PDF is not drawn red.
 const GROUP: FileTypeInfo = { ...CONTAINER_TYPES.folder, label: "Group" };
@@ -64,13 +66,19 @@ function groupRole(t: TreeNode): MapRole {
   return "container";
 }
 
-function typeOf(t: TreeNode, dark: boolean): { kind: FileGraphNode["kind"]; type: FileTypeInfo } {
+/** The canvas symbol for a kind of equipment ("eq:pump"), when there is one. */
+const symbolOf = (icon: string | null | undefined) => (icon && icon in EQUIP.light ? `eq:${icon}` : undefined);
+
+function typeOf(t: TreeNode, dark: boolean, rec?: GraphNode): { kind: FileGraphNode["kind"]; type: FileTypeInfo } {
   const k = KIND[dark ? "dark" : "light"];
   switch (t.kind) {
     case "area": return { kind: "library", type: { ...CONTAINER_TYPES.unit, color: k.area } };
     case "group": return { kind: "library", type: { ...GROUP, color: k[groupRole(t)] } };
-    case "category": return { kind: "folder", type: { ...CATEGORY, color: k.type } };
-    case "asset": return { kind: "folder", type: { ...CONTAINER_TYPES.equipment, color: k.asset } };
+    // Each equipment type in its own color, its pieces alike (graphTheme
+    // EQUIP), as on Home's site map.
+    // and drawn with the same symbol (a pump, a column), so the Key reads.
+    case "category": { const ic = iconForCategory(t.label.replace(/ \([\d,]+\)$/, "")); return { kind: "folder", type: { ...CATEGORY, color: markHex("type", ic, dark), symbol: symbolOf(ic) } }; }
+    case "asset": { const ic = equipIconOf(rec ?? { label: t.label }); return { kind: "folder", type: { ...CONTAINER_TYPES.equipment, color: markHex("asset", ic, dark), symbol: symbolOf(ic) } }; }
     case "project": return { kind: "folder", type: { ...CONTAINER_TYPES.project, color: k.project } };
     case "library": return { kind: "folder", type: { ...CONTAINER_TYPES.library, color: k.library } };
     case "folder": return { kind: "folder", type: { ...CONTAINER_TYPES.folder, color: k.docgroup } };
@@ -91,7 +99,7 @@ export default function EstateMap({ nodes, edges, query, selectedId, highlightId
     const children = new Map<string, TreeNode[]>();
     for (const n of t) if (n.parentId) children.set(n.parentId, [...(children.get(n.parentId) ?? []), n]);
     const tree: FileGraphNode[] = t.map((n) => {
-      const { kind, type } = typeOf(n, dark);
+      const { kind, type } = typeOf(n, dark, n.kind === "asset" ? byId.get(n.graphId ?? n.id) : undefined);
       const kids = children.get(n.id)?.length ?? 0;
       // A file with equipment under it is gone into like a folder, and
       // keeps its own icon; the count of its equipment rides on its shoulder.
@@ -113,7 +121,7 @@ export default function EstateMap({ nodes, edges, query, selectedId, highlightId
     // each sheet it is on): what it IS is its graph id.
     const graphIdOf = new Map(t.map((n) => [n.id, n.graphId ?? n.id]));
     return { tree, treeById: new Map(tree.map((n) => [n.id, n])), children, graphIdOf, soleRoot: given ? (t.find((n) => !n.parentId)?.id ?? null) : null };
-  }, [nodes, edges, given, fileNames, dark]);
+  }, [nodes, edges, given, fileNames, dark, byId]);
   const graphOf = (treeId: string) => byId.get(graphIdOf.get(treeId) ?? treeId);
   // Inside a given tree the map never leaves its root.
   const focusId = focusRaw && treeById.has(focusRaw) ? focusRaw : soleRoot;

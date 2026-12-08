@@ -308,7 +308,7 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
         ctx.beginPath(); ctx.arc(upP.x, upP.y, r, 0, Math.PI * 2);
         ctx.fillStyle = up.type.color; ctx.fill();
         ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.lineWidth = 1.5; ctx.stroke();
-        const img = iconOn(imagesRef.current, up.kind === "folder" || up.kind === "extfolder" ? "folderOpen" : up.type.key, up.type.color);
+        const img = iconOn(imagesRef.current, up.kind === "folder" || up.kind === "extfolder" ? "folderOpen" : up.type.symbol ?? up.type.key, up.type.color);
         if (img) ctx.drawImage(img, upP.x - r * 0.6, upP.y - r * 0.6, r * 1.2, r * 1.2);
         // (Its name goes on the screen with the others, after the nodes.)
         ctx.globalAlpha = 1;
@@ -465,7 +465,7 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
         // Folders show open or closed; any other container (an operating
         // area, an equipment type, a piece of equipment) keeps its own icon.
         const plainFolder = (n.kind === "folder" || n.kind === "extfolder") && (n.type.key === "folder" || n.type.key === "folderOpen");
-        const key = plainFolder ? (col.has(n.id) ? "folder" : "folderOpen") : n.type.key;
+        const key = plainFolder ? (col.has(n.id) ? "folder" : "folderOpen") : n.type.symbol ?? n.type.key;
         const img = iconOn(imgs, key, n.type.color);
         const iconSize = r * 1.15;
         if (img) ctx.drawImage(img, p.x - iconSize / 2, p.y - iconSize / 2, iconSize, iconSize);

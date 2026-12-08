@@ -52,8 +52,9 @@ import { heroQuiet } from "@/components/ui/PageHero";
 import { buildOrgGraph, type GraphNode, type OrgGraph } from "@/lib/orgGraph";
 import { estateGlobe, HUB, type GlobeInfo } from "@/lib/estate3d";
 import { globalGraphHref } from "@/lib/estate/lenses";
-import { themeColor, TYPE_ROLE, EQUIP, KIND, ROLE, type MapRole, type EquipKind } from "@/components/graph/graphTheme";
+import { themeColor, TYPE_ROLE, EQUIP, type MapRole, type EquipKind } from "@/components/graph/graphTheme";
 import { KindMark } from "@/components/graph/KindMark";
+import { MapKeyBody, KeySwatches, KeyDots, KEY_KINDS, RING_ROLES, keyRoom, type KeyData, type KeyLit } from "@/components/graph/MapKey";
 import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
 import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
@@ -80,7 +81,12 @@ const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, do
  *  and whether motion is paused. */
 const VIEW_KEY = SITE_VIEW_KEY;
 type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; still: boolean; shape: MapShapeName; apart: boolean; night: boolean; key: boolean };
-const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", apart: false, night: false, key: true };
+/** Pulled apart is how the map starts (owner, Dec 8: "the pulled apart
+ *  state should be default"). */
+const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, still: false, shape: "tower", apart: true, night: false, key: true };
+/** The saved view's version: one saved before Pull apart became the
+ *  start opens pulled apart once, then keeps whatever you choose. */
+const VIEW_V = 2;
 function readView(): SavedView {
   try {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null") as Partial<SavedView> | null;
@@ -91,7 +97,7 @@ function readView(): SavedView {
       names: v.names !== false,
       still: v.still === true,
       shape: shapeFromSaved(v.shape)?.shape ?? "tower",
-      apart: v.apart === true || shapeFromSaved(v.shape)?.apart === true,
+      apart: (v as { v?: unknown }).v === VIEW_V ? v.apart === true || shapeFromSaved(v.shape)?.apart === true : true,
       night: v.night === true,
       key: v.key !== false,
     };
@@ -131,7 +137,7 @@ function readWatch(): Set<string> {
   catch { return new Set(); }
 }
 /** The tilt each shape is framed from (a flat map from higher up). */
-const SHAPE_TILT: Record<MapShapeName, number> = { tower: 1.15, flat: 0.62, ball: 1.08, vase: 1.15 };
+const SHAPE_TILT: Record<MapShapeName, number> = { tower: 1.15, flat: 0.62, ball: 0.85, vase: 1.15 };
 
 export default function SiteShowcase({ needs, team = null, starred = null, className = "" }: {
   needs: TodayNeeds;
@@ -183,7 +189,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
    *  "i dont see a legend for color site unit equipment etc etc"). */
   const [keyOn, setKeyOn] = React.useState(saved.key);
   React.useEffect(() => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ focus, aspects, names, still, shape, apart, night, key: keyOn })); } catch { /* a remembered view is a nicety */ }
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ v: VIEW_V, focus, aspects, names, still, shape, apart, night, key: keyOn })); } catch { /* a remembered view is a nicety */ }
   }, [focus, aspects, names, still, shape, apart, night, keyOn]);
   // What you watch (this browser), with your starred documents.
   const [watch, setWatch] = React.useState<Set<string>>(() => (typeof window === "undefined" ? new Set() : readWatch()));
@@ -1549,6 +1555,7 @@ function ShapeMenu({ shape, onShape, apart, onApart, night, onNight, compact = f
   shape: MapShapeName; onShape: (s: MapShapeName) => void; apart: boolean; onApart: (on: boolean) => void; night: boolean; onNight: ((on: boolean) => void) | null; compact?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [top, setTop] = React.useState(0);
   const box = React.useRef<HTMLDivElement | null>(null);
   React.useEffect(() => {
     if (!open) return;
@@ -1563,7 +1570,7 @@ function ShapeMenu({ shape, onShape, apart, onApart, night, onNight, compact = f
     // On a phone the menu hangs from the map's corner (both buttons), not
     // from this button, so it stays on screen; its rows are one line.
     <div ref={box} className={compact ? "" : "relative"}>
-      <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((o) => !o)} title="The map's shape: tower, flat, ball or vase, and pull apart"
+      <button type="button" aria-expanded={open} aria-haspopup="true" onClick={() => { setTop(box.current?.getBoundingClientRect().bottom ?? 0); setOpen((o) => !o); }} title="The map's shape: tower, flat, ball or vase, and pull apart"
         className={compact ? mapChip : "inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 pl-2 pr-2 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-surface-2)]"}
         aria-label={`Shape: ${now.label}`}>
         <ShapeGlyph shape={shape} />
@@ -1571,7 +1578,8 @@ function ShapeMenu({ shape, onShape, apart, onApart, night, onNight, compact = f
         {!compact && <ChevronDown aria-hidden className={`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />}
       </button>
       {open && (
-        <div className={`ui-float ui-float-in absolute right-0 top-full mt-1.5 z-40 ${compact ? "w-60 max-h-[296px] overflow-y-auto overscroll-contain" : "w-72"} max-w-[calc(100vw-3rem)] origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1`}>
+        <div style={compact ? { maxHeight: keyRoom(top) } : undefined}
+          className={`ui-float ui-float-in absolute right-0 top-full mt-1.5 z-40 ${compact ? "w-60 overflow-y-auto overscroll-contain" : "w-72"} max-w-[calc(100vw-3rem)] origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1`}>
           <div role="radiogroup" aria-label="The map's shape">
             {SHAPES.map((s) => (
               <button key={s.key} type="button" role="radio" aria-checked={s.key === shape} onClick={() => { onShape(s.key); setOpen(false); }}
@@ -1642,8 +1650,9 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Tour", "Flies to each one in the list and opens its card. Touch the map or Esc to stop."],
     ["Present", "Full screen, each one in turn with a big caption. Arrows step, Space holds, Esc ends."],
     ["Find", "A tag or drawing number, or say it: \u201cpumps in crude\u201d, \u201cdrafts changed this week\u201d, \u201cchecked out\u201d. What it understood shows as chips; take one off to widen it. Words like \u201cflatten\u201d or \u201ctour\u201d are commands. A question goes on to Intelligence."],
-    ["Shape", "Tower, Flat, Ball or Vase: the same site moved into another shape. The menu also has the night map."],
-    ["Pull apart", "Moves each area out like a slice, in any shape, for more room between things. Press again to put it back together."],
+    ["Shape", "Tower, Flat, Ball or Vase: the same site moved into another shape. Ball is an orb: the site in the middle, each floor a shell round it. The menu also has the night map."],
+    ["Pull apart", "On when the map opens: each area moved out like a slice, in any shape, for more room between things. Press it to put the areas back together."],
+    ["Sizes", "Everything on one floor is drawn the same size. Where two would overlap, one folds into its group until you come closer."],
     ["Play", "Turns the map slowly until you press Pause or touch it."],
     ...(coarse ? [] : [["Camera", "The buttons on the map's right edge: zoom, turn, tilt, straight down, the whole site, and a picture to paste into an email."] as [string, string]]),
     ["Explain", "Beside the title: what this view shows, in a few lines."],
@@ -1807,88 +1816,10 @@ function LayerToggle({ on, label, title, onClick, role, hollow, faded, count }: 
 /** The color key's rows (owner, Dec 8: "i dont see a legend for color site
  *  unit equipment etc etc"): the kinds this view draws, each equipment type
  *  in its own color, a ring for a group, and what the lit colors mean. */
-type KeyLit = { color: string; label: string; how: "fill" | "outline" | "dot" | "ring" };
-type KeyData = { kinds: MapRole[]; equip: EquipKind[]; groups: boolean; unplaced: boolean; lit: KeyLit[] };
-const KEY_KINDS: MapRole[] = ["site", "area", "project", "library", "status", "document"];
-const RING_ROLES = new Set<MapRole>(["areaGroup", "eqGroup", "projects", "docgroup"]);
-const KEY_NAME: Partial<Record<MapRole, string>> = { site: "Site", area: "Operating area", project: "Project", library: "Library", status: "Document status", document: "Document" };
-const equipName = (k: EquipKind) => (k === "equipment" ? "Other equipment" : SYMBOLS[k].label);
-
-function MapKeyBody({ data }: { data: KeyData }) {
-  const row = "flex items-center gap-2 min-h-6 text-caption text-[var(--color-text)]";
-  return (
-    <div className="space-y-2">
-      <ul className="space-y-0.5">
-        {data.kinds.map((r) => <li key={r} className={row}><KindMark role={r} size={14} />{KEY_NAME[r] ?? ROLE[r].label}</li>)}
-        {data.groups && (
-          <li className={row}>
-            <svg aria-hidden width={14} height={14} viewBox="0 0 24 24" className="shrink-0 text-[var(--color-text-muted)]"><circle cx={12} cy={12} r={9.5} fill="none" stroke="currentColor" strokeWidth={3} /></svg>
-            A group: its name says how many
-          </li>
-        )}
-        {data.unplaced && <li className={row}><KindMark role="unplaced" size={14} />Not placed yet</li>}
-      </ul>
-      {data.equip.length > 0 && (
-        <div>
-          <p className="text-caption font-medium text-[var(--color-text-muted)]">Equipment, by type</p>
-          <ul className="mt-0.5 grid grid-cols-1 gap-y-0.5">
-            {data.equip.map((k) => <li key={k} className={row}><KindMark role="asset" icon={k} size={14} />{equipName(k)}</li>)}
-          </ul>
-          <p className="mt-0.5 text-caption text-[var(--color-text-faint)]">The type is the larger one.</p>
-        </div>
-      )}
-      {data.lit.length > 0 && (
-        <div>
-          <p className="text-caption font-medium text-[var(--color-text-muted)]">Lit up</p>
-          <ul className="mt-0.5 space-y-0.5">
-            {data.lit.map((l) => (
-              <li key={l.label} className={row}>
-                <svg aria-hidden width={14} height={14} viewBox="0 0 24 24" className="shrink-0">
-                  {l.how === "fill" && <circle cx={12} cy={12} r={9} fill={l.color} />}
-                  {l.how === "outline" && <circle cx={12} cy={12} r={8.5} fill="none" stroke={l.color} strokeWidth={3} />}
-                  {l.how === "dot" && <><circle cx={12} cy={12} r={9} fill="none" stroke="var(--color-border-strong)" strokeWidth={2} /><circle cx={18} cy={6} r={5} fill={l.color} /></>}
-                  {l.how === "ring" && <><circle cx={12} cy={12} r={9} fill="none" stroke="var(--color-border-strong)" strokeWidth={2} /><circle cx={18} cy={6} r={4} fill="none" stroke={l.color} strokeWidth={2.5} /></>}
-                </svg>
-                <span className="min-w-0">{l.label}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** The folded key: a few of its colors, so you know what it is. */
-function KeySwatches({ data }: { data: KeyData }) {
-  return (
-    <span aria-hidden className="inline-flex items-center -space-x-0.5">
-      {data.kinds.slice(1, 2).map((r) => <KindMark key={r} role={r} size={14} />)}
-      {data.equip.slice(0, 3).map((k) => <KindMark key={k} role="asset" icon={k} size={14} />)}
-    </span>
-  );
-}
-
-/** The phone's Key button: three of the map's colors in a small cluster,
- *  the width of an icon. */
-function KeyDots({ data }: { data: KeyData }) {
-  const dark = useTheme().mode === "dark";
-  const cols = [
-    ...data.equip.slice(0, 2).map((k) => EQUIP[dark ? "dark" : "light"][k]),
-    ...data.kinds.slice(1).map((r) => KIND[dark ? "dark" : "light"][r]),
-  ].slice(0, 3);
-  return (
-    <span aria-hidden className="relative inline-block w-4 h-4 shrink-0">
-      {cols.map((c, i) => (
-        <span key={i} className="absolute w-2 h-2 rounded-full" style={{ background: c, left: i === 1 ? 8 : i === 2 ? 4 : 0, top: i === 2 ? 8 : 1 }} />
-      ))}
-    </span>
-  );
-}
-
 /** A phone: the key behind a button on the map's corner, beside Layers. */
 function KeyPicker({ data }: { data: KeyData }) {
   const [open, setOpen] = React.useState(false);
+  const [top, setTop] = React.useState(0);
   const box = React.useRef<HTMLDivElement | null>(null);
   React.useEffect(() => {
     if (!open) return;
@@ -1900,13 +1831,14 @@ function KeyPicker({ data }: { data: KeyData }) {
   useEscapeClose(() => setOpen(false), open);
   return (
     <div ref={box} className="relative @[30rem]/site:hidden">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={mapChip} aria-label="Color key" title="What each color and symbol is">
+      <button type="button" aria-expanded={open} onClick={() => { setTop(box.current?.getBoundingClientRect().bottom ?? 0); setOpen((o) => !o); }} className={mapChip} aria-label="Color key" title="What each color and symbol is">
         <KeyDots data={data} />
         Key
       </button>
       {open && (
         <div role="region" aria-label="Color key"
-          className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-60 max-w-[calc(100vw-3rem)] max-h-[60vh] overflow-y-auto overscroll-contain origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
+          style={{ maxHeight: keyRoom(top) }}
+          className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-60 max-w-[calc(100vw-3rem)] overflow-y-auto overscroll-contain origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
           <MapKeyBody data={data} />
         </div>
       )}
@@ -1916,6 +1848,7 @@ function KeyPicker({ data }: { data: KeyData }) {
 
 function LayersPicker({ items }: { items: LayerItem[] }) {
   const [open, setOpen] = React.useState(false);
+  const [top, setTop] = React.useState(0);
   const box = React.useRef<HTMLDivElement | null>(null);
   React.useEffect(() => {
     if (!open) return;
@@ -1929,8 +1862,10 @@ function LayersPicker({ items }: { items: LayerItem[] }) {
   // its usual layers.
   const off = items.filter((i) => i.on !== i.usual).length;
   return (
-    <div ref={box} className="relative @[30rem]/site:hidden">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={mapChip}
+    // Hangs from the map's corner like Shape, not from this button: from
+    // the button it would run off the left edge of a 320 px phone.
+    <div ref={box} className="@[30rem]/site:hidden">
+      <button type="button" aria-expanded={open} onClick={() => { setTop(box.current?.getBoundingClientRect().bottom ?? 0); setOpen((o) => !o); }} className={mapChip}
         aria-label={off ? `Layers, ${off} changed` : "Layers"} title={off ? `${off} layer${off === 1 ? "" : "s"} changed` : "What the map shows"}>
         {/* A changed layer shows as a small dot on the icon: the button
             keeps its width on a 320 px phone. */}
@@ -1941,8 +1876,8 @@ function LayersPicker({ items }: { items: LayerItem[] }) {
         Layers
       </button>
       {open && (
-        <div role="group" aria-label="Show on the map"
-          className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-3rem)] origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
+        <div role="group" aria-label="Show on the map" style={{ maxHeight: keyRoom(top) }}
+          className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-64 max-w-[calc(100vw-3rem)] overflow-y-auto overscroll-contain origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
           {items.map((i, n) => (
             <React.Fragment key={i.id}>
               {n === items.length - 1 && <div aria-hidden className="my-1 h-px bg-[var(--color-border)]" />}

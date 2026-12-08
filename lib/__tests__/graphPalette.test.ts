@@ -210,3 +210,17 @@ describe("the app's styles", () => {
     expect(css.match(/#be123c|#f43f5e/gi)).toBeNull();
   });
 });
+
+// The Full map (Map, 2D, 3D web, its lists and card) colors equipment the
+// way Home's site map does: by its type, read from its type or its name.
+describe("equipment on the Full map", () => {
+  it("is in its type's color, the rest by kind", async () => {
+    const { graphNodeColor, equipIconOf } = await import("@/components/graph/equipColor");
+    const pump = { type: "asset" as const, label: "P-101", sub: "CHARGE PUMP", category: undefined };
+    const exch = { type: "asset" as const, label: "X-7", sub: null as unknown as string, category: "Exchangers" };
+    expect(equipIconOf(pump)).toBe("pump");
+    expect(graphNodeColor(pump, false)).toBe(EQUIP.light.pump);
+    expect(graphNodeColor(exch, true)).toBe(EQUIP.dark.exchanger);
+    expect(graphNodeColor({ type: "unit", label: "Crude", sub: undefined, category: undefined }, false)).toBe(KIND.light.area);
+  });
+});

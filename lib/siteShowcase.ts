@@ -229,7 +229,7 @@ export function lensSummary(lens: Lens, total: number, onMap: number): string {
   const n = (x: number) => x.toLocaleString("en-US");
   const head = lens === "needs" ? (total ? `${n(total)} need${total === 1 ? "s" : ""} you` : "Nothing needs you right now")
     : lens === "week" ? (total ? `${n(total)} document${total === 1 ? "" : "s"} changed in the last 7 days` : "No documents changed this week")
-    : lens === "gaps" ? (total ? `${n(total)} gap${total === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment` : "No gaps: every document is tied to equipment")
+    : lens === "gaps" ? (total ? `${n(total)} gap${total === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment` : "No gaps: every document is on equipment, and all equipment has documents")
     : lens === "team" ? (total ? `${n(total)} update${total === 1 ? "" : "s"} from your team` : "Nothing new from your team")
     : total ? `${n(total)} checked out or in draft` : "Nothing is checked out or in draft";
   if (!total) return `${head}.`;
