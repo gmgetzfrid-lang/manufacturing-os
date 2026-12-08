@@ -508,7 +508,7 @@ export default function OrgGraph3D({
         if (counts) lines.push(counts);
         if (inf.kind === "asset" && !inf.docs && !n.ref) lines.push("No documents tied to it yet");
         for (const l of extra) if (!lines.includes(l)) lines.push(l);
-        const hint = inf.openable ? (inf.open ? "Click again to fold its documents" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
+        const hint = inf.openable ? (inf.open ? (inf.role === "folder" ? "Click again to close this folder" : "Click again to fold its documents") : inf.role === "folder" ? "Click to open this folder" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
           : inf.kind === "document" ? "Double-click to open the document" : "Click to fly to it";
         // "Vessels (14)" says its count on the next line: the title is the name.
         return { title: counts ? title.replace(/ \(\d[\d,]*\)$/, "") : title, lines: lines.slice(0, 6), hint, kind: inf.kindLabel, color: lightNow ? GLOBE_LIGHT[inf.kind] : GLOBE_STYLE[inf.kind].color };

@@ -19,7 +19,7 @@ export type KeyLit = { color: string; label: string; how: "fill" | "outline" | "
 export type KeyData = { kinds: MapRole[]; equip: EquipKind[]; groups: boolean; unplaced: boolean; lit: KeyLit[];
   /** Say "the type is the larger one" (the site map draws it so). */
   typeNote?: boolean };
-export const KEY_KINDS: MapRole[] = ["site", "area", "project", "library", "status", "document"];
+export const KEY_KINDS: MapRole[] = ["site", "area", "project", "library", "folder", "status", "document"];
 export const RING_ROLES = new Set<MapRole>(["areaGroup", "eqGroup", "projects", "docgroup"]);
 const KEY_NAME: Partial<Record<MapRole, string>> = { site: "Site", area: "Operating area", project: "Project", library: "Library", status: "Document status", document: "Document" };
 const equipName = (k: EquipKind) => (k === "equipment" ? "Other equipment" : SYMBOLS[k].label);

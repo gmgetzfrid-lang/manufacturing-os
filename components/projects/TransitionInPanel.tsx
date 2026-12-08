@@ -8,12 +8,14 @@
 // provenance untouched. Anything with a collision stays put until a human
 // resolves it — a single source of truth is the whole point.
 
+import { fetchAllRows } from "@/lib/fetchAllRows";
 import { Card } from "@/components/ui/PageHero";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRightCircle, Loader2, ShieldAlert, ShieldCheck, Cable, Layers, ChevronRight, RefreshCw,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { naturalCompare } from "@/lib/folderOrder";
 import {
   TransitionCandidate, TransitionImpact,
   listTransitionCandidates, scanTransitionImpact, adoptDocument,
@@ -78,9 +80,10 @@ export default function TransitionInPanel({ orgId, projectId, intakeCollectionId
     if (!destLib) { setCols([]); setDestCol(""); return; }
     let alive = true;
     (async () => {
-      const { data } = await supabase.from("collections")
-        .select("id, name").eq("library_id", destLib).order("name");
-      if (alive) setCols(((data ?? []) as Array<{ id: string; name: string }>));
+      // Every folder in the library, not the first 1,000.
+      const { rows: data } = await fetchAllRows<{ id: string; name: string }>((from, to) => supabase.from("collections")
+        .select("id, name").eq("library_id", destLib).order("id").range(from, to));
+      if (alive) setCols([...data].sort((a, b) => naturalCompare(a.name ?? "", b.name ?? "")));
       // A remembered library that's gone: pick again.
       if (alive && libs.length && !libs.some((l) => l.id === destLib)) setDestLib("");
     })();

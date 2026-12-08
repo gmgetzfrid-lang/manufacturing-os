@@ -56,7 +56,7 @@ import PathBar from "@/components/documents/PathBar";
 import FolderDeleteModal, { type FolderDeleteResult } from "@/components/documents/FolderDeleteModal";
 import { hashFile } from "@/lib/duplicateFiles";
 import { folderUrlAction } from "@/lib/folderUrlSync";
-import { rollupFolderCounts } from "@/lib/folderCounts";
+import { rollupFolderCounts, rollupFolderLatest } from "@/lib/folderCounts";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { translatePostgresError } from "@/lib/inputValidation";
 import { computeUniquenessKey } from "@/lib/uniqueness";
@@ -1987,24 +1987,32 @@ export default function LibraryExplorerPage() {
   // up the tree: each folder shows its total INCLUDING everything beneath
   // it, and the library shows its grand total. Re-counted when documents or
   // folders change (the realtime refresh is already debounced).
-  const [folderCounts, setFolderCounts] = useState<{ totals: Map<string, number>; direct: Map<string | null, number>; libraryTotal: number } | null>(null);
+  const [folderCounts, setFolderCounts] = useState<{ totals: Map<string, number>; direct: Map<string | null, number>; libraryTotal: number; latest: Map<string, number> } | null>(null);
   const folderShape = useMemo(() => folders.map((f) => `${f.id}:${f.parentId ?? ""}`).join(","), [folders]);
   useEffect(() => {
     if (!libraryId || !activeOrgId) return;
     let alive = true;
     void (async () => {
-      const { rows, error: cErr } = await fetchAllRows<{ collection_id: string | null }>((from, to) => {
-        let q = supabase.from("documents").select("collection_id").eq("org_id", activeOrgId).eq("library_id", libraryId);
+      const { rows, error: cErr } = await fetchAllRows<{ collection_id: string | null; updated_at: string | null }>((from, to) => {
+        let q = supabase.from("documents").select("collection_id, updated_at").eq("org_id", activeOrgId).eq("library_id", libraryId);
         if (!showArchivedDocs) q = q.neq("status", "Archived");
         if (!isControllerRole(activeRole)) q = q.eq("visibility", "normal");
         return q.order("id").range(from, to);
       });
       if (!alive || cErr) return;
       const direct = new Map<string | null, number>();
-      for (const r of rows) direct.set(r.collection_id ?? null, (direct.get(r.collection_id ?? null) ?? 0) + 1);
+      // The newest change filed straight in each folder (its "Last changed"
+      // counts everything beneath it).
+      const newest = new Map<string | null, number>();
+      for (const r of rows) {
+        const k = r.collection_id ?? null;
+        direct.set(k, (direct.get(k) ?? 0) + 1);
+        const t = r.updated_at ? Date.parse(r.updated_at) : NaN;
+        if (Number.isFinite(t) && (newest.get(k) ?? -Infinity) < t) newest.set(k, t);
+      }
       const shape = folderShape ? folderShape.split(",").map((x) => { const [id, parentId] = x.split(":"); return { id, parentId: parentId || null }; }) : [];
       const { totals, libraryTotal } = rollupFolderCounts(shape, direct);
-      setFolderCounts({ totals, direct, libraryTotal });
+      setFolderCounts({ totals, direct, libraryTotal, latest: rollupFolderLatest(shape, newest) });
     })();
     return () => { alive = false; };
   }, [libraryId, activeOrgId, activeRole, showArchivedDocs, docsRefreshTick, folderShape]);
@@ -4505,6 +4513,7 @@ export default function LibraryExplorerPage() {
                     folders={filteredFolders}
                     allFolders={folders}
                     docTotals={folderCounts?.totals}
+                    lastChanged={folderCounts?.latest}
                     onOpen={(id) => setCurrentFolderId(id)}
                     onRename={isController ? (id) => { setFolderErr(null); setRenameFolderId(id); setRenameValue(folderMap.get(id)?.name || ""); } : undefined}
                     onMove={isController ? (id) => { setRenameFolderId(id); setShowMoveModal(true); } : undefined}

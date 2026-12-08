@@ -1,7 +1,9 @@
 // lib/libraryCollections.ts
 // Supabase implementation — replaces Firestore version
 
+import { compareFolders } from "@/lib/folderOrder";
 import { supabase } from "@/lib/supabase";
+import { fetchAllRows } from "@/lib/fetchAllRows";
 import { buildAclIndex } from "@/lib/acl";
 import type { LibraryCollection, NodeVisibility, AccessControl, AclIndex, LibraryCustomColumn, PageConfig, LibraryHomeConfig } from "@/types/schema";
 import { defaultLibraryAccess } from "@/lib/libraryAccess";
@@ -25,6 +27,7 @@ function fromDb(row: Record<string, unknown>): LibraryCollection {
     libraryId: row.library_id as string,
     parentId: (row.parent_id as string | null) ?? null,
     name: row.name as string,
+    sortOrder: typeof row.sort_order === "number" ? row.sort_order : null,
     path: (row.path as string[]) ?? [],
     pathIds: (row.path_ids as string[]) ?? [],
     pathNames: (row.path_names as string[]) ?? [],
@@ -153,8 +156,9 @@ export async function listLibraryFoldersOnce(libraryId: string): Promise<PickerF
     .eq("library_id", libraryId)
     .order("name", { ascending: true });
   if (error) throw new Error(error.message);
-  return ((data as Array<{ id: string; name: string; parent_id: string | null; path_names: unknown; deleted_at?: string | null }>) ?? [])
+  return ((data as Array<{ id: string; name: string; parent_id: string | null; path_names: unknown; sort_order?: number | null; deleted_at?: string | null }>) ?? [])
     .filter((r) => !r.deleted_at)
+    .sort((a, b) => compareFolders({ name: a.name, sortOrder: a.sort_order }, { name: b.name, sortOrder: b.sort_order }))
     .map((r) => ({
       id: r.id, name: r.name, parentId: r.parent_id,
       pathNames: Array.isArray(r.path_names) ? (r.path_names as string[]) : [],
@@ -447,28 +451,27 @@ export function listenLibraryFolders(
 
   const fetch = async () => {
     const mine = ++seq;
-    // Manual order first (NULLs last, so untouched folders stay A-Z), name
-    // as the tiebreak. A DB that hasn't run 20261009 yet errors on the
-    // column — retry by name so folders never vanish over an ORDER BY.
-    const build = (withOrder: boolean) => {
+    // Every folder, page by page (one request stops at 1,000 rows and says
+    // nothing). Ordered by id only so the pages are stable; the order people
+    // see is set below (hand-set places first, then counting order).
+    // select("*") so a DB without sort_order/deleted_at still loads.
+    const { rows: data, error: readErr } = await fetchAllRows<Record<string, unknown>>((from, to) => {
       let q = supabase.from(TABLE).select("*").eq("library_id", libraryId);
-      if (withOrder) q = q.order("sort_order", { ascending: true, nullsFirst: false });
-      q = q.order("name");
       if (opts?.orgId) q = q.eq("org_id", opts.orgId);
       if (opts?.hideHidden) q = q.eq("visibility", "normal");
-      return q;
-    };
-    let { data, error } = await build(true);
-    if (error && /sort_order|column/i.test(error.message)) {
-      ({ data, error } = await build(false));
-    }
+      return q.order("id").range(from, to);
+    }, 20_000);
+    const error = readErr ? { message: readErr } : null;
     if (mine !== seq) return;
     if (error) { opts?.onError?.(error.message); return; }
     // Trash filter (20261011): soft-deleted folders vanish from every
     // listing. Client-side so a pre-migration DB (no column) changes nothing.
+    // In counting order (1, 2 ... 10), hand-set places first: the
+    // database sorts names letter by letter (1, 10, 11, 2).
     if (alive) cb((data || [])
       .filter((r) => !(r as Record<string, unknown>).deleted_at)
-      .map((r) => fromDb(r as Record<string, unknown>)));
+      .map((r) => fromDb(r as Record<string, unknown>))
+      .sort(compareFolders));
   };
 
   fetch();

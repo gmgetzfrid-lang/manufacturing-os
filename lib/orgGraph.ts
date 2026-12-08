@@ -61,6 +61,18 @@ export interface DocMeta {
   updatedAt?: string;
   /** Who has it checked out, when someone does. */
   checkedOutBy?: string;
+  /** The folder it is filed in, in its library (none: the library's top). */
+  folderId?: string;
+}
+
+/** A folder in a library, as the library itself shows it. */
+export interface GraphFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  libraryId: string;
+  /** A hand-set place among its neighbours (null: by name). */
+  order: number | null;
 }
 
 export interface GraphEdge {
@@ -77,9 +89,13 @@ export interface OrgGraph {
   edges: GraphEdge[];
   /** Human-readable notes about anything that was capped. */
   truncations: string[];
+  /** Every library's folders, so the map draws a library the way the
+   *  library itself is filed (owner, Dec 8: "its not showing all and
+   *  showing some children as roots"). */
+  folders?: GraphFolder[];
 }
 
-const DOC_CAP = 1500;
+const DOC_CAP = 6000;
 const ASSET_CAP = 2000;
 const EDGE_PAGE = 1000;
 const EDGE_CAP = 8000;
@@ -90,6 +106,7 @@ interface DocRow {
   sheet_number: number | null; sheet_total: number | null;
   status?: string | null; rev?: string | null; revision?: string | null;
   updated_at?: string | null; checked_out_by_name?: string | null; checked_out_by?: string | null;
+  collection_id?: string | null;
 }
 interface AssetRowLite {
   id: string; tag: string; code?: string | null; description: string | null;
@@ -133,7 +150,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
   const [
     codebook,
     unitsRes, plantsRes, libsRes, projectsRes, docsRes, assetsRes,
-    docAssets, projectDocs, related, supersessions, mentions, flows, plotPlansRes, kdocMirrors,
+    docAssets, projectDocs, related, supersessions, mentions, flows, plotPlansRes, kdocMirrors, foldersRes,
   ] = await Promise.all([
     loadCodebook(orgId).catch(() => null),
     supabase.from("units").select("id, name, code, plant_id").eq("org_id", orgId).eq("archived", false),
@@ -143,7 +160,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     // Paged up to DOC_CAP (one read stops at 1,000 rows, silently). Archived
     // documents are out of the library's view, so out of the graph's too.
     asResult(fetchAllRows<DocRow>((from, to) => supabase.from("documents")
-      .select("id, document_number, title, library_id, unit_id, sheet_number, sheet_total, status, rev, revision, updated_at, checked_out_by, checked_out_by_name")
+      .select("id, document_number, title, library_id, unit_id, sheet_number, sheet_total, status, rev, revision, updated_at, checked_out_by, checked_out_by_name, collection_id")
       .eq("org_id", orgId).neq("status", "Archived")
       .order("updated_at", { ascending: false, nullsFirst: false }).order("id")
       .range(from, Math.min(to, DOC_CAP - 1)), DOC_CAP)),
@@ -178,6 +195,16 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     asResult(fetchAllRows<{ id: string; source_document_id: string | null }>((from, to) => supabase.from("knowledge_documents")
       .select("id, source_document_id").eq("org_id", orgId)
       .not("source_document_id", "is", null).neq("status", "retired").order("id").range(from, to), 50_000)),
+    // Every library's folders (the trash left out), so a library on the
+    // map is filed the way the library is.
+    (async () => {
+      type F = { id: string; name: string; parent_id: string | null; library_id: string; sort_order?: number | null; deleted_at?: string | null };
+      const read = (cols: string) => asResult(fetchAllRows<F>((from, to) => supabase.from("collections")
+        .select(cols).eq("org_id", orgId).order("id").range(from, to) as unknown as PromiseLike<{ data: F[] | null; error: { message: string } | null }>, 20_000));
+      const r = await read("id, name, parent_id, library_id, sort_order, deleted_at");
+      // A database without the hand-order or trash columns yet: by name.
+      return r.error ? read("id, name, parent_id, library_id") : r;
+    })(),
   ]);
 
   // Documents and libraries are the core — a real error there is fatal. The
@@ -190,6 +217,10 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     if (res.error) return [];
     return (res.data as T[]) ?? [];
   };
+
+  const folders: GraphFolder[] = optional<{ id: string; name: string; parent_id: string | null; library_id: string; sort_order?: number | null; deleted_at?: string | null }>(foldersRes)
+    .filter((f) => !f.deleted_at)
+    .map((f) => ({ id: f.id, name: f.name, parentId: f.parent_id, libraryId: f.library_id, order: typeof f.sort_order === "number" ? f.sort_order : null }));
 
   const docs = (docsRes.data as DocRow[]) ?? [];
   const libs = (libsRes.data as Array<{ id: string; name: string }>) ?? [];
@@ -295,6 +326,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
         rev: d.rev ?? d.revision ?? undefined,
         updatedAt: d.updated_at ?? undefined,
         checkedOutBy: d.checked_out_by ? (d.checked_out_by_name || "someone") : undefined,
+        folderId: d.collection_id ?? undefined,
       },
     });
   }
@@ -320,17 +352,11 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
   // crude unit because its folder is, not only when a person set unit_id.
   // A pre-20261020 org contributes nothing.
   try {
-    const [edgesRes, foldersRes, docFoldersRes] = await Promise.all([
-      supabase.from("estate_edges").select("a, b, type, summary, origin").eq("org_id", orgId).eq("status", "applied")
-        .in("type", ["project_scope", "in_project", "belongs_to_unit", "about_asset", "tagged_to", "applies_to"]).limit(8000),
-      asResult(fetchAllRows<{ id: string; parent_id: string | null }>((from, to) => supabase.from("collections")
-        .select("id, parent_id").eq("org_id", orgId).order("id").range(from, to), 20_000)),
-      asResult(fetchAllRows<{ id: string; collection_id: string }>((from, to) => supabase.from("documents")
-        .select("id, collection_id").eq("org_id", orgId).not("collection_id", "is", null).order("id").range(from, to), 50_000)),
-    ]);
+    const edgesRes = await supabase.from("estate_edges").select("a, b, type, summary, origin").eq("org_id", orgId).eq("status", "applied")
+      .in("type", ["project_scope", "in_project", "belongs_to_unit", "about_asset", "tagged_to", "applies_to"]).limit(8000);
     const estate = ((edgesRes.data as Array<{ a: string; b: string; type: string; summary?: string | null; origin?: string | null }> | null) ?? []);
     const parentOf = new Map<string, string | null>();
-    for (const c of (foldersRes.data as Array<{ id: string; parent_id: string | null }> | null) ?? []) parentOf.set(c.id, c.parent_id);
+    for (const c of folders) parentOf.set(c.id, c.parentId);
     // A folder's unit: a person's link first, never whichever row came last.
     const folderUnit = new Map<string, string>([...folderUnitsFrom(estate).units].map(([fid, code]) => [fid, `cbunit:${code}`]));
     const folderProject = new Map<string, string>();
@@ -360,7 +386,8 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
         while (cur && !seen.has(cur)) { seen.add(cur); const hit = map.get(cur); if (hit) return hit; cur = parentOf.get(cur) ?? null; }
         return null;
       };
-      for (const d of (docFoldersRes.data as Array<{ id: string; collection_id: string | null }> | null) ?? []) {
+      for (const d of docs) {
+        if (!d.collection_id) continue;
         const id = `doc:${d.id}`;
         if (!nodes.has(id)) continue;
         const u = nearest(d.collection_id, folderUnit); if (u && nodes.has(u)) addEdge(id, u, "unit", `${L(id)} is filed under a folder linked to ${L(u)}`);
@@ -368,7 +395,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
         const a = nearest(d.collection_id, folderAsset); if (a && nodes.has(a)) addEdge(id, a, "tag", `${L(id)} is filed in ${L(a)}'s folder`);
         // Every folder above it that applies to something passes that down.
         const seen = new Set<string>();
-        for (let cur = d.collection_id; cur && !seen.has(cur); cur = parentOf.get(cur) ?? null) {
+        for (let cur: string | null = d.collection_id; cur && !seen.has(cur); cur = parentOf.get(cur) ?? null) {
           seen.add(cur);
           for (const t of folderApplies.get(cur) ?? []) if (nodes.has(t)) addEdge(id, t, "related", `${L(id)} applies to ${L(t)}: its folder was marked as applying to it`);
         }
@@ -470,5 +497,5 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     }
   }
 
-  return { nodes: [...nodes.values()], edges, truncations };
+  return { nodes: [...nodes.values()], edges, truncations, folders };
 }

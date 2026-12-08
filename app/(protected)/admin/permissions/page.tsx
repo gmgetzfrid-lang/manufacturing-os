@@ -15,11 +15,13 @@
 // or query ever read — a decorative permission system is worse than none.
 // Confirmed safe to remove: no org data depended on it.
 
+import { fetchAllRows } from "@/lib/fetchAllRows";
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw, ChevronRight, FolderOpen, FileText, EyeOff, Lock } from "lucide-react";
 import Link from "next/link";
 import { useRole } from "@/components/providers/RoleContext";
 import { supabase } from "@/lib/supabase";
+import { naturalCompare } from "@/lib/folderOrder";
 import type { AccessControl } from "@/types/schema";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, heroQuiet } from "@/components/ui/PageHero";
@@ -86,7 +88,9 @@ export default function PermissionsConsolePage() {
     try {
       const [l, c] = await Promise.all([
         supabase.from("libraries").select("id, name, acl, visibility").eq("org_id", activeOrgId).order("name"),
-        supabase.from("collections").select("id, name, library_id, acl, visibility").eq("org_id", activeOrgId).order("name"),
+        // Every folder, not the first 1,000 (owner, Dec 8: "its missing a lot").
+        fetchAllRows<Record<string, unknown>>((from, to) => supabase.from("collections").select("id, name, library_id, acl, visibility").eq("org_id", activeOrgId).order("id").range(from, to))
+          .then((r) => ({ data: r.rows, error: r.error ? { message: r.error } : null })),
       ]);
       if (l.error || c.error) throw l.error ?? c.error;
       setLoadError(null);
@@ -99,7 +103,8 @@ export default function PermissionsConsolePage() {
         id: String(r.id), name: String(r.name), libraryId: String(r.library_id),
         acl: (r.acl as AccessControl | null) ?? null,
         visibility: ((r.visibility as string) || "normal") as NodeRow["visibility"],
-      })));
+      // Counting order (1, 2, 10), not letter order (1, 10, 2).
+      })).sort((a, b) => naturalCompare(a.name, b.name)));
       setDocsByFolder(new Map());
       setDocsFailed(new Set());
     } catch (e) {

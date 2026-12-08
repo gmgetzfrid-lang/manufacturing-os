@@ -239,9 +239,9 @@ function GraphPageInner() {
   // lens hides stays hidden; documents open on click.
   const [globeOpen, setGlobeOpen] = React.useState<Set<string>>(new Set());
   const globeOn = !!graph && settings.mode === "3d" && settings.layout3d !== "web";
-  const layered = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { open: globeOpen, hiddenTypes: settings.hiddenTypes }) : null), [globeOn, graph, globeOpen, settings.hiddenTypes]);
+  const layered = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { open: globeOpen, hiddenTypes: settings.hiddenTypes, folders: graph.folders }) : null), [globeOn, graph, globeOpen, settings.hiddenTypes]);
   // Framed once per estate and lens, not every time something opens.
-  const globeFrame = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { hiddenTypes: settings.hiddenTypes }).nodes : null), [globeOn, graph, settings.hiddenTypes]);
+  const globeFrame = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { hiddenTypes: settings.hiddenTypes, folders: graph.folders }).nodes : null), [globeOn, graph, settings.hiddenTypes]);
   // Find on the estate: what matches the search box, ringed on the map.
   const globeFound = React.useMemo(() => {
     if (!layered || query.length < 2) return null;
@@ -657,7 +657,7 @@ function GraphPageInner() {
         ) : (
           <>
             {settings.mode === "map" ? (
-              <EstateMap nodes={graph?.nodes ?? view.nodes} edges={graph?.edges ?? view.edges} query={query} selectedId={selected?.id ?? null}
+              <EstateMap nodes={graph?.nodes ?? view.nodes} edges={graph?.edges ?? view.edges} folders={graph?.folders} query={query} selectedId={selected?.id ?? null}
                 highlightIds={highlightIds} flyTo={highlight} onSelect={handleSelect} onOpen={open} />
             ) : settings.mode === "3d" ? (
               <Suspense fallback={

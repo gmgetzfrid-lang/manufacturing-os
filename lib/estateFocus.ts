@@ -6,7 +6,8 @@
 //   Areas       operating area → equipment type → equipment → documents
 //               (the estate tree, lib/estateTree)
 //   Equipment   equipment type → (operating area) → equipment → documents
-//   Documents   library → status → documents
+//   Documents   library → its folders, as it files them → documents
+//               (or library → status → folders → documents)
 //   Projects    project → its documents, and the equipment they cover
 //
 // Each focus has a few aspects that switch on and off with one click
@@ -14,7 +15,7 @@
 // takes that layer away; nothing is invented, every point is a record or
 // a named group of records. Pure.
 
-import { buildEstateTree, categoryOf, type TreeNode } from "@/lib/estateTree";
+import { buildEstateTree, categoryOf, folderTree, type TreeFolder, type TreeNode } from "@/lib/estateTree";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 import type { MapRole } from "@/components/graph/graphTheme";
 
@@ -60,7 +61,9 @@ export const ASPECTS: Record<Focus, Aspect[]> = {
     { key: "bareOnly", label: "Only with no documents", title: "Just the equipment nothing is tied to yet", on: false, role: "asset", hollow: true },
   ],
   document: [
-    { key: "byStatus", label: "By status", title: "Split each library by status: Issued, Draft, ...", on: true, role: "status" },
+    // Off to start: a library shows its own folders (owner, Dec 8: "its not
+    // showing all and showing some children as roots").
+    { key: "byStatus", label: "By status", title: "Split each library by status: Issued, Draft, ...", on: false, role: "status" },
     { key: "retired", label: "Superseded and void", title: "Documents no longer current", on: false, role: "document", hollow: true },
     { key: "untiedOnly", label: "Only not tied to equipment", title: "Just the documents tied to no equipment yet", on: false, role: "document" },
   ],
@@ -108,7 +111,7 @@ function prune(tree: FocusNode[], drop: (t: FocusNode) => boolean): FocusNode[] 
   return tree.filter((t) => !gone.has(t.id));
 }
 
-export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], state: AspectState = {}): FocusNode[] {
+export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], state: AspectState = {}, folders: TreeFolder[] = []): FocusNode[] {
   const on = aspectsFor(focus, state);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const docs = nodes.filter((n) => n.type === "document");
@@ -128,14 +131,14 @@ export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], 
   }
 
   if (focus === "area") {
-    let tree: FocusNode[] = buildEstateTree(nodes, edges);
+    let tree: FocusNode[] = buildEstateTree(nodes, edges, folders);
     if (!on.types) {
       const cats = new Map(tree.filter((t) => t.kind === "category").map((t) => [t.id, t.parentId]));
       tree = tree.filter((t) => t.kind !== "category").map((t) => (t.parentId && cats.has(t.parentId) ? { ...t, parentId: cats.get(t.parentId) ?? null } : t));
     }
     if (!on.projects) tree = prune(tree, (t) => t.id === "__projects__");
     if (!on.unplaced) tree = prune(tree, (t) => t.id === "__unplaced__");
-    if (!on.docs) tree = prune(tree, (t) => t.kind === "document" || t.id.startsWith("docs:") || t.id === "__unplaced__");
+    if (!on.docs) tree = prune(tree, (t) => t.kind === "document" || t.kind === "folder" || t.id.startsWith("docs:") || t.id === "__unplaced__");
     return tree;
   }
 
@@ -199,7 +202,14 @@ export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], 
       const libNode = byId.get(lib);
       const lid = libNode ? lib : "__nolib__";
       out.push({ id: lid, label: `${libNode?.label ?? "No library"} (${l.length})`, parentId: null, kind: "library", graphId: libNode ? lib : null, kindLabel: "Library", why: `${libNode?.label ?? "Documents in no library"}` });
-      const putDocs = (parent: string, ds: GraphNode[], why: string) => {
+      // In the library's own folders, the way the library shows them. Every
+      // folder shows while nothing is filtered out (an empty one too).
+      const putDocs = (parent: string, ds: GraphNode[], why: string, all: boolean) => {
+        if (libNode && folders.length) {
+          const list = ds.map((d) => ({ id: d.id, label: d.label, folderId: d.meta?.folderId }));
+          for (const t of folderTree(parent, lib.replace(/^lib:/, ""), list, folders, { all, scopeLabel: libNode.label })) out.push(t);
+          return;
+        }
         for (const d of ds.sort(byLabel)) out.push({ id: d.id, label: d.label, parentId: parent, kind: "document", graphId: d.id, why });
       };
       if (on.byStatus) {
@@ -209,9 +219,9 @@ export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], 
         for (const [s, ds] of [...byStatus.entries()].sort((x, y) => rank(x[0]) - rank(y[0]) || x[0].localeCompare(y[0]))) {
           const sid = `dstat:${lid}:${s}`;
           out.push({ id: sid, label: `${s} (${ds.length})`, parentId: lid, kind: "group", graphId: null, kindLabel: "Status", why: `${s} documents in ${libNode?.label ?? "no library"}` });
-          putDocs(sid, ds, `${s} in ${libNode?.label ?? "no library"}`);
+          putDocs(sid, ds, `${s} in ${libNode?.label ?? "no library"}`, false);
         }
-      } else putDocs(lid, l, `Filed in ${libNode?.label ?? "no library"}`);
+      } else putDocs(lid, l, `Filed in ${libNode?.label ?? "no library"}`, !on.untiedOnly);
     }
     return out;
   }
@@ -273,7 +283,7 @@ const NOUN: Partial<Record<MapRole, [string, string]>> = {
   area: ["operating area", "operating areas"], areaGroup: ["operating area", "operating areas"],
   type: ["equipment type", "equipment types"], asset: ["equipment", "equipment"],
   document: ["document", "documents"], project: ["project", "projects"],
-  library: ["library", "libraries"], status: ["status", "statuses"], unplaced: ["not placed", "not placed"],
+  library: ["library", "libraries"], folder: ["folder", "folders"], status: ["status", "statuses"], unplaced: ["not placed", "not placed"],
 };
 
 /** What's in view, kind by kind, for the count line under the title:
@@ -306,7 +316,7 @@ export function focusParts(focus: Focus, tree: FocusNode[]): FocusPart[] {
     out = [part("type", roots.length), part("asset", records("asset")), part("document", records("document")), part("areaGroup", names(areas))];
   } else if (focus === "document") {
     const statuses = tree.filter((t) => t.kind === "group" && t.kindLabel === "Status");
-    out = [part("library", roots.length), part("document", records("document")), part("status", names(statuses))];
+    out = [part("library", roots.length), part("document", records("document")), part("folder", records("folder")), part("status", names(statuses))];
   } else {
     out = [part("project", records("project")), part("document", records("document")), part("asset", records("asset"))];
   }

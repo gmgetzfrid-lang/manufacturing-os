@@ -388,6 +388,8 @@ export interface LibraryCollection {
 
   parentId?: string | null;
   name: string;
+  /** A place someone set by hand among its neighbours (null: by name). */
+  sortOrder?: number | null;
 
   path?: string[];
   pathIds?: string[];

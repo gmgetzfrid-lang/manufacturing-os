@@ -16,7 +16,7 @@ import type { MapRole } from "@/components/graph/graphTheme";
 export type MapIcon =
   | "site" | "unit"
   | "pump" | "compressor" | "exchanger" | "heater" | "column" | "tank" | "vessel" | "reactor" | "filter" | "mixer" | "valve" | "equipment"
-  | "document" | "documents" | "library" | "project";
+  | "document" | "documents" | "library" | "project" | "folder";
 
 export interface MapSymbol { body: string[]; cut?: Array<{ d: string; w?: number }>; label: string }
 
@@ -109,6 +109,11 @@ export const SYMBOLS: Record<MapIcon, MapSymbol> = {
     body: ["M12 1l11 11-11 11L1 12z"],
     cut: [{ d: "M7 9.8h6M9.5 12.2H17M7 14.6h4.5", w: 1.6 }],
   },
+  folder: {
+    label: "Folder",
+    body: ["M1.5 5.5A1.5 1.5 0 0 1 3 4h6.2l2.3 2.5H21a1.5 1.5 0 0 1 1.5 1.5v11.5A1.5 1.5 0 0 1 21 21H3a1.5 1.5 0 0 1-1.5-1.5z"],
+    cut: [{ d: "M1.5 9.5h21", w: 1.4 }],
+  },
 };
 
 /** The symbols in atlas order (the 3D map's texture). */
@@ -137,7 +142,7 @@ export function iconForCategory(cat: string | null | undefined): MapIcon {
 /** A kind's symbol when nothing more is known about the point. */
 export const ROLE_ICON: Record<MapRole, MapIcon | null> = {
   site: "site", area: "unit", areaGroup: "unit", type: "equipment", asset: "equipment", eqGroup: "equipment",
-  project: "project", projects: "project", library: "library", status: "documents", docgroup: "documents",
+  project: "project", projects: "project", library: "library", folder: "folder", status: "documents", docgroup: "documents",
   unplaced: "document", document: "document", container: null,
 };
 
@@ -145,7 +150,7 @@ export const ROLE_ICON: Record<MapRole, MapIcon | null> = {
  *  unit, equipment its pump or column, a document a sheet), small inside
  *  its ring ("ring": a group, showing what it holds), or not at all. */
 export const ICON_MODE: Record<MapRole, "solid" | "ring" | "none"> = {
-  site: "solid", area: "solid", asset: "solid", project: "solid", library: "solid", document: "solid",
+  site: "solid", area: "solid", asset: "solid", project: "solid", library: "solid", folder: "solid", document: "solid",
   // An equipment type wears its own symbol whole, in its own color, never
   // small inside a ring (owner, Dec 8: "the circles around the equipment
   // icons is what makes or atleast contributes to them being

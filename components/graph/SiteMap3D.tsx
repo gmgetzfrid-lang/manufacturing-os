@@ -69,12 +69,12 @@ type Tier = keyof typeof TIER;
 /** Which kinds a fingertip prefers when two are equally near. */
 const PICK_RANK: Record<MapRole, number> = {
   site: 6, area: 6, areaGroup: 5, type: 5, eqGroup: 5, project: 5, projects: 5, library: 5, status: 4, unplaced: 4, container: 4,
-  asset: 3, docgroup: 2, document: 1,
+  asset: 3, folder: 2, docgroup: 2, document: 1,
 };
 /** Name priority by kind. */
 const NAME_RANK: Record<MapRole, number> = {
   site: 60, area: 95, areaGroup: 70, type: 55, eqGroup: 70, project: 80, projects: 75, library: 70, status: 60, unplaced: 70, container: 60,
-  asset: 45, docgroup: 42, document: 20,
+  asset: 45, folder: 48, docgroup: 42, document: 20,
 };
 /** How far past a point's edge the pointer can drift and still be on it. */
 const HOLD_PX = 10;
@@ -98,7 +98,7 @@ const STRUCTURAL = new Set<MapRole>(["site", "area", "areaGroup", "type", "eqGro
  *  others"); where there isn't room for it at that size, it folds into
  *  its group instead of shrinking. */
 const SIZE: Record<MapRole, number> = {
-  site: 28, area: 26, areaGroup: 24, type: 24, asset: 18, eqGroup: 22, project: 22, projects: 22, library: 22, status: 20, docgroup: 16, unplaced: 20, document: 14, container: 18,
+  site: 28, area: 26, areaGroup: 24, type: 24, asset: 18, eqGroup: 22, project: 22, projects: 22, library: 22, folder: 18, status: 20, docgroup: 16, unplaced: 20, document: 14, container: 18,
 };
 /** The smallest a thing is drawn as itself: under this its symbol can't be
  *  read or hit, so it folds into its group instead. */
@@ -108,6 +108,9 @@ const minPxOf = (role: MapRole) => (role === "document" ? 4 : role === "asset" ?
 /** What always stands on the map, however little room there is (the rest
  *  folds into these until you come close). */
 const ANCHOR = new Set<MapRole>(["site", "areaGroup", "projects", "status"]);
+/** How deep a floor's flat directions read from the usual view, against
+ *  their width (the room test takes them at this, whatever the angle). */
+const FLAT_SEEN = 0.5;
 /** How far a symbol reaches from its middle, against its round size: a
  *  solid symbol is drawn square, so its corners reach a little further. */
 const reachOf = (role: MapRole) => (ICON_MODE[role] === "solid" ? 1.15 : 1);
@@ -885,13 +888,9 @@ export default function SiteMap3D(props: SiteMapProps) {
       /** Play was pressed: keep turning (not just once round) until Pause
        *  or a touch. */
       let playing = false, spinSeen = live.current.spin ?? 0, turningWas = false;
-      /** When the view last moved (the camera, or points on their way
-       *  somewhere): a view held still gets the full room to open. */
-      let stillSince = 0, transitSeen = false;
       /** Map units per screen px at the whole view, when the floors were
        *  last built: their colored edge keeps a lane clear of the things. */
       let floorPerPx = 0;
-      const camWas = new Float64Array(6);
       let lastAway = false, awayCheck = 0;
       const applyCamera = () => {
         const sp = Math.sin(sph.phi), cp = Math.cos(sph.phi), st = Math.sin(sph.theta), ct = Math.cos(sph.theta);
@@ -980,9 +979,22 @@ export default function SiteMap3D(props: SiteMapProps) {
       let sOn = new Uint8Array(0), sCap = new Float32Array(0), sWant = new Float32Array(0), sRest = new Float32Array(0), foldTo = new Uint8Array(0), standIn = new Uint8Array(0);
       /** Each point's size at the view's distance: its floor's. */
       let basePx = new Float32Array(0);
-      const leafOrder: number[] = [];
-      let kidsN = new Uint16Array(0);
-      const foldGrid = new Map<number, number[]>();
+      /** Where each point is laid out, the floor's flat directions taken at
+       *  half (a ring on a floor reads about half as deep as it is wide
+       *  from the usual view). Fixed for a layout: the map turns without
+       *  changing it, so what stands at one angle stands at every angle
+       *  (owner, Dec 8: "certain angles makes things dissapeaar"); only
+       *  coming closer or pulling back opens or folds. */
+      let place3 = new Float32Array(0);
+      /** Points in the order they claim room: a group before what it
+       *  holds, the fuller of two neighbours first. */
+      let treeOrder = new Int32Array(0);
+      /** How much more room a point needs in this shape (a ball's near and
+       *  far sides share the screen). */
+      let roomK = 1;
+      /** Debug: what kept each folded point folded (-1: its group). */
+      let foldBy = new Int32Array(0);
+      const roomGrid = new Map<number, number[]>();
       const foldBig: number[] = [];
 
       const dark = () => live.current.tone !== "light";
@@ -1022,7 +1034,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           ids.forEach((id, i) => {
             const inf = infoArr[i];
             const role: MapRole = inf?.role ?? "document";
-            const doc = role === "document" || role === "docgroup";
+            const doc = role === "document" || role === "docgroup" || role === "folder";
             const lvl = inf?.level ?? 0;
             let b = SIZE[doc || lvl <= 0 ? role : floorRole.get(lvl) ?? role];
             const isRoot = !!inf && (inf.parentId === HUB || (inf.parentId === null && role !== "site"));
@@ -1036,7 +1048,27 @@ export default function SiteMap3D(props: SiteMapProps) {
           ids.forEach((_, i) => { linkS[i] = Math.min(1, Math.log(load(i)) / Math.log(Math.max(2, most))); });
         }
         sx = new Float32Array(ids.length); sy = new Float32Array(ids.length); sr = new Float32Array(ids.length); sd = new Float32Array(ids.length); sk = new Float32Array(ids.length);
-        sOn = new Uint8Array(ids.length); sCap = new Float32Array(ids.length).fill(1e6); sWant = new Float32Array(ids.length); sRest = new Float32Array(ids.length); foldTo = new Uint8Array(ids.length); standIn = new Uint8Array(ids.length); kidsN = new Uint16Array(ids.length);
+        sOn = new Uint8Array(ids.length); sCap = new Float32Array(ids.length).fill(1e6); sWant = new Float32Array(ids.length); sRest = new Float32Array(ids.length); foldTo = new Uint8Array(ids.length); standIn = new Uint8Array(ids.length);
+        // Where each point claims room, and the order it claims it in (a
+        // group before what it holds).
+        {
+          place3 = new Float32Array(ids.length * 3);
+          foldBy = new Int32Array(ids.length).fill(-1);
+          // A ball has no floors to read flat, and its near and far sides
+          // share the same disc on screen: it takes its room whole, and more
+          // of it.
+          const ball = !!(g.orb || g.shell);
+          const flat = ball ? 1 : FLAT_SEEN;
+          roomK = ball ? 1.5 : 1;
+          ids.forEach((id, i) => {
+            const q = g.pos[id] ?? [0, 0, 0];
+            place3[i * 3] = q[0] * flat; place3[i * 3 + 1] = q[1]; place3[i * 3 + 2] = q[2] * flat;
+          });
+          const depth = new Int32Array(ids.length);
+          ids.forEach((_, i) => { let d = 0, up = parentIdx[i]; while (up >= 0 && d < 64) { d++; up = parentIdx[up]; } depth[i] = d; });
+          const weight = (i: number) => { const inf = infoArr[i]; return inf ? (inf.docs ?? 0) + 3 * (inf.equipment ?? 0) : 0; };
+          treeOrder = Int32Array.from(ids.map((_, i) => i)).sort((a, b) => depth[a] - depth[b] || weight(b) - weight(a) || a - b);
+        }
         hoverId = null; hoverSince = 0;
         extra.current.setHover(null);
 
@@ -1102,7 +1134,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           const pid = inf?.parentId ?? "";
           const nth = kidCount.get(pid) ?? 0;
           kidCount.set(pid, nth + 1);
-          const opened = (role === "document" || role === "docgroup") && !gone.length && !moves;
+          const opened = (role === "document" || role === "docgroup" || role === "folder") && !gone.length && !moves;
           const delay = opened ? Math.min(T.OPEN_STAGGER_CAP, nth * T.OPEN_STAGGER) : enterAt + lvl * T.LEVEL_STAGGER;
           s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: delay * TS, dur: T.ENTER * TS, mode: animate ? "enter" : "rest", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: animate ? 0 : 1, k: 1, em: 1, selT: 0, findT: 0, fold: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
           if (!animate) { s.x = p[0]; s.y = p[1]; s.z = p[2]; }
@@ -1388,6 +1420,9 @@ export default function SiteMap3D(props: SiteMapProps) {
       /** Matches that sit inside a neighbour's ring on screen: lit, no ring. */
       let ringOff = new Uint8Array(0);
       const ringGrid = new Map<number, number[]>();
+      /** Seen behind a nearer point this frame (it steps back, never goes). */
+      let behind = new Uint8Array(0);
+      const backGrid = new Map<number, number[]>();
       /** The team's work: a light runs from the site down to each place,
        *  one after another (what you asked to see, so Pause doesn't stop
        *  it; reduced motion does). */
@@ -1597,7 +1632,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (b) lines.push(badgeWords(b.n, b.sev));
         // Skip a line the path already says ("In Crude Unit" under "In Crude Unit › Pumps").
         for (const l of extraLines) if (!lines.some((x) => x === l || x.startsWith(`${l} ›`))) lines.push(l);
-        const hint = inf?.openable ? (inf.open ? "Click again to fold its documents" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
+        const hint = inf?.openable ? (inf.open ? (inf.role === "folder" ? "Click again to close this folder" : "Click again to fold its documents") : inf.role === "folder" ? "Click to open this folder" : `Click to show ${inf.kind === "docgroup" ? "these" : "its"} documents`)
           : inf?.kind === "document" ? "Double-click to open the document" : "Click to go there";
         // Equipment says what it is: "Equipment · Pump".
         const kind = inf?.kind === "asset" && inf.icon && inf.icon !== "equipment" ? `${inf.kindLabel} · ${SYMBOLS[inf.icon].label}` : inf?.kindLabel;
@@ -2213,14 +2248,23 @@ export default function SiteMap3D(props: SiteMapProps) {
           depthOf[i] = Math.hypot(camera.position.x - s.x, camera.position.y - s.y, camera.position.z - s.z);
           order.push(i);
         }
-        order.sort((a, b) => depthOf[b] - depthOf[a]);
+        // Far to near, with the pick, its trace and what you point at drawn
+        // last, so no angle puts something in front of what you chose.
+        {
+          const top = (i: number) => (i === selIdx || i === hoverId || (chain.length > 0 && chainSet[i] === 1) ? 1 : 0);
+          order.sort((a, b) => top(a) - top(b) || depthOf[b] - depthOf[a]);
+        }
         const curRgb = hexLin(curHex), draftRgb = hexLin(draftHex);
         let slot = 0;
-        const writePoint = (s: PointState, px: number, pad: number, k: number, col: [number, number, number], kind: number, selMode: number, selT: number, pip: [number, number, number]) => {
+        const writePoint = (s: PointState, px: number, pad: number, k: number, col: [number, number, number], kind: number, selMode: number, selT: number, pip: [number, number, number], front = false) => {
           aIcon[slot] = s.icon;
-          const dist = Math.max(1, Math.hypot(camera.position.x - s.x, camera.position.y - s.y, camera.position.z - s.z));
+          // In front: drawn on the same line of sight, nearer the eye, so it
+          // sits in the same place on screen but nothing hides it.
+          const f = front ? 0.55 : 1;
+          const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+          const dist = Math.max(1, Math.hypot(cx - s.x, cy - s.y, cz - s.z) * f);
           const world = ((px + pad) * dist) / fc;
-          vPos.set(s.x, s.y, s.z);
+          vPos.set(cx + (s.x - cx) * f, cy + (s.y - cy) * f, cz + (s.z - cz) * f);
           vScale.set(world, world, 1);
           m4.compose(vPos, camera.quaternion, vScale);
           nodeMesh!.setMatrixAt(slot, m4);
@@ -2237,44 +2281,26 @@ export default function SiteMap3D(props: SiteMapProps) {
         const branchOn = chain.length > 0;
         // Room on screen (owner, Dec 8: "when things over lap they become
         // very hard to click and see. having space brings clarity"). The
-        // site always stands, with the pick and its trace. Then the areas
-        // and groups, biggest first (sharing the room, down to their
-        // smallest), and then the
-        // things, most wanted first (Find's matches and what needs you,
-        // then the rest): each keeps its place only if it can be drawn at
-        // its smallest with clear space round everything already standing.
-        // Otherwise it folds into what it sits in (the group's name says
-        // how many), with everything inside it, and opens out again as you
-        // come close enough for it to have room. A margin each way, so
-        // nothing blinks on the edge.
-        if (sOn.length === ids.length && sx.length === ids.length) {
-          // Clear space between symbols: never under 8 px on a desk, 12 on
-          // touch, once a point stands; it takes half again that to open,
-          // so nothing blinks on the edge as the view turns.
-          const GAP = coarse ? 15 : 10, C = 24, STAY = 0.8, OPEN = 1.5;
-          // The margin to stay only holds while the view moves; held still
-          // for a moment, what stands needs the full room to open too, so
-          // a view you stop on is as clear as one you arrive at (a row that
-          // opened up close never stays packed when you pull back).
-          const camNow = [sph.radius, sph.theta, sph.phi, target.x, target.y, target.z];
-          let camMoved = transitSeen;
-          for (let q = 0; q < 6; q++) {
-            if (Math.abs(camNow[q] - camWas[q]) > (q === 0 ? sph.radius * 2e-4 : q < 3 ? 2e-4 : 0.05)) camMoved = true;
-            camWas[q] = camNow[q];
-          }
-          transitSeen = false;
-          if (camMoved) stillSince = now;
-          const settled = now - stillSince > 600;
-          foldGrid.clear(); foldBig.length = 0;
+        // site always stands, with the pick and its trace, and what you
+        // opened (documents, a library's folders). Everything else stands
+        // when the group it sits in stands and no one that claimed room
+        // first sits too close: a group before what it holds, the fuller
+        // of two neighbours first. "Too close" is measured where they are
+        // laid out, times the screen px a map unit takes from here, so it
+        // doesn't change as the map turns or tilts: a thing never folds
+        // away at one angle and back at another (owner, Dec 8: "certain
+        // angles makes things dissapeaar"). Coming closer opens room,
+        // pulling back folds. Half again the gap to open, so nothing
+        // blinks at the edge of a zoom.
+        if (sOn.length === ids.length && sx.length === ids.length && place3.length === ids.length * 3) {
+          // Clear space between symbols: 10 px on a desk, 15 on touch.
+          const GAP = coarse ? 15 : 10, STAY = 0.8, OPEN = 1.5;
+          const pxPerU = focalCss() / Math.max(1, sph.radius);
+          foldBig.length = 0;
           sCap.fill(1e6); standIn.fill(0);
-          const tierOf = (i: number): number => {
+          const always = (i: number): boolean => {
             const role = infoArr[i]?.role ?? "document";
-            if (sel === i || (branchOn && chainSet[i] === 1) || ANCHOR.has(role)) return 0;
-            if (STRUCTURAL.has(role) || role === "docgroup") return 1;
-            const sv = litSev[i] ?? 0;
-            if ((anyFound && foundArr[i]) || (sv >= 1 && sv <= 3) || watchArr[i] === 1) return 2;
-            if (sv) return 3;
-            return role === "document" ? 5 : 4;
+            return sel === i || (branchOn && chainSet[i] === 1) || ANCHOR.has(role);
           };
           /** How far a symbol reaches from its middle: a solid one (a unit,
            *  a pump, a sheet) is drawn square, so its corners reach past the
@@ -2286,22 +2312,11 @@ export default function SiteMap3D(props: SiteMapProps) {
           /** A point's own size, its floor's: it stands at that size or
            *  folds, never shrinks below its neighbours. */
           const rMin = (i: number) => Math.max(rRead(i), sRest[i] * ext(i));
-          /** A standing point's radius for the room test: its full size, so
-           *  what stands never hangs on how much a neighbour shrank. */
-          const bigR = (j: number) => withRing(j, Math.max(rMin(j), sWant[j] * ext(j)));
-          /** A point's radius with its ring, if it wears one (the pick's,
-           *  Find's): the rings need clear space as much as the points. */
-          const withRing = (j: number, r: number) => (sel === j ? r * 1.3 + 7 : anyFound && foundArr[j] ? r * 1.3 + 4 : r);
-          kidsN.fill(0);
-          for (let i = 0; i < ids.length; i++) { const p = parentIdx[i]; if (p >= 0) kidsN[p]++; }
-          /** Two standing points that come close share the room: each keeps
-           *  its smallest readable size first, the rest goes by size. */
+          /** Two of what always stands that come close share the room: each
+           *  keeps its smallest readable size first, the rest goes by size. */
           const share = (i: number, j: number) => {
             const wi = sWant[i] * ext(i), wj = sWant[j] * ext(j), d = Math.hypot(sx[j] - sx[i], sy[j] - sy[i]);
-            // What always stands may shrink to fit, down to readable (the
-            // site's own marks smaller still); anything else keeps its own
-            // size, which it was given room for.
-            const floorOf = (k: number, w: number) => (tierOf(k) === 0 ? (ANCHOR.has(infoArr[k]?.role ?? "site") ? Math.min(w, rRead(k)) : rRead(k)) : Math.min(w, rMin(k)));
+            const floorOf = (k: number, w: number) => (ANCHOR.has(infoArr[k]?.role ?? "site") ? Math.min(w, rRead(k)) : rRead(k));
             const mi = floorOf(i, wi), mj = floorOf(j, wj);
             const room = d - GAP * STAY;
             if (room >= Math.max(wi, mi) + Math.max(wj, mj) || wi + wj <= 0) return;
@@ -2310,77 +2325,49 @@ export default function SiteMap3D(props: SiteMapProps) {
             const ri = mi + (over > 0 ? (gi / over) * extra : 0), rj = mj + (over > 0 ? (gj / over) * extra : 0);
             sCap[i] = Math.min(sCap[i], ri / ext(i)); sCap[j] = Math.min(sCap[j], rj / ext(j));
           };
-          const inFolded = (i: number) => { const p = parentIdx[i]; return p >= 0 && sOn[p] === 1 && foldTo[p] === 1; };
-          for (let i = 0; i < ids.length; i++) if (sOn[i] && tierOf(i) === 0) { foldTo[i] = 0; foldBig.push(i); }
-          for (let a = 0; a < foldBig.length; a++) for (let b = a + 1; b < foldBig.length; b++) share(foldBig[a], foldBig[b]);
-          const groups: number[] = [];
-          for (let i = 0; i < ids.length; i++) if (sOn[i] && tierOf(i) === 1) groups.push(i);
-          // Higher up the tree first (a project before its own Equipment
-          // group), then what needs you, then what already stands (new ones
-          // only fill the gaps, so a row never reshuffles as the view
-          // changes), then the biggest.
-          const lvlOf = (i: number) => st.get(ids[i])?.level ?? 0;
-          const litRank = (i: number) => { const v = litSev[i] ?? 0; return v >= 1 && v <= 3 ? 1 : 0; };
-          groups.sort((a, b) => lvlOf(a) - lvlOf(b) || litRank(b) - litRank(a) || foldTo[a] - foldTo[b] || kidsN[b] - kidsN[a] || a - b);
-          for (const i of groups) {
-            const gap = GAP * (foldTo[i] || settled ? OPEN : STAY);
-            let ok = !inFolded(i);
-            // A group stands at its own size, clear of what already stands,
-            // or folds.
-            if (ok) for (const j of foldBig) {
-              if (Math.hypot(sx[j] - sx[i], sy[j] - sy[i]) - gap < withRing(i, rMin(i)) + withRing(j, rMin(j))) { ok = false; break; }
+          // Who claimed room, in a grid of laid-out space (cells as wide as
+          // the most any two need here).
+          let bigR = 0;
+          for (let i = 0; i < ids.length; i++) bigR = Math.max(bigR, rMin(i));
+          const cellU = Math.max(1e-3, ((2 * bigR + GAP * OPEN) * roomK) / pxPerU);
+          roomGrid.clear();
+          const keyOf = (cx: number, cy: number, cz: number) => (cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791);
+          const claim = (i: number) => {
+            const key = keyOf(Math.floor(place3[i * 3] / cellU), Math.floor(place3[i * 3 + 1] / cellU), Math.floor(place3[i * 3 + 2] / cellU));
+            const c = roomGrid.get(key); if (c) c.push(i); else roomGrid.set(key, [i]);
+          };
+          /** The first one that already claimed room too close to i, or -1. */
+          const crowdedBy = (i: number): number => {
+            const x = place3[i * 3], y = place3[i * 3 + 1], z = place3[i * 3 + 2];
+            const cx = Math.floor(x / cellU), cy = Math.floor(y / cellU), cz = Math.floor(z / cellU);
+            const ri = rMin(i), gap = GAP * (foldTo[i] ? OPEN : STAY);
+            for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
+              const c = roomGrid.get(keyOf(gx, gy, gz));
+              if (!c) continue;
+              for (const j of c) {
+                const need = ((ri + rMin(j) + gap) * roomK) / pxPerU;
+                const dx = place3[j * 3] - x, dy = place3[j * 3 + 1] - y, dz = place3[j * 3 + 2] - z;
+                if (dx * dx + dy * dy + dz * dz < need * need) return j;
+              }
             }
+            return -1;
+          };
+          for (let k = 0; k < treeOrder.length; k++) {
+            const i = treeOrder[k];
+            const p = parentIdx[i];
+            let ok: boolean, by = -1;
+            if (always(i)) ok = true;
+            else if (p >= 0 && foldTo[p] === 1 && !always(p)) ok = false;            // in a folded group
+            else if (p >= 0 && infoArr[p]?.open && (infoArr[i]?.kind === "document" || infoArr[i]?.kind === "docgroup")) ok = true;   // you opened it
+            else if (p < 0) ok = true;
+            else { by = crowdedBy(i); ok = by < 0; }
             if (dbgOn && foldTo[i] !== (ok ? 0 : 1)) { dbgFlips++; dbgFlipBy.set(i, (dbgFlipBy.get(i) ?? 0) + 1); }
             foldTo[i] = ok ? 0 : 1;
-            if (!ok) continue;
-            for (const j of foldBig) share(i, j);
-            foldBig.push(i);
+            foldBy[i] = by;
+            if (ok) claim(i);
+            if (ok && always(i) && sOn[i]) foldBig.push(i);
           }
-          // The things, most wanted first; within that, what already stands,
-          // then by how much they hold, so the ones that stand at a distance
-          // are an even spread of the ones that matter; the rest open out
-          // as you come close.
-          foldGrid.clear();
-          for (let tier = 2; tier <= 5; tier++) {
-            leafOrder.length = 0;
-            for (let i = 0; i < ids.length; i++) if (sOn[i] && tierOf(i) === tier) leafOrder.push(i);
-            // The near side before the far side (the orb's back half shows
-            // through its front), then the ones holding most.
-            const mid = Math.max(1, sph.radius);
-            leafOrder.sort((a, b) => foldTo[a] - foldTo[b] || (sd[a] > mid ? 1 : 0) - (sd[b] > mid ? 1 : 0) || (infoArr[b]?.docs ?? 0) - (infoArr[a]?.docs ?? 0) || a - b);
-            for (const i of leafOrder) {
-              if (inFolded(i)) { foldTo[i] = 1; continue; }
-              const gap = GAP * (foldTo[i] || settled ? OPEN : STAY), ri = withRing(i, rMin(i));
-              let ok = true, cap = 1e6;
-              // Clear of everything standing (it keeps its size).
-              for (const j of foldBig) {
-                const free = Math.hypot(sx[j] - sx[i], sy[j] - sy[i]) - bigR(j) - gap;
-                if (free < ri) { ok = false; break; }
-                cap = Math.min(cap, free);
-              }
-              // And of its neighbours, each at its own size.
-              const cx = Math.floor(sx[i] / C), cy = Math.floor(sy[i] / C);
-              const near: number[] = [];
-              if (ok) for (let gx = cx - 2; gx <= cx + 2 && ok; gx++) for (let gy = cy - 2; gy <= cy + 2 && ok; gy++) {
-                const cell = foldGrid.get(gx * 100003 + gy);
-                if (!cell) continue;
-                for (const j of cell) {
-                  const d = Math.hypot(sx[j] - sx[i], sy[j] - sy[i]);
-                  const rj = withRing(j, rMin(j));
-                  if (d - gap < ri + rj) { ok = false; break; }
-                  cap = Math.min(cap, d - gap - rj);
-                  near.push(j, d);
-                }
-              }
-              if (dbgOn && foldTo[i] !== (ok ? 0 : 1)) { dbgFlips++; dbgFlipBy.set(i, (dbgFlipBy.get(i) ?? 0) + 1); }
-              foldTo[i] = ok ? 0 : 1;
-              if (!ok) continue;
-              sCap[i] = cap / ext(i);
-              for (let k = 0; k < near.length; k += 2) sCap[near[k]] = Math.min(sCap[near[k]], (near[k + 1] - gap - ri) / ext(near[k]));
-              const key = cx * 100003 + cy, cell = foldGrid.get(key);
-              if (cell) cell.push(i); else foldGrid.set(key, [i]);
-            }
-          }
+          for (let a = 0; a < foldBig.length; a++) for (let b = a + 1; b < foldBig.length; b++) share(foldBig[a], foldBig[b]);
           // A match folded away: the group it sits in takes its ring, when
           // that group stands on screen (never a far-off area).
           if (anyFound) for (let i = 0; i < ids.length; i++) {
@@ -2420,11 +2407,37 @@ export default function SiteMap3D(props: SiteMapProps) {
             }
           }
         }
+        // Seen behind another: where the view lines up a point behind a
+        // nearer one (a ring's side seen edge on, a lower floor under an
+        // upper one), the one behind steps back a little instead of
+        // folding away, so turning the map never takes anything off it;
+        // the one in front reads and takes the click. Last frame's places.
+        if (behind.length !== n) behind = new Uint8Array(n);
+        behind.fill(0);
+        if (sx.length === n && sd.length === n) {
+          backGrid.clear();
+          const C = 40;
+          for (let i = 0; i < n; i++) if (sr[i] > 0) { const key = Math.floor(sx[i] / C) * 100003 + Math.floor(sy[i] / C); const c = backGrid.get(key); if (c) c.push(i); else backGrid.set(key, [i]); }
+          for (let i = 0; i < n; i++) {
+            if (sr[i] <= 0) continue;
+            const cx = Math.floor(sx[i] / C), cy = Math.floor(sy[i] / C), reach = Math.ceil((sr[i] + 75) / C);
+            let hid = false;
+            for (let gx = cx - reach; gx <= cx + reach && !hid; gx++) for (let gy = cy - reach; gy <= cy + reach && !hid; gy++) {
+              const c = backGrid.get(gx * 100003 + gy);
+              if (!c) continue;
+              for (const j of c) {
+                if (j === i || sd[j] >= sd[i]) continue;
+                // Covers a third of it or more.
+                if (Math.hypot(sx[j] - sx[i], sy[j] - sy[i]) < sr[j] + sr[i] * 0.33) { hid = true; break; }
+              }
+            }
+            if (hid) behind[i] = 1;
+          }
+        }
         const camR = Math.max(1, sph.radius);
         const zoomK = Math.max(0.62, Math.min(3.2, Math.pow(refDist / camR, 0.6)));
         for (const i of order) {
           const s = st.get(ids[i])!;
-          if (s.mode !== "rest") transitSeen = true;
           const inf = infoArr[i];
           const role: MapRole = inf?.role ?? "document";
           const sev = litSev[i] ?? 0;
@@ -2482,6 +2495,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           // back (so you see where they sit), the rest far back.
           if (anyFound && !isFound && !(focus && focus[i])) kT = Math.min(kT, foundPath[i] ? (dk ? 0.72 : 0.7) : dk ? 0.24 : 0.2);
           if (preview && role !== preview) kT = Math.min(kT, dk ? 0.3 : 0.25);
+          if (behind[i] && !ANCHOR.has(role)) kT = Math.min(kT, dk ? 0.5 : 0.45);
           if (isSel || isHover) kT = 1;
           // "Only this": the rest all but gone.
           const isoOut = !!iso && !iso[i];
@@ -2521,7 +2535,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           let pad = selMode === 1 ? 10 + (1 - s.selT) * 0.6 * px : selMode === 3 ? findPad + (1 - s.findT) * 0.5 * px : selMode === 2 ? 7 : lit ? 10 : 5;
           if (glowOn) pad = Math.max(pad, dk ? Math.min(44, px * 0.9 + 12) : 10);
           if (watchOn) pad = Math.max(pad, 17);
-          writePoint(s, px, pad, kOut, col, shape + lit * 10 + (glowOn ? 100 : 0) + (watchOn ? 1000 : 0), selMode, selMode === 1 ? ease.quick(Math.max(0, Math.min(1, s.selT))) : selMode === 3 ? ease.quick(Math.max(0, Math.min(1, s.findT))) : 1, pip);
+          writePoint(s, px, pad, kOut, col, shape + lit * 10 + (glowOn ? 100 : 0) + (watchOn ? 1000 : 0), selMode, selMode === 1 ? ease.quick(Math.max(0, Math.min(1, s.selT))) : selMode === 3 ? ease.quick(Math.max(0, Math.min(1, s.findT))) : 1, pip, isSel || isHover || inChain);
           // Where it is on screen.
           vTmp.set(s.x, s.y, s.z).project(camera);
           const on = vTmp.z < 1 && Math.abs(vTmp.x) < 1.2 && Math.abs(vTmp.y) < 1.2;
@@ -2628,7 +2642,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           let c = pointRgb(child, dk);
           // Hairlines: quiet, so the points carry the picture.
           let a = (dk ? 0.3 : 0.24) * Math.min(sa.fade * (1 - sa.fold), sb.fade * (1 - sb.fold));
-          if (role === "document" || role === "docgroup") a *= 0.8;
+          if (role === "document" || role === "docgroup" || role === "folder") a *= 0.8;
           if (focus && !(focus[ia] && focus[ib])) a *= 0.15;
           if (iso && !(iso[ia] && iso[ib])) a *= 0.04;
           if (anyFound && !((foundArr[ia] || foundPath[ia]) && (foundArr[ib] || foundPath[ib]))) a *= 0.35;
@@ -2955,7 +2969,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         orbMats.forEach((m, k) => { m.uniforms.uA.value = (dk ? 0.2 : 0.14) * orbA[k] * groundFade; });
         let shc = 0;
         const S = Math.max(1, P.globe.floors[0] && !P.globe.orb ? -P.globe.floors[0].y : 200);
-        const shadowRoles = (i: number) => { const r = infoArr[i]?.role; return !!r && r !== "document" && r !== "docgroup" && (STRUCTURAL.has(r) || i === hoverId || i === sel || r === "asset"); };
+        const shadowRoles = (i: number) => { const r = infoArr[i]?.role; return !!r && r !== "document" && r !== "docgroup" && r !== "folder" && (STRUCTURAL.has(r) || i === hoverId || i === sel || r === "asset"); };
         // Structural points first, then equipment near the pick or hover.
         const shadowList: number[] = [];
         for (const i of order) if (shadowRoles(i) && STRUCTURAL.has(infoArr[i]!.role)) shadowList.push(i);
@@ -3299,6 +3313,19 @@ export default function SiteMap3D(props: SiteMapProps) {
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
         const out: Array<[string, string, number, number, number, number, number, number, number]> = [];
         for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1]);
+        return out;
+      };
+      // What folded and why: [name, role, fold, what crowded it out (or
+      // "group"), how far apart in screen px, what the two need].
+      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapRoom = () => {
+        const pxPerU = focalCss() / Math.max(1, sph.radius);
+        const out: Array<[string, string, number, string, number]> = [];
+        for (let i = 0; i < ids.length; i++) {
+          if (parentIdx[i] < 0) continue;
+          const j = foldBy[i];
+          const d = j >= 0 ? Math.hypot(place3[j * 3] - place3[i * 3], place3[j * 3 + 1] - place3[i * 3 + 1], place3[j * 3 + 2] - place3[i * 3 + 2]) * pxPerU : -1;
+          out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", foldTo[i], j >= 0 ? (nodeArr[j]?.label ?? "").slice(0, 18) : "group", Math.round(d)]);
+        }
         return out;
       };
       // Where a named point is on the page (screen tests point at it).

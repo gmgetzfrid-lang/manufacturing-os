@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useMemo, useState, useTransition } from 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { naturalCompare } from "@/lib/folderOrder";
 import { lastLoaded, keepLoaded } from "@/lib/warmLoads";
 import { useRole } from "@/components/providers/RoleContext";
 import type { AccessControl, LibraryConfig, Role } from "@/types/schema";
@@ -149,6 +150,8 @@ export default function DocumentsHomePage() {
         if (r.deleted_at) continue;
         m.set(r.library_id, [...(m.get(r.library_id) ?? []), { id: r.id, name: r.name ?? "Folder" }]);
       }
+      // Counting order (1, 2, 10), not letter order (1, 10, 2).
+      for (const list of m.values()) list.sort((a, b) => naturalCompare(a.name, b.name));
       keepLoaded(`${keep("folders")}|${libIdsKey}`, m);
       if (!alive) return;
       setTopFolders(m);

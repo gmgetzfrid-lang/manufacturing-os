@@ -8,7 +8,7 @@
 //     → documents tied to the area but to no equipment
 //   Projects → their documents
 //   Equipment with no operating area
-//   Not placed yet → grouped by library
+//   Not placed yet → by library, in the library's own folders
 //
 // A thing has ONE place. A document tied to several pieces of equipment
 // sits under the first; its other ties are drawn only when it is picked.
@@ -16,10 +16,81 @@
 // equipment shows them directly, not under eight type headings. Pure.
 
 import { EQUIPMENT_CATEGORIES } from "@/lib/drawingText";
+import { compareFolders, naturalCompare } from "@/lib/folderOrder";
 
-export interface TreeInNode { id: string; type: string; label: string; sub?: string; category?: string }
+export interface TreeInNode { id: string; type: string; label: string; sub?: string; category?: string; meta?: { folderId?: string } }
 export interface TreeInEdge { a: string; b: string; type: string }
-export interface TreeNode { id: string; label: string; parentId: string | null; kind: "group" | "area" | "category" | "asset" | "project" | "document" | "library" | "folder"; graphId: string | null }
+export interface TreeNode {
+  id: string; label: string; parentId: string | null;
+  kind: "group" | "area" | "category" | "asset" | "project" | "document" | "library" | "folder"; graphId: string | null;
+  /** Where it opens, when it isn't a record with its own page (a folder). */
+  href?: string;
+}
+/** A folder in a library (lib/orgGraph GraphFolder). */
+export interface TreeFolder { id: string; name: string; parentId: string | null; libraryId: string; order?: number | null }
+
+/** A library's documents the way the library files them (owner, Dec 8:
+ *  "its not showing all and showing some children as roots"): each folder
+ *  a point under the folder it sits in, named with how many documents it
+ *  holds however deep, and its documents under it. In the library's own
+ *  order: hand-set places first, then counting order (1, 2 ... 10).
+ *  Folders with nothing in them are left out unless `all`. A folder whose
+ *  parent is gone, or that sits in a loop, shows at the top, never lost. */
+export function folderTree(
+  scope: string, libId: string,
+  docs: Array<{ id: string; label: string; folderId?: string | null }>,
+  folders: TreeFolder[],
+  opts: { all?: boolean; scopeLabel?: string } = {},
+): Array<TreeNode & { kindLabel?: string; why?: string }> {
+  const mine = folders.filter((f) => f.libraryId === libId);
+  const byId = new Map(mine.map((f) => [f.id, f]));
+  const kids = new Map<string | null, TreeFolder[]>();
+  for (const f of mine) {
+    const p = f.parentId && f.parentId !== f.id && byId.has(f.parentId) ? f.parentId : null;
+    const l = kids.get(p); if (l) l.push(f); else kids.set(p, [f]);
+  }
+  for (const l of kids.values()) l.sort((a, b) => compareFolders({ name: a.name, sortOrder: a.order }, { name: b.name, sortOrder: b.order }));
+  const docsIn = new Map<string | null, typeof docs>();
+  for (const d of docs) {
+    const f = d.folderId && byId.has(d.folderId) ? d.folderId : null;
+    const l = docsIn.get(f); if (l) l.push(d); else docsIn.set(f, [d]);
+  }
+  const total = new Map<string, number>();
+  const count = (id: string, seen: Set<string>): number => {
+    const known = total.get(id);
+    if (known != null) return known;
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    let n = docsIn.get(id)?.length ?? 0;
+    for (const k of kids.get(id) ?? []) n += count(k.id, seen);
+    total.set(id, n);
+    return n;
+  };
+  const out: Array<TreeNode & { kindLabel?: string; why?: string }> = [];
+  const done = new Set<string>();
+  const enc = encodeURIComponent;
+  const putFolder = (f: TreeFolder, at: string, atName: string) => {
+    if (done.has(f.id)) return;
+    done.add(f.id);
+    const n = count(f.id, new Set());
+    if (!n && !opts.all) return;
+    const id = `${scope}/f:${f.id}`;
+    out.push({
+      id, label: `${f.name} (${n.toLocaleString("en-US")})`, parentId: at, kind: "folder", graphId: null,
+      kindLabel: "Folder", why: `${f.name} is filed in ${atName}`, href: `/documents/${enc(libId)}?folderId=${enc(f.id)}`,
+    });
+    putIn(f.id, id, f.name);
+  };
+  const putIn = (fid: string | null, at: string, atName: string) => {
+    for (const f of kids.get(fid) ?? []) putFolder(f, at, atName);
+    if (fid === null) for (const f of mine) putFolder(f, at, atName);   // in a loop: at the top
+    for (const d of (docsIn.get(fid) ?? []).slice().sort((a, b) => naturalCompare(a.label, b.label))) {
+      out.push({ id: d.id, label: d.label, parentId: at, kind: "document", graphId: d.id, why: `${d.label} is filed in ${atName}` });
+    }
+  };
+  putIn(null, scope, opts.scopeLabel ?? "the library");
+  return out;
+}
 
 const SPLIT_AT = 9;
 
@@ -56,7 +127,7 @@ export function categoryOf(tag: string, name?: string | null, setType?: string |
   return "Other equipment";
 }
 
-export function buildEstateTree(nodes: TreeInNode[], edges: TreeInEdge[]): TreeNode[] {
+export function buildEstateTree(nodes: TreeInNode[], edges: TreeInEdge[], folders?: TreeFolder[]): TreeNode[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const out: TreeNode[] = [];
   const placed = new Set<string>();
@@ -157,7 +228,12 @@ export function buildEstateTree(nodes: TreeInNode[], edges: TreeInEdge[]): TreeN
       const lib = byId.get(k.slice(7));
       const gid = `orphanlib:${k.slice(7).replace(/^lib:/, "")}`;
       put({ id: gid, label: lib?.label ?? "Library", parentId: ORPHAN, kind: "library", graphId: null });
-      placeDocs(gid, docsUnder.get(k) ?? [], null);
+      // In the library's own folders when they are known.
+      const ids = docsUnder.get(k) ?? [];
+      if (folders?.length) {
+        const list = ids.map((d) => ({ id: d, label: byId.get(d)!.label, folderId: byId.get(d)!.meta?.folderId }));
+        for (const t of folderTree(gid, k.slice(7).replace(/^lib:/, ""), list, folders, { scopeLabel: lib?.label })) put(t);
+      } else placeDocs(gid, ids, null);
     }
     for (const d of looseDocs) put({ id: d, label: byId.get(d)!.label, parentId: ORPHAN, kind: "document", graphId: d });
   }

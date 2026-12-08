@@ -31,3 +31,27 @@ export function rollupFolderCounts(
   for (const n of direct.values()) libraryTotal += n;
   return { totals, libraryTotal };
 }
+
+/** The newest change in each folder, counting everything beneath it (a
+ *  folder's "Last changed" in the library's folder table). `direct` holds
+ *  the newest change filed straight in each folder, in ms. Cycle-safe. */
+export function rollupFolderLatest(
+  folders: FolderNodeLite[],
+  direct: Map<string | null, number>,
+): Map<string, number> {
+  const latest = new Map<string, number>();
+  const known = new Set(folders.map((f) => f.id));
+  const parentOf = new Map(folders.map((f) => [f.id, f.parentId]));
+  for (const f of folders) {
+    const own = direct.get(f.id);
+    if (own === undefined) continue;
+    const seen = new Set<string>();
+    let p: string | null = f.id;
+    while (p && known.has(p) && !seen.has(p)) {
+      seen.add(p);
+      if ((latest.get(p) ?? -Infinity) < own) latest.set(p, own);
+      p = parentOf.get(p) ?? null;
+    }
+  }
+  return latest;
+}

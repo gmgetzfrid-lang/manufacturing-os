@@ -11,13 +11,14 @@
 //
 // Documents are FOLDED by default: a piece of equipment says "V-14 · 12
 // docs" instead of growing a starburst of twelve labels. Opening it (a
-// click) shows them; more than a handful at once are split into named
-// groups by how they are numbered ("EP-10 (24)", "EP-11 (31)") or into
-// ranges, each opened the same way. Opening one never moves anything else:
+// click) shows them; a library shows its own folders, each opened the same
+// way, as the library files them; more than a handful of documents in one
+// place are split into named groups by how they are numbered ("EP-10
+// (24)", "EP-11 (31)") or into ranges. Opening one never moves anything else:
 // the space a thing's documents will need is reserved whether they are
 // shown or not. Every link carries why it exists. Pure.
 
-import { buildEstateTree, categoryOf, type TreeNode } from "@/lib/estateTree";
+import { buildEstateTree, categoryOf, type TreeFolder, type TreeNode } from "@/lib/estateTree";
 import { ROLE, type MapRole, type MapFamily, type MapShape } from "@/components/graph/graphTheme";
 import { ROLE_ICON, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
 
@@ -174,7 +175,8 @@ export interface GlobeSector { a0: number; a1: number; r0: number; r1: number; r
 export interface GlobeMetrics { R0: number; S: number; top: string | null; firstRing: string[] }
 
 /** Where a tree point opens, when it isn't a record with its own page. */
-export function hrefFor(t: { id: string; kind: string; label: string; parentId: string | null; graphId: string | null; kindLabel?: string }, parent?: { id: string; kind: string; graphId: string | null; label: string } | null): string | null {
+export function hrefFor(t: { id: string; kind: string; label: string; parentId: string | null; graphId: string | null; kindLabel?: string; href?: string }, parent?: { id: string; kind: string; graphId: string | null; label: string } | null): string | null {
+  if (t.href) return t.href;   // a folder: that folder in its library
   const clean = (l: string) => l.replace(/ \([\d,]+\)$/, "").replace(/ · .*$/, "");
   const unitCode = (id: string | null | undefined) => (id && /^cbunit:/.test(id) ? id.slice(7) : id && /^unit:/.test(id) ? null : null);
   if (t.graphId && t.kind !== "group" && t.kind !== "category") return null;   // a record: its own href
@@ -248,7 +250,7 @@ export function groupDocuments(docs: Array<{ id: string; label: string }>): Arra
 
 export function estateGlobe(
   nodes: GraphNode[], edges: GraphEdge[],
-  opts: { open?: Set<string>; hiddenTypes?: GraphNodeType[]; tree?: GlobeTreeNode[] } = {},
+  opts: { open?: Set<string>; hiddenTypes?: GraphNodeType[]; tree?: GlobeTreeNode[]; folders?: TreeFolder[] } = {},
 ): {
   nodes: GraphNode[]; edges: GraphEdge[]; pos: Record<string, [number, number, number]>; info: Map<string, GlobeInfo>;
   /** Where each thing sits on the globe: itself when it is drawn, else the
@@ -269,7 +271,7 @@ export function estateGlobe(
   const shown = nodes.filter((n) => !hidden.has(n.type));
   const shownIds = new Set(shown.map((n) => n.id));
   // A focus brings its own tree; otherwise the estate tree (areas first).
-  const tree: GlobeTreeNode[] = opts.tree ?? buildEstateTree(shown, edges.filter((e) => shownIds.has(e.a) && shownIds.has(e.b)));
+  const tree: GlobeTreeNode[] = opts.tree ?? buildEstateTree(shown, edges.filter((e) => shownIds.has(e.a) && shownIds.has(e.b)), opts.folders);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const treeById = new Map(tree.map((t) => [t.id, t]));
 
@@ -286,16 +288,29 @@ export function estateGlobe(
   const container = new Map<string, string>();
   for (const t of keep) if (t.kind === "group" && t.id.startsWith("docs:") && t.parentId) container.set(t.id, t.parentId);
   const parentOf = (t: TreeNode) => (t.parentId && container.has(t.parentId) ? container.get(t.parentId)! : t.parentId);
-  const structural = keep.filter((t) => t.kind !== "document" && !container.has(t.id));
+  // What hangs below a point when it is opened: its documents, and a
+  // library's folders (each with its own folders and documents).
+  const hangs = (t: TreeNode) => t.kind === "document" || t.kind === "folder";
+  const structural = keep.filter((t) => !hangs(t) && !container.has(t.id));
   const docsOf = new Map<string, TreeNode[]>();
-  for (const t of keep) if (t.kind === "document") { const p = parentOf(t); if (p) docsOf.set(p, [...(docsOf.get(p) ?? []), t]); }
+  for (const t of keep) if (hangs(t)) { const p = parentOf(t); if (p) { const l = docsOf.get(p); if (l) l.push(t); else docsOf.set(p, [t]); } }
   const kidsOf = new Map<string | null, TreeNode[]>();
   for (const t of structural) kidsOf.set(t.parentId, [...(kidsOf.get(t.parentId) ?? []), t]);
+  /** Documents hanging below a point, through its folders however deep. */
+  const hungDocs = new Map<string, number>();
+  const docsBelow = (id: string, guard = 0): number => {
+    const known = hungDocs.get(id);
+    if (known != null) return known;
+    let n = 0;
+    for (const h of docsOf.get(id) ?? []) n += h.kind === "document" ? 1 : guard < 64 ? docsBelow(h.id, guard + 1) : 0;
+    hungDocs.set(id, n);
+    return n;
+  };
 
   // Totals under each node (for labels, cards and room on the map).
   const docTotal = new Map<string, number>(), eqTotal = new Map<string, number>(), weight = new Map<string, number>(), leaves = new Map<string, number>();
   const tally = (t: TreeNode): void => {
-    let d = docsOf.get(t.id)?.length ?? 0, q = t.kind === "asset" ? 1 : 0, w = 1 + Math.sqrt(d) * 0.6, n = 0;
+    let d = docsBelow(t.id), q = t.kind === "asset" ? 1 : 0, w = 1 + Math.sqrt(d) * 0.6, n = 0;
     for (const k of kidsOf.get(t.id) ?? []) { tally(k); d += docTotal.get(k.id)!; q += eqTotal.get(k.id)!; w += weight.get(k.id)!; n += leaves.get(k.id)!; }
     docTotal.set(t.id, d); eqTotal.set(t.id, q); weight.set(t.id, w); leaves.set(t.id, Math.max(1, n));
   };
@@ -311,6 +326,7 @@ export function estateGlobe(
       case "asset": return "asset";
       case "project": return "project";
       case "library": return "library";
+      case "folder": return "folder";
       case "document": return "document";
       default: break;
     }
@@ -353,7 +369,7 @@ export function estateGlobe(
   const info = new Map<string, GlobeInfo>();
   const pos: Record<string, V3> = {};
   const hrefOf = new Map<string, string>();
-  const kindOf = (t: TreeNode): GlobeKind => (t.kind === "area" ? "area" : t.kind === "category" ? "category" : t.kind === "asset" ? "asset" : t.kind === "project" ? "project" : t.kind === "library" ? "library" : t.kind === "document" ? "document" : "group");
+  const kindOf = (t: TreeNode): GlobeKind => (t.kind === "area" ? "area" : t.kind === "category" ? "category" : t.kind === "asset" ? "asset" : t.kind === "project" ? "project" : t.kind === "library" ? "library" : t.kind === "document" ? "document" : t.kind === "folder" ? "docgroup" : "group");
   const typeOf = (k: GlobeKind): GraphNodeType => (k === "area" ? "unit" : k === "category" ? "plant" : k === "asset" ? "asset" : k === "project" ? "project" : k === "document" ? "document" : "library");
   const docsLabel = (n: number) => (n ? ` · ${n} doc${n === 1 ? "" : "s"}` : "");
   let maxR = 0, minY = 0;
@@ -362,14 +378,14 @@ export function estateGlobe(
     // The record this point stands for: itself, or the one it is a copy of
     // (the same equipment on two projects).
     const g = byId.get(t?.graphId ?? id);
-    const own = docsOf.get(id)?.length ?? 0;
+    const own = docsBelow(id);
     // What it is, as a symbol: equipment by its type (its codebook type, its
     // service name, its tag's letters), a type by its name.
     const icon: MapIcon | null = kind === "asset" ? iconForCategory(categoryOf(g?.label ?? label, g?.sub, g?.category))
       : kind === "category" ? iconForCategory(label.replace(/ \([\d,]+\)$/, ""))
       : ROLE_ICON[role];
     const i: GlobeInfo = {
-      kind, kindLabel: t?.kindLabel ?? KIND_LABEL[kind], docs: docTotal.get(id) ?? 0, equipment: eqTotal.get(id) ?? 0, openable: own > 0, open: open.has(id), parentId,
+      kind, kindLabel: t?.kindLabel ?? KIND_LABEL[kind], docs: docTotal.get(id) ?? 0, equipment: eqTotal.get(id) ?? 0, openable: (docsOf.get(id)?.length ?? 0) > 0, open: open.has(id), parentId,
       role, family: ROLE[role].family, shape: ROLE[role].shape, level: lvl, icon, ...extra,
     };
     info.set(id, i);
@@ -397,32 +413,50 @@ export function estateGlobe(
     }
   };
 
-  // Documents hang in a small ring under what they belong to, a little
-  // outward, so opening them moves nothing else.
-  const placeDocs = (ownerId: string, docs: TreeNode[], at: V3, lvl: number, groupId: string) => {
+  // What a point holds hangs in a ring under it, a little outward, so
+  // opening it moves nothing else: a library's folders first, in the
+  // library's order, then its documents (more than GROUP_AT of them split
+  // into numbered groups). The ring is wide enough that what you opened
+  // stands clear of its neighbours when you come to it, and a long ring
+  // steps in and out and up and down by turns, so seen from the side its
+  // ends don't pile up.
+  const HANG_PITCH = 80;
+  const placeDocs = (ownerId: string, items: TreeNode[], at: V3, lvl: number, groupId: string) => {
     const out = Math.hypot(at[0], at[2]) > 1 ? [at[0] / Math.hypot(at[0], at[2]), at[2] / Math.hypot(at[0], at[2])] : [1, 0];
     const a0 = Math.atan2(out[1], out[0]);
-    if (docs.length > GROUP_AT) {
-      const groups = groupDocuments(docs.map((d) => ({ id: d.id, label: d.label })));
-      const rr = 22 + 9 * Math.sqrt(groups.length);
-      const c: V3 = [at[0] + out[0] * (rr + 14), at[1] - 0.55 * S, at[2] + out[1] * (rr + 14)];
-      groups.forEach((g, i) => {
+    const folders = items.filter((t) => t.kind === "folder");
+    const docs = items.filter((t) => t.kind === "document");
+    type Slot = { folder: TreeNode } | { group: { key: string; label: string; ids: string[] } } | { doc: TreeNode };
+    const slots: Slot[] = [
+      ...folders.map((f) => ({ folder: f })),
+      ...(docs.length > GROUP_AT ? groupDocuments(docs.map((d) => ({ id: d.id, label: d.label }))).map((g) => ({ group: g })) : docs.map((d) => ({ doc: d }))),
+    ];
+    const n = slots.length;
+    if (!n) return;
+    const rr = Math.max(14 + 6 * Math.sqrt(n), (n * HANG_PITCH) / (2 * Math.PI));
+    // What hangs off a group or a folder sits a little lower again.
+    const lift = info.get(ownerId)?.kind === "docgroup" ? 0.4 : 0.55;
+    const c: V3 = [at[0] + out[0] * (rr + 12), at[1] - lift * S, at[2] + out[1] * (rr + 12)];
+    // A folder that is all its parent holds opens with it (E2G Engineering
+    // Suite › E2G Practices › its folders, in one click).
+    const alone = n === 1;
+    const step = n > 8 ? 0.11 * S : 0, wob = n > 8 ? 0.14 : 0;
+    slots.forEach((sl, i) => {
+      const a = a0 + Math.PI + (i / n) * Math.PI * 2;
+      const r = rr * (1 + (i % 2 ? -wob : wob));
+      const p: V3 = n === 1 ? c : [c[0] + Math.cos(a) * r, c[1] + (i % 2 ? -step : step), c[2] + Math.sin(a) * r];
+      if ("folder" in sl) {
+        const f = sl.folder;
+        const isOpen = open.has(f.id) || alone;
+        emit(f.id, "docgroup", "folder", lvl + 1, f.label, ownerId, p, { docs: docsBelow(f.id), equipment: 0, openable: (docsOf.get(f.id)?.length ?? 0) > 0, open: isOpen }, undefined, f);
+        if (isOpen) placeDocs(f.id, docsOf.get(f.id) ?? [], p, lvl + 1, `dg:${f.id}`);
+      } else if ("group" in sl) {
+        const g = sl.group;
         const gid = `${groupId}:${g.key}`;
-        const a = a0 + Math.PI + (i / groups.length) * Math.PI * 2;
-        const p: V3 = [c[0] + Math.cos(a) * rr, c[1], c[2] + Math.sin(a) * rr];
         const isOpen = open.has(gid);
         emit(gid, "docgroup", "docgroup", lvl + 1, g.label, ownerId, p, { docs: g.ids.length, equipment: 0, openable: true, open: isOpen });
         if (isOpen) placeDocs(gid, g.ids.map((d) => treeById.get(d)!).filter(Boolean), p, lvl + 1, gid);
-      });
-      return;
-    }
-    const rr = 14 + 6 * Math.sqrt(docs.length);
-    // A group's documents sit a little lower again than the group.
-    const lift = info.get(ownerId)?.kind === "docgroup" ? 0.4 : 0.55;
-    const c: V3 = [at[0] + out[0] * (rr + 12), at[1] - lift * S, at[2] + out[1] * (rr + 12)];
-    docs.forEach((d, i) => {
-      const a = a0 + Math.PI + (i / docs.length) * Math.PI * 2;
-      emit(d.id, "document", "document", lvl + 1, d.label, ownerId, docs.length === 1 ? c : [c[0] + Math.cos(a) * rr, c[1], c[2] + Math.sin(a) * rr], {}, undefined, d);
+      } else emit(sl.doc.id, "document", "document", lvl + 1, sl.doc.label, ownerId, p, {}, undefined, sl.doc);
     });
   };
 

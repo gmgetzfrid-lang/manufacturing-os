@@ -14,7 +14,7 @@ import { useTheme } from "@/components/providers/ThemeProvider";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import FileGraph, { type FileGraphNode, type FileGraphHandle, type FileGraphLight } from "@/components/documents/FileGraph";
 import { CONTAINER_TYPES, fileTypeOf, type FileTypeInfo } from "@/lib/fileFinder/fileTypes";
-import { buildEstateTree, type TreeNode } from "@/lib/estateTree";
+import { buildEstateTree, type TreeFolder, type TreeNode } from "@/lib/estateTree";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
 const AUTO_NODES = 60;
@@ -38,6 +38,8 @@ interface Props {
   tree?: TreeNode[];
   /** Documents' file names by graph id, for their icons. */
   fileNames?: Record<string, string>;
+  /** The libraries' folders: documents not placed yet show in them. */
+  folders?: TreeFolder[];
   /** What is above the given tree's root (the folder above), and going there. */
   rootUp?: { label: string; onUp: () => void } | null;
   /** Levels a small box opens under its root at once (default 1). */
@@ -81,13 +83,13 @@ function typeOf(t: TreeNode, dark: boolean, rec?: GraphNode): { kind: FileGraphN
     case "asset": { const ic = equipIconOf(rec ?? { label: t.label }); return { kind: "folder", type: { ...CONTAINER_TYPES.equipment, color: markHex("asset", ic, dark), symbol: symbolOf(ic) } }; }
     case "project": return { kind: "folder", type: { ...CONTAINER_TYPES.project, color: k.project } };
     case "library": return { kind: "folder", type: { ...CONTAINER_TYPES.library, color: k.library } };
-    case "folder": return { kind: "folder", type: { ...CONTAINER_TYPES.folder, color: k.docgroup } };
+    case "folder": return { kind: "folder", type: { ...CONTAINER_TYPES.folder, color: k.folder } };
     // A document keeps its file type's icon and name, in the document color.
     default: return { kind: "file", type: { ...fileTypeOf(t.label), color: k.document } };
   }
 }
 
-export default function EstateMap({ nodes, edges, query, selectedId, highlightIds, flyTo, onSelect, onOpen, enter, compact, tree: given, fileNames, rootUp, depth: openDepth = 1, crumbsClassName = "" }: Props) {
+export default function EstateMap({ nodes, edges, query, selectedId, highlightIds, flyTo, onSelect, onOpen, enter, compact, tree: given, fileNames, folders, rootUp, depth: openDepth = 1, crumbsClassName = "" }: Props) {
   const ref = useRef<FileGraphHandle | null>(null);
   const dark = useTheme().mode === "dark";
   const [focusRaw, setFocusId] = useState<string | null>(null);
@@ -95,7 +97,7 @@ export default function EstateMap({ nodes, edges, query, selectedId, highlightId
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
   const { tree, treeById, children, graphIdOf, soleRoot } = useMemo(() => {
-    const t = given ?? buildEstateTree(nodes, edges);
+    const t = given ?? buildEstateTree(nodes, edges, folders);
     const children = new Map<string, TreeNode[]>();
     for (const n of t) if (n.parentId) children.set(n.parentId, [...(children.get(n.parentId) ?? []), n]);
     const tree: FileGraphNode[] = t.map((n) => {
@@ -121,7 +123,7 @@ export default function EstateMap({ nodes, edges, query, selectedId, highlightId
     // each sheet it is on): what it IS is its graph id.
     const graphIdOf = new Map(t.map((n) => [n.id, n.graphId ?? n.id]));
     return { tree, treeById: new Map(tree.map((n) => [n.id, n])), children, graphIdOf, soleRoot: given ? (t.find((n) => !n.parentId)?.id ?? null) : null };
-  }, [nodes, edges, given, fileNames, dark, byId]);
+  }, [nodes, edges, given, fileNames, folders, dark, byId]);
   const graphOf = (treeId: string) => byId.get(graphIdOf.get(treeId) ?? treeId);
   // Inside a given tree the map never leaves its root.
   const focusId = focusRaw && treeById.has(focusRaw) ? focusRaw : soleRoot;

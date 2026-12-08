@@ -273,10 +273,11 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const byId = React.useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
   const asp = aspects[focus];
   const on = aspectsFor(focus, asp);
-  const tree = React.useMemo(() => (graph ? focusTree(focus, graph.nodes, graph.edges, asp) : null), [graph, focus, asp]);
-  // The Documents view is about documents: their numbered series show
-  // straight away (each holder opens into its groups), not one dot each.
-  const holders = React.useMemo(() => (tree && focus === "document" ? new Set(tree.filter((t) => t.kind === "document" && t.parentId).map((t) => t.parentId as string)) : null), [tree, focus]);
+  const tree = React.useMemo(() => (graph ? focusTree(focus, graph.nodes, graph.edges, asp, graph.folders) : null), [graph, focus, asp]);
+  // The Documents view is about documents: each library (or status) opens
+  // straight away into its top folders and loose documents, the way the
+  // library shows them; a folder opens with a click.
+  const holders = React.useMemo(() => (tree && focus === "document" ? new Set(tree.filter((t) => t.kind === "library" || (t.kind === "group" && t.kindLabel === "Status")).map((t) => t.id)) : null), [tree, focus]);
   const seeded = React.useRef<Set<string> | null>(null);
   React.useEffect(() => {
     if (!holders || seeded.current === holders) return;
@@ -1652,7 +1653,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Find", "A tag or drawing number, or say it: \u201cpumps in crude\u201d, \u201cdrafts changed this week\u201d, \u201cchecked out\u201d. What it understood shows as chips; take one off to widen it. Words like \u201cflatten\u201d or \u201ctour\u201d are commands. A question goes on to Intelligence."],
     ["Shape", "Tower, Flat, Ball or Vase: the same site moved into another shape. Ball is an orb: the site in the middle, each floor a shell round it. The menu also has the night map."],
     ["Pull apart", "On when the map opens: each area moved out like a slice, in any shape, for more room between things. Press it to put the areas back together."],
-    ["Sizes", "Everything on one floor is drawn the same size. Where two would overlap, one folds into its group until you come closer."],
+    ["Sizes", "Everything on one floor is drawn the same size. Where two would crowd, one folds into its group until you come closer. Turning the map never folds anything: what stands depends on how close you are, not the angle."],
     ["Play", "Turns the map slowly until you press Pause or touch it."],
     ...(coarse ? [] : [["Camera", "The buttons on the map's right edge: zoom, turn, tilt, straight down, the whole site, and a picture to paste into an email."] as [string, string]]),
     ["Explain", "Beside the title: what this view shows, in a few lines."],
@@ -1662,8 +1663,8 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
     ["Key", "What each color and symbol is, for this view. Each equipment type has its own color."],
   ];
-  const kinds: MapRole[] = ["area", "type", "asset", "document", "library", "status", "project"];
-  const names: Record<string, string> = { area: "Operating areas", type: "Equipment types", asset: "Equipment", document: "Documents", library: "Libraries", status: "Document status", project: "Projects" };
+  const kinds: MapRole[] = ["area", "type", "asset", "document", "library", "folder", "status", "project"];
+  const names: Record<string, string> = { area: "Operating areas", type: "Equipment types", asset: "Equipment", document: "Documents", library: "Libraries", folder: "Folders, as the library files them", status: "Document status", project: "Projects" };
   const equipment: MapIcon[] = ["pump", "compressor", "exchanger", "heater", "column", "tank", "vessel", "reactor", "filter", "valve"];
   return (
     <Modal onClose={onClose} size="md" labelledBy="map-guide-title">

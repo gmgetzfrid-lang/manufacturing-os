@@ -96,10 +96,11 @@ describe("the count line: what's in view, kind by kind", () => {
     expect(parts("equipment", { byArea: true })).toEqual(["2 equipment types", "3 equipment", "3 documents", "2 operating areas"]);
   });
   it("documents: libraries, documents, statuses", () => {
-    expect(parts("document")).toEqual(["1 library", "3 documents", "2 statuses"]);
-    expect(parts("document", { byStatus: false })).toEqual(["1 library", "3 documents"]);
+    // Libraries show their own folders to start; by status on request.
+    expect(parts("document")).toEqual(["1 library", "3 documents"]);
+    expect(parts("document", { byStatus: true })).toEqual(["1 library", "3 documents", "2 statuses"]);
     // Superseded on: the one in no library brings its own group.
-    expect(parts("document", { retired: true })).toEqual(["2 libraries", "4 documents", "3 statuses"]);
+    expect(parts("document", { retired: true, byStatus: true })).toEqual(["2 libraries", "4 documents", "3 statuses"]);
   });
   it("projects: a piece on two projects is one piece", () => {
     expect(parts("project")).toEqual(["2 projects", "2 documents", "1 equipment"]);
@@ -152,10 +153,12 @@ describe("equipment", () => {
 });
 
 describe("documents", () => {
-  it("files current documents by library and status; superseded stays out until switched on", () => {
+  it("files current documents by library, by status on request; superseded stays out until switched on", () => {
     const t = focusTree("document", nodes, edges);
     expect(kinds(t, "document").sort()).toEqual(["doc:lost", "doc:s", "doc:t"]);
-    expect(t.filter((x) => x.parentId === "lib:a").map((x) => x.label)).toEqual(["Issued (1)", "Draft (2)"]);
+    expect(t.filter((x) => x.parentId === "lib:a").map((x) => x.label)).toEqual(["Loose memo", "SHT05", "SHT06"]);
+    const st = focusTree("document", nodes, edges, { byStatus: true });
+    expect(st.filter((x) => x.parentId === "lib:a").map((x) => x.label)).toEqual(["Issued (1)", "Draft (2)"]);
     const all = focusTree("document", nodes, edges, { retired: true });
     expect(kinds(all, "document")).toContain("doc:old");
     expect(all.find((x) => x.id === "__nolib__")?.label).toBe("No library (1)");
@@ -206,5 +209,132 @@ describe("hover facts by record", () => {
   });
   it("gives a document its record and the equipment it's on", () => {
     expect(lines.get("doc:s")).toEqual(["Issued · Rev 3", "Changed today", "On V-14"]);
+  });
+});
+
+// Owner, Dec 8: "its not showing all and showing some children as roots".
+// A library is drawn the way it files its documents: its folders, in its
+// own order, each holding its folders and documents.
+describe("a library's own folders", () => {
+  const F = (id: string, name: string, parentId: string | null, order: number | null = null) => ({ id, name, parentId, libraryId: "lib1", order });
+  const folders = [
+    F("suite", "E2G Engineering Suite", null),
+    F("prac", "E2G Practices", "suite"),
+    F("p10", "10 Piping", "prac"),
+    F("p2", "2 Pressure Vessels", "prac"),
+    F("p1", "1 General", "prac"),
+    F("ds", "Data Sheets", "p1"),
+    F("std", "Standards", null),
+    F("mss", "MSS", "std"),
+    { id: "other", name: "Other library's folder", parentId: null, libraryId: "lib2", order: null },
+  ];
+  const D = (id: string, label: string, folderId?: string) => N(id, "document", label, { meta: { status: "Issued", ...(folderId ? { folderId } : {}) } });
+  const fnodes: GraphNode[] = [
+    N("lib:lib1", "library", "Site Standards"),
+    D("doc:a", "EP-10-2", "ds"), D("doc:b", "EP-10-10", "ds"), D("doc:c", "EP-5", "p2"),
+    D("doc:d", "EP-30", "p10"), D("doc:e", "Index", undefined), D("doc:f", "Lost", "gone"),
+  ];
+  const fedges: GraphEdge[] = ["a", "b", "c", "d", "e", "f"].map((x) => ({ a: `doc:${x}`, b: "lib:lib1", type: "library" }));
+  const under = (t: FocusNode[], p: string) => t.filter((x) => x.parentId === p).map((x) => x.label);
+
+  it("draws the folder tree, in counting order, with how much each holds", () => {
+    const t = focusTree("document", fnodes, fedges, {}, folders);
+    const suite = t.find((x) => x.label.startsWith("E2G Engineering Suite"))!;
+    expect(suite.parentId).toBe("lib:lib1");
+    expect(suite.kind).toBe("folder");
+    expect(suite.label).toBe("E2G Engineering Suite (4)");
+    const prac = t.find((x) => x.parentId === suite.id)!;
+    expect(under(t, prac.id)).toEqual(["1 General (2)", "2 Pressure Vessels (1)", "10 Piping (1)"]);
+    const ds = t.find((x) => x.label.startsWith("Data Sheets"))!;
+    expect(under(t, ds.id)).toEqual(["EP-10-2", "EP-10-10"]);
+    // The library's own documents (and one whose folder is gone) at its top,
+    // after its folders. An empty folder still shows: nothing is missing.
+    expect(under(t, "lib:lib1")).toEqual(["E2G Engineering Suite (4)", "Standards (0)", "Index", "Lost"]);
+    expect(under(t, t.find((x) => x.label === "Standards (0)")!.id)).toEqual(["MSS (0)"]);
+    // Every document once; another library's folder never.
+    expect(kinds(t, "document").sort()).toEqual(["doc:a", "doc:b", "doc:c", "doc:d", "doc:e", "doc:f"]);
+    expect(t.some((x) => x.label.startsWith("Other library"))).toBe(false);
+    // A folder opens that folder in its library.
+    expect(suite.href).toBe("/documents/lib1?folderId=suite");
+  });
+
+  it("puts hand-set places before counting order", () => {
+    const t = focusTree("document", fnodes, fedges, {}, folders.map((f) => (f.id === "p10" ? { ...f, order: 0 } : f)));
+    const prac = t.find((x) => x.label.startsWith("E2G Practices"))!;
+    expect(under(t, prac.id)[0]).toBe("10 Piping (1)");
+  });
+
+  it("by status: each status holds the folders its documents are in", () => {
+    const t = focusTree("document", fnodes, fedges, { byStatus: true }, folders);
+    expect(under(t, "lib:lib1")).toEqual(["Issued (6)"]);
+    const issued = t.find((x) => x.label === "Issued (6)")!;
+    // Folders with none of that status are left out there.
+    expect(under(t, issued.id)).toEqual(["E2G Engineering Suite (4)", "Index", "Lost"]);
+  });
+
+  it("not placed yet, in the Areas view, sits in the library's folders too", () => {
+    const t = focusTree("area", fnodes, fedges, {}, folders);
+    const lib = t.find((x) => x.id === "orphanlib:lib1")!;
+    expect(lib.parentId).toBe("__unplaced__");
+    expect(under(t, lib.id)).toEqual(["E2G Engineering Suite (4)", "Index", "Lost"]);
+  });
+
+  it("on the 3D map: folders hang under the opened library and open one at a time", () => {
+    const tree = focusTree("document", fnodes, fedges, {}, folders);
+    const shut = estateGlobe(fnodes, fedges, { tree });
+    // Folded: the library says what it holds, nothing hangs.
+    expect(shut.info.get("lib:lib1")?.docs).toBe(6);
+    expect(shut.info.get("lib:lib1")?.openable).toBe(true);
+    expect([...shut.info.values()].some((i) => i.role === "folder")).toBe(false);
+    const open1 = estateGlobe(fnodes, fedges, { tree, open: new Set(["lib:lib1"]) });
+    const suite = tree.find((x) => x.label.startsWith("E2G Engineering Suite"))!;
+    const prac = tree.find((x) => x.label.startsWith("E2G Practices"))!;
+    const gen = tree.find((x) => x.label.startsWith("1 General"))!;
+    const si = open1.info.get(suite.id)!;
+    expect(si.role).toBe("folder");
+    expect(si.kind).toBe("docgroup");
+    expect(si.kindLabel).toBe("Folder");
+    expect(si.parentId).toBe("lib:lib1");
+    expect(si.docs).toBe(4);
+    expect(si.open).toBe(false);
+    expect(open1.info.has(prac.id)).toBe(false);
+    expect(open1.place.get("doc:a")).toBe(suite.id);
+    // The suite holds only one folder: opening the suite opens that too, so
+    // its numbered folders show in one click.
+    const openS = estateGlobe(fnodes, fedges, { tree, open: new Set(["lib:lib1", suite.id]) });
+    expect(openS.info.get(prac.id)?.parentId).toBe(suite.id);
+    expect(openS.info.get(prac.id)?.open).toBe(true);
+    expect(openS.info.get(gen.id)?.parentId).toBe(prac.id);
+    expect(openS.info.has("doc:a")).toBe(false);
+    // A folder not open: its documents are placed on it.
+    expect(openS.place.get("doc:a")).toBe(gen.id);
+    // The library's own documents hang beside its folders.
+    expect(open1.info.get("doc:e")?.parentId).toBe("lib:lib1");
+    // Each level hangs lower than the one it is in.
+    expect(openS.pos[prac.id][1]).toBeLessThan(openS.pos[suite.id][1]);
+    expect(openS.pos[suite.id][1]).toBeLessThan(openS.pos["lib:lib1"][1]);
+    const open2 = estateGlobe(fnodes, fedges, { tree, open: new Set(["lib:lib1", suite.id, gen.id]) });
+    const ds = tree.find((x) => x.label.startsWith("Data Sheets"))!;
+    expect(open2.info.get(ds.id)?.parentId).toBe(gen.id);
+    // Data Sheets is all 1 General holds: it opens too.
+    expect(open2.info.get("doc:a")?.parentId).toBe(ds.id);
+    // Nothing on one ring sits on top of another.
+    const ring = [...open1.info.entries()].filter(([, i]) => i.parentId === "lib:lib1").map(([id]) => open1.pos[id]);
+    for (let i = 0; i < ring.length; i++) for (let j = i + 1; j < ring.length; j++) {
+      expect(Math.hypot(ring[i][0] - ring[j][0], ring[i][2] - ring[j][2])).toBeGreaterThan(20);
+    }
+  });
+
+  it("a folder with many documents splits them into numbered groups inside it", () => {
+    const many: GraphNode[] = [N("lib:lib1", "library", "Site Standards"), ...Array.from({ length: 30 }, (_, i) => D(`doc:m${i}`, `EP-${i % 3}-${i}`, "ds"))];
+    const medges: GraphEdge[] = many.slice(1).map((d) => ({ a: d.id, b: "lib:lib1", type: "library" }));
+    const tree = focusTree("document", many, medges, {}, folders);
+    const ds = tree.find((x) => x.label.startsWith("Data Sheets"))!;
+    const open = ["E2G Engineering Suite", "1 General"].map((n) => tree.find((x) => x.label.startsWith(n))!.id);
+    const g = estateGlobe(many, medges, { tree, open: new Set(["lib:lib1", ...open]) });
+    const kidsOfDs = [...g.info.entries()].filter(([, i]) => i.parentId === ds.id);
+    expect(kidsOfDs.length).toBeGreaterThan(1);
+    expect(kidsOfDs.every(([, i]) => i.role === "docgroup")).toBe(true);
+    expect(kidsOfDs.reduce((s, [, i]) => s + i.docs, 0)).toBe(30);
   });
 });

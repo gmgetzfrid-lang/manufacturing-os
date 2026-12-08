@@ -15,6 +15,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowUp, ChevronRight, Folder, Library, Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { compareFolders } from "@/lib/folderOrder";
 import { useRole } from "@/components/providers/RoleContext";
 import { isControllerRole } from "@/lib/permissions";
 import { loadDocTop, type DocLib } from "@/lib/dashboard/widgetLoads";
@@ -31,7 +32,7 @@ import {
 } from "../kit";
 
 type Lib = DocLib;
-interface FolderRow { id: string; name: string; parent_id: string | null; deleted_at?: string | null; visibility?: string | null; color?: string | null; icon?: string | null }
+interface FolderRow { id: string; name: string; parent_id: string | null; sort_order?: number | null; deleted_at?: string | null; visibility?: string | null; color?: string | null; icon?: string | null }
 interface DocRow { id: string; document_number: string | null; title: string | null; name: string | null; rev: string | null; status: string | null; updated_at: string | null; collection_id: string | null; library_id?: string; sheet_meta?: string | null }
 
 const DOC_COLS = "id, document_number, title, name, rev, status, updated_at, collection_id, library_id, sheet_meta:metadata->>sheet";
@@ -98,7 +99,9 @@ export default function DocBrowserBody() {
     const folderRes = await (folderId ? fq.eq("parent_id", folderId) : fq.is("parent_id", null));
     if (folderRes.error) throw new Error(folderRes.error.message);
     const folders = ((folderRes.data ?? []) as FolderRow[])
-      .filter((f) => !f.deleted_at && (isControllerRole(activeRole) || (f.visibility ?? "normal") === "normal"));
+      .filter((f) => !f.deleted_at && (isControllerRole(activeRole) || (f.visibility ?? "normal") === "normal"))
+      // Counting order (1, 2, 10), not letter order (1, 10, 2).
+      .sort((a, b) => compareFolders({ name: a.name, sortOrder: a.sort_order }, { name: b.name, sortOrder: b.sort_order }));
     let dq2 = supabase.from("documents").select(DOC_COLS, { count: "exact" })
       .eq("org_id", orgId).eq("library_id", libId).neq("status", "Archived");
     dq2 = folderId ? dq2.eq("collection_id", folderId) : dq2.is("collection_id", null);

@@ -23,7 +23,7 @@ const HELD = "#b45309";
 /** What a point on the site map is. */
 export type MapRole =
   | "site" | "area" | "areaGroup" | "type" | "asset" | "eqGroup"
-  | "project" | "projects" | "library" | "status" | "docgroup" | "unplaced"
+  | "project" | "projects" | "library" | "folder" | "status" | "docgroup" | "unplaced"
   | "document" | "container";
 /** The color family a role belongs to. */
 export type MapFamily = "site" | "area" | "equipment" | "project" | "document" | "neutral";
@@ -42,6 +42,7 @@ export const ROLE: Record<MapRole, { family: MapFamily; shape: MapShape; label: 
   project:   { family: "project",   shape: 3, label: "Project",            plural: "projects",          px: 17 },
   projects:  { family: "project",   shape: 1, label: "Projects",           plural: "project groups",    px: 16 },
   library:   { family: "document",  shape: 1, label: "Library",            plural: "libraries",         px: 16 },
+  folder:    { family: "document",  shape: 1, label: "Folder",             plural: "folders",           px: 13 },
   status:    { family: "document",  shape: 1, label: "Status",             plural: "status groups",     px: 14 },
   docgroup:  { family: "document",  shape: 1, label: "Group of documents", plural: "document groups",   px: 12 },
   unplaced:  { family: "document",  shape: 4, label: "Not placed yet",     plural: "not placed",        px: 15 },
@@ -59,12 +60,12 @@ export const ROLE: Record<MapRole, { family: MapFamily; shape: MapShape; label: 
 export const KIND: Record<"light" | "dark", Record<MapRole, string>> = {
   light: {
     site: "#1f2a38", area: "#0069a4", areaGroup: "#0069a4", type: "#926fd4", asset: "#04999b", eqGroup: "#926fd4",
-    project: "#383492", projects: "#383492", library: "#66492c", status: "#5f7b90", docgroup: "#968368", unplaced: "#5f7b90",
+    project: "#383492", projects: "#383492", library: "#66492c", folder: "#7d6243", status: "#5f7b90", docgroup: "#968368", unplaced: "#5f7b90",
     document: "#b2a28d", container: "#64748b",
   },
   dark: {
     site: "#edf2f9", area: "#5296df", areaGroup: "#5296df", type: "#d1befe", asset: "#4bc7be", eqGroup: "#d1befe",
-    project: "#805ddf", projects: "#805ddf", library: "#cebaa2", status: "#7da1b6", docgroup: "#a59277", unplaced: "#7da1b6",
+    project: "#805ddf", projects: "#805ddf", library: "#cebaa2", folder: "#b9a384", status: "#7da1b6", docgroup: "#a59277", unplaced: "#7da1b6",
     document: "#887764", container: "#94a3b8",
   },
 };

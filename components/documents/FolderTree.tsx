@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import type { LibraryCollection, NodeVisibility } from "@/types/schema";
+import { compareFolders } from "@/lib/folderOrder";
 import { ChevronRight, Folder, FolderOpen, Search } from "lucide-react";
 
 type FolderTreeProps = {
@@ -60,13 +61,13 @@ export default function FolderTree({
     const makeNode = (c: LibraryCollection): Node => {
       const kids = (childrenByParent.get(c.id!) ?? [])
         .slice()
-        .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
+        .sort(compareFolders);
       return { ...c, children: kids.map(makeNode) } as Node;
     };
 
     const rootKids = (childrenByParent.get("__root__") ?? [])
       .slice()
-      .sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""))
+      .sort(compareFolders)
       .map(makeNode);
 
     return { byId: idMap, roots: rootKids };

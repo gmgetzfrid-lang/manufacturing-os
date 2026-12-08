@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { rollupFolderCounts } from "@/lib/folderCounts";
+import { rollupFolderCounts, rollupFolderLatest } from "@/lib/folderCounts";
 
 describe("rollupFolderCounts", () => {
   const folders = [
@@ -24,5 +24,28 @@ describe("rollupFolderCounts", () => {
     expect(totals.get("a")).toBe(1);
     expect(totals.get("b")).toBe(1);
     expect(rollupFolderCounts([{ id: "x", parentId: null }], new Map()).totals.get("x")).toBe(0);
+  });
+});
+
+describe("rollupFolderLatest", () => {
+  it("a folder's last change counts everything beneath it", () => {
+    const folders = [
+      { id: "eng", parentId: null },
+      { id: "piping", parentId: "eng" },
+      { id: "sheets", parentId: "piping" },
+      { id: "civil", parentId: "eng" },
+      { id: "empty", parentId: null },
+    ];
+    const latest = rollupFolderLatest(folders, new Map<string | null, number>([["sheets", 300], ["piping", 100], ["civil", 200], [null, 999]]));
+    expect(latest.get("sheets")).toBe(300);
+    expect(latest.get("piping")).toBe(300);
+    expect(latest.get("eng")).toBe(300);
+    expect(latest.get("civil")).toBe(200);
+    expect(latest.has("empty")).toBe(false);
+  });
+  it("a broken parent loop can't hang", () => {
+    const latest = rollupFolderLatest([{ id: "a", parentId: "b" }, { id: "b", parentId: "a" }], new Map([["a", 5]]));
+    expect(latest.get("a")).toBe(5);
+    expect(latest.get("b")).toBe(5);
   });
 });

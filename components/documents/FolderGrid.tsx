@@ -14,13 +14,37 @@ import {
   Archive,
   Trash2,
   Folder,
+  ChevronUp,
+  ChevronDown,
+  ArrowUpDown,
 } from "lucide-react";
 import { LibraryCollection } from "@/types/schema";
 import NodeCover from "@/components/documents/NodeCover";
 import { CardStrip } from "@/components/ui/PageHero";
+import { humanDate } from "@/components/documents/StatusTag";
+import { Select } from "@/components/ui/Field";
+import { nextFolderSort, sortFolders, type FolderSort, type FolderSortKey } from "@/lib/folderOrder";
 
-// Folder name, files, subfolders, menu. On a phone: name (counts under it), menu.
-const LIST_COLS = "grid-cols-[minmax(0,1fr)_40px] sm:grid-cols-[minmax(0,1fr)_96px_104px_40px]";
+// Folder name, files, subfolders, last changed, created, menu, as the
+// table's own width allows (it sits beside the map on a desk). Narrow
+// (a phone): name with its counts and last change under it, menu.
+const LIST_COLS = "grid-cols-[minmax(0,1fr)_40px] @lg:grid-cols-[minmax(0,1fr)_64px_96px_40px] @2xl:grid-cols-[minmax(0,1fr)_64px_96px_112px_40px] @3xl:grid-cols-[minmax(0,1fr)_64px_96px_112px_112px_40px]";
+/** The folder table's sort, kept for next time (this browser only). */
+const SORT_KEY = "folder-table-sort";
+const SORT_LABEL: Record<FolderSortKey, string> = { name: "Folder", files: "Files", subfolders: "Subfolders", changed: "Last changed", created: "Created" };
+/** The phone's sort picker: every column both ways, and as filed. */
+const PHONE_SORTS: Array<{ v: string; label: string; sort: FolderSort | null }> = [
+  { v: "", label: "As filed", sort: null },
+  { v: "name-asc", label: "Name, A to Z", sort: { key: "name", dir: "asc" } },
+  { v: "name-desc", label: "Name, Z to A", sort: { key: "name", dir: "desc" } },
+  { v: "files-desc", label: "Most files", sort: { key: "files", dir: "desc" } },
+  { v: "files-asc", label: "Fewest files", sort: { key: "files", dir: "asc" } },
+  { v: "subfolders-desc", label: "Most subfolders", sort: { key: "subfolders", dir: "desc" } },
+  { v: "changed-desc", label: "Changed lately", sort: { key: "changed", dir: "desc" } },
+  { v: "changed-asc", label: "Changed longest ago", sort: { key: "changed", dir: "asc" } },
+  { v: "created-desc", label: "Newest", sort: { key: "created", dir: "desc" } },
+  { v: "created-asc", label: "Oldest", sort: { key: "created", dir: "asc" } },
+];
 
 interface FolderGridProps {
   folders: LibraryCollection[];
@@ -28,6 +52,8 @@ interface FolderGridProps {
   allFolders?: LibraryCollection[];
   /** Documents in each folder INCLUDING its subfolders. */
   docTotals?: Map<string, number>;
+  /** The newest change in each folder, everything beneath it counted (ms). */
+  lastChanged?: Map<string, number>;
   onOpen: (id: string) => void;
   onRename?: (id: string) => void;
   onMove?: (id: string) => void;
@@ -67,6 +93,7 @@ export default function FolderGrid({
   allFolders,
   onOpen,
   docTotals,
+  lastChanged,
   onRename,
   onMove,
   onMoveInto,
@@ -87,6 +114,25 @@ export default function FolderGrid({
 }: FolderGridProps) {
   const strip = layout === "strip";
   const list = layout === "list";
+  // The table sorts by any column (owner, Dec 8: the library's folders
+  // couldn't be ordered); as filed until you choose.
+  // (The table draws only once the library's folders have loaded in the
+  // browser, so reading the remembered sort here never differs from a
+  // server render.)
+  const [sort, setSortRaw] = useState<FolderSort | null>(() => {
+    if (!list || typeof window === "undefined") return null;
+    try {
+      const v = JSON.parse(localStorage.getItem(SORT_KEY) ?? "null") as FolderSort | null;
+      return v && v.key in SORT_LABEL && (v.dir === "asc" || v.dir === "desc") ? v : null;
+    } catch { return null; /* a remembered sort is a nicety */ }
+  });
+  const setSort = (v: FolderSort | null) => {
+    setSortRaw(v);
+    try { if (v) localStorage.setItem(SORT_KEY, JSON.stringify(v)); else localStorage.removeItem(SORT_KEY); } catch { /* kept for this visit */ }
+  };
+  // Dragging a row to its place among the others only means something in
+  // the filed order.
+  const reorder = list && sort ? undefined : onReorder;
   // Spring-loaded folders: hovering a tile mid-drag for ~900ms opens it, so
   // deep drops don't need a separate navigation step first.
   const springRef = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null);
@@ -173,6 +219,17 @@ export default function FolderGrid({
 
   const subCount = (id?: string) =>
     allFolders && id ? allFolders.filter((f) => f.parentId === id).length : null;
+  const createdMs = (f: LibraryCollection) => {
+    const t = f.createdAt ? Date.parse(String(f.createdAt)) : NaN;
+    return Number.isFinite(t) ? t : null;
+  };
+  const shown = list && sort
+    ? sortFolders(folders, sort, (f, k) =>
+        k === "files" ? docTotals?.get(f.id!) ?? 0
+        : k === "subfolders" ? subCount(f.id) ?? 0
+        : k === "changed" ? lastChanged?.get(f.id!) ?? null
+        : createdMs(f))
+    : folders;
 
   // Drag-and-drop moving. These MIME keys are how a drop distinguishes a
   // folder tile from a document row from the OS dropping files — and why
@@ -213,8 +270,9 @@ export default function FolderGrid({
   const ruled = folders.length > 8;
   const tiles = (
     <>
-      {folders.map(folder => {
+      {shown.map(folder => {
         const kids = subCount(folder.id);
+        const changed = lastChanged?.get(folder.id!);
         const dropInto = !!dropTarget && dropTarget.id === folder.id && dropTarget.zone === "into";
         const dropBefore = !!dropTarget && dropTarget.id === folder.id && dropTarget.zone === "before";
         const dropAfter = !!dropTarget && dropTarget.id === folder.id && dropTarget.zone === "after";
@@ -297,8 +355,8 @@ export default function FolderGrid({
               ? (e.clientY - r.top) / Math.max(1, r.height)
               : (e.clientX - r.left) / Math.max(1, r.width);
             const zone: "into" | "before" | "after" =
-              isFolderDrag && onReorder && frac < 0.25 ? "before"
-              : isFolderDrag && onReorder && frac > 0.75 ? "after"
+              isFolderDrag && reorder && frac < 0.25 ? "before"
+              : isFolderDrag && reorder && frac > 0.75 ? "after"
               : "into";
             // Self/descendant can still be dropped BESIDE itself for
             // reorder; only "into" is forbidden.
@@ -335,8 +393,8 @@ export default function FolderGrid({
                 if (onMoveManyInto) onMoveManyInto(movable, folder.id!);
                 else if (onMoveInto) for (const id of movable) onMoveInto(id, folder.id!);
               }
-            } else if (dragFolder && zone !== "into" && onReorder && dragFolder !== folder.id) {
-              onReorder(dragFolder, folder.id!, zone);
+            } else if (dragFolder && zone !== "into" && reorder && dragFolder !== folder.id) {
+              reorder(dragFolder, folder.id!, zone);
             } else if (dragFolder && onMoveInto && !isDescendant(dragFolder, folder.id!)) {
               onMoveInto(dragFolder, folder.id!);
             } else if (dragDocs && onDocsDrop) {
@@ -352,7 +410,7 @@ export default function FolderGrid({
             key={folder.id}
             role="row"
             {...rowProps}
-            className={`group relative grid ${LIST_COLS} items-center gap-x-3 px-4 min-h-12 py-1.5 ${ruled ? "border-t border-[var(--color-border)] max-sm:[&:nth-child(2)]:border-t-0" : ""} cursor-pointer transition-colors ${
+            className={`group relative grid ${LIST_COLS} items-center gap-x-3 px-4 min-h-12 py-1.5 ${ruled ? "border-t border-[var(--color-border)] [&:nth-child(2)]:border-t-0" : ""} cursor-pointer transition-colors ${
               dropInto ? "bg-[var(--color-surface-2)] ring-2 ring-inset ring-[var(--color-border-strong)]"
               : dropBefore ? "shadow-[inset_0_3px_0_0_var(--color-text-muted)]"
               : dropAfter ? "shadow-[inset_0_-3px_0_0_var(--color-text-muted)]"
@@ -377,16 +435,25 @@ export default function FolderGrid({
                 )}
                 <span className="min-w-0">
                   <span className="block text-reading font-medium text-[var(--color-text)] group-hover:text-[var(--color-accent-text)] truncate select-none">{folder.name}</span>
-                  <span className="sm:hidden block text-body text-[var(--color-text-muted)] truncate select-none">{metaLine(folder, kids)}</span>
+                  <span className="@lg:hidden block text-body text-[var(--color-text-muted)] line-clamp-2 select-none">
+                    {metaLine(folder, kids)}{changed !== undefined ? ` · changed ${humanDate(changed)}` : ""}
+                  </span>
                 </span>
               </button>
             </div>
             {/* Counts as plain right-aligned figures; a zero is muted. */}
-            <div role="cell" className={`max-sm:hidden text-right text-body tabular-nums ${(docTotals?.get(folder.id!) ?? 0) > 0 ? "text-[var(--color-text)]" : "text-[var(--color-text-faint)]"}`}>
+            <div role="cell" className={`hidden @lg:block text-right text-body tabular-nums ${(docTotals?.get(folder.id!) ?? 0) > 0 ? "text-[var(--color-text)]" : "text-[var(--color-text-faint)]"}`}>
               {(docTotals?.get(folder.id!) ?? 0).toLocaleString()}
             </div>
-            <div role="cell" className={`max-sm:hidden text-right text-body tabular-nums ${kids ? "text-[var(--color-text)]" : "text-[var(--color-text-faint)]"}`}>
+            <div role="cell" className={`hidden @lg:block text-right text-body tabular-nums ${kids ? "text-[var(--color-text)]" : "text-[var(--color-text-faint)]"}`}>
               {(kids ?? 0).toLocaleString()}
+            </div>
+            {/* The newest change anywhere in it; nothing filed yet reads "-". */}
+            <div role="cell" className={`hidden @2xl:block text-right text-body tabular-nums ${changed !== undefined ? "text-[var(--color-text)]" : "text-[var(--color-text-faint)]"}`}>
+              {changed !== undefined ? humanDate(changed) : "-"}
+            </div>
+            <div role="cell" className="hidden @3xl:block text-right text-body tabular-nums text-[var(--color-text-muted)]">
+              {humanDate(folder.createdAt)}
             </div>
             <div role="cell" className="flex justify-end">{menuButton}</div>
           </div>
@@ -485,15 +552,50 @@ export default function FolderGrid({
     </>
   );
   if (list) {
+    // A column header sorts: its first way, the other way, then back to as
+    // filed. The button fills the header cell, so the whole cell is the hit.
+    const head = (key: FolderSortKey, show: string, right = true) => {
+      const on = sort?.key === key;
+      return (
+        <span role="columnheader" aria-sort={on ? (sort!.dir === "asc" ? "ascending" : "descending") : "none"} className={`${show} min-w-0 h-full`}>
+          <button type="button" onClick={() => setSort(nextFolderSort(sort, key))}
+            title={on && sort!.dir !== (key === "name" ? "asc" : "desc") ? `${SORT_LABEL[key]}: click to go back to as filed` : `Sort by ${SORT_LABEL[key].toLowerCase()}`}
+            className={`group/h w-full h-full flex items-center gap-1 rounded-md hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] ${right ? "justify-end" : ""} ${on ? "text-[var(--color-text)]" : ""}`}>
+            {/* The arrow sits on the label's outer side, so a right-aligned
+                label lines up with its figures. */}
+            <span className={`truncate ${right ? "order-2" : ""}`}>{SORT_LABEL[key]}</span>
+            {on
+              ? (sort!.dir === "asc" ? <ChevronUp aria-hidden className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown aria-hidden className="w-3.5 h-3.5 shrink-0" />)
+              : <ArrowUpDown aria-hidden className="w-3 h-3 shrink-0 opacity-0 group-hover/h:opacity-100 [@media(hover:none)]:opacity-60" />}
+          </button>
+        </span>
+      );
+    };
+    const phoneV = sort ? `${sort.key}-${sort.dir}` : "";
     return (
-      <div role="table" aria-label="Folders" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
-        <div role="row" className={`max-sm:hidden grid ${LIST_COLS} items-center gap-x-3 px-4 h-10 text-body font-medium text-[var(--color-text-muted)] ${ruled ? "" : "border-b border-[var(--color-border)]"}`}>
-          <span role="columnheader">Folder</span>
-          <span role="columnheader" className="text-right">Files</span>
-          <span role="columnheader" className="text-right">Subfolders</span>
-          <span role="columnheader" aria-label="Actions" />
+      <div className="@container">
+        <div role="table" aria-label="Folders" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
+          <div role="row" className={`grid ${LIST_COLS} items-center gap-x-3 px-4 min-h-10 text-body font-medium text-[var(--color-text-muted)] border-b border-[var(--color-border)]`}>
+            {/* Narrow: one picker for the order, in place of the headers. */}
+            <span role="columnheader" aria-sort="none" className="@lg:hidden col-span-2 py-1.5">
+              <label className="flex items-center gap-2">
+                <span className="shrink-0">Sort</span>
+                <Select value={PHONE_SORTS.some((o) => o.v === phoneV) ? phoneV : ""}
+                  onChange={(e) => setSort(PHONE_SORTS.find((o) => o.v === e.target.value)?.sort ?? null)}
+                  className="min-w-0 flex-1 font-normal">
+                  {PHONE_SORTS.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                </Select>
+              </label>
+            </span>
+            {head("name", "hidden @lg:block", false)}
+            {head("files", "hidden @lg:block")}
+            {head("subfolders", "hidden @lg:block")}
+            {head("changed", "hidden @2xl:block")}
+            {head("created", "hidden @3xl:block")}
+            <span role="columnheader" aria-label="Actions" className="hidden @lg:block" />
+          </div>
+          {tiles}
         </div>
-        {tiles}
       </div>
     );
   }
