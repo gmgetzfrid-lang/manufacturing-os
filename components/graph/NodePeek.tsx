@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { documentsGraphHref } from "@/lib/estate/lenses";
 import type { GraphNode } from "@/lib/orgGraph";
+import type { Standard } from "@/lib/siteShowcase";
 import { mentionsForAsset, mentionsForDocument, type MentionEvidence } from "@/lib/mentions";
 
 export interface NodePeekProps {
@@ -30,6 +31,11 @@ export interface NodePeekProps {
   connections: GraphNode[];
   /** Why each connection exists, by the other node's id. */
   reasons?: Map<string, string>;
+  /** A document: what it covers, the types it governs, what it is
+   *  compared with (lib/siteShowcase reachLines). */
+  reachLines?: string[];
+  /** Equipment: the site's standards that govern its type. */
+  standards?: Standard[];
   /** True when the map is currently collapsed to a neighbourhood. */
   focused: boolean;
   /** How many steps back the peek can go. */
@@ -50,7 +56,7 @@ export interface NodePeekProps {
 }
 
 export default function NodePeek({
-  node, orgId, connections, reasons, focused, historyDepth,
+  node, orgId, connections, reasons, reachLines = [], standards = [], focused, historyDepth,
   colorFor, labelFor, onSelect, onBack, onGoIn, onGoOut, onOpen, onPath, onConnect, onClose,
 }: NodePeekProps) {
   const [evidence, setEvidence] = React.useState<MentionEvidence[] | null>(null);
@@ -99,6 +105,24 @@ export default function NodePeek({
       </div>
 
       <div className="flex-1 overflow-y-auto px-3 space-y-2 min-h-0">
+        {reachLines.length > 0 && (
+          <div className="border-t border-[var(--color-border)] pt-2 space-y-0.5">
+            {reachLines.map((l) => <p key={l} className="text-body text-[var(--color-text-muted)] leading-snug break-words">{l}</p>)}
+          </div>
+        )}
+        {/* Site-wide standards are tied to the site, not drawn to every
+            piece; the ones that govern this type are listed here. */}
+        {standards.length > 0 && (
+          <div className="border-t border-[var(--color-border)] pt-2">
+            <div className="text-body font-medium text-[var(--color-text-muted)] mb-1">Standards that apply · {standards.length}</div>
+            {standards.map((st) => (
+              <a key={st.subject} href={st.href} className="flex items-start gap-1.5 px-1.5 py-1 min-h-8 pointer-coarse:min-h-11 rounded-lg text-body font-medium text-[var(--color-link)] hover:underline">
+                <FileText className="w-3 h-3 mt-1 shrink-0" />
+                <span className="min-w-0 break-words">{st.label}</span>
+              </a>
+            ))}
+          </div>
+        )}
         {/* WHY — the reason this thing sits where it sits. A link you can't
             interrogate is a link nobody trusts. */}
         {(loading || (evidence && evidence.length > 0)) && (

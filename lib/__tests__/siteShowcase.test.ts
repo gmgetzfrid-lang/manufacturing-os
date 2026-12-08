@@ -3,7 +3,7 @@
 // documents that are folded away.
 
 import { describe, it, expect } from "vitest";
-import { siteFacts, lensItems, lensSummary, teamLens, nodeForLink, metaLines, findOnMap, agoShort, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, type LensColors } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, lensSummary, teamLens, nodeForLink, standardsFor, reachLines, recordLines, metaLines, findOnMap, agoShort, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, type LensColors } from "@/lib/siteShowcase";
 import { estateGlobe } from "@/lib/estate3d";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
@@ -48,6 +48,36 @@ describe("site facts", () => {
     expect(f.untied).toEqual(["doc:lost"]);
     expect(f.bare).toEqual(["asset:e"]);
     expect(siteFacts([N("asset:x", "asset", "X")], [], NOW).tiedPct).toBeNull();
+  });
+
+  // Owner, Dec 8: the site's engineering practices showed as gaps in
+  // Storage. What a document covers decides whether it can be a gap.
+  it("site-wide and comparison documents are never gaps; a unit's document is tied once it is on its unit", () => {
+    const ns: GraphNode[] = [
+      N("cbunit:72", "unit", "Storage"),
+      N("asset:t", "asset", "T-1"),
+      N("doc:ep", "document", "EP 5 Piping", { meta: { reach: "site" } }),
+      N("doc:theirs", "document", "Other site's EP", { meta: { reach: "compare" } }),
+      N("doc:pid", "document", "P&ID sheet 1", { meta: { reach: "unit" } }),
+      N("doc:pid2", "document", "P&ID sheet 2", { meta: { reach: "unit" } }),
+      N("doc:ds", "document", "T-1 datasheet", { meta: { reach: "equipment" } }),
+      N("doc:ds2", "document", "Loose datasheet", { meta: { reach: "equipment" } }),
+    ];
+    const es: GraphEdge[] = [
+      { a: "doc:pid", b: "cbunit:72", type: "unit" },
+      { a: "doc:ds", b: "asset:t", type: "tag" },
+      { a: "doc:ds2", b: "cbunit:72", type: "unit" },
+    ];
+    const g = siteFacts(ns, es, NOW);
+    expect(g.untied.sort()).toEqual(["doc:ds2", "doc:pid2"]);
+    expect(g.untiedWhy.get("doc:pid2")).toBe("Not tied to a unit or any equipment");
+    expect(g.untiedWhy.get("doc:ds2")).toBe("Not tied to any equipment");
+    // Two of the four unit and equipment documents are tied: 50%.
+    expect(g.tiedPct).toBe(50);
+    // Only site-wide documents: nothing can be a gap, so no share at all.
+    expect(siteFacts([ns[2], ns[3]], [], NOW).tiedPct).toBeNull();
+    const items = lensItems("gaps", { nodes: new Map(ns.map((x) => [x.id, x])), facts: g, place: new Map(ns.map((x) => [x.id, x.id])), needs: [], colors }).items;
+    expect(items.find((i) => i.id === "doc:pid2")?.detail).toBe("Not tied to a unit or any equipment");
   });
 
   it("lists this week's changes newest first, with one count per day", () => {
@@ -142,7 +172,7 @@ describe("what each view lights", () => {
     expect(lensSummary("needs", 1, 1)).toBe("1 needs you. It's on the map.");
     expect(lensSummary("needs", 4, 4)).toBe("4 need you. All 4 are on the map.");
     expect(lensSummary("needs", 3, 0)).toBe("3 need you. None are in this view.");
-    expect(lensSummary("gaps", 0, 0)).toBe("No gaps: every document is on equipment, and all equipment has documents.");
+    expect(lensSummary("gaps", 0, 0)).toBe("No gaps: every unit and equipment document is tied, and all equipment has documents.");
     expect(lensSummary("needs", 0, 0)).toBe("Nothing needs you right now.");
     expect(lensSummary("week", 12, 11)).toBe("12 documents changed in the last 7 days. 11 are on the map in this view, 1 elsewhere.");
     expect(lensSummary("work", 1, 0)).toBe("1 checked out or in draft. None is in this view.");
@@ -284,5 +314,55 @@ describe("teamLens", () => {
     expect(v.at.has("4")).toBe(false);
     expect(v.offMap).toBe(2);
     expect(v.total).toBe(5);
+  });
+});
+
+describe("standards and what a document covers", () => {
+  const ns: GraphNode[] = [
+    N("lib:std", "library", "Site Standards", { href: "/documents/std" }),
+    N("lib:ref", "library", "Other Facility References", { href: "/documents/ref" }),
+    N("asset:e1", "asset", "E-101", { category: "Exchangers" }),
+    N("asset:p1", "asset", "P-26", { category: "Pumps" }),
+    N("doc:ep8", "document", "EP 8.1 Shell and tube", { href: "/documents/std?doc=ep8", meta: { reach: "site", reachWhy: "guessed from the library's name (Site Standards)", governs: ["Exchangers"] } }),
+    N("doc:theirs", "document", "Their EP 8.1", { meta: { reach: "compare", reachWhy: "set on the Other Facility References library" } }),
+  ];
+  const byId = new Map(ns.map((n) => [n.id, n]));
+  const facts = {
+    rules: [
+      { subject: "lib:std", category: "Exchangers" },
+      { subject: "folder:f8", category: "Exchangers" },
+      { subject: "doc:ep8", category: "Exchangers" },
+      { subject: "folder:gone", category: "Exchangers" },
+    ],
+    compares: [{ theirs: "doc:theirs", ours: "doc:ep8" }],
+    folders: [{ id: "f8", name: "8 - Heat Transfer", libraryId: "std" }],
+  };
+
+  it("equipment lists the standards for its type, most specific first, each with where it opens", () => {
+    expect(standardsFor(byId.get("asset:e1")!, byId, facts)).toEqual([
+      { subject: "doc:ep8", label: "EP 8.1 Shell and tube", href: "/documents/std?doc=ep8", kind: "document" },
+      { subject: "folder:f8", label: "8 - Heat Transfer (Site Standards)", href: "/documents/std?folderId=f8", kind: "folder" },
+      { subject: "lib:std", label: "Site Standards", href: "/documents/std", kind: "library" },
+    ]);
+    expect(standardsFor(byId.get("asset:p1")!, byId, facts)).toEqual([]);
+  });
+
+  it("the equipment's record line counts them in good English", () => {
+    const one = { ...facts, rules: [{ subject: "folder:f8", category: "Exchangers" }] };
+    const line = (r: typeof facts) => recordLines(ns, [], siteFacts(ns, []), Date.now(), r).get("asset:e1")!.join(" · ");
+    expect(line(one)).toContain("1 standard applies");
+    expect(line(facts)).toContain("3 standards apply");
+  });
+
+  it("a document says what it covers, what it governs and what it is compared with, on both sides", () => {
+    expect(reachLines(byId.get("doc:ep8")!, byId, facts)).toEqual([
+      "Covers the whole site, guessed from the library's name (Site Standards)",
+      "Applies to Exchangers",
+      "Compared with Their EP 8.1 (another facility's)",
+    ]);
+    expect(reachLines(byId.get("doc:theirs")!, byId, facts)).toEqual([
+      "For comparison only (another facility's), set on the Other Facility References library",
+      "Compared with EP 8.1 Shell and tube",
+    ]);
   });
 });

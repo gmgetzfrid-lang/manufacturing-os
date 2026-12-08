@@ -18,6 +18,7 @@
 import { buildEstateTree, categoryOf, folderTree, type TreeFolder, type TreeNode } from "@/lib/estateTree";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 import type { MapRole } from "@/components/graph/graphTheme";
+import { gapWhy } from "@/lib/estate/reach";
 
 export type Focus = "area" | "equipment" | "document" | "project";
 
@@ -65,7 +66,7 @@ export const ASPECTS: Record<Focus, Aspect[]> = {
     // showing all and showing some children as roots").
     { key: "byStatus", label: "By status", title: "Split each library by status: Issued, Draft, ...", on: false, role: "status" },
     { key: "retired", label: "Superseded and void", title: "Documents no longer current", on: false, role: "document", hollow: true },
-    { key: "untiedOnly", label: "Only not tied to equipment", title: "Just the documents tied to no equipment yet", on: false, role: "document" },
+    { key: "untiedOnly", label: "Only the gaps", title: "Just the unit and equipment documents not tied yet (site-wide and comparison documents are never gaps)", on: false, role: "document" },
   ],
   project: [
     { key: "docs", label: "Documents", title: "Each project's documents", on: true, role: "document" },
@@ -119,10 +120,15 @@ export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], 
 
   // Documents ↔ equipment, each document's first piece of equipment.
   const docAsset = new Map<string, string>();
-  const tiedDocs = new Set<string>(), usedAssets = new Set<string>();
+  const tiedDocs = new Set<string>(), usedAssets = new Set<string>(), onUnit = new Set<string>();
   for (const e of edges) {
-    if (!TIES.has(e.type)) continue;
     const a = byId.get(e.a), b = byId.get(e.b);
+    if (e.type === "unit") {
+      const d = a?.type === "document" ? a : b?.type === "document" ? b : null;
+      if (d && (a?.type === "unit" || b?.type === "unit")) onUnit.add(d.id);
+      continue;
+    }
+    if (!TIES.has(e.type)) continue;
     const d = a?.type === "document" ? a : b?.type === "document" ? b : null;
     const q = a?.type === "asset" ? a : b?.type === "asset" ? b : null;
     if (!d || !q) continue;
@@ -138,7 +144,7 @@ export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], 
     }
     if (!on.projects) tree = prune(tree, (t) => t.id === "__projects__");
     if (!on.unplaced) tree = prune(tree, (t) => t.id === "__unplaced__");
-    if (!on.docs) tree = prune(tree, (t) => t.kind === "document" || t.kind === "folder" || t.id.startsWith("docs:") || t.id === "__unplaced__");
+    if (!on.docs) tree = prune(tree, (t) => t.kind === "document" || t.kind === "folder" || t.id.startsWith("docs:") || t.id === "__unplaced__" || t.id === "__sitewide__" || t.id === "__compare__");
     return tree;
   }
 
@@ -192,7 +198,7 @@ export function focusTree(focus: Focus, nodes: GraphNode[], edges: GraphEdge[], 
     const list = docs.filter((d) => {
       const st = (d.meta?.status ?? "").toLowerCase();
       if (!on.retired && RETIRED.has(st)) return false;
-      if (on.untiedOnly && tiedDocs.has(d.id)) return false;
+      if (on.untiedOnly && !gapWhy(d.meta?.reach, onUnit.has(d.id), tiedDocs.has(d.id))) return false;
       return true;
     });
     const byLib = new Map<string, GraphNode[]>();
@@ -328,6 +334,6 @@ export function focusEmpty(focus: Focus, state: AspectState = {}): string {
   const on = aspectsFor(focus, state);
   if (focus === "project") return on.closed ? "No projects yet." : "No open projects. Switch on Closed projects to see past ones.";
   if (focus === "equipment") return on.bareOnly ? "Every piece of equipment has documents tied to it." : "No equipment yet.";
-  if (focus === "document") return on.untiedOnly ? "Every document is tied to equipment." : "No documents yet.";
+  if (focus === "document") return on.untiedOnly ? "No gaps: every unit and equipment document is tied." : "No documents yet.";
   return "No operating areas or equipment yet.";
 }

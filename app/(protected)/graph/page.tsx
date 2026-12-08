@@ -50,7 +50,7 @@ import OrgGraph2D from "@/components/graph/OrgGraph2D";
 import EstateMap from "@/components/graph/EstateMap";
 import { foldLeaves } from "@/lib/graphFold";
 import { estateGlobe } from "@/lib/estate3d";
-import { motionPaused } from "@/lib/siteShowcase";
+import { motionPaused, reachLines, standardsFor, type ReachFacts } from "@/lib/siteShowcase";
 import { badgeText } from "@/lib/badge";
 
 // three.js only downloads when 3D is switched on.
@@ -234,6 +234,10 @@ function GraphPageInner() {
     const foldedTotal = [...folded.values()].reduce((a, b) => a + b, 0);
     return { nodes, edges, ghosts, folded, foldedTotal };
   }, [graph, settings, proposals, focusId, openKey]);
+
+  // The site's standards and comparison pairs, for the peek card.
+  const graphById = React.useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
+  const reachFacts = React.useMemo<ReachFacts>(() => ({ rules: graph?.rules, compares: graph?.compares, folders: graph?.folders }), [graph]);
 
   // ── 3D estate: the Map's tree as a globe, every position fixed. What a
   // lens hides stays hidden; documents open on click.
@@ -1017,6 +1021,8 @@ function GraphPageInner() {
                 orgId={activeOrgId}
                 connections={connections}
                 reasons={reasons}
+                reachLines={selected.type === "document" ? reachLines(graphById.get(selected.id) ?? selected, graphById, reachFacts) : undefined}
+                standards={selected.type === "asset" ? standardsFor(graphById.get(selected.id) ?? selected, graphById, reachFacts) : undefined}
                 focused={!!focusId}
                 historyDepth={trail.length}
                 colorFor={(n) => graphNodeColor(n, mode === "dark")}

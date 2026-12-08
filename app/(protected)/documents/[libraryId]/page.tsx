@@ -220,7 +220,9 @@ import {
   RotateCcw,
   LogIn,
   CircleAlert,
+  Globe2,
 } from "lucide-react";
+import ReachSheet, { ReachLine, useReachSettings, reachWorldOf, REACH_EDITORS, type ReachTarget } from "@/components/documents/ReachSheet";
 
 import { friendlyError } from "@/lib/friendlyError";
 import { readAsk, type Ask } from "@/lib/asks";
@@ -2127,6 +2129,18 @@ export default function LibraryExplorerPage() {
 
   useEffect(() => { folderMapRef.current = folderMap; }, [folderMap]);
   const currentFolder = currentFolderId ? folderMap.get(currentFolderId) ?? null : null;
+
+  // What this library, a folder or a document covers (lib/estate/reach):
+  // the whole site, one unit, equipment, or another facility's for
+  // comparison. Shown above the folders; changed in a sheet.
+  const reachSet = useReachSettings(activeOrgId);
+  const [reachTarget, setReachTarget] = useState<ReachTarget | null>(null);
+  const reachWorld = useMemo(() => (library ? reachWorldOf(libraryId, library.name, folders.filter((f) => !!f.id).map((f) => ({ id: f.id!, parentId: f.parentId ?? null })), reachSet.data) : null), [library, libraryId, folders, reachSet.data]);
+  const reachFolderName = useCallback((id: string) => folderMap.get(id)?.name, [folderMap]);
+  const canSetReach = REACH_EDITORS.has(activeRole ?? "");
+  const hereReach: ReachTarget | null = library ? (currentFolder?.id
+    ? { kind: "folder", id: currentFolder.id, name: currentFolder.name, libraryId, folderId: currentFolder.id }
+    : { kind: "library", id: libraryId, name: library.name, libraryId }) : null;
 
   // The unit of the folder you're in: the map goes into it and a tag on
   // several units picks this unit's one.
@@ -4116,6 +4130,9 @@ export default function LibraryExplorerPage() {
       ] : []),
       { key: "collection", icon: <FolderKanban />, label: "New collection", title: "Combine related documents into one named book you can read end to end", onClick: () => setNewCollection((n) => n + 1) },
     ] },
+    { label: "Map", items: [
+      { key: "covers", icon: <Globe2 />, label: currentFolder ? "What this folder covers" : "What this library covers", title: "The whole site, one unit, equipment, or another facility's for comparison: how its documents tie on the map and whether they can be gaps", onClick: () => { if (hereReach) setReachTarget(hereReach); } },
+    ] },
     ...(isController ? [
       { label: "Rules", items: [
         { key: "numbering", icon: <Hash />, label: "Auto-numbering…", onClick: () => setNumberingOpen(true) },
@@ -4501,6 +4518,10 @@ export default function LibraryExplorerPage() {
               letGo={(n) => `${letGoWords(n, true)} to ${currentFolder ? `"${currentFolder.name}"` : "this library"}`}
               className="flex flex-col gap-4 rounded-lg">
 
+              {/* What everything here covers: the whole site, a unit,
+                  equipment, or another facility's (never a gap if site-wide). */}
+              {hereReach && <ReachLine world={reachWorld} target={hereReach} folderName={reachFolderName} canEdit={canSetReach} onOpen={() => setReachTarget(hereReach)} />}
+
               {/* FOLDERS: a compact table, one row per folder with its counts. */}
               {filteredFolders.length > 0 && (
                 <nav aria-labelledby="lib-folders-h">
@@ -4523,6 +4544,7 @@ export default function LibraryExplorerPage() {
                     onAckPolicy={isController ? (id) => setAckPolicyTarget({ level: "collection", id, name: folderMap.get(id)?.name }) : undefined}
                     onReviewControl={isController ? (id) => setReviewControlTarget({ level: "collection", id, name: folderMap.get(id)?.name }) : undefined}
                     onRetention={isController ? (id) => setRetentionTarget({ level: "collection", id, name: folderMap.get(id)?.name }) : undefined}
+                    onCovers={(id) => setReachTarget({ kind: "folder", id, name: folderMap.get(id)?.name ?? "Folder", libraryId, folderId: id })}
                     onMoveInto={isController ? (dragId, targetId) => void dropMoveFolder(dragId, targetId) : undefined}
                     onMoveManyInto={isController ? (ids, targetId) => void dropMoveFolders(ids, targetId) : undefined}
                     onDocsDrop={isController ? (docIds, folderId) => void dropMoveDocs(docIds, folderId) : undefined}
@@ -5423,6 +5445,11 @@ export default function LibraryExplorerPage() {
             isStaged={staged.isStaged(selectedDoc.id)}
             orgId={activeOrgId ?? undefined}
             customColumns={library?.customColumns ?? []}
+            coversSlot={selectedDoc.id && library ? (
+              <ReachLine world={reachWorld} folderName={reachFolderName} canEdit={canSetReach}
+                target={{ kind: "document", id: selectedDoc.id, name: selectedDoc.documentNumber || selectedDoc.title || "This document", libraryId, folderId: selectedDoc.collectionId ?? null }}
+                onOpen={() => setReachTarget({ kind: "document", id: selectedDoc.id!, name: selectedDoc.documentNumber || selectedDoc.title || "This document", libraryId, folderId: selectedDoc.collectionId ?? null })} />
+            ) : null}
             onRevUp={() => setShowRevUp(true)}
             canPublish={canPublish}
             onSupersede={() => setShowSupersede(true)}
@@ -5717,6 +5744,13 @@ export default function LibraryExplorerPage() {
           initialStep={wizardInitStep}
           onOpenColumnManager={isController ? () => setShowColumnManager(true) : undefined}
         />
+      )}
+
+      {/* What a library, folder or document covers. */}
+      {reachTarget && activeOrgId && reachWorld && reachSet.data && (
+        <ReachSheet orgId={activeOrgId} target={reachTarget} world={reachWorld} settings={reachSet.data} canEdit={canSetReach}
+          actor={{ userId: uid ?? null, name: userEmail ?? null }} folderName={reachFolderName}
+          onClose={() => setReachTarget(null)} onSaved={(said) => { reachSet.reload(); setNotice(said); }} />
       )}
 
       {/* Phase 5: drag-reorder library order */}

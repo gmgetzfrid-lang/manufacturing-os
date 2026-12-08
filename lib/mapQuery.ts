@@ -10,6 +10,7 @@ import type { GraphNode, GraphEdge, GraphNodeType } from "@/lib/orgGraph";
 import type { FindHit } from "@/lib/siteShowcase";
 import { findOnMap, agoShort } from "@/lib/siteShowcase";
 import { categoryOf } from "@/lib/estateTree";
+import { gapWhy } from "@/lib/estate/reach";
 
 export type ChipKind = "kind" | "type" | "area" | "project" | "library" | "status" | "person" | "time" | "gap" | "text";
 export interface QueryChip { key: string; kind: ChipKind; label: string; /** [start, end) of the words it came from in the typed text (character offsets) */ span: [number, number] }
@@ -138,7 +139,7 @@ const TIME_SKIP = new Set(["in", "within", "during", "over", "the", "since"]);
 const GAPS: Record<string, "bare" | "untied"> = {};
 for (const p of "with no documents|with no docs|with no drawings|with no files|with no document|no documents|no document|no docs|no drawings|no files|without documents|without docs|without drawings|without any documents|bare|undocumented|missing documents".split("|")) GAPS[squash(p)] = "bare";
 for (const p of "untied|not tied|not tied to equipment|not tied to any equipment|tied to no equipment|with no equipment|no equipment|without equipment|unlinked|not linked|orphaned".split("|")) GAPS[squash(p)] = "untied";
-const GAP_LABEL = { bare: "No documents", untied: "Not tied to equipment" };
+const GAP_LABEL = { bare: "No documents", untied: "Not tied yet" };
 /** Words that name no type on their own ("Other equipment"). */
 const GENERIC = new Set(["equipment", "other", "special", "package", "misc", "general", "unknown"]);
 /** Other words for a type, used when the data's types don't say them. */
@@ -398,7 +399,8 @@ export function runMapQuery(p: ParsedQuery, nodes: GraphNode[], edges: GraphEdge
       case "status": return squash(m?.status ?? "") === squash(v);
       case "person": return v === "*" ? !!m?.checkedOutBy : m?.checkedOutBy === v;
       case "time": return within(m?.updatedAt, v, now);
-      case "gap": return v === "untied" && !ix.docAssets.get(d)?.size;
+      // The Gaps view's rule: site-wide and comparison documents never are.
+      case "gap": return v === "untied" && gapWhy(m?.reach, !!ix.docArea.get(d)?.size, !!ix.docAssets.get(d)?.size) !== null;
       case "type": return tiedOfType(d, v) !== null;
       default: return true;
     }
@@ -446,7 +448,7 @@ export function runMapQuery(p: ParsedQuery, nodes: GraphNode[], edges: GraphEdge
     if (g.has("person") && m?.checkedOutBy) parts.push(`checked out to ${m.checkedOutBy}`);
     if (g.has("time") && m?.updatedAt) parts.push(ago(m.updatedAt));
     for (const k of ["area", "project", "library"] as const) { const c = first(k, (x) => docHas(n.id, x)); if (c) parts.push(`${k === "project" ? "on" : "in"} ${c.label}`); }
-    if (g.get("gap")?.some((c) => valOf(c) === "untied")) parts.push("no equipment");
+    if (g.get("gap")?.some((c) => valOf(c) === "untied")) parts.push("not tied yet");
     return parts.slice(0, 3).join(" · ");
   };
 
@@ -514,7 +516,7 @@ function sentence(g: Map<ChipKind, QueryChip[]>, kinds: Set<GraphNodeType>, plac
   else q.push(...docBits);
   const gap = new Set((g.get("gap") ?? []).map(valOf));
   if (gap.has("bare")) q.push("with no documents");
-  if (gap.has("untied")) q.push("tied to no equipment");
+  if (gap.has("untied")) q.push("not tied yet");
   if (rest) q.push(`matching "${rest}"`);
   const tail = q.length ? ` ${q.join(" ")}` : "";
   const parts = order.filter((k) => counts.get(k)).map((k) => count(counts.get(k)!, nouns.get(k)!));

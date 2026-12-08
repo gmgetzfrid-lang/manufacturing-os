@@ -8,6 +8,8 @@
 //     → documents tied to the area but to no equipment
 //   Projects → their documents
 //   Equipment with no operating area
+//   Site-wide → by library: codes, standards, safety (lib/estate/reach)
+//   For comparison → by library: other facilities' standards
 //   Not placed yet → by library, in the library's own folders
 //
 // A thing has ONE place. A document tied to several pieces of equipment
@@ -18,13 +20,15 @@
 import { EQUIPMENT_CATEGORIES } from "@/lib/drawingText";
 import { compareFolders, naturalCompare } from "@/lib/folderOrder";
 
-export interface TreeInNode { id: string; type: string; label: string; sub?: string; category?: string; meta?: { folderId?: string } }
+export interface TreeInNode { id: string; type: string; label: string; sub?: string; category?: string; meta?: { folderId?: string; reach?: string } }
 export interface TreeInEdge { a: string; b: string; type: string }
 export interface TreeNode {
   id: string; label: string; parentId: string | null;
   kind: "group" | "area" | "category" | "asset" | "project" | "document" | "library" | "folder"; graphId: string | null;
   /** Where it opens, when it isn't a record with its own page (a folder). */
   href?: string;
+  /** What it is, when the kind alone doesn't say ("Site-wide documents"). */
+  kindLabel?: string;
 }
 /** A folder in a library (lib/orgGraph GraphFolder). */
 export interface TreeFolder { id: string; name: string; parentId: string | null; libraryId: string; order?: number | null }
@@ -170,7 +174,7 @@ export function buildEstateTree(nodes: TreeInNode[], edges: TreeInEdge[], folder
   const docsUnder = new Map<string, string[]>();
   const under = (parent: string, d: string) => docsUnder.set(parent, [...(docsUnder.get(parent) ?? []), d]);
   const docs = nodes.filter((n) => n.type === "document");
-  const ORPHAN = "__unplaced__", LOOSE = "__loose_equipment__", PROJ = "__projects__";
+  const ORPHAN = "__unplaced__", LOOSE = "__loose_equipment__", PROJ = "__projects__", SITEWIDE = "__sitewide__", COMPARE = "__compare__";
   for (const d of docs) {
     const a = docAsset.get(d.id);
     if (a) { under(a, d.id); continue; }
@@ -178,7 +182,12 @@ export function buildEstateTree(nodes: TreeInNode[], edges: TreeInEdge[], folder
     if (ar) { under(`areadocs:${ar}`, d.id); continue; }
     const p = docProject.get(d.id);
     if (p) { under(p, d.id); continue; }
-    under(docLib.get(d.id) ? `orphan:${docLib.get(d.id)}` : ORPHAN, d.id);
+    // A code or standard covers the whole site, another facility's is for
+    // comparison: neither is waiting to be placed.
+    const lib = docLib.get(d.id);
+    const reach = d.meta?.reach;
+    const shelf = reach === "site" ? "site" : reach === "compare" ? "cmp" : "orphan";
+    under(lib ? `${shelf}:${lib}` : shelf === "orphan" ? ORPHAN : `${shelf}:`, d.id);
   }
 
   // ── Inside each area: equipment by type (split only when large), then
@@ -218,24 +227,30 @@ export function buildEstateTree(nodes: TreeInNode[], edges: TreeInEdge[], folder
     for (const p of projects) { put({ id: p.id, label: p.label, parentId: PROJ, kind: "project", graphId: p.id }); placeDocs(p.id, docsUnder.get(p.id) ?? [], null); }
   }
 
-  // ── Not placed yet, by library.
-  const orphanLibs = [...docsUnder.keys()].filter((k) => k.startsWith("orphan:"));
-  const looseDocs = docsUnder.get(ORPHAN) ?? [];
-  const orphanTotal = orphanLibs.reduce((s, k) => s + (docsUnder.get(k)?.length ?? 0), 0) + looseDocs.length;
-  if (orphanTotal) {
-    put({ id: ORPHAN, label: `Not placed yet (${orphanTotal})`, parentId: null, kind: "group", graphId: null });
-    for (const k of orphanLibs) {
-      const lib = byId.get(k.slice(7));
-      const gid = `orphanlib:${k.slice(7).replace(/^lib:/, "")}`;
-      put({ id: gid, label: lib?.label ?? "Library", parentId: ORPHAN, kind: "library", graphId: null });
-      // In the library's own folders when they are known.
+  // ── Site-wide, For comparison and Not placed yet: each by library, in
+  //    the library's own folders when they are known.
+  const shelf = (prefix: string, groupId: string, name: string, kindLabel: string, loose: string[] = []) => {
+    const libsIn = [...docsUnder.keys()].filter((k) => k.startsWith(`${prefix}:`) && k.length > prefix.length + 1);
+    const looseHere = [...loose, ...(docsUnder.get(`${prefix}:`) ?? [])];
+    const total = libsIn.reduce((s, k) => s + (docsUnder.get(k)?.length ?? 0), 0) + looseHere.length;
+    if (!total) return;
+    put({ id: groupId, label: `${name} (${total.toLocaleString("en-US")})`, parentId: null, kind: "group", graphId: null, kindLabel });
+    for (const k of libsIn) {
+      const libNode = k.slice(prefix.length + 1);
+      const lib = byId.get(libNode);
+      const libId = libNode.replace(/^lib:/, "");
+      const gid = prefix === "orphan" ? `orphanlib:${libId}` : `${prefix}lib:${libId}`;
+      put({ id: gid, label: lib?.label ?? "Library", parentId: groupId, kind: "library", graphId: null });
       const ids = docsUnder.get(k) ?? [];
       if (folders?.length) {
         const list = ids.map((d) => ({ id: d, label: byId.get(d)!.label, folderId: byId.get(d)!.meta?.folderId }));
-        for (const t of folderTree(gid, k.slice(7).replace(/^lib:/, ""), list, folders, { scopeLabel: lib?.label })) put(t);
+        for (const t of folderTree(gid, libId, list, folders, { scopeLabel: lib?.label })) put(t);
       } else placeDocs(gid, ids, null);
     }
-    for (const d of looseDocs) put({ id: d, label: byId.get(d)!.label, parentId: ORPHAN, kind: "document", graphId: d });
-  }
+    for (const d of looseHere) put({ id: d, label: byId.get(d)!.label, parentId: groupId, kind: "document", graphId: d });
+  };
+  shelf("site", SITEWIDE, "Site-wide", "Site-wide documents");
+  shelf("cmp", COMPARE, "For comparison", "Other facilities' documents, for comparison");
+  shelf("orphan", ORPHAN, "Not placed yet", "Not placed yet", docsUnder.get(ORPHAN) ?? []);
   return out;
 }

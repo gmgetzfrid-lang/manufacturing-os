@@ -145,7 +145,7 @@ export function ModalHeader({
         <button
           onClick={onClose}
           aria-label="Close" title="Close"
-          className="p-1.5 -m-1 rounded-lg text-[var(--color-text-faint)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"
+          className="ui-hit p-1.5 -m-1 rounded-lg text-[var(--color-text-faint)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"
         >
           <X className="w-4 h-4" />
         </button>

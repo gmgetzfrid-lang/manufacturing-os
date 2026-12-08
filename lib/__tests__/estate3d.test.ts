@@ -42,6 +42,20 @@ describe("the estate as a globe in 3D", () => {
     expect(r.info.get("asset:v")?.docs).toBe(0);
   });
 
+  it("Find reaches a document folded in a group: the group, then the document (Dec 8)", () => {
+    const many = Array.from({ length: 40 }, (_, i) => N(`doc:e${i}`, "document", `EP-${8 + (i % 3)}-1-${i}`));
+    const libEdges: GraphEdge[] = many.map((d) => ({ a: d.id, b: "lib:a", type: "library" }));
+    const all = [...nodes, ...many];
+    const holder = estateGlobe(all, [...edges, ...libEdges]).place.get("doc:e5")!;
+    const opened = estateGlobe(all, [...edges, ...libEdges], { open: new Set([holder]) });
+    const at = opened.place.get("doc:e5")!;
+    // Not the library it hangs off: the drawn group it sits in.
+    expect(at).not.toBe(holder);
+    expect(opened.info.get(at)?.kind).toBe("docgroup");
+    const deeper = estateGlobe(all, [...edges, ...libEdges], { open: new Set([holder, at]) });
+    expect(deeper.place.get("doc:e5")).toBe("doc:e5");
+  });
+
   it("splits hundreds of documents into named groups", () => {
     const docs = Array.from({ length: 380 }, (_, i) => ({ id: `d${i}`, label: `EP-${10 + (i % 9)}-${i}` }));
     const g = groupDocuments(docs);

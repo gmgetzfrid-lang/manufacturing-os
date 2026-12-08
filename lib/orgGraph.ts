@@ -22,6 +22,9 @@ import { folderUnitsFrom } from "@/lib/estate/settle";
 import { loadCodebook } from "@/lib/codebook";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { assetHref } from "@/lib/equipmentIdentity";
+import { docReach, reachSource, quietReach, rulesOver, COVERS, COMPARES, type Reach, type AppliesRule } from "@/lib/estate/reach";
+import { settingsFromRows } from "@/lib/estate/reachClient";
+import { byPerson } from "@/lib/estate/ids";
 
 export type GraphNodeType = "document" | "asset" | "unit" | "library" | "project" | "plant" | "plot" | "finding";
 
@@ -63,6 +66,14 @@ export interface DocMeta {
   checkedOutBy?: string;
   /** The folder it is filed in, in its library (none: the library's top). */
   folderId?: string;
+  /** What it covers (lib/estate/reach): the whole site, another facility's
+   *  for comparison, a unit, or equipment. */
+  reach?: Reach;
+  /** Where that was said, in words ("set on the Site Standards library"). */
+  reachWhy?: string;
+  /** The equipment types it governs, by its own, its folders' or its
+   *  library's rules ("Exchangers"). */
+  governs?: string[];
 }
 
 /** A folder in a library, as the library itself shows it. */
@@ -93,6 +104,10 @@ export interface OrgGraph {
    *  library itself is filed (owner, Dec 8: "its not showing all and
    *  showing some children as roots"). */
   folders?: GraphFolder[];
+  /** Which equipment types a section, document or library governs. */
+  rules?: AppliesRule[];
+  /** Another facility's document paired with ours on the same topic. */
+  compares?: Array<{ theirs: string; ours: string }>;
 }
 
 const DOC_CAP = 6000;
@@ -351,10 +366,39 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
   // to every document filed under it, so the graph draws a drawing in the
   // crude unit because its folder is, not only when a person set unit_id.
   // A pre-20261020 org contributes nothing.
+  // Every row, not the first 1,000 (there are more than that).
+  type EstRow = { a: string; b: string; type: string; summary?: string | null; origin?: string | null };
+  let estate: EstRow[] = [];
   try {
-    const edgesRes = await supabase.from("estate_edges").select("a, b, type, summary, origin").eq("org_id", orgId).eq("status", "applied")
-      .in("type", ["project_scope", "in_project", "belongs_to_unit", "about_asset", "tagged_to", "applies_to"]).limit(8000);
-    const estate = ((edgesRes.data as Array<{ a: string; b: string; type: string; summary?: string | null; origin?: string | null }> | null) ?? []);
+    const r = await fetchAllRows<EstRow>((from, to) => supabase.from("estate_edges").select("a, b, type, summary, origin").eq("org_id", orgId).eq("status", "applied")
+      .in("type", ["project_scope", "in_project", "belongs_to_unit", "about_asset", "tagged_to", "applies_to", COVERS, COMPARES]).order("id").range(from, to), 50_000);
+    if (!r.error) estate = r.rows;
+  } catch { /* estate edges are optional */ }
+
+  // ── What each document covers (lib/estate/reach) ───────────────────────
+  // A code, a standard or a safety document covers the whole site; another
+  // facility's standard is for comparison. Neither belongs to a unit or a
+  // piece of equipment, so a tie a machine drew for one (a word in its name
+  // that is also a unit's name, a folder's unit, a tag in its text) is left
+  // off; a tie a person made stands (owner, Dec 8: "the eps are applicable
+  // everywhere and should probably just be tied to the site").
+  const reachSet = settingsFromRows(estate);
+  const libName = new Map(libs.map((l) => [l.id, l.name]));
+  const folderName = new Map(folders.map((f) => [f.id, f.name]));
+  const reachWorld = { libraries: libName, folderParent: new Map(folders.map((f) => [f.id, f.parentId])), settings: reachSet.settings };
+  const quiet = new Set<string>();
+  for (const d of docs) {
+    const n = nodes.get(`doc:${d.id}`);
+    if (!n) continue;
+    const r = docReach(reachWorld, { id: d.id, libraryId: d.library_id, folderId: d.collection_id });
+    const governs = rulesOver(reachWorld, reachSet.rules, { docId: d.id, folderId: d.collection_id, libraryId: d.library_id });
+    n.meta = { ...n.meta, reach: r.reach, reachWhy: reachSource(r, { folder: (id) => folderName.get(id), library: (id) => libName.get(id) }), ...(governs.length ? { governs } : {}) };
+    if (quietReach(r.reach)) quiet.add(n.id);
+  }
+  const machineTie = (a: string, b: string, origin?: string | null) => (quiet.has(a) || quiet.has(b)) && !byPerson(origin);
+  for (const c of reachSet.compares) addEdge(c.theirs, c.ours, "related", `${L(c.theirs)} (another facility's) is compared with our ${L(c.ours)}`);
+
+  try {
     const parentOf = new Map<string, string | null>();
     for (const c of folders) parentOf.set(c.id, c.parentId);
     // A folder's unit: a person's link first, never whichever row came last.
@@ -373,6 +417,8 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
         continue;
       }
       if (!nodes.has(e.a) || !nodes.has(e.b)) continue;
+      if (e.type === COVERS || e.type === COMPARES) continue;
+      if (machineTie(e.a, e.b, e.origin) && e.type !== "project_scope" && e.type !== "in_project") continue;
       const why = e.summary ?? undefined;
       if (e.type === "project_scope" || e.type === "in_project") addEdge(e.a.startsWith("proj:") ? e.a : e.b, e.a.startsWith("proj:") ? e.b : e.a, "project", why);
       else if (e.type === "belongs_to_unit") addEdge(e.a, e.b, "unit", why);
@@ -390,8 +436,11 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
         if (!d.collection_id) continue;
         const id = `doc:${d.id}`;
         if (!nodes.has(id)) continue;
-        const u = nearest(d.collection_id, folderUnit); if (u && nodes.has(u)) addEdge(id, u, "unit", `${L(id)} is filed under a folder linked to ${L(u)}`);
         const p = nearest(d.collection_id, folderProject); if (p && nodes.has(p)) addEdge(p, id, "project", `${L(id)} is filed under a folder linked to project ${L(p)}`);
+        // A site-wide or comparison document doesn't take its folder's unit
+        // or equipment: the folder says where it's filed, not what it covers.
+        if (quiet.has(id)) continue;
+        const u = nearest(d.collection_id, folderUnit); if (u && nodes.has(u)) addEdge(id, u, "unit", `${L(id)} is filed under a folder linked to ${L(u)}`);
         const a = nearest(d.collection_id, folderAsset); if (a && nodes.has(a)) addEdge(id, a, "tag", `${L(id)} is filed in ${L(a)}'s folder`);
         // Every folder above it that applies to something passes that down.
         const seen = new Set<string>();
@@ -442,6 +491,8 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     const docId = m.document_id
       ?? (m.knowledge_document_id ? mirrorOf.get(m.knowledge_document_id) : undefined);
     if (!docId) { unmappedMentions += 1; continue; }
+    // A code naming a tag in an example is not about that equipment.
+    if (quiet.has(`doc:${docId}`)) continue;
     addEdge(`doc:${docId}`, `asset:${m.asset_id}`, "mention", `${L(`doc:${docId}`)} mentions ${L(`asset:${m.asset_id}`)} in its text`);
   }
   if (mentions.capped) truncations.push("Mention links capped - densest web shown.");
@@ -497,5 +548,5 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     }
   }
 
-  return { nodes: [...nodes.values()], edges, truncations, folders };
+  return { nodes: [...nodes.values()], edges, truncations, folders, rules: reachSet.rules, compares: reachSet.compares };
 }

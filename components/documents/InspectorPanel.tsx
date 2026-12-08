@@ -99,6 +99,9 @@ interface InspectorPanelProps {
   ask?: Ask | null;
   /** The notification that brought them, when one did. */
   askNotificationId?: string | null;
+  /** What the document covers (the whole site, a unit, equipment, another
+   *  facility's), with a way to change it. */
+  coversSlot?: React.ReactNode;
 }
 
 function formatBytes(bytes?: number): string {
@@ -163,6 +166,7 @@ export default function InspectorPanel({
   customColumns,
   ask = null,
   askNotificationId = null,
+  coversSlot = null,
 }: InspectorPanelProps) {
   const canManageAssets = activeRole === 'Admin' || activeRole === 'Manager' || activeRole === 'Supervisor'
     || (activeRole?.includes('Engineer') ?? false) || activeRole === 'Drafter' || activeRole === 'DocCtrl';
@@ -515,6 +519,7 @@ export default function InspectorPanel({
             {selectedDoc.effectiveDate && <EffectivePill effectiveDate={selectedDoc.effectiveDate} />}
           </div>
         )}
+        {coversSlot && <div className="mt-3">{coversSlot}</div>}
       </div>
 
       {/* UNRECONCILED BRANCH — the most serious exception state a document

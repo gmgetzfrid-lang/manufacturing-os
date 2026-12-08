@@ -23,7 +23,9 @@
 //               on the equipment and drawings it's about (red late, amber
 //               your turn)
 //   This week   documents changed in the last 7 days
-//   Gaps        equipment with no documents, documents tied to no equipment
+//   Gaps        equipment with no documents, and unit or equipment
+//               documents not tied yet (site-wide and comparison
+//               documents never are; lib/estate/reach)
 //   In work     checked out and drafts
 // Find anything (a tag, a drawing, a type, "draft", a person, a library)
 // or say it ("pumps in crude", "drafts changed this week"): what it
@@ -60,7 +62,7 @@ import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
 import { reshape, SHAPES, shapeFromSaved, type MapShapeName } from "@/lib/mapShapes";
 import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, queryFacets, type QueryChip, type MapCommand, type QueryFacet } from "@/lib/mapQuery";
-import { siteFacts, lensItems, lensSummary, teamLens, recordLines, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, lensSummary, teamLens, recordLines, reachLines, standardsFor, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally, type ReachFacts, type Standard } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
 import MapCrumbs, { type Crumb } from "./MapCrumbs";
 import TeamActivity, { TeamRow, teamName, whenWords, useProfilesTick } from "./TeamActivity";
@@ -308,7 +310,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const facts = React.useMemo(() => (graph ? siteFacts(graph.nodes, graph.edges) : null), [graph]);
   const inView = React.useMemo(() => (tree ? focusSummary(focus, tree) : ""), [focus, tree]);
   const parts = React.useMemo(() => (tree ? focusParts(focus, tree) : []), [focus, tree]);
-  const records = React.useMemo(() => (graph && facts ? recordLines(graph.nodes, graph.edges, facts) : new Map<string, string[]>()), [graph, facts]);
+  // The site's standards (which sections govern which equipment types)
+  // and the comparison pairs, for the cards.
+  const reachFacts = React.useMemo<ReachFacts>(() => ({ rules: graph?.rules, compares: graph?.compares, folders: graph?.folders }), [graph]);
+  const records = React.useMemo(() => (graph && facts ? recordLines(graph.nodes, graph.edges, facts, Date.now(), reachFacts) : new Map<string, string[]>()), [graph, facts, reachFacts]);
 
   const switchFocus = (f: Focus) => {
     if (f === focus) return;
@@ -355,7 +360,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
       if ((inf.role === "asset" || inf.role === "type") && ic && ic in EQUIP.light) kinds.set(ic, (kinds.get(ic) ?? 0) + (inf.role === "asset" ? 1 : 0));
     }
     const lit: KeyLit[] = lensNow === "needs" ? [{ color: colors.late, label: "Late", how: "fill" }, { color: colors.turn, label: "Waiting on you", how: "fill" }]
-      : lensNow === "gaps" ? [{ color: colors.gap, label: "A gap: no documents, or on no equipment", how: "outline" }]
+      : lensNow === "gaps" ? [{ color: colors.gap, label: "A gap: no documents, or a document not tied yet", how: "outline" }]
       : lensNow === "week" ? [{ color: colors.changed, label: "Changed this week", how: "dot" }]
       : lensNow === "work" ? [{ color: colors.out, label: "Checked out", how: "dot" }, { color: colors.draft, label: "Draft", how: "ring" }]
       : [];
@@ -912,7 +917,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const selGaps = gapWords(selItems);
   const selWords = selGaps && selRoll && worstSev(selRoll) === "gap" ? { text: selGaps, color: colors.gap }
     : selRoll ? { text: rollWords(selRoll), color: colors[worstSev(selRoll)] } : null;
-  const selLines = selected && selected.type !== "document" ? records.get(recId!) ?? [] : [];
+  // A document's card says what it covers and what it governs (its status
+  // and changes are in its facts); equipment lists the standards for its type.
+  const selLines = !selected ? [] : selected.type !== "document" ? records.get(recId!) ?? [] : selRec ? reachLines(selRec, byId, reachFacts) : [];
+  const selStandards = selected && selRec?.type === "asset" ? standardsFor(selRec, byId, reachFacts) : [];
   const chain: Crumb[] | null = selected ? chainIds.filter((id) => id !== HUB).map((id) => ({ id, label: clean(drawn.get(id)?.label ?? id) })) : null;
   const parentId = selInfo?.parentId ?? null;
   const up = parentId && parentId !== HUB ? { id: parentId, label: clean(drawn.get(parentId)?.label ?? "Up") } : { id: null, label: "Site" };
@@ -921,7 +929,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     selWords?.text ?? ([selRec?.meta?.status, selRec?.meta?.rev ? `Rev ${selRec.meta.rev}` : ""].filter(Boolean).join(" · ") || selLines[0] || (selInfo?.docs ? `${selInfo.docs.toLocaleString("en-US")} document${selInfo.docs === 1 ? "" : "s"}` : "")),
   ].filter(Boolean).join(" · ") : "";
   const card = (inSheet: boolean) => selected && (
-    <PickedCard key={selected.id} node={selected} full={selRec} info={selInfo} lines={selLines} words={selWords} items={selItems} ties={ties}
+    <PickedCard key={selected.id} node={selected} full={selRec} info={selInfo} lines={selLines} words={selWords} items={selItems} ties={ties} standards={selStandards}
       inSheet={inSheet} onClose={clearPick} onGo={goTo} onTrace={setTraceId}
       tools={{
         center: () => setFlyFor({ id: selected.id, nonce: Date.now() }),
@@ -1210,9 +1218,9 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           <div className={`absolute left-3 bottom-3 z-10 flex flex-wrap gap-2 pointer-events-none transition-opacity duration-200 ${selected ? "opacity-0 invisible" : ""}`}>
             {facts.tiedPct !== null && (
               <button type="button" data-avoid onClick={() => { setLens("gaps"); setShowAll(false); clearPick(); }}
-                className="site-chip pointer-events-auto" title="Documents tied to at least one piece of equipment. Show the gaps">
+                className="site-chip pointer-events-auto" title="Unit and equipment documents tied to their unit or equipment (site-wide and comparison documents are left out). Show the gaps">
                 <span className="hidden @[26rem]/site:inline-flex"><TiedRing pct={facts.tiedPct} /></span>
-                <span className="text-left leading-tight"><span className="block text-caption text-[var(--color-text-muted)]">Tied to equipment</span>
+                <span className="text-left leading-tight"><span className="block text-caption text-[var(--color-text-muted)]">Documents tied</span>
                   <span className="block text-body font-semibold tabular-nums text-[var(--color-text)]"><CountUp value={facts.tiedPct} />%</span></span>
               </button>
             )}
@@ -1648,7 +1656,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Light up", "Which list the map lights. The list runs under the map."],
     ["Needs you", "What's late or waiting on you, and where. Start here."],
     ["This week", "What changed in the last 7 days."],
-    ["Gaps", "Equipment with no documents, documents on no equipment. Fix these so search and packages find the right drawings."],
+    ["Gaps", "Equipment with no documents, and unit or equipment documents not tied yet. Site-wide documents (codes, standards, safety) and other facilities' documents are never gaps. Fix these so search and packages find the right drawings."],
     ["Bubbles", "\u201c3 need you\u201d, \u201c26 gaps\u201d: tap one to see each thing it counts. A gap's Tie it opens it on the Full map to link it."],
     ["In work", "Drafts and checked-out files, and who has them."],
     ...(team ? [["Team", "Where your team worked lately, and who did what."] as [string, string]] : []),
@@ -2020,7 +2028,7 @@ function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, redu
  *  tied to, and what to do with it. In the phone sheet its head and Open
  *  are the sheet's own. */
 /** What a group's gaps are, in words: "5 gaps here: 3 equipment with no
- *  documents, 2 documents on no equipment". Null when none are gaps. */
+ *  documents, 2 documents not tied yet". Null when none are gaps. */
 function gapWords(items: LitItem[]): string | null {
   let bare = 0, untied = 0;
   for (const it of items) { if (it.gap === "bare") bare++; else if (it.gap === "untied") untied++; }
@@ -2028,16 +2036,17 @@ function gapWords(items: LitItem[]): string | null {
   if (!n) return null;
   const parts = [
     bare ? `${bare.toLocaleString("en-US")} equipment with no documents` : "",
-    untied ? `${untied.toLocaleString("en-US")} document${untied === 1 ? "" : "s"} on no equipment` : "",
+    untied ? `${untied.toLocaleString("en-US")} document${untied === 1 ? "" : "s"} not tied yet` : "",
   ].filter(Boolean);
   return `${n.toLocaleString("en-US")} gap${n === 1 ? "" : "s"} here: ${parts.join(", ")}`;
 }
 
-function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink, tools }: {
+function PickedCard({ node, full, info, lines, words, items, ties, standards, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink, tools }: {
   tools: { center: () => void; only: boolean; onOnly: () => void; watching: boolean; onWatch: () => void; picture: () => void };
   node: GraphNode; full: GraphNode | null; info: GlobeInfo | null;
   lines: string[]; words: { text: string; color: string } | null; items: LitItem[];
   ties: Array<{ id: string; label: string; role: MapRole | null; at: string }>;
+  standards: Standard[];
   inSheet: boolean; onClose: () => void; onGo: (id: string) => void; onTrace: (at: string | null) => void;
   onNeedOpened: (key: string) => void; needLink: (key: string) => string | null;
 }) {
@@ -2045,6 +2054,7 @@ function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onCl
   const [copied, setCopied] = React.useState(false);
   const [allItems, setAllItems] = React.useState(false);
   const [allTies, setAllTies] = React.useState(false);
+  const [allStd, setAllStd] = React.useState(false);
   const title = clean(node.label);
   const rec = full ?? node;
   const facts: Array<[string, string]> = [];
@@ -2114,6 +2124,29 @@ function PickedCard({ node, full, info, lines, words, items, ties, inSheet, onCl
               </button>
             )}
           </div>
+        </div>
+      )}
+      {/* Site-wide standards that govern its type: tied to the site, not
+          drawn as a line to every piece, but each one a tap away here. */}
+      {standards.length > 0 && (
+        <div className="mt-3">
+          <p className="text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">Standards that apply</p>
+          <ul className="mt-0.5">
+            {(allStd ? standards : standards.slice(0, 4)).map((st) => (
+              <li key={st.subject}>
+                <Link href={st.href} title={st.kind === "folder" ? "A section that governs this type: opens the folder" : st.kind === "library" ? "A library that governs this type" : "A document that governs this type"}
+                  className="-mx-2 flex items-center gap-1.5 max-w-full min-h-8 pointer-coarse:min-h-11 px-2 rounded-md text-body font-medium text-[var(--color-link)] hover:underline">
+                  <FileText aria-hidden className="w-3.5 h-3.5 shrink-0" />
+                  <span className="min-w-0 break-words">{st.label}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {standards.length > 4 && (
+            <button type="button" onClick={() => setAllStd((v) => !v)} className="inline-flex items-center h-8 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline">
+              {allStd ? "Fewer" : `+${(standards.length - 4).toLocaleString("en-US")} more`}
+            </button>
+          )}
         </div>
       )}
       {/* How a gap closes, once, above the list. */}

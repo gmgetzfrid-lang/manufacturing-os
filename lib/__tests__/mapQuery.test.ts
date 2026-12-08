@@ -158,10 +158,10 @@ describe("gaps", () => {
     expect(r.answer).toBe("2 pieces of equipment with no documents.");
   });
 
-  it("documents tied to no equipment", () => {
+  it("documents not tied yet (the Gaps view's rule)", () => {
     const r = ask("documents with no equipment");
     expect(r.ids).toEqual(["doc:memo", "doc:old"]);
-    expect(r.answer).toBe("2 documents tied to no equipment.");
+    expect(r.answer).toBe("2 documents not tied yet.");
     expect(ask("untied").ids).toEqual(["doc:memo", "doc:old"]);
   });
 });

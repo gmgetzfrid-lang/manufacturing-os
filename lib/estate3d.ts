@@ -196,7 +196,7 @@ export function hrefFor(t: { id: string; kind: string; label: string; parentId: 
     return `/admin/assets?${code ? `unit=${encodeURIComponent(code)}&` : ""}${cat ? `cat=${encodeURIComponent(cat)}` : ""}`;
   }
   if (t.kindLabel === "Status" && parent?.graphId && /^lib:/.test(parent.graphId)) return `/documents/${encodeURIComponent(parent.graphId.slice(4))}`;
-  if (t.kind === "library" && t.id.startsWith("orphanlib:")) return `/documents/${encodeURIComponent(t.id.slice(10))}`;
+  if (t.kind === "library" && /^(orphan|site|cmp)lib:/.test(t.id)) return `/documents/${encodeURIComponent(t.id.slice(t.id.indexOf(":") + 1))}`;
   if (t.id.startsWith("plant:")) return null;
   return null;
 }
@@ -421,6 +421,9 @@ export function estateGlobe(
   // steps in and out and up and down by turns, so seen from the side its
   // ends don't pile up.
   const HANG_PITCH = 80;
+  // Each document drawn inside a closed group ("EP-8-1 (10)"): the
+  // deepest one wins, so Find opens the group and lands on the document.
+  const groupOf = new Map<string, string>();
   const placeDocs = (ownerId: string, items: TreeNode[], at: V3, lvl: number, groupId: string) => {
     const out = Math.hypot(at[0], at[2]) > 1 ? [at[0] / Math.hypot(at[0], at[2]), at[2] / Math.hypot(at[0], at[2])] : [1, 0];
     const a0 = Math.atan2(out[1], out[0]);
@@ -454,6 +457,7 @@ export function estateGlobe(
         const g = sl.group;
         const gid = `${groupId}:${g.key}`;
         const isOpen = open.has(gid);
+        for (const d of g.ids) groupOf.set(d, gid);
         emit(gid, "docgroup", "docgroup", lvl + 1, g.label, ownerId, p, { docs: g.ids.length, equipment: 0, openable: true, open: isOpen });
         if (isOpen) placeDocs(gid, g.ids.map((d) => treeById.get(d)!).filter(Boolean), p, lvl + 1, gid);
       } else emit(sl.doc.id, "document", "document", lvl + 1, sl.doc.label, ownerId, p, {}, undefined, sl.doc);
@@ -607,6 +611,8 @@ export function estateGlobe(
     if (self.has(key)) continue;
     if (pos[t.id]) { where.set(key, t.id); self.add(key); continue; }
     if (where.has(key)) continue;
+    const inGroup = groupOf.get(t.id);
+    if (inGroup && pos[inGroup]) { where.set(key, inGroup); continue; }
     let up: string | null = parentOf(t);
     while (up && !pos[up]) up = treeById.get(up) ? parentOf(treeById.get(up)!) : null;
     if (up) where.set(key, up);

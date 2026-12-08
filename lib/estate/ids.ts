@@ -37,7 +37,9 @@ export type EdgeType =
   | "filed_under"      // doc → folder, ALSO filed (the symbolic link)
   | "applies_to"       // folder/doc → cbunit/asset: a standard or reference that covers it, filed elsewhere
   | "alias_of"
-  | "related";
+  | "related"
+  | "covers"           // lib/folder/doc → reach:site|unit|equipment|compare (lib/estate/reach)
+  | "compares_with";   // doc (another facility's) → doc (ours on the same topic)
 
 export type EdgeOrigin = "human" | "person" | "codebook" | "resolver" | "bridge" | "proposer" | "vision" | "scanner";
 

@@ -10,6 +10,9 @@ import type { GraphNode, GraphEdge, GraphNodeType } from "@/lib/orgGraph";
 import type { MapRole } from "@/components/graph/graphTheme";
 import type { LitSev } from "@/components/graph/siteMapTypes";
 import { categoryOf } from "@/lib/estateTree";
+import { gapWhy, rulesFor, type AppliesRule, type Reach } from "@/lib/estate/reach";
+
+export { gapWhy };
 
 export type { LitSev };
 
@@ -36,11 +39,15 @@ export interface SiteFacts {
   areas: number;
   equipment: number;
   documents: number;
-  /** Share of documents tied to at least one piece of equipment (0 to 100),
-   *  null with no documents. */
+  /** Share of the documents that should be tied (a unit's or a piece of
+   *  equipment's) that are (0 to 100), null when none should be. Site-wide
+   *  and comparison documents are left out: they are never gaps. */
   tiedPct: number | null;
-  /** Documents tied to no equipment. */
+  /** Documents that should be tied and aren't: a unit's document on no
+   *  unit and no equipment, an equipment document on no equipment. */
   untied: string[];
+  /** Why each untied document is a gap, by id. */
+  untiedWhy: Map<string, string>;
   /** Equipment with no documents. */
   bare: string[];
   /** Documents changed in the last 7 days, newest first. */
@@ -63,14 +70,25 @@ export function siteFacts(nodes: GraphNode[], edges: GraphEdge[], now = Date.now
   const docs = nodes.filter((n) => n.type === "document");
   const assets = nodes.filter((n) => n.type === "asset");
   const areas = new Set(nodes.filter((n) => n.type === "unit").map((n) => n.label.trim().toLowerCase())).size;
-  const tiedDocs = new Set<string>(), usedAssets = new Set<string>();
+  const tiedDocs = new Set<string>(), usedAssets = new Set<string>(), onUnit = new Set<string>();
   for (const e of edges) {
-    if (!TIES.has(e.type)) continue;
     const a = byId.get(e.a), b = byId.get(e.b);
     if (!a || !b) continue;
     const doc = a.type === "document" ? a : b.type === "document" ? b : null;
+    if (!doc) continue;
+    if (e.type === "unit") { if ((a.type === "unit" || b.type === "unit")) onUnit.add(doc.id); continue; }
+    if (!TIES.has(e.type)) continue;
     const eq = a.type === "asset" ? a : b.type === "asset" ? b : null;
-    if (doc && eq) { tiedDocs.add(doc.id); usedAssets.add(eq.id); }
+    if (eq) { tiedDocs.add(doc.id); usedAssets.add(eq.id); }
+  }
+  const untiedWhy = new Map<string, string>();
+  let gapable = 0, held = 0;
+  for (const d of docs) {
+    const reach = d.meta?.reach;
+    if (reach === "site" || reach === "compare") continue;
+    gapable++;
+    const why = gapWhy(reach, onUnit.has(d.id), tiedDocs.has(d.id));
+    if (why) untiedWhy.set(d.id, why); else held++;
   }
   const today = startOfDay(now);
   const weekStart = today - 6 * DAY;
@@ -87,8 +105,9 @@ export function siteFacts(nodes: GraphNode[], edges: GraphEdge[], now = Date.now
     areas,
     equipment: assets.length,
     documents: docs.length,
-    tiedPct: docs.length ? Math.round((tiedDocs.size / docs.length) * 100) : null,
-    untied: docs.filter((d) => !tiedDocs.has(d.id)).map((d) => d.id),
+    tiedPct: gapable ? Math.round((held / gapable) * 100) : null,
+    untied: [...untiedWhy.keys()],
+    untiedWhy,
     bare: assets.filter((a) => !usedAssets.has(a.id)).map((a) => a.id),
     week: changed.map((c) => c.id),
     spark,
@@ -130,8 +149,8 @@ export interface LitItem {
   href: string;
   /** The Today item behind it, for "Needs you". */
   needKey?: string;
-  /** A gap's kind: equipment with no documents ("bare"), or a document on
-   *  no equipment ("untied"). */
+  /** A gap's kind: equipment with no documents ("bare"), or a unit's or
+   *  equipment document not tied yet ("untied"). */
   gap?: "bare" | "untied";
 }
 
@@ -181,7 +200,7 @@ export function lensItems(lens: Lens, args: {
     }
   } else if (lens === "gaps") {
     for (const id of facts.bare) add(id, "gap", "No documents tied to it", undefined, undefined, "bare");
-    for (const id of facts.untied) add(id, "gap", "Not tied to any equipment", undefined, undefined, "untied");
+    for (const id of facts.untied) add(id, "gap", facts.untiedWhy.get(id) ?? "Not tied to any equipment", undefined, undefined, "untied");
   } else {
     const out = new Set(facts.out);
     for (const id of facts.out) add(id, "out", `Checked out to ${nodes.get(id)?.meta?.checkedOutBy ?? "someone"}`);
@@ -229,7 +248,7 @@ export function lensSummary(lens: Lens, total: number, onMap: number): string {
   const n = (x: number) => x.toLocaleString("en-US");
   const head = lens === "needs" ? (total ? `${n(total)} need${total === 1 ? "s" : ""} you` : "Nothing needs you right now")
     : lens === "week" ? (total ? `${n(total)} document${total === 1 ? "" : "s"} changed in the last 7 days` : "No documents changed this week")
-    : lens === "gaps" ? (total ? `${n(total)} gap${total === 1 ? "" : "s"}: equipment with no documents, documents tied to no equipment` : "No gaps: every document is on equipment, and all equipment has documents")
+    : lens === "gaps" ? (total ? `${n(total)} gap${total === 1 ? "" : "s"}: equipment with no documents, and unit or equipment documents not tied yet` : "No gaps: every unit and equipment document is tied, and all equipment has documents")
     : lens === "team" ? (total ? `${n(total)} update${total === 1 ? "" : "s"} from your team` : "Nothing new from your team")
     : total ? `${n(total)} checked out or in draft` : "Nothing is checked out or in draft";
   if (!total) return `${head}.`;
@@ -402,8 +421,75 @@ export function findOnMap(q: string, nodes: GraphNode[], edges: GraphEdge[] = []
 /** Hover lines for every record, by id: a document's status and the
  *  equipment it's on, a piece of equipment's area and last change, an
  *  area's week, a project's documents. Facts only, a few words each. */
-export function recordLines(nodes: GraphNode[], edges: GraphEdge[], facts: SiteFacts, now = Date.now()): Map<string, string[]> {
+/** What a document covers, as its card says it. */
+const COVERS_WORDS: Record<Reach, string> = {
+  site: "Covers the whole site",
+  unit: "Covers one unit",
+  equipment: "Covers equipment",
+  compare: "For comparison only (another facility's)",
+};
+
+/** "A, B and 3 more". */
+function some(names: string[], max = 2): string {
+  const head = names.slice(0, max).join(", ");
+  return names.length > max ? `${head} and ${names.length - max} more` : head;
+}
+
+/** The site's standards and pairs, for the cards: which sections govern
+ *  which equipment types, which of our documents are compared with
+ *  another facility's, and the folders' names. */
+export interface ReachFacts {
+  rules?: AppliesRule[];
+  /** Graph ids ("doc:..."): another facility's document, and ours. */
+  compares?: Array<{ theirs: string; ours: string }>;
+  folders?: Array<{ id: string; name: string; libraryId?: string }>;
+}
+
+/** One standard that governs a piece of equipment: a document, a folder
+ *  (a code's section) or a whole library, with where it opens. */
+export interface Standard { subject: string; label: string; href: string; kind: "document" | "folder" | "library" }
+
+/** The standards that govern a piece of equipment, by its type, the most
+ *  specific first (a document, then a section, then a library). A rule
+ *  whose subject is gone is left out. */
+export function standardsFor(asset: GraphNode, byId: Map<string, GraphNode>, reach: ReachFacts): Standard[] {
+  if (!reach.rules?.length) return [];
+  const folders = new Map((reach.folders ?? []).map((f) => [f.id, f]));
+  const out: Standard[] = [];
+  for (const subject of rulesFor(reach.rules, categoryOf(asset.label, asset.sub, asset.category))) {
+    if (subject.startsWith("folder:")) {
+      const f = folders.get(subject.slice(7));
+      if (!f) continue;
+      const lib = f.libraryId ? byId.get(`lib:${f.libraryId}`) : undefined;
+      out.push({ subject, label: lib ? `${f.name} (${lib.label})` : f.name, href: f.libraryId ? `/documents/${encodeURIComponent(f.libraryId)}?folderId=${encodeURIComponent(f.id)}` : "#", kind: "folder" });
+    } else {
+      const n = byId.get(subject);
+      if (!n) continue;
+      out.push({ subject, label: n.label, href: n.href, kind: subject.startsWith("doc:") ? "document" : "library" });
+    }
+  }
+  return out;
+}
+
+/** What a document covers, the types it governs and what it is compared
+ *  with, as its card says them. */
+export function reachLines(n: GraphNode, byId: Map<string, GraphNode>, reach: ReachFacts): string[] {
+  const out: string[] = [];
+  const r = n.meta?.reach;
+  if (r && COVERS_WORDS[r]) out.push(n.meta?.reachWhy ? `${COVERS_WORDS[r]}, ${n.meta.reachWhy}` : COVERS_WORDS[r]);
+  if (n.meta?.governs?.length) out.push(`Applies to ${some(n.meta.governs, 3)}`);
+  const with_: string[] = [];
+  for (const c of reach.compares ?? []) {
+    if (c.theirs === n.id) { const o = byId.get(c.ours)?.label; if (o) with_.push(o); }
+    else if (c.ours === n.id) { const t = byId.get(c.theirs)?.label; if (t) with_.push(`${t} (another facility's)`); }
+  }
+  if (with_.length) out.push(`Compared with ${some(with_)}`);
+  return out;
+}
+
+export function recordLines(nodes: GraphNode[], edges: GraphEdge[], facts: SiteFacts, now = Date.now(), reach: ReachFacts = {}): Map<string, string[]> {
   const byId = new Map(nodes.map((n) => [n.id, n]));
+
   const week = new Set(facts.week), drafts = new Set(facts.drafts), out = new Set(facts.out);
   const add = (m: Map<string, Set<string>>, k: string, v: string) => { const s = m.get(k); if (s) s.add(v); else m.set(k, new Set([v])); };
   const docsOfAsset = new Map<string, Set<string>>(), assetsOfDoc = new Map<string, Set<string>>();
@@ -450,10 +536,13 @@ export function recordLines(nodes: GraphNode[], edges: GraphEdge[], facts: SiteF
       l = metaLines(n, now);
       const eq = [...(assetsOfDoc.get(n.id) ?? [])].map((id) => byId.get(id)!.label);
       if (eq.length) l.push(`On ${eq[0]}${eq.length > 1 ? ` and ${eq.length - 1} more` : ""}`);
+      l.push(...reachLines(n, byId, reach));
     } else if (n.type === "asset") {
       const area = areaOf.get(n.id);
       if (area) l.push(`In ${area}`);
       l.push(...over(docsOfAsset.get(n.id) ?? [], false));
+      const std = standardsFor(n, byId, reach);
+      if (std.length) l.push(`${std.length.toLocaleString("en-US")} ${std.length === 1 ? "standard applies" : "standards apply"}`);
     } else if (n.type === "unit") {
       const eq = assetsOfArea.get(n.id) ?? new Set<string>();
       const docs = new Set(docsOfArea.get(n.id) ?? []);

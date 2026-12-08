@@ -17,6 +17,7 @@ import {
   ChevronUp,
   ChevronDown,
   ArrowUpDown,
+  Globe2,
 } from "lucide-react";
 import { LibraryCollection } from "@/types/schema";
 import NodeCover from "@/components/documents/NodeCover";
@@ -63,6 +64,9 @@ interface FolderGridProps {
   onAckPolicy?: (id: string) => void;
   onReviewControl?: (id: string) => void;
   onRetention?: (id: string) => void;
+  /** What the folder covers (the whole site, a unit, equipment, another
+   *  facility's): open to see or change it. Shown to everyone. */
+  onCovers?: (id: string) => void;
   /** Drop a dragged FOLDER onto this folder. The grid refuses self and
    *  descendants before calling — a folder cannot live inside itself. */
   onMoveInto?: (dragId: string, targetId: string) => void;
@@ -106,6 +110,7 @@ export default function FolderGrid({
   onAckPolicy,
   onReviewControl,
   onRetention,
+  onCovers,
   isController,
   selectedIds,
   onTileSelect,
@@ -140,7 +145,7 @@ export default function FolderGrid({
     if (springRef.current) { clearTimeout(springRef.current.timer); springRef.current = null; }
   };
   useEffect(() => clearSpring, []);
-  const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number; above?: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   // Close menus on click outside
@@ -166,42 +171,47 @@ export default function FolderGrid({
       role="menu" className="ui-float ui-float-in absolute z-50 bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl w-56 py-1 overflow-hidden origin-top-right"
       style={contextMenu?.id === id ? { top: 0, left: 0, position: 'relative' } : { top: '100%', right: 0 }}
     >
-      <button onClick={() => { onOpen(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+      <button onClick={() => { onOpen(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
         <FolderOpen className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Open
       </button>
+      {onCovers && (
+        <button onClick={() => { onCovers(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+          <Globe2 className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> What it covers
+        </button>
+      )}
       {isController && (
         <>
           <div className="h-px bg-[var(--color-border)] my-1" />
-          <button onClick={() => { onRename?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+          <button onClick={() => { onRename?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
             <Pencil className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Rename
           </button>
-          <button onClick={() => { onMove?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+          <button onClick={() => { onMove?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
             <ArrowRight className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Move
           </button>
-          <button onClick={() => { onCustomize?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+          <button onClick={() => { onCustomize?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
             <Palette className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Customize
           </button>
           {onReviewCycle && (
-            <button onClick={() => { onReviewCycle(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+            <button onClick={() => { onReviewCycle(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
               <CalendarClock className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Review cycle
             </button>
           )}
           {onAckPolicy && (
-            <button onClick={() => { onAckPolicy(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+            <button onClick={() => { onAckPolicy(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
               <ClipboardCheck className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Read &amp; understood
             </button>
           )}
           {onReviewControl && (
-            <button onClick={() => { onReviewControl(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+            <button onClick={() => { onReviewControl(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
               <ShieldCheck className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Pre-publish review
             </button>
           )}
           {onRetention && (
-            <button onClick={() => { onRetention(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+            <button onClick={() => { onRetention(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
               <Archive className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Retention
             </button>
           )}
-          <button onClick={() => { onPermissions?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
+          <button onClick={() => { onPermissions?.(id); setContextMenu(null); }} role="menuitem" className="w-full text-left px-3 min-h-10 pointer-coarse:min-h-11 text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center">
             <Lock className="w-4 h-4 mr-2 text-[var(--color-text-faint)]" /> Permissions
           </button>
           {onDelete && (
@@ -292,7 +302,7 @@ export default function FolderGrid({
               const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
               setContextMenu(contextMenu?.id === folder.id
                 ? null
-                : { id: folder.id!, x: Math.max(8, r.right - 208), y: r.bottom + 4 });
+                : { id: folder.id!, x: Math.max(8, r.right - 208), y: r.bottom + 4, above: r.top - 4 });
             }}
             className={`ui-hit p-1.5 rounded-lg hover:bg-[var(--color-surface-2)] transition-colors ${contextMenu?.id === folder.id ? 'bg-[var(--color-surface-2)] text-[var(--color-text)]' : 'text-[var(--color-text-faint)] opacity-60 sm:opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
           >
@@ -544,6 +554,14 @@ export default function FolderGrid({
         <div
           className="fixed z-[100]"
           style={{ top: contextMenu.y, left: contextMenu.x }}
+          // No room below (a folder at the bottom of the screen): open it
+          // upward, and keep it on the screen sideways.
+          ref={(el) => {
+            if (!el) return;
+            const h = el.offsetHeight, w = el.offsetWidth;
+            if (contextMenu.y + h > window.innerHeight - 8) el.style.top = `${Math.max(8, (contextMenu.above ?? contextMenu.y) - h)}px`;
+            if (contextMenu.x + w > window.innerWidth - 8) el.style.left = `${Math.max(8, window.innerWidth - w - 8)}px`;
+          }}
           onClick={(e) => e.stopPropagation()}
         >
           {renderMenu(contextMenu.id)}
