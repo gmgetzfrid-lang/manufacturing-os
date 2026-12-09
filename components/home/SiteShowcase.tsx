@@ -61,6 +61,7 @@ import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSy
 import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
 import { reshape, SHAPES, shapeFromSaved, type MapShapeName } from "@/lib/mapShapes";
+import { canGather, gather } from "@/lib/mapGather";
 import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, queryFacets, type QueryChip, type MapCommand, type QueryFacet } from "@/lib/mapQuery";
 import { siteFacts, lensItems, lensSummary, teamLens, recordLines, reachLines, standardsFor, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally, type ReachFacts, type Standard } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
@@ -168,7 +169,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [lens, setLens] = React.useState<Lens | null>(null);
   const [open, setOpen] = React.useState<Set<string>>(new Set());
   const [selected, setSelected] = React.useState<GraphNode | null>(null);
-  const [fly, setFly] = React.useState<{ ids: string[]; nonce: number } | null>(null);
+  const [fly, setFly] = React.useState<{ ids: string[]; nonce: number; island?: boolean } | null>(null);
   const [pending, setPending] = React.useState<{ id: string; back: boolean } | null>(null);
   const [full, setFull] = React.useState(false);
   const [guide, setGuide] = React.useState(false);
@@ -262,6 +263,13 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [mapBox, setMapBox] = React.useState({ w: 0, h: 0 });
   const [overlays, setOverlays] = React.useState<Rect[]>([]);
   const [sheetH, setSheetH] = React.useState(0);
+  /** The phone sheet's head (its least height): the map grows by it while
+   *  something is picked, so the sheet sits under the map instead of
+   *  taking its foot (owner, Dec 9: a picked area had a 120 px sliver). */
+  const [sheetPeek, setSheetPeek] = React.useState(0);
+  /** The map's height with no sheet under it (what the island is shaped
+   *  for on a phone, so it doesn't reshape as the map grows). */
+  const [mapBaseH, setMapBaseH] = React.useState(0);
   // A tapped bubble asks for its group's list: the phone sheet opens all
   // the way for that pick (each tap a new number).
   const [sheetAll, setSheetAll] = React.useState<{ id: string; n: number } | null>(null);
@@ -292,7 +300,51 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   }, [holders]);
   const towerGlobe = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { open, tree }) : null), [graph, tree, open]);
   // The same site in the shape you chose: the points glide there.
-  const globe = React.useMemo(() => (towerGlobe ? reshape(towerGlobe, shape, apart) : null), [towerGlobe, shape, apart]);
+  const shaped = React.useMemo(() => (towerGlobe ? reshape(towerGlobe, shape, apart) : null), [towerGlobe, shape, apart]);
+  // A picked group comes out as an island with all its equipment, room for
+  // every piece (owner, Dec 9: "thats not even close to all the
+  // equipment"). Picking something on the island keeps it; a piece picked
+  // elsewhere brings its type's island; anything else, the ring as it was.
+  const islandWas = React.useRef<string | null>(null);
+  const islandId = React.useMemo(() => {
+    const was = islandWas.current;
+    let next: string | null = null;
+    const id = selected?.id ?? null;
+    if (shaped && id && shaped.info.has(id)) {
+      const holds = (h: string) => canGather(shaped, h);
+      let up: string | null = id, inside = false, guard = 0;
+      while (was && up && guard++ < 64) { if (up === was) { inside = true; break; } up = shaped.info.get(up)?.parentId ?? null; }
+      if (holds(id)) next = id;
+      else if (inside && holds(was!)) next = was;
+      else {
+        const parent = shaped.info.get(id)?.parentId ?? null;
+        if (shaped.info.get(id)?.kind === "asset" && parent && holds(parent)) next = parent;
+      }
+    }
+    islandWas.current = next;
+    return next;
+  }, [shaped, selected?.id]);
+  // As wide as the view it's seen in: a phone's map is a short wide band
+  // between its buttons and the pick's sheet; seen from above, the depth
+  // reads at about 0.8.
+  const islandAspect = React.useMemo(() => {
+    if (!mapBox.w || !mapBox.h) return 1;
+    // A phone: under Shape and Layers (76 px), over the sheet's head (the
+    // map grows by it). Wider: right of the Key on the map's left edge,
+    // and on a desk left of the pick's card.
+    const base = mapBaseH || mapBox.h, vh = typeof window === "undefined" ? 900 : window.innerHeight;
+    const bandH = narrow ? Math.max(base, Math.min(base + 136, vh - 128)) - 228 : mapBox.h - 70;
+    const bandW = mapBox.w - 28 - (wide ? CARD_ROOM : 0) - (narrow ? 0 : 140);
+    return Math.round(Math.max(1, Math.min(2.6, (Math.max(120, bandW) * 0.8) / Math.max(60, bandH))) * 10) / 10;
+  }, [mapBox.w, mapBox.h, narrow, wide, mapBaseH]);
+  const globe = React.useMemo(() => (shaped ? gather(shaped, islandId, shape, islandAspect) : null), [shaped, islandId, shape, islandAspect]);
+  // Letting go of a picked group sends its pieces home: the camera goes
+  // back to the whole site with them, not left on the empty spot.
+  const islandHad = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (islandHad.current && !islandId && !selected) setRefit((r) => r + 1);
+    islandHad.current = islandId;
+  }, [islandId, selected]);
   const shapeSeen = React.useRef(shape);
   React.useEffect(() => {
     if (shapeSeen.current === shape) return;
@@ -456,11 +508,16 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     if (!flyFor || !globe) return;
     const down = new Map<string, string[]>(), up = new Map<string, string>();
     for (const e of globe.edges) { down.set(e.a, [...(down.get(e.a) ?? []), e.b]); up.set(e.b, e.a); }
-    const root = down.has(flyFor.id) ? flyFor.id : up.get(flyFor.id) ?? flyFor.id;
+    let root = down.has(flyFor.id) ? flyFor.id : up.get(flyFor.id) ?? flyFor.id;
+    // A piece on a picked group's island: its slice (its type's pieces and
+    // what it opened), so you keep your place among them.
+    const holder = up.get(flyFor.id);
+    if (globe.island?.has(flyFor.id) && holder && globe.island.has(holder) && globe.info.get(flyFor.id)?.role === "asset") root = holder;
     const ids: string[] = [];
     const walk = (id: string) => { ids.push(id); for (const k of down.get(id) ?? []) walk(k); };
     walk(root);
-    setFly({ ids, nonce: flyFor.nonce });
+    // On a picked group's island: looked at from above.
+    setFly({ ids, nonce: flyFor.nonce, island: !!globe.island?.has(root) });
   }, [flyFor, globe]);
   // Find's Enter opened what holds a few folded matches: fly to them once
   // they're drawn.
@@ -624,13 +681,19 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const setFind = (text: string) => { setQ(text); setQd(text); setActive(-1); setFindAll(false); setFindShut(false); };
   const findOpen = searching && !findShut;
   // Once the matches settle, the camera frames them (not on every letter).
+  // Not once one is picked (the list shut): picking opens and gathers
+  // things, which moves the matches, and the camera stays on the pick
+  // (owner, Dec 9: a tap on a pump threw the view out to the whole site).
+  // With something picked, only new words frame the matches again.
   const ringKey = React.useMemo(() => [...placed.ring].sort().join("|"), [placed.ring]);
+  const framedFor = React.useRef("");
+  const pickedNow = !!selected;
   React.useEffect(() => {
-    if (!searching) { setFindFrame(null); return; }
-    if (!ringKey) return;
-    const t = window.setTimeout(() => setFindFrame(Date.now()), 450);
+    if (!searching) { setFindFrame(null); framedFor.current = ""; return; }
+    if (!ringKey || findShut || (pickedNow && framedFor.current === qd)) return;
+    const t = window.setTimeout(() => { framedFor.current = qd; setFindFrame(Date.now()); }, 450);
     return () => window.clearTimeout(t);
-  }, [searching, ringKey]);
+  }, [searching, ringKey, findShut, pickedNow, qd]);
   /** Ways to narrow the matches (area, type, kind, status), with counts. */
   const facets = React.useMemo<QueryFacet[]>(() => (graph && parsed && !parsed.command && placed.list.length >= 4 ? queryFacets(placed.list, parsed, graph.nodes, graph.edges, wide ? 4 : 3) : []), [graph, parsed, placed.list, wide]);
   // A phone stacks the list under the map: picking from the list brings the
@@ -798,6 +861,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
 
   // ── The phone sheet, and what lies over the map ──────────────────────
   const sheetOn = narrow && !full && !!selected && !!globe;
+  React.useEffect(() => { if (!sheetOn && mapBox.h) setMapBaseH(mapBox.h); }, [sheetOn, mapBox.h]);
   /** On a desk the pick's card floats on the map's edge (the map keeps its
    *  width); in between it sits under the map; a phone has the sheet. */
   const floatCard = wide && !!selected && !!globe;
@@ -1051,7 +1115,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
         {/* The map: the panel's whole width. On a desk what it lights and
             Find sit in a row above it and its list runs under it in columns;
             on a phone they follow it, as before. */}
-        <div ref={setMapEl} className={`@container/map relative min-w-0 scroll-mt-2 order-1 @[56rem]/site:order-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[360px] sm:h-[440px] @[56rem]/site:h-[600px]"} ${nightMap ? "dark text-[var(--color-text)]" : ""}`}>
+        <div ref={setMapEl} style={{ "--sheet-peek": sheetOn ? `${sheetPeek || 136}px` : "0px" } as React.CSSProperties}
+          className={`@container/map relative min-w-0 scroll-mt-2 order-1 @[56rem]/site:order-2 ${full ? "flex-1 min-h-[45dvh]" : "h-[max(360px,min(calc(360px+var(--sheet-peek)),calc(100dvh-128px)))] sm:h-[max(440px,min(calc(440px+var(--sheet-peek)),calc(100dvh-128px)))] @[56rem]/site:h-[600px]"} ${nightMap ? "dark text-[var(--color-text)]" : ""}`}>
 
           <Suspense fallback={<span aria-hidden className="site-loading absolute inset-4 rounded-xl" />}>
             <SiteMap3D
@@ -1240,7 +1305,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           {sheetOn && selected && !present && (
             <PhoneSheet title={clean(selected.label)} kindLine={kindLine} up={up.label} openAll={sheetAll?.id === selected.id ? sheetAll.n : 0}
               onUp={() => (up.id ? select(up.id) : goSite())}
-              href={(selRec ?? selected).href} onClose={clearPick} mapH={mapBox.h} deep={deep} reduced={reduced} onHeight={setSheetH}>
+              href={(selRec ?? selected).href} onClose={clearPick} mapH={mapBox.h} deep={deep} reduced={reduced} onHeight={setSheetH} onPeek={setSheetPeek}>
               {card(true)}
             </PhoneSheet>
           )}
@@ -1926,9 +1991,11 @@ function TiedRing({ pct }: { pct: number }) {
  *  a level, Open, close; the name; its kind and first fact. Tap the grab
  *  bar or the name for all of it (85% of the map); swipe down to go back
  *  to the peek, and again to let go. */
-function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, reduced, onHeight, openAll = 0, children }: {
+function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, reduced, onHeight, onPeek, openAll = 0, children }: {
   title: string; kindLine: string; up: string; onUp: () => void; href: string; onClose: () => void;
   mapH: number; deep: boolean; reduced: boolean; onHeight: (px: number) => void;
+  /** Its head's height (what it takes when not opened all the way). */
+  onPeek?: (px: number) => void;
   /** Each new number opens the sheet all the way (a tapped bubble asked
    *  for the list). */
   openAll?: number; children: React.ReactNode;
@@ -1949,6 +2016,7 @@ function PhoneSheet({ title, kindLine, up, onUp, href, onClose, mapH, deep, redu
   }, []);
   const h = all ? Math.max(peekH, Math.round(mapH * 0.85)) : peekH;
   React.useEffect(() => { onHeight(h); }, [h, onHeight]);
+  React.useEffect(() => { onPeek?.(peekH); }, [peekH, onPeek]);
   React.useEffect(() => () => onHeight(0), [onHeight]);
   // Out over 180 ms, then let go (at once with reduced motion; a timer in
   // case the transition never reports its end).

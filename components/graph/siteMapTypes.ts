@@ -43,8 +43,10 @@ export interface SiteMapProps {
   frame: GraphNode[] | null;
   /** Bump to frame the whole site again ("Site" crumb, Whole site chip). */
   refit?: number;
-  /** Fly to these points (a pick and what's around it, Find's matches). */
-  flyTo: { ids: string[]; nonce: number } | null;
+  /** Fly to these points (a pick and what's around it, Find's matches).
+   *  `island`: a picked group's island, looked at from straight above (on
+   *  the ball, face on), so its rows don't squash together. */
+  flyTo: { ids: string[]; nonce: number; island?: boolean } | null;
   tone: "light" | "dark";
   selectedId: string | null;
   /** Lit things: id on the map → status color, and how serious. */
