@@ -46,6 +46,8 @@ const SIZES = {
   xl: "max-w-4xl",
   "2xl": "max-w-6xl",
   full: "max-w-[min(96vw,1400px)]",
+  /** As big as the screen allows (a 3D view): edge to edge on a phone. */
+  screen: "max-w-[min(98vw,2000px)] h-[94vh] max-sm:max-w-none max-sm:h-full max-sm:rounded-none max-sm:border-0",
 } as const;
 export type ModalSize = keyof typeof SIZES;
 
@@ -91,7 +93,7 @@ export function Modal({
   if (typeof document === "undefined") return null;
   return createPortal(
     <div
-      className="fixed inset-0 flex items-center justify-center p-4"
+      className={`fixed inset-0 flex items-center justify-center ${size === "screen" ? "p-0 sm:p-4" : "p-4"}`}
       style={{ zIndex }}
       role="dialog"
       aria-modal="true"
@@ -104,7 +106,7 @@ export function Modal({
       />
       <div
         ref={panel}
-        className={`relative w-full ${SIZES[size]} max-h-[90vh] flex flex-col bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl ui-float ui-float-in ${className}`}
+        className={`relative w-full ${SIZES[size]} ${size === "screen" ? "max-h-none" : "max-h-[90vh]"} flex flex-col bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl ui-float ui-float-in ${className}`}
       >
         {children}
       </div>

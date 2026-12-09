@@ -126,6 +126,12 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
   }, [units, siteTags]);
 
   const pfdsFor = React.useCallback((code: string) => (maps ?? []).filter((m) => m.map.unit_code === code), [maps]);
+  /** The unit's own equipment (registry ids): a flow is drawn on its
+   *  island only when both ends are among them. */
+  const ownOf = React.useCallback((code: string) => new Set((units.get(code)?.assets ?? []).map((a) => a.id)), [units]);
+
+  /** A unit's flows, for its 3D view. */
+  const flowsFor = React.useCallback((code: string): MapFlow[] => (maps ?? []).filter((m) => m.map.unit_code === code).flatMap((m) => flowArcs(m, assetOf(m))), [maps, assetOf]);
 
   const flows: MapFlow[] = React.useMemo(() => {
     if (!maps?.length) return [];
@@ -164,5 +170,5 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
   const onSaved = React.useCallback((p: UnitPfd) => setMaps((ms) => [p, ...(ms ?? []).filter((m) => m.map.id !== p.map.id)]), []);
   const onRemoved = React.useCallback((id: string) => setMaps((ms) => (ms ?? []).filter((m) => m.map.id !== id)), []);
 
-  return { ready: maps !== null && maps !== undefined, pfdsFor, docsFor, assetOf, flows, hoverLines, shown, setShown, onSaved, onRemoved };
+  return { ready: maps !== null && maps !== undefined, pfdsFor, docsFor, assetOf, ownOf, flows, flowsFor, hoverLines, shown, setShown, onSaved, onRemoved };
 }

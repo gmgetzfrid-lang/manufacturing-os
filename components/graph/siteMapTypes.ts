@@ -91,11 +91,6 @@ export interface SiteMapProps {
    *  (equipment on a document, a document on a project) are drawn as
    *  lifted arcs across the tree. */
   ties?: GraphEdge[];
-  /** A unit's process flow read off its PFD (Beta): a lifted arc from one
-   *  piece of equipment to the next in the stream's color, lights running
-   *  the way it flows. Dashed until a person checks it against the
-   *  drawing. a and b are record ids ("asset:<id>"). */
-  flows?: MapFlow[];
   /** Counts on structural points (areas, types, projects, libraries). */
   badges?: Map<string, { n: number; sev: LitSev }>;
   /** Collapsed: only the roots stand, each saying what it holds; what
@@ -162,4 +157,9 @@ export interface MapFlow {
   checked: boolean;
   /** No arrow on the drawing: joined, which way unknown (no light runs it). */
   undirected?: boolean;
+  /** The stream's name on the drawing, when it has one ("CRUDE FEED"). */
+  stream?: string | null;
+  /** Where each end sits on the drawing (sheet, across, down), so the flow
+   *  is laid out in the drawing's order where the flow allows. */
+  at?: { a?: readonly [number, number, number]; b?: readonly [number, number, number] };
 }

@@ -1621,29 +1621,6 @@ export default function SiteMap3D(props: SiteMapProps) {
           }
         }
       };
-      // A unit's process flow (Beta): each arc's two ends as drawn points.
-      let flowsSeen: unknown = null, flowsGlobe: unknown = null;
-      let flowArcs: Array<{ a: number; b: number; c: [number, number, number] | null; checked: boolean; seed: number; joined: boolean }> = [];
-      /** The drawn point whose flows step forward (pointed at or picked). */
-      let flowHit: number | null = null;
-      const syncFlows = () => {
-        const fl = live.current.flows, g = live.current.globe;
-        if (fl === flowsSeen && g === flowsGlobe && flowArcs.every((f) => f.a < ids.length && f.b < ids.length)) return;
-        flowsSeen = fl; flowsGlobe = g; flowArcs = [];
-        const place = g.place;
-        if (!fl?.length || !place) return;
-        const seen = new Set<string>();
-        for (const f of fl) {
-          const pa = place.get(f.a), pb = place.get(f.b);
-          const ia = pa ? idx.get(pa) : undefined, ib = pb ? idx.get(pb) : undefined;
-          if (ia === undefined || ib === undefined || ia === ib || seen.has(`${ia}>${ib}`)) continue;
-          seen.add(`${ia}>${ib}`);
-          // Black on the drawing is the page's ink here (light on a dark map).
-          const c = /^#?(000000|000)$/i.test(f.color) || !/^#[0-9a-f]{6}$/i.test(f.color) ? null : hexLin(f.color);
-          flowArcs.push({ a: ia, b: ib, c, checked: f.checked, seed: (flowArcs.length * 0.37) % 1, joined: !!f.undirected });
-          if (flowArcs.length >= 300) break;
-        }
-      };
       // Trace: the branch from the site down to what you point at.
       let traceKey = "";
       let chain: number[] = [];
@@ -2296,7 +2273,6 @@ export default function SiteMap3D(props: SiteMapProps) {
         syncWatch();
         syncIsolate();
         syncFocus();
-        syncFlows();
         syncCamera(now);
         syncArrivals(now);
         // Play pressed: the turn starts now (no wait).
@@ -3115,32 +3091,6 @@ export default function SiteMap3D(props: SiteMapProps) {
           }
           if (tieEnds.length) arcs.visible = false;
         }
-        // A unit's process flow (Beta): lifted arcs in the stream's color,
-        // dashed until a person checks them against the drawing. Point at
-        // (or pick) a piece of equipment and its own flows step forward,
-        // the rest step back, so one line can be followed through the web.
-        const flowAt = hoverEff ?? selIdx;
-        flowHit = flowAt !== null && flowArcs.some((f) => f.a === flowAt || f.b === flowAt) ? flowAt : null;
-        for (const f of flowArcs) {
-          const sa = st.get(ids[f.a]), sb = st.get(ids[f.b]);
-          if (!sa || !sb) continue;
-          const fade = Math.min(sa.fade * (1 - sa.fold), sb.fade * (1 - sb.fold));
-          if (fade < 0.05) continue;
-          const mine = flowHit === null ? null : f.a === flowHit || f.b === flowHit;
-          const alpha = (dk ? 0.85 : 0.78) * fade * (mine === false ? 0.16 : 1);
-          const width = (f.checked ? 2 : 1.5) + (mine ? 1 : 0);
-          const len = Math.hypot(sb.x - sa.x, sb.y - sa.y, sb.z - sa.z);
-          const mx = (sa.x + sb.x) / 2, mz = (sa.z + sb.z) / 2, my = Math.max(sa.y, sb.y) + Math.min(260, 24 + len * 0.3);
-          let px0 = sa.x, py0 = sa.y, pz0 = sa.z;
-          for (let k = 1; k <= 24; k++) {
-            const t = k / 24, u = 1 - t;
-            const x = u * u * sa.x + 2 * u * t * mx + t * t * sb.x;
-            const y = u * u * sa.y + 2 * u * t * my + t * t * sb.y;
-            const z = u * u * sa.z + 2 * u * t * mz + t * t * sb.z;
-            if (f.checked || k % 3 !== 0) rib(px0, py0, pz0, x, y, z, f.c ?? traceRgb, alpha, width, 1);
-            px0 = x; py0 = y; pz0 = z;
-          }
-        }
         // The way down to what you point at (or the pick, once it lands):
         // follows the pulse down the branch.
         if (branchOn && chain.length > 1) {
@@ -3257,19 +3207,6 @@ export default function SiteMap3D(props: SiteMapProps) {
             });
             anim = true;
           }
-        }
-        // The process flow's lights: one runs each arc the way it flows.
-        if (flowArcs.length && P.motion !== false && !reduced && !flight) {
-          for (const f of flowArcs) {
-            const sa = st.get(ids[f.a]), sb = st.get(ids[f.b]);
-            if (!sa || !sb || sa.fade < 0.5 || sb.fade < 0.5) continue;
-            if (f.joined || (flowHit !== null && f.a !== flowHit && f.b !== flowHit)) continue;
-            const len = Math.hypot(sb.x - sa.x, sb.y - sa.y, sb.z - sa.z);
-            const mx = (sa.x + sb.x) / 2, mz = (sa.z + sb.z) / 2, my = Math.max(sa.y, sb.y) + Math.min(260, 24 + len * 0.3);
-            const ph = (now / 2600 + f.seed) % 1, e = ease.inOut(ph), u = 1 - e;
-            putSpark(u * u * sa.x + 2 * u * e * mx + e * e * sb.x, u * u * sa.y + 2 * u * e * my + e * e * sb.y, u * u * sa.z + 2 * u * e * mz + e * e * sb.z, 5, f.c ?? traceRgb, Math.sin(Math.PI * ph) * (dk ? 0.95 : 0.85));
-          }
-          anim = true;
         }
         sparkMesh.count = spc;
         if (spc) {

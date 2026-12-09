@@ -273,17 +273,61 @@ export function matchThings(things: ReadonlyArray<Pick<PfdBookThing, "key" | "ta
 
 /** The flows to draw on the map: those between two pieces of registry
  *  equipment, not ones a person said are wrong. Record ids "asset:<id>". */
-export function flowArcs(pfd: UnitPfd, assetOf: Map<string, string>): Array<{ key: string; a: string; b: string; color: string; checked: boolean; undirected: boolean }> {
-  const out: Array<{ key: string; a: string; b: string; color: string; checked: boolean; undirected: boolean }> = [];
+type Spot = readonly [number, number, number];
+export function flowArcs(pfd: UnitPfd, assetOf: Map<string, string>): Array<{ key: string; a: string; b: string; color: string; checked: boolean; undirected: boolean; stream: string | null; at: { a?: Spot; b?: Spot } }> {
+  const out: Array<{ key: string; a: string; b: string; color: string; checked: boolean; undirected: boolean; stream: string | null; at: { a?: Spot; b?: Spot } }> = [];
+  // Where each piece is first drawn: sheet, then the middle of its tag.
+  const spot = new Map<string, Spot>();
+  for (const t of pfd.map.book.things) { const s = t.seen?.[0]; if (s) spot.set(t.key, [s.page, (s.box[0] + s.box[2]) / 2, (s.box[1] + s.box[3]) / 2]); }
   for (const it of pfd.items) {
     if (it.kind !== "link" || it.verdict === "wrong") continue;
     const l = it.data as PfdBookLink;
     if (l.nc || l.oos) continue;
     const a = assetOf.get(l.from), b = assetOf.get(l.to);
     if (!a || !b || a === b) continue;
-    out.push({ key: `${pfd.map.id}:${it.key}`, a: `asset:${a}`, b: `asset:${b}`, color: l.color, checked: it.verdict === "right", undirected: l.undirected });
+    out.push({ key: `${pfd.map.id}:${it.key}`, a: `asset:${a}`, b: `asset:${b}`, color: l.color, checked: it.verdict === "right", undirected: l.undirected, stream: l.stream ?? null, at: { a: spot.get(l.from), b: spot.get(l.to) } });
   }
   return out;
+}
+
+/** Where each line of a unit's drawing ends up in its 3D flow: drawn
+ *  (both ends its own equipment), or not, and why. The same rules as
+ *  flowArcs, so the card says what the view shows. */
+export interface FlowTally { links: number; drawn: number; wrong: number; shut: number; away: number; unknown: number }
+export function flowTally(pfds: ReadonlyArray<UnitPfd>, assetOf: (pfd: UnitPfd) => Map<string, string>, own: ReadonlySet<string>): FlowTally {
+  const t: FlowTally = { links: 0, drawn: 0, wrong: 0, shut: 0, away: 0, unknown: 0 };
+  for (const p of pfds) {
+    const A = assetOf(p);
+    const seen = new Set<string>();
+    for (const it of p.items) {
+      if (it.kind !== "link") continue;
+      t.links++;
+      const l = it.data as PfdBookLink;
+      if (it.verdict === "wrong") { t.wrong++; continue; }
+      if (l.nc || l.oos) { t.shut++; continue; }
+      const a = A.get(l.from), b = A.get(l.to);
+      if (!a || !b || a === b) { t.unknown++; continue; }
+      if (!own.has(a) || !own.has(b)) { t.away++; continue; }
+      // One line per pair and way, as the map draws it.
+      if (seen.has(`${a}>${b}`)) continue;
+      seen.add(`${a}>${b}`);
+      t.drawn++;
+    }
+  }
+  return t;
+}
+
+/** The switch's hint: what's drawn, and why the rest isn't. */
+export function flowTallyWords(t: FlowTally): string {
+  const n = (x: number) => x.toLocaleString("en-US");
+  const head = t.drawn === t.links ? `${n(t.links)} flows drawn.` : `${n(t.drawn)} of ${n(t.links)} lines drawn.`;
+  const why = [
+    t.shut ? `${n(t.shut)} closed or out of service` : "",
+    t.away ? `${n(t.away)} to another unit` : "",
+    t.unknown ? `${n(t.unknown)} to a tag not in the registry` : "",
+    t.wrong ? `${n(t.wrong)} marked wrong` : "",
+  ].filter(Boolean);
+  return why.length ? `${head} Not drawn: ${why.join(", ")}.` : head;
 }
 
 /** What to check next: unchecked first, sure ones before guesses, in the

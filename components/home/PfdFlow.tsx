@@ -11,20 +11,24 @@
 // how far it has got and who can help.
 
 import React from "react";
-import { Check, CircleHelp, Route, X as XIcon, ChevronLeft, ChevronRight } from "lucide-react";
+import { Check, CircleHelp, Route, X as XIcon, ChevronLeft, ChevronRight, Box as BoxIcon } from "lucide-react";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
 import { heroPrimary, heroQuiet } from "@/components/ui/PageHero";
 import { btnDanger } from "@/components/admin/kit";
 import { ProgressRing } from "@/components/ui/Rings";
 import { StatusTag } from "@/components/cockpit/ui";
 import type { PfdBookLink, PfdBookBypass, PfdSeen } from "@/lib/pfd/book";
+import type { FlowViewLine, FlowViewPiece } from "@/components/graph/FlowView3D";
+import type { FlowHint } from "@/lib/flowLayout";
 import type { Box, Pt } from "@/lib/pfd/vectors";
 import {
-  PFD_CHECKERS, checkOrder, checkPfdItem, claimDoubt, claimWords, pfdProgress, progressWords, removeUnitPfd, saveUnitPfd, thingName,
+  PFD_CHECKERS, checkOrder, checkPfdItem, claimDoubt, claimWords, flowTally, flowTallyWords, pfdProgress, progressWords, removeUnitPfd, saveUnitPfd, thingName,
   type PfdItemRow, type PfdVerdict, type UnitPfd,
 } from "@/lib/pfdMaps";
 
 export interface PfdDocRef { id: string; label: string; title?: string | null }
+
+const FlowView3D = React.lazy(() => import("@/components/graph/FlowView3D"));
 
 const caption = "text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]";
 const linkBtn = "inline-flex items-center min-h-8 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-link)] hover:underline";
@@ -72,7 +76,7 @@ function Switch({ on, onToggle, label, hint }: { on: boolean; onToggle: () => vo
 type Reading = { docId: string; share: number; words: string; ctl: AbortController };
 
 /** The section on a unit's card. */
-export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, onShown, canVerify, uid, userName, assetOf, onSaved, onRemoved }: {
+export function PfdFlowSection({ orgId, unitCode, unitLabel, docs, otherDocs, pfds, shown, onShown, canVerify, uid, userName, assetOf, own, lines, pieceOf, dark, reduced, onOpenRecord, onSaved, onRemoved }: {
   orgId: string; unitCode: string;
   /** The unit's documents that read as PFDs. */
   docs: PfdDocRef[];
@@ -83,6 +87,18 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
   canVerify: boolean; uid: string | null; userName: string | null;
   /** Drawing thing key ("tag:E-101") to registry asset id. */
   assetOf: (pfd: UnitPfd) => Map<string, string>;
+  /** The unit's own equipment (registry ids). */
+  own: ReadonlySet<string>;
+  /** The unit's name ("Crude Unit"). */
+  unitLabel: string;
+  /** The unit's flows (record ids at each end), for the 3D view. */
+  lines: ReadonlyArray<FlowViewLine & { at?: { a?: readonly [number, number, number]; b?: readonly [number, number, number] } }>;
+  /** What a record is: its tag, name and symbol. */
+  pieceOf: (id: string) => FlowViewPiece | null;
+  dark: boolean;
+  reduced: boolean;
+  /** Open a record's own page. */
+  onOpenRecord: (id: string) => void;
   onSaved: (pfd: UnitPfd) => void;
   onRemoved: (mapId: string) => void;
 }) {
@@ -91,6 +107,7 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
   const [checking, setChecking] = React.useState<{ pfd: UnitPfd; readOnly: boolean } | null>(null);
   const [picking, setPicking] = React.useState(false);
   const [removing, setRemoving] = React.useState<UnitPfd | null>(null);
+  const [view3d, setView3d] = React.useState(false);
   // A read in progress stops when the card closes (not when it moves on).
   const running = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => running.current?.abort(), []);
@@ -131,8 +148,7 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
   const prog = pfdProgress(all);
   const mapped = new Set(pfds.map((p) => p.map.document_id));
   const unmapped = docs.filter((d) => !mapped.has(d.id));
-  const onMap = pfds.reduce((n, p) => { const a = assetOf(p); return n + p.items.filter((i) => i.kind === "link" && i.verdict !== "wrong" && a.has((i.data as PfdBookLink).from) && a.has((i.data as PfdBookLink).to)).length; }, 0);
-  const links = all.filter((i) => i.kind === "link").length;
+  const tally = flowTally(pfds, assetOf, own);
 
   // No drawing reads as a PFD: one quiet way to map one anyway.
   if (!pfds.length && !unmapped.length && !reading) {
@@ -190,8 +206,17 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
         </div>
       ) : (
         <div className="mt-1">
-          <Switch on={shown} onToggle={() => onShown(!shown)} label="Show the flow on the map"
-            hint={onMap === links ? `${links.toLocaleString("en-US")} flows, unverified ones dashed` : `${onMap.toLocaleString("en-US")} of ${links.toLocaleString("en-US")} flows join equipment in the registry and are drawn`} />
+          <Switch on={shown} onToggle={() => { const on = !shown; onShown(on); if (on) setView3d(true); }} label="Show the flow in 3D"
+            hint={flowTallyWords(tally)} />
+          {shown && (
+            <button type="button" onClick={() => setView3d(true)} className={`${heroQuiet} mt-1 gap-1.5`}>
+              <BoxIcon aria-hidden className="w-4 h-4" /> Open the 3D flow
+            </button>
+          )}
+          {view3d && (
+            <Flow3DModal unitLabel={unitLabel} pfds={pfds} tally={flowTallyWords(tally)} lines={lines} pieceOf={pieceOf} dark={dark} reduced={reduced}
+              onOpenRecord={(id) => { setView3d(false); onOpenRecord(id); }} onClose={() => setView3d(false)} />
+          )}
           <div className="mt-1 flex items-center gap-3">
             <ProgressRing value={prog.checked} max={prog.total} size={40} stroke={4} label={`${progressWords(prog)}`} />
             <p className="min-w-0 text-body text-[var(--color-text)]">
@@ -370,6 +395,48 @@ function SheetPart({ docId, seen, size, fromBox, toLabel, fromLabel }: {
     </>
   );
 }
+
+/** The unit's flow in 3D, as big as the screen allows (owner, Dec 9: "I
+ *  want a 3d representation and you can take up as much room as you
+ *  need"). Beta and Unverified stay on it. */
+function Flow3DModal({ unitLabel, pfds, tally, lines, pieceOf, dark, reduced, onOpenRecord, onClose }: {
+  unitLabel: string; pfds: UnitPfd[]; tally: string;
+  lines: ReadonlyArray<FlowViewLine & { at?: { a?: readonly [number, number, number]; b?: readonly [number, number, number] } }>;
+  pieceOf: (id: string) => FlowViewPiece | null;
+  dark: boolean; reduced: boolean;
+  onOpenRecord: (id: string) => void; onClose: () => void;
+}) {
+  const hint: FlowHint = React.useMemo(() => {
+    const spot = new Map<string, readonly [number, number, number]>();
+    for (const l of lines) {
+      if (l.at?.a && !spot.has(l.a)) spot.set(l.a, l.at.a);
+      if (l.at?.b && !spot.has(l.b)) spot.set(l.b, l.at.b);
+    }
+    return (id: string) => spot.get(id);
+  }, [lines]);
+  const titleId = React.useId();
+  return (
+    <Modal onClose={onClose} size="screen" labelledBy={titleId}>
+      <div className="flex items-start gap-3 px-4 sm:px-5 py-3 border-b border-[var(--color-border)] shrink-0">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h2 id={titleId} className="font-display text-section font-semibold text-[var(--color-text)]">{unitLabel} · Process flow</h2>
+            <BetaTag />
+            {pfds.length > 0 && <CheckedTag pfd={pfds.find((p) => p.map.status !== "verified") ?? pfds[0]} />}
+          </div>
+          <p className="mt-0.5 text-caption text-[var(--color-text-muted)]">{tally} <span className="max-sm:hidden">Drag to turn it, scroll or pinch to come closer, point at or click a piece to follow its lines.</span><span className="sm:hidden">Drag to turn, pinch to zoom, tap a piece.</span></p>
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close the 3D flow" className="ui-press -mr-1.5 grid place-items-center w-10 h-10 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)]">
+          <XIcon aria-hidden className="w-5 h-5" />
+        </button>
+      </div>
+      <React.Suspense fallback={<p role="status" className="p-5 text-body text-[var(--color-text-muted)]">Drawing the flow…</p>}>
+        <FlowView3D lines={lines} piece={pieceOf} hint={hint} dark={dark} reduced={reduced} onOpen={onOpenRecord} />
+      </React.Suspense>
+    </Modal>
+  );
+}
+
 
 /** Check the read, claim by claim, against the drawing. */
 export function PfdCheck({ pfd, readOnly, docLabel, assetOf, uid, userName, onChange, onClose }: {

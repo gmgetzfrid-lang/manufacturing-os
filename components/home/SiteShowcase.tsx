@@ -58,6 +58,7 @@ import { themeColor, TYPE_ROLE, EQUIP, type MapRole, type EquipKind } from "@/co
 import { KindMark } from "@/components/graph/KindMark";
 import { MapKeyBody, KeySwatches, KeyDots, KEY_KINDS, RING_ROLES, keyRoom, type KeyData, type KeyLit } from "@/components/graph/MapKey";
 import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
+import { equipIconOf } from "@/components/graph/equipColor";
 import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
 import { reshape, SHAPES, shapeFromSaved, type MapShapeName } from "@/lib/mapShapes";
@@ -948,13 +949,32 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     const out = sheetOn && sheetH ? [...overlays, { x: 0, y: mapBox.h - sheetH, w: mapBox.w, h: sheetH }] : overlays;
     return findRect ? [...out, findRect] : out;
   }, [overlays, sheetOn, sheetH, mapBox, findRect]);
-  // How much of the map's width the crumbs leave clear: both 12 px edges,
-  // or, with something on the top-right corner (the phone's Layers), up to
-  // 8 px short of it.
-  const crumbClear = React.useMemo(() => {
-    let left = Infinity;
-    for (const r of overlays) if (r.y < 56 && r.x > mapBox.w / 2) left = Math.min(left, r.x);
-    return left === Infinity ? 24 : mapBox.w - left + 20;
+  // The picked unit's flow, for its 3D view: its lines (kept, so the view
+  // isn't built again on every change of the map) and what each piece is.
+  const flowUnit = (() => { const r = selected ? selected.ref ?? selected.id : null; return r?.startsWith("cbunit:") ? r.slice(7) : null; })();
+  // Only lines between the unit's own equipment, as the card's count says.
+  const { flowsFor, ownOf } = pfd;
+  const flowLines = React.useMemo(() => {
+    if (!flowUnit) return [];
+    const own = ownOf(flowUnit), id = (k: string) => k.replace(/^asset:/, "");
+    return flowsFor(flowUnit).filter((l) => own.has(id(l.a)) && own.has(id(l.b)));
+  }, [flowUnit, flowsFor, ownOf]);
+  const pieceOf = React.useCallback((id: string) => {
+    const n = byId.get(id);
+    if (!n) return null;
+    return { tag: clean(n.label), name: n.sub && n.sub !== n.category ? n.sub : null, icon: equipIconOf(n) };
+  }, [byId]);
+  const openRecord = React.useCallback((id: string) => { const n = byId.get(id); if (n) onOpen(n); }, [byId, onOpen]);
+
+  // Where the crumbs go: the top-left corner, up to 8 px short of what
+  // sits on the top-right (the phone's Shape, Layers and Key). Where that
+  // leaves no room for Back and a name (a 320 px phone), a row under it,
+  // not behind it.
+  const crumbAt = React.useMemo(() => {
+    let left = Infinity, below = 0;
+    for (const r of overlays) if (r.y < 56 && r.x > 24) { left = Math.min(left, r.x); below = Math.max(below, r.y + r.h); }
+    if (left === Infinity) return { clear: 24, top: 12 };
+    return left - 20 >= 150 ? { clear: mapBox.w - left + 20, top: 12 } : { clear: 24, top: below + 8 };
   }, [overlays, mapBox.w]);
 
   // ── States before the map ─────────────────────────────────────────────
@@ -1057,7 +1077,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
         <PfdFlowSection orgId={activeOrgId} unitCode={unitCode} docs={unitDocs?.pfd ?? []} otherDocs={unitDocs?.other ?? []}
           pfds={pfd.pfdsFor(unitCode)} shown={pfd.shown.has(unitCode)} onShown={(on) => pfd.setShown(unitCode, on)}
           canVerify={canVerifyPfd(roles)} uid={uid} userName={(uid && cachedProfile(uid)?.displayName) || userEmail}
-          assetOf={pfd.assetOf} onSaved={pfd.onSaved} onRemoved={pfd.onRemoved} />
+          assetOf={pfd.assetOf} own={pfd.ownOf(unitCode)} unitLabel={clean(selected?.label ?? "This unit")} lines={flowLines} pieceOf={pieceOf} dark={deep} reduced={reduced} onOpenRecord={openRecord}
+          onSaved={pfd.onSaved} onRemoved={pfd.onRemoved} />
       ) : null} />
   );
 
@@ -1186,14 +1207,14 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
               meta={meta} labels={names} motion={play} play={play} spin={spin} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid} nest={nest}
-              preview={preview} viewInset={sheetOn ? sheetH : 0} showcase flows={pfd.flows}
+              preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
               onSelect={onSelect} onBadge={(n) => { onSelect(n); setSheetAll((x) => ({ id: n.id, n: (x?.n ?? 0) + 1 })); }} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
             />
           </Suspense>
           {/* Where you are: the pick's chain, Back; or the way back to the
               whole site once the view has moved off it. */}
           <MapCrumbs chain={chain} back={backTo ? { id: backTo.id, label: backTo.label } : null} onBack={goBack}
-            onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} clear={crumbClear} />
+            onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} clear={crumbAt.clear} top={crumbAt.top} />
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
           <div data-avoid className="absolute right-3 top-3 z-20 flex items-start gap-2 @[30rem]/site:hidden">
@@ -1797,7 +1818,7 @@ function MapGuide({ onClose, team, pfd = false }: { onClose: () => void; team: b
     ["Explain", "Beside the title: what this view shows, in a few lines."],
     ["Only this", "On a picked thing's card: only its branch, the rest set aside. Show everything brings it back."],
     ["Watch", "On the card: a dashed ring marks it on the map. Your starred documents are ringed too."],
-    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. Dashed: not checked yet."] as [string, string]] : []),
+    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. With it on, Open the 3D flow shows the unit's flow on its own, as big as the screen: each piece drawn as what it is with its tag, the pipes in the drawing's stream colors running left to right (top to bottom on a phone), a line that runs back arching over the top. Point at a piece, or tap it, to light its own lines and see what feeds it and what it feeds; nothing moves until you do."] as [string, string]] : []),
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
     ["Key", "What each color and symbol is, for this view. Each equipment type has its own color."],

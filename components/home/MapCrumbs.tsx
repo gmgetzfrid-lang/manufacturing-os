@@ -29,7 +29,7 @@ const fade = "transition-[opacity,translate] duration-[160ms] ease-[var(--ease-o
 const enterX = `${fade} starting:-translate-x-2`;
 const enterY = `${fade} starting:-translate-y-2`;
 
-export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole, onWhole, narrow, clear = 24 }: {
+export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole, onWhole, narrow, clear = 24, top = 12 }: {
   /** The pick's chain, top first, without the site; [] when the site
    *  itself is picked; null when nothing is. */
   chain: Crumb[] | null;
@@ -48,6 +48,9 @@ export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole,
   /** How much of the map's width to leave clear (its two 12 px edges,
    *  plus whatever sits on the top-right corner). */
   clear?: number;
+  /** How far down the map's top edge (px): 12, or under the phone's
+   *  corner buttons when they leave no room beside them. */
+  top?: number;
 }) {
   const all = React.useMemo(() => (chain ? [SITE, ...chain] : []), [chain]);
   const key = all.map((c) => c.id).join("|");
@@ -103,7 +106,7 @@ export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole,
     <>
       <p className="sr-only" aria-live="polite">{said}</p>
       {chain ? (
-        <div ref={outer} className="absolute left-3 top-3 z-20" style={{ maxWidth: `calc(100% - ${clear}px)` }}>
+        <div ref={outer} className="absolute left-3 z-20" style={{ top, maxWidth: `calc(100% - ${clear}px)` }}>
           <nav data-avoid aria-label="Where you are on the map" className={`${pill} ${enterY} flex items-center min-w-0 max-w-full overflow-hidden whitespace-nowrap p-0.5`}>
             {back && (
               <button type="button" onClick={onBack} aria-label={`Back to ${back.label}`} title={`Back to ${back.label} (Alt+←)`}
@@ -156,8 +159,8 @@ export default function MapCrumbs({ chain, back, onBack, onCrumb, onSite, whole,
           )}
         </div>
       ) : whole ? (
-        <button type="button" data-avoid onClick={onWhole} title="Frame the whole site again"
-          className={`${pill} ${enterY} ui-press absolute left-3 top-3 z-20 h-8 pointer-coarse:min-h-11 px-3 text-body font-medium text-[var(--color-text)] hover:border-[var(--color-border-strong)]`}>
+        <button type="button" data-avoid onClick={onWhole} title="Frame the whole site again" style={{ top }}
+          className={`${pill} ${enterY} ui-press absolute left-3 z-20 h-8 pointer-coarse:min-h-11 px-3 text-body font-medium text-[var(--color-text)] hover:border-[var(--color-border-strong)]`}>
           Whole site
         </button>
       ) : null}
