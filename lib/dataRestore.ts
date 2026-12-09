@@ -301,6 +301,8 @@ export const RESTORE_TABLE_ORDER: string[] = [
   "estate_run_changes",
   // Flows may reference knowledge documents (source PFD), restored earlier.
   "process_flows",
+  // PFD flow maps hang off a document and version; their claims off the map.
+  "pfd_maps", "pfd_map_items",
   // Mentions reference BOTH an asset and a document (controlled or
   // knowledge), so they can only land once both sides exist. Audit memory
   // hangs off documents alone.

@@ -206,6 +206,8 @@ Nothing on the map piles into anything: every piece on a ring gets the same slic
 
 **S7. Counts never flash 0 while refreshing.** (Df5UFrADYCN)
 
+**S8. What the app read or guessed, not a person, says so until people check it.** A PFD flow map wears two tags wherever it shows (the unit card, the hover card, the check panel): Beta (a gray dot) and Unverified (amber) until every claim on it is checked, then Checked. It sits behind a switch that starts off; on the map a flow nobody has checked is dashed, a checked one solid, and a line with no arrow at all runs no light. A flow whose way the reader guessed (no arrow the whole way) says so in words when it is checked ("the direction is the reader's best guess"). Each claim shows the piece of the drawing it came from at a size you can read: never under twice size, so on a phone it swipes sideways, with a line that says so, rather than shrink to fit. Who can check is said in words ("Engineers, managers, admins and document control check it against the drawing"); everyone else can see it, not change it. (Owner, Dec 9)
+
 ## 9. Numbers, tables and charts
 
 **N1. Every number and chart says its unit, scope and time window** ("Hours · per shift · last 14 days"); every change names what it is compared with ("vs last week"). (Dc-4jNbtyJg, DdxNRopKTZo, Del2E8Ah8bi)

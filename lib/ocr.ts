@@ -11,17 +11,28 @@ import type { TextBit } from "@/lib/formLabels";
 type OcrWord = { text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } };
 type OcrBlock = { paragraphs: Array<{ lines: Array<{ words: OcrWord[] }> }> };
 
+// The reader's files, served by the app: nothing to cache in the
+// browser's database.
+const FILES = { workerPath: "/ocr/worker.min.js", corePath: "/ocr", langPath: "/ocr", gzip: true, cacheMethod: "none" } as const;
+
+/** Reads one line of lettering at a time: for CAD drawings, where each word
+ *  is drawn on its own small picture (lib/pfd/words). `done()` frees it. */
+export async function lineReader(chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/.,()#:'\"&%+") {
+  const { createWorker } = await import("tesseract.js");
+  const worker = await createWorker("eng", 1, { ...FILES });
+  await worker.setParameters({ tessedit_pageseg_mode: "7" as never, tessedit_char_whitelist: chars });
+  return {
+    read: async (img: HTMLCanvasElement) => { const { data } = await worker.recognize(img); return { text: data.text.trim(), conf: data.confidence }; },
+    done: () => worker.terminate(),
+  };
+}
+
 /** The words on an image of a page `pageW` x `pageH` points. `onProgress`
  *  gets 0..1 while it reads. */
 export async function ocrWords(image: HTMLCanvasElement, pageW: number, pageH: number, onProgress?: (p: number) => void): Promise<TextBit[]> {
   const { createWorker } = await import("tesseract.js");
   const worker = await createWorker("eng", 1, {
-    workerPath: "/ocr/worker.min.js",
-    corePath: "/ocr",
-    langPath: "/ocr",
-    gzip: true,
-    // The data is served by the app: nothing to cache in the browser's database.
-    cacheMethod: "none",
+    ...FILES,
     logger: (m: { status: string; progress: number }) => { if (m.status === "recognizing text") onProgress?.(m.progress); },
   });
   try {

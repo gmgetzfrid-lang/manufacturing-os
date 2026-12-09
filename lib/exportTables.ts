@@ -46,6 +46,10 @@ export const ORG_SCOPED_TABLES = [
   "knowledge_eval_results",
   // The plant's flow topology — human-confirmed edges; not re-derivable.
   "process_flows",
+  // PFD flow maps — the reader's claims can be read again, but the people's
+  // checks on each one (right, wrong, notes) cannot.
+  "pfd_maps",
+  "pfd_map_items",
   // Mentions are mostly re-derivable by re-running the indexer, but not all
   // of them: is_explicit rows are human decisions, and a restore that
   // silently dropped them would lose links nobody can reconstruct.

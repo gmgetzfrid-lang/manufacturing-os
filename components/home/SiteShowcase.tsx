@@ -71,6 +71,11 @@ import type { TeamEntry } from "./homeData";
 import UserAvatar from "@/components/ui/UserAvatar";
 import { arrivalLands } from "@/lib/graphMotion";
 import { useKept } from "./useKept";
+import { loadCodebook, type Codebook } from "@/lib/codebook";
+import { canVerifyPfd } from "@/lib/pfdMaps";
+import { cachedProfile } from "@/lib/userProfiles";
+import { PfdFlowSection } from "./PfdFlow";
+import { useUnitPfds } from "./useUnitPfds";
 import type { TodayNeeds } from "./useTodayNeeds";
 
 // three.js only downloads when the map is on screen.
@@ -161,7 +166,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   team?: TeamEntry[] | null;
   className?: string;
 }) {
-  const { activeOrgId, activeRole } = useRole();
+  const { activeOrgId, activeRole, roles, uid, userEmail } = useRole();
   const setsUp = activeRole === "Admin" || activeRole === "DocCtrl";
   const { mode } = useTheme();
   const router = useRouter();
@@ -173,6 +178,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   // back to Home doesn't read it again.
   const graphRead = useKept<OrgGraph>(activeOrgId ? `site-map:${activeOrgId}` : null, () => buildOrgGraph(activeOrgId as string), 10 * 60_000);
   const graph = graphRead.data;
+  // A unit's process flow, read off its PFD (Beta): the drawings that read
+  // as PFDs (by name or the codebook's drawing type), the maps, the arcs.
+  const bookRead = useKept<Codebook>(activeOrgId ? `site-map-codebook:${activeOrgId}` : null, () => loadCodebook(activeOrgId as string), 10 * 60_000);
+  const pfd = useUnitPfds(activeOrgId, graph, bookRead.data);
 
   const [lens, setLens] = React.useState<Lens | null>(null);
   const [open, setOpen] = React.useState<Set<string>>(new Set());
@@ -522,8 +531,11 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
       lit.set(key, [rollWords(t), ...(lit.get(key) ?? []).slice(0, 2)]);
     }
     for (const [k, l] of lit) m.set(k, [...l, ...(records.get(k) ?? [])]);
+    // A unit with a PFD says so first: mapped and how far it's checked, or
+    // that there's one to map.
+    for (const [k, line] of pfd.hoverLines) m.set(k, [line, ...(m.get(k) ?? [])]);
     return m;
-  }, [globe, records, items, roll, drawn]);
+  }, [globe, records, items, roll, drawn, pfd.hoverLines]);
 
   // A pick that isn't on the map any more (another view, a layer off) lets go.
   React.useEffect(() => {
@@ -1026,6 +1038,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     `${selInfo?.kindLabel ?? kindWord(selected)}${selRec?.category ? ` · ${selRec.category}` : ""}`,
     selWords?.text ?? ([selRec?.meta?.status, selRec?.meta?.rev ? `Rev ${selRec.meta.rev}` : ""].filter(Boolean).join(" · ") || selLines[0] || (selInfo?.docs ? `${selInfo.docs.toLocaleString("en-US")} document${selInfo.docs === 1 ? "" : "s"}` : "")),
   ].filter(Boolean).join(" · ") : "";
+  const unitCode = recId?.startsWith("cbunit:") ? recId.slice(7) : null;
+  const unitDocs = unitCode ? pfd.docsFor(unitCode) : null;
   const card = (inSheet: boolean) => selected && (
     <PickedCard key={selected.id} node={selected} full={selRec} info={selInfo} lines={selLines} words={selWords} items={selItems} ties={ties} standards={selStandards}
       inSheet={inSheet} onClose={clearPick} onGo={goTo} onTrace={setTraceId}
@@ -1038,7 +1052,13 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
         picture: takePicture,
       }}
       onNeedOpened={(key) => { const r = needs.rows.find((x) => x.key === key); if (r) needs.opened(r); }}
-      needLink={(key) => needs.rows.find((x) => x.key === key)?.link ?? null} />
+      needLink={(key) => needs.rows.find((x) => x.key === key)?.link ?? null}
+      flow={unitCode && activeOrgId && pfd.ready ? (
+        <PfdFlowSection orgId={activeOrgId} unitCode={unitCode} docs={unitDocs?.pfd ?? []} otherDocs={unitDocs?.other ?? []}
+          pfds={pfd.pfdsFor(unitCode)} shown={pfd.shown.has(unitCode)} onShown={(on) => pfd.setShown(unitCode, on)}
+          canVerify={canVerifyPfd(roles)} uid={uid} userName={(uid && cachedProfile(uid)?.displayName) || userEmail}
+          assetOf={pfd.assetOf} onSaved={pfd.onSaved} onRemoved={pfd.onRemoved} />
+      ) : null} />
   );
 
   return (
@@ -1166,7 +1186,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
               meta={meta} labels={names} motion={play} play={play} spin={spin} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid} nest={nest}
-              preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
+              preview={preview} viewInset={sheetOn ? sheetH : 0} showcase flows={pfd.flows}
               onSelect={onSelect} onBadge={(n) => { onSelect(n); setSheetAll((x) => ({ id: n.id, n: (x?.n ?? 0) + 1 })); }} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
             />
           </Suspense>
@@ -1576,7 +1596,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           </div>
         )}
       </div>
-      {guide && <MapGuide onClose={() => setGuide(false)} team={!!(teamView && team)} />}
+      {guide && <MapGuide onClose={() => setGuide(false)} team={!!(teamView && team)} pfd={pfd.ready} />}
     </section>
   );
 }
@@ -1741,7 +1761,7 @@ function GuideRows({ rows }: { rows: Array<[string, string]> }) {
 
 /** How to move around the map and what each part is for, in a line each.
  *  Opened from "How it works" beside the title. */
-function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
+function MapGuide({ onClose, team, pfd = false }: { onClose: () => void; team: boolean; pfd?: boolean }) {
   const coarse = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
   const move: Array<[string, string]> = coarse ? [
     ["Drag", "Turn it any way, even upside down"],
@@ -1777,6 +1797,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Explain", "Beside the title: what this view shows, in a few lines."],
     ["Only this", "On a picked thing's card: only its branch, the rest set aside. Show everything brings it back."],
     ["Watch", "On the card: a dashed ring marks it on the map. Your starred documents are ringed too."],
+    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. Dashed: not checked yet."] as [string, string]] : []),
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
     ["Key", "What each color and symbol is, for this view. Each equipment type has its own color."],
@@ -2150,7 +2171,9 @@ function gapWords(items: LitItem[]): string | null {
   return `${n.toLocaleString("en-US")} gap${n === 1 ? "" : "s"} here: ${parts.join(", ")}`;
 }
 
-function PickedCard({ node, full, info, lines, words, items, ties, standards, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink, tools }: {
+function PickedCard({ node, full, info, lines, words, items, ties, standards, inSheet, onClose, onGo, onTrace, onNeedOpened, needLink, tools, flow }: {
+  /** A unit's process flow (Beta), under its facts. */
+  flow?: React.ReactNode;
   tools: { center: () => void; only: boolean; onOnly: () => void; watching: boolean; onWatch: () => void; picture: () => void };
   node: GraphNode; full: GraphNode | null; info: GlobeInfo | null;
   lines: string[]; words: { text: string; color: string } | null; items: LitItem[];
@@ -2215,6 +2238,7 @@ function PickedCard({ node, full, info, lines, words, items, ties, standards, in
           {facts.map(([k, v]) => (<React.Fragment key={k}><dt className="text-[var(--color-text-muted)]">{k}</dt><dd className="text-[var(--color-text)] tabular-nums text-right break-words">{v}</dd></React.Fragment>))}
         </dl>
       )}
+      {flow}
       {/* Its other ties across the tree: each one tap away. */}
       {ties.length > 0 && (
         <div className="mt-3">
