@@ -3095,8 +3095,12 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (anyFound && !((foundArr[ia] || foundPath[ia]) && (foundArr[ib] || foundPath[ib]))) a *= 0.35;
           // On a unit laid out by its flow, what holds what steps back: the
           // flow's lines are the picture there.
-          if (flowIsle && islandArr[ia] && islandArr[ib]) a = role === "asset" ? 0 : a * 0.5;
-          if (inChain) {
+          // The pick's path from the site stops at the unit: inked across
+          // the flow it would cross the flow's own lines (owner, Dec 9:
+          // "lines that cross over eachother will never work").
+          const onFlow = flowIsle && islandArr[ia] === 1 && islandArr[ib] === 1;
+          if (onFlow) a = role === "asset" ? 0 : a * 0.5;
+          if (inChain && !onFlow) {
             // Inked once the pulse has passed it.
             const ja = chain.indexOf(Math.min(ia, ib) === ia ? ia : ib);
             const reached = traced * (chain.length - 1) >= Math.max(chain.indexOf(ia), chain.indexOf(ib)) - 0.001 || ja < 0;
