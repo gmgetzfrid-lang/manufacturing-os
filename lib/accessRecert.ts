@@ -6,7 +6,7 @@
 // attestation snapshots the access list for the record and resets the clock.
 
 import { supabase } from "@/lib/supabase";
-import { notify } from "@/lib/inAppNotifications";
+import { remind } from "@/lib/inAppNotifications";
 import { logAuditAction } from "@/lib/audit";
 import { getOrgControllers } from "@/lib/ownership";
 import type { RecertPolicy, AccessControl, AccessRule } from "@/types/schema";
@@ -137,7 +137,7 @@ export async function scanAccessRecerts(orgId: string, opts?: { leadDays?: numbe
     const name = (l.name as string) || "a library";
     const link = `/documents/${l.id as string}?ask=recert`;
     await Promise.all(targets.map((uid) =>
-      notify({ orgId, userId: uid, kind: "access_recert_due", title: overdue ? `Access recert overdue: ${name}` : `Access recert due: ${name}`, body: "Review who has access to this library and recertify it.", link, resourceType: "library", resourceId: l.id as string })
+      remind({ orgId, userId: uid, kind: "access_recert_due", title: overdue ? `Access recert overdue: ${name}` : `Access recert due: ${name}`, body: "Review who has access to this library and recertify it.", link, resourceType: "library", resourceId: l.id as string })
     ));
     await supabase.from("libraries").update({ recert_notified_at: new Date().toISOString() }).eq("id", l.id as string);
     n++;

@@ -12,7 +12,7 @@
 // every affected doc when a library/folder policy changes.
 
 import { supabase } from "@/lib/supabase";
-import { notify } from "@/lib/inAppNotifications";
+import { remind } from "@/lib/inAppNotifications";
 import { resolveEffectiveOwner } from "@/lib/ownership";
 import type { ReviewPolicy } from "@/types/schema";
 
@@ -298,8 +298,10 @@ export async function scanAndNotifyReviews(orgId: string, opts?: { leadDays?: nu
     const overdue = days < 0;
     const label = doc.document_number || doc.title || doc.name || "Document";
     const link = `/documents/${doc.library_id}?doc=${doc.id}&ask=review`;
+    // remind(): one unread notice per person and document, refreshed each
+    // week, not a new one on top of the last (Dec 9: 14 copies of one).
     await Promise.all([...recipients].map((uid) =>
-      notify({
+      remind({
         orgId, userId: uid, kind: "review_due",
         title: overdue ? `Review overdue: ${label}` : `Review due: ${label}`,
         body: overdue ? `This document's review was due ${doc.next_review_date}.` : `This document is due for review on ${doc.next_review_date}.`,
@@ -312,7 +314,7 @@ export async function scanAndNotifyReviews(orgId: string, opts?: { leadDays?: nu
     if (owner.userId && overdue && -days > graceDays) {
       const escalateTo = controllers.filter((c) => c !== owner.userId);
       await Promise.all(escalateTo.map((uid) =>
-        notify({
+        remind({
           orgId, userId: uid, kind: "owner_behind",
           title: `Owner behind on review: ${label}`,
           body: `${owner.name || "The owner"} hasn't kept ${label} current - its review is ${-days} days overdue.`,

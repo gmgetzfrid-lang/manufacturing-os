@@ -15,6 +15,7 @@ import {
   DEFAULT_SLA_DAYS,
   ticketUrl,
 } from "@/lib/notifications";
+import { foldReminders } from "@/lib/inAppNotifications";
 
 const U1 = "11111111-1111-1111-1111-111111111111";
 const U2 = "22222222-2222-2222-2222-222222222222";
@@ -95,5 +96,34 @@ describe("SLA date helpers", () => {
 describe("ticketUrl", () => {
   it("falls back to an app-relative path with no window (server/test)", () => {
     expect(ticketUrl("abc-123")).toBe("/requests/abc-123");
+  });
+});
+
+// Owner, Dec 9: one procedure listed 14 times on Home, one weekly
+// review notice each. A reminder is one thing per kind and document.
+describe("foldReminders", () => {
+  const r = (id: string, kind: string, resourceId: string | null, createdAt: string) => ({ id, kind, resourceId, createdAt });
+  it("keeps the newest reminder per kind and thing, and names the older ones", () => {
+    const rows = [
+      r("a", "review_due", "d1", "2026-08-07T14:00:00Z"),
+      r("b", "review_due", "d1", "2026-11-05T14:00:00Z"),
+      r("c", "review_due", "d1", "2026-09-04T14:00:00Z"),
+      r("d", "owner_behind", "d1", "2026-10-01T14:00:00Z"),
+      r("e", "review_due", "d2", "2026-08-07T14:00:00Z"),
+    ];
+    const { keep, older } = foldReminders(rows);
+    expect(keep.map((x) => x.id)).toEqual(["b", "d", "e"]);
+    expect(older.sort()).toEqual(["a", "c"]);
+  });
+  it("leaves comments, mentions and anything without a thing alone", () => {
+    const rows = [
+      r("a", "ticket_comment", "t1", "2026-08-07T14:00:00Z"),
+      r("b", "ticket_comment", "t1", "2026-08-08T14:00:00Z"),
+      r("c", "review_due", null, "2026-08-07T14:00:00Z"),
+      r("d", "review_due", null, "2026-08-08T14:00:00Z"),
+    ];
+    const { keep, older } = foldReminders(rows);
+    expect(keep).toHaveLength(4);
+    expect(older).toEqual([]);
   });
 });

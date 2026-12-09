@@ -6,6 +6,7 @@
 // workspace and the account.
 
 import { supabase } from "@/lib/supabase";
+import { shownRevision } from "@/lib/revisionShown";
 
 // ─── Jump back in ──────────────────────────────────────────────────
 export interface JumpDoc {
@@ -40,10 +41,10 @@ export async function loadJumpBackIn(orgId: string, uid: string): Promise<JumpDo
   if (!ids.length) return [];
   // Only this workspace's documents (a recently viewed one may be another's).
   const { data: docs, error } = await supabase.from("documents")
-    .select("id, document_number, title, name, library_id, rev, current_version_id")
+    .select("id, document_number, title, name, original_name:metadata->>original_name, library_id, rev, current_version_id")
     .in("id", ids).eq("org_id", orgId);
   if (error) throw new Error(error.message);
-  const byId = new Map(((docs ?? []) as Array<{ id: string; document_number: string | null; title: string | null; name: string | null; library_id: string | null; rev: string | null; current_version_id: string | null }>).map((d) => [d.id, d]));
+  const byId = new Map(((docs ?? []) as Array<{ id: string; document_number: string | null; title: string | null; name: string | null; original_name?: string | null; library_id: string | null; rev: string | null; current_version_id: string | null }>).map((d) => [d.id, d]));
   // The current file of each, for its first page.
   const verIds = [...new Set([...byId.values()].map((d) => d.current_version_id).filter((v): v is string => !!v))];
   const fileByVer = new Map<string, { path: string | null; type: string | null }>();
@@ -62,7 +63,9 @@ export async function loadJumpBackIn(orgId: string, uid: string): Promise<JumpDo
       href: d.library_id ? `/documents/${d.library_id}?doc=${id}` : `/documents?doc=${id}`,
       number,
       title: title && title !== number ? title : number ? "" : "Untitled",
-      rev: d.rev ? String(d.rev) : null,
+      // A revision the old file-name reader cut out of a word ("Rev esponse")
+      // is not shown, as in the library.
+      rev: shownRevision(d.rev ? String(d.rev) : null, d.original_name || d.name),
       starred,
       at,
       filePath: file?.path ?? null,

@@ -25,6 +25,7 @@ import { assetHref } from "@/lib/equipmentIdentity";
 import { docReach, reachSource, quietReach, rulesOver, COVERS, COMPARES, type Reach, type AppliesRule } from "@/lib/estate/reach";
 import { settingsFromRows } from "@/lib/estate/reachClient";
 import { byPerson } from "@/lib/estate/ids";
+import { shownRevision } from "@/lib/revisionShown";
 
 export type GraphNodeType = "document" | "asset" | "unit" | "library" | "project" | "plant" | "plot" | "finding";
 
@@ -117,6 +118,9 @@ const EDGE_CAP = 8000;
 
 interface DocRow {
   id: string; document_number: string | null; title: string | null;
+  /** The file name, and the original one when kept: a revision the old
+   *  file-name reader cut out of a word is not shown (lib/revisionShown.ts). */
+  name?: string | null; original_name?: string | null;
   library_id: string; unit_id: string | null;
   sheet_number: number | null; sheet_total: number | null;
   status?: string | null; rev?: string | null; revision?: string | null;
@@ -175,7 +179,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     // Paged up to DOC_CAP (one read stops at 1,000 rows, silently). Archived
     // documents are out of the library's view, so out of the graph's too.
     asResult(fetchAllRows<DocRow>((from, to) => supabase.from("documents")
-      .select("id, document_number, title, library_id, unit_id, sheet_number, sheet_total, status, rev, revision, updated_at, checked_out_by, checked_out_by_name, collection_id")
+      .select("id, document_number, title, name, original_name:metadata->>original_name, library_id, unit_id, sheet_number, sheet_total, status, rev, revision, updated_at, checked_out_by, checked_out_by_name, collection_id")
       .eq("org_id", orgId).neq("status", "Archived")
       .order("updated_at", { ascending: false, nullsFirst: false }).order("id")
       .range(from, Math.min(to, DOC_CAP - 1)), DOC_CAP)),
@@ -338,7 +342,9 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
       href: `/documents/${d.library_id}?doc=${d.id}`, degree: 0,
       meta: {
         status: d.status ?? undefined,
-        rev: d.rev ?? d.revision ?? undefined,
+        // "Rev esponse" was the old reader's guess from "Response" in the
+        // file name: the map shows no revision there, like the library does.
+        rev: shownRevision(d.rev ?? d.revision, d.original_name || d.name) ?? undefined,
         updatedAt: d.updated_at ?? undefined,
         checkedOutBy: d.checked_out_by ? (d.checked_out_by_name || "someone") : undefined,
         folderId: d.collection_id ?? undefined,

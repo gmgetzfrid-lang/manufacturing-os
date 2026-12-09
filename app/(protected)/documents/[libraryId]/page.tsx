@@ -1620,10 +1620,18 @@ export default function LibraryExplorerPage() {
     (async () => {
       const { data } = await supabase
         .from("documents")
-        .select("id, collection_id")
+        .select("id, collection_id, library_id")
         .eq("id", docId)
         .maybeSingle();
       if (handledDocLink.current?.id !== docId) return; // another link was followed meanwhile
+      // Filed in another library (moved since the link was made, as an old
+      // notice's link can be): open it where it is now, ask and all.
+      const home = (data?.library_id as string | null) ?? null;
+      if (data && home && home !== libraryId) {
+        deepLinkPending.current = false;
+        router.replace(`/documents/${home}?${searchParams.toString()}`);
+        return;
+      }
       if (data) {
         const folder = (data.collection_id as string | null) ?? null;
         handledDocLink.current = { id: docId, folder, found: true };
@@ -1631,7 +1639,7 @@ export default function LibraryExplorerPage() {
         setDocLinkTick((n) => n + 1);
       } else deepLinkPending.current = false;
     })();
-  }, [searchParams, documents, docsDoneKey, docLinkTick, libraryId, showArchivedDocs, currentFolderId]);
+  }, [searchParams, documents, docsDoneKey, docLinkTick, libraryId, showArchivedDocs, currentFolderId, router]);
 
   // Deep-link via ?book=<curatedCollectionId> — open that collection as a book.
   // The book's documents can live in any folder, so we resolve the collection's

@@ -176,11 +176,17 @@ vec3 mixSeen(vec3 a, vec3 b, float t) { return pow(mix(pow(max(a, 0.0), vec3(1.0
   // math holds. Solid: the symbol is the point. In a ring: small inside it.
   float hasIc = step(-0.5, vIcon);
   float ringIn = step(31.5, vIcon);
-  float icIdx = max(0.0, vIcon - 32.0 * ringIn);
+  // Whole numbers: the index reaches the pixel as 7.99999 as often as 8.0
+  // (it's interpolated), and mod(7.99999, 8.0) is the far edge of the
+  // sheet, not its first column. The symbols at the start of a row (the
+  // vessel, the library) went blank on some frames as the map turned
+  // (owner, Dec 9: "all the icons flicker").
+  float icIdx = floor(max(0.0, vIcon - 32.0 * ringIn) + 0.5);
   float icK = mix(1.0, 0.56, ringIn);
   vec2 loc = p / max(1.0, 2.0 * R * icK);
   vec2 cuv = clamp(vec2(0.5 + loc.x * uGlyph, 0.5 - loc.y * uGlyph), 0.0, 1.0);
-  vec2 cell = vec2(mod(icIdx, uGrid.x), floor(icIdx / uGrid.x + 0.001));
+  float icRow = floor((icIdx + 0.5) / uGrid.x);
+  vec2 cell = vec2(icIdx - icRow * uGrid.x, icRow);
   vec2 auv = vec2((cell.x + cuv.x) / uGrid.x, 1.0 - (cell.y + cuv.y) / uGrid.y);
   float lod = clamp(log2(uCell * uGlyph / max(1.0, 2.0 * R * icK)), 0.0, 3.0);
   vec2 icS = textureLod(uAtlas, auv, lod).rg;
@@ -857,6 +863,7 @@ export default function SiteMap3D(props: SiteMapProps) {
       const plane = new THREE.Plane();
       const hit = new THREE.Vector3();
       const camDir = new THREE.Vector3();
+      const camFwd = new THREE.Vector3();
 
       // ── Camera rig ─────────────────────────────────────────────────────
       const target = new THREE.Vector3();
@@ -2265,18 +2272,27 @@ export default function SiteMap3D(props: SiteMapProps) {
         anyAnimating = anim;
 
         // Depth order, far first, so soft edges blend over what's behind.
+        // Sorted by depth along the view, the depth the GPU tests: each
+        // symbol faces the camera, so that is its depth all over. Sorted by
+        // straight-line distance, two near the edge of the view came in the
+        // wrong order now and then as it turned, and the nearer one's soft
+        // edge or glow hid the other for a frame (owner, Dec 9).
         const depthOf = new Float32Array(n);
+        const viewZ = new Float32Array(n);
+        camera.getWorldDirection(camFwd);
         for (let i = 0; i < n; i++) {
           const s = st.get(ids[i]);
           if (!s) { depthOf[i] = -1; continue; }
-          depthOf[i] = Math.hypot(camera.position.x - s.x, camera.position.y - s.y, camera.position.z - s.z);
+          const dx = s.x - camera.position.x, dy = s.y - camera.position.y, dz = s.z - camera.position.z;
+          depthOf[i] = Math.hypot(dx, dy, dz);
+          viewZ[i] = dx * camFwd.x + dy * camFwd.y + dz * camFwd.z;
           order.push(i);
         }
         // Far to near, with the pick, its trace and what you point at drawn
         // last, so no angle puts something in front of what you chose.
         {
           const top = (i: number) => (i === selIdx || i === hoverId || (chain.length > 0 && chainSet[i] === 1) ? 1 : 0);
-          order.sort((a, b) => top(a) - top(b) || depthOf[b] - depthOf[a]);
+          order.sort((a, b) => top(a) - top(b) || viewZ[b] - viewZ[a]);
         }
         const curRgb = hexLin(curHex), draftRgb = hexLin(draftHex);
         let slot = 0;
@@ -3335,8 +3351,8 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       // Every point drawn as itself: where, how big, what (screen tests).
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
-        const out: Array<[string, string, number, number, number, number, number, number, number]> = [];
-        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1]);
+        const out: Array<[string, string, number, number, number, number, number, number, number, number, number]> = [];
+        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1, +sk[i].toFixed(2), st.get(ids[i])?.icon ?? -1]);
         return out;
       };
       // What folded and why: [name, role, fold, what crowded it out (or

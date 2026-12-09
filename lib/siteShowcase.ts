@@ -152,6 +152,33 @@ export interface LitItem {
   /** A gap's kind: equipment with no documents ("bare"), or a unit's or
    *  equipment document not tied yet ("untied"). */
   gap?: "bare" | "untied";
+  /** A document's library and folder, in words ("Procedures › Emergency
+   *  Planning and Response"), so a row under a group says where it's filed. */
+  where?: string;
+}
+
+/** A folder as filedAt needs it: its name and the folder it sits in. */
+export interface FolderLine { name: string; parentId: string | null }
+
+/** Where a document is filed, in words: its library, then its folders
+ *  ("Procedures › PSM › Emergency Planning and Response"; a deep one keeps
+ *  its first and last two: "Site Standards › … › Piping › Valves"). Null
+ *  for anything else, or when neither is known. */
+export function filedAt(n: GraphNode, nodes: Map<string, GraphNode>, folders?: Map<string, FolderLine>): string | null {
+  if (n.type !== "document") return null;
+  const lib = /^\/documents\/([^/?#]+)/.exec(n.href)?.[1];
+  const libLabel = lib ? nodes.get(`lib:${lib}`)?.label : undefined;
+  const chain: string[] = [];
+  let f = n.meta?.folderId ?? null, guard = 0;
+  while (f && guard++ < 32) {
+    const x = folders?.get(f);
+    if (!x) break;
+    if (x.name.trim()) chain.unshift(x.name.trim());
+    f = x.parentId;
+  }
+  const path = chain.length > 3 ? [chain[0], "\u2026", ...chain.slice(-2)] : chain;
+  const parts = [libLabel?.trim(), ...path].filter((x): x is string => !!x);
+  return parts.length ? parts.join(" \u203a ") : null;
 }
 
 export interface NeedLike {
@@ -175,6 +202,8 @@ export const SEV_RANK: Record<LitSev, number> = { late: 0, turn: 1, gap: 1, chan
 export function lensItems(lens: Lens, args: {
   nodes: Map<string, GraphNode>; facts: SiteFacts; place: Map<string, string>;
   needs: NeedLike[]; colors: LensColors; now?: number;
+  /** Folders by id, so a document's row says where it's filed. */
+  folders?: Map<string, FolderLine>;
 }): { lights: Map<string, string>; lightSev: Map<string, LitSev>; ripple: string[]; items: LitItem[]; offMap: number; total: number } {
   const { nodes, facts, place, needs, colors } = args;
   const items: LitItem[] = [];
@@ -183,15 +212,28 @@ export function lensItems(lens: Lens, args: {
     const n = nodes.get(id);
     const at = place.get(id);
     if (!n || !at) { offMap++; return; }
-    items.push({ id, at, title: title ?? n.label, detail, color: colors[sev], sev, href: n.href, needKey, ...(gap ? { gap } : {}) });
+    const where = filedAt(n, nodes, args.folders);
+    items.push({ id, at, title: title ?? n.label, detail, color: colors[sev], sev, href: n.href, needKey, ...(gap ? { gap } : {}), ...(where ? { where } : {}) });
   };
   if (lens === "needs") {
+    // One row per thing: notices about the same document (a weekly
+    // reminder sent again, a review and its owner-behind) are one row, at
+    // its worst, saying each thing asked. Dec 9: one procedure listed 14
+    // times, and "14 need you" counted notices, not documents.
+    const one = new Map<string, { sev: LitSev; todos: string[]; key: string; name: string }>();
+    const offKeys = new Set<string>();
     for (const r of needs) {
       if (!r.overdue && !r.yourTurn) continue;
       const id = nodeForLink(r.link, nodes);
-      if (!id) { offMap++; continue; }
-      add(id, r.overdue ? "late" : "turn", r.todo, r.key, r.name);
+      if (!id) { offKeys.add(r.link.replace(/([?&])n=[^&#]*&?/, "$1").replace(/[?&]$/, "")); continue; }
+      const sev: LitSev = r.overdue ? "late" : "turn";
+      const was = one.get(id);
+      if (!was) { one.set(id, { sev, todos: [r.todo], key: r.key, name: r.name }); continue; }
+      if (!was.todos.includes(r.todo)) was.todos.push(r.todo);
+      if (SEV_RANK[sev] < SEV_RANK[was.sev]) { was.sev = sev; was.key = r.key; }
     }
+    offMap += offKeys.size;
+    for (const [id, o] of one) add(id, o.sev, o.todos.join(" \u00b7 "), o.key, o.name);
   } else if (lens === "week") {
     const now = args.now ?? Date.now();
     for (const id of facts.week) {

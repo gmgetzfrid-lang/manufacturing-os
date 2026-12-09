@@ -102,6 +102,62 @@ export async function notify(input: NotificationInput): Promise<void> {
   }
 }
 
+/** Reminders a daily scan sends again while the thing is still due or late
+ *  (a periodic review, a sign-off, an acknowledgement, a recertification).
+ *  Each is about one thing, so one unread reminder per person and thing is
+ *  all there should be: the newest says where it stands. */
+export const REMINDER_KINDS: ReadonlySet<NotificationKind> = new Set<NotificationKind>([
+  "review_due", "owner_behind", "review_overdue", "ack_overdue",
+  "access_recert_due", "retention_eligible", "material_verify",
+]);
+
+/** Send a reminder without piling up: when the person still has an unread
+ *  one of this kind about this thing, refresh it (its words, its link and
+ *  its time) instead of adding another. Dec 9: one procedure listed 14
+ *  times on Home, one weekly review notice each. */
+export async function remind(input: NotificationInput): Promise<void> {
+  if (input.resourceId) {
+    try {
+      const { data, error } = await supabase.from("notifications").select("id")
+        .eq("org_id", input.orgId).eq("user_id", input.userId).eq("kind", input.kind)
+        .eq("resource_id", input.resourceId).is("read_at", null)
+        .order("created_at", { ascending: false }).limit(1);
+      const id = !error ? (data?.[0] as { id?: string } | undefined)?.id : undefined;
+      if (id) {
+        const { error: upErr } = await supabase.from("notifications").update({
+          title: input.title, body: input.body ?? null, link: input.link ?? null,
+          created_at: new Date().toISOString(),
+        }).eq("id", id);
+        if (!upErr) return;
+        console.warn("[remind] refresh failed, adding a new one", upErr.message);
+      }
+    } catch (e) {
+      console.warn("[remind] lookup threw, adding a new one", e);
+    }
+  }
+  return notify(input);
+}
+
+/** Unread rows with the older copies of each reminder taken out: one per
+ *  kind and thing, the newest. `older` are the ids left out, to be marked
+ *  read so every count agrees. Other kinds pass through as they are. */
+export function foldReminders<T extends { id: string; kind: string; resourceId: string | null; createdAt: string }>(rows: T[]): { keep: T[]; older: string[] } {
+  const newest = new Map<string, T>();
+  for (const r of rows) {
+    if (!r.resourceId || !REMINDER_KINDS.has(r.kind as NotificationKind)) continue;
+    const k = `${r.kind}|${r.resourceId}`;
+    const was = newest.get(k);
+    if (!was || r.createdAt > was.createdAt) newest.set(k, r);
+  }
+  const keep: T[] = [];
+  const older: string[] = [];
+  for (const r of rows) {
+    if (!r.resourceId || !REMINDER_KINDS.has(r.kind as NotificationKind)) { keep.push(r); continue; }
+    if (newest.get(`${r.kind}|${r.resourceId}`) === r) keep.push(r); else older.push(r.id);
+  }
+  return { keep, older };
+}
+
 /**
  * Fan-out helper. Skips the actor automatically (so I don't notify
  * myself), dedupes recipients, and parallelises the inserts.

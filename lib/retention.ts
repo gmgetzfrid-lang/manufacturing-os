@@ -10,7 +10,7 @@
 //     retention. Enforced in the app's delete/dispose paths (see isLegalHold).
 
 import { supabase } from "@/lib/supabase";
-import { notify } from "@/lib/inAppNotifications";
+import { notify, remind } from "@/lib/inAppNotifications";
 import { logAuditAction } from "@/lib/audit";
 import { effectiveOwnerForDocument, getOrgControllers } from "@/lib/ownership";
 import { resolveEffectiveRetentionPolicy, computeRetentionUntil } from "@/lib/retentionPolicy";
@@ -191,7 +191,7 @@ export async function scanRetention(orgId: string, opts?: { renudgeDays?: number
     });
     const targets = uniq([...(owner.userId ? [owner.userId] : []), ...controllers]);
     await Promise.all(targets.map((uid) =>
-      notify({ orgId, userId: uid, kind: "retention_eligible", title: `Retention reached: ${label}`, body: `This record has passed its retention date (${(d.retention_until as string).slice(0, 10)}) and is eligible for disposition review.`, link, resourceType: "document", resourceId: docId })
+      remind({ orgId, userId: uid, kind: "retention_eligible", title: `Retention reached: ${label}`, body: `This record has passed its retention date (${(d.retention_until as string).slice(0, 10)}) and is eligible for disposition review.`, link, resourceType: "document", resourceId: docId })
     ));
     n++;
   }

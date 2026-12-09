@@ -4,7 +4,7 @@ import { supabase } from '@/lib/supabase';
 import { useRole } from '@/components/providers/RoleContext';
 import type { Role, Ticket } from '@/types/schema';
 import {
-  listMyNotifications, markRead, markAllRead, markManyRead, DECISION_KINDS, type NotificationRow,
+  listMyNotifications, markRead, markAllRead, markManyRead, foldReminders, DECISION_KINDS, type NotificationRow,
 } from '@/lib/inAppNotifications';
 import {
   isActionRequired, attentionLabel, isManagementRole, isEngineerRole,
@@ -196,6 +196,16 @@ export async function loadAttention(orgId: string, uid: string, roles: Role[]): 
   ]);
   const seenIds = new Set(unread.map((r) => r.id));
   let n = [...unread, ...decisions.filter((r) => !seenIds.has(r.id))];
+
+  // 2a) A reminder sent again while the thing is still due (a periodic
+  //     review, weekly) is one thing, not one per week: the newest stays,
+  //     the older copies are read here so the bell, the badge and Home all
+  //     count things. Dec 9: one procedure listed 14 times.
+  const folded = foldReminders(n);
+  if (folded.older.length > 0) {
+    void markManyRead(folded.older).catch(() => { /* best-effort cleanup */ });
+    n = folded.keep;
+  }
 
   // 2b) A scan back from the field is waiting until someone accepts or
   //     rejects it: one that isn't waiting any more (anyone reviewed it)

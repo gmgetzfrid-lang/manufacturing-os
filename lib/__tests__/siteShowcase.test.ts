@@ -3,7 +3,7 @@
 // documents that are folded away.
 
 import { describe, it, expect } from "vitest";
-import { siteFacts, lensItems, lensSummary, teamLens, nodeForLink, standardsFor, reachLines, recordLines, metaLines, findOnMap, agoShort, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, type LensColors } from "@/lib/siteShowcase";
+import { siteFacts, lensItems, lensSummary, teamLens, nodeForLink, filedAt, standardsFor, reachLines, recordLines, metaLines, findOnMap, agoShort, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, type LensColors } from "@/lib/siteShowcase";
 import { estateGlobe } from "@/lib/estate3d";
 import type { GraphNode, GraphEdge } from "@/lib/orgGraph";
 
@@ -133,6 +133,42 @@ describe("what each view lights", () => {
     expect(v.lights.get("asset:v")).toBe(colors.late);
     expect(v.lightSev.get("asset:v")).toBe("late");
     expect(v.ripple).toEqual(["asset:v"]);
+  });
+
+  // Owner, Dec 9: Site-wide said "14 need you" and listed one procedure
+  // 14 times (a weekly review notice each), and nothing said it was filed
+  // in Procedures, not Site Standards.
+  it("needs: one row per document however many notices, at its worst, counted once; each says where it's filed", () => {
+    const ns = [...nodes,
+      N("lib:pro", "library", "Procedures"),
+      N("doc:erp", "document", "1-Emergency Planning and ERP", { href: "/documents/pro?doc=erp", meta: { folderId: "f-ep" } }),
+    ];
+    const ids = new Map(ns.map((x) => [x.id, x]));
+    const place = new Map(ns.map((x) => [x.id, x.id]));
+    const weekly = Array.from({ length: 14 }, (_, i) => ({ key: `n${i}`, name: "1-Emergency Planning and ERP", todo: "Periodic review", link: `/documents/pro?doc=erp&ask=review&n=n${i}`, overdue: true, yourTurn: true }));
+    const needs = [
+      ...weekly,
+      { key: "ob", name: "1-Emergency Planning and ERP", todo: "Owner behind", link: "/documents/pro?doc=erp", overdue: true, yourTurn: false },
+      { key: "off1", name: "Gone", todo: "Answer it", link: "/inbox?ask=reply&n=a", overdue: true, yourTurn: false },
+      { key: "off2", name: "Gone", todo: "Answer it", link: "/inbox?ask=reply&n=b", overdue: true, yourTurn: false },
+    ];
+    const v = lensItems("needs", { nodes: ids, facts: siteFacts(ns, edges, NOW), place, needs, colors, folders: new Map([["f-ep", { name: "Emergency Planning and Response", parentId: "f-psm" }], ["f-psm", { name: "PSM", parentId: null }]]) });
+    expect(v.items).toHaveLength(1);
+    expect(v.items[0]).toMatchObject({ id: "doc:erp", sev: "late", detail: "Periodic review \u00b7 Owner behind", where: "Procedures \u203a PSM \u203a Emergency Planning and Response", needKey: "n0" });
+    // The same ask off the map, sent twice, is one thing too.
+    expect(v.offMap).toBe(1);
+    expect(v.total).toBe(2);
+  });
+
+  it("filedAt: library and folder in words, library alone at its top, nothing for other kinds", () => {
+    const ids = new Map([...nodes, N("lib:pro", "library", "Procedures")].map((x) => [x.id, x]));
+    const d = N("doc:x", "document", "X", { href: "/documents/pro?doc=x", meta: { folderId: "f1" } });
+    expect(filedAt(d, ids, new Map([["f1", { name: "Fire", parentId: null }]]))).toBe("Procedures \u203a Fire");
+    const deep = new Map([["f1", { name: "Valves", parentId: "f2" }], ["f2", { name: "Piping", parentId: "f3" }], ["f3", { name: "Mechanical", parentId: "f4" }], ["f4", { name: "Practices", parentId: null }]]);
+    expect(filedAt(d, ids, deep)).toBe("Procedures \u203a Practices \u203a \u2026 \u203a Piping \u203a Valves");
+    expect(filedAt({ ...d, meta: {} }, ids)).toBe("Procedures");
+    expect(filedAt({ ...d, href: "/documents/nope?doc=x", meta: {} }, ids)).toBeNull();
+    expect(filedAt(N("asset:v", "asset", "V-14", { href: "/assets/V-14" }), ids)).toBeNull();
   });
 
   it("the worst thing at a point wins its light, whatever the list order", () => {

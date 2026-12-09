@@ -250,7 +250,7 @@ Nothing on the map piles into anything: every piece on a ring gets the same slic
 
 **L8. X closes a whole flow; ← goes back one screen.** Tapping the current tab or menu item returns to its top. (DcmoHfNJDWO)
 
-**L9. Notifications and shared links open the exact item** (document, revision, page, comment), even after the sign-in step. (DcmoHfNJDWO)
+**L9. Notifications and shared links open the exact item** (document, revision, page, comment), even after the sign-in step. (DcmoHfNJDWO) A link that names the wrong library still opens the item where it is filed. A reminder sent again refreshes the unread notice, never adds another, and a list of asks shows each thing once (its asks on one line); a row listed under a group that doesn't hold it says where it is filed ("Filed in Procedures › PSM › …"). (Owner, Dec 9: "those documents arent even in that directory")
 
 **L10. The collapsed side menu keeps** the current-item marker, badges (as dots) and the account; every icon has a tooltip. Search sits at the top with its shortcut printed. (DgC6ruhT2NZ)
 

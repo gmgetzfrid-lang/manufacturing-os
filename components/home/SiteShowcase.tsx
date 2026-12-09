@@ -337,9 +337,11 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const views = React.useMemo(() => {
     if (!globe || !facts) return null;
     const out = {} as Record<Lens, ReturnType<typeof lensItems>>;
-    for (const l of LENSES) out[l.key] = lensItems(l.key, { nodes: byId, facts, place: globe.place, needs: needs.rows, colors });
+    // Folder names, so each document's row says where it's filed.
+    const folders = new Map((graph?.folders ?? []).map((f) => [f.id, { name: f.name, parentId: f.parentId }]));
+    for (const l of LENSES) out[l.key] = lensItems(l.key, { nodes: byId, facts, place: globe.place, needs: needs.rows, colors, folders });
     return out;
-  }, [globe, facts, byId, needs.rows, colors]);
+  }, [globe, facts, byId, needs.rows, colors, graph]);
   // Open on what needs you when something does; else what changed. The
   // totals are site-wide, so this never flips with the view.
   const teamView = React.useMemo(() => (globe && team?.length ? teamLens(team, { place: globe.place, color: colors.changed }) : null), [globe, team, colors]);
@@ -1457,6 +1459,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
                         <span className="min-w-0">
                           <span className="block text-body font-medium text-[var(--color-text)] truncate">{it.title}</span>
                           <span className="block text-caption text-[var(--color-text-muted)] truncate">{it.detail}</span>
+                          {it.where && <span className="block text-caption text-[var(--color-text-muted)] line-clamp-2 break-words" title={`Filed in ${it.where}`}>Filed in {it.where}</span>}
                         </span>
                       </button>
                     </li>
@@ -2164,6 +2167,7 @@ function PickedCard({ node, full, info, lines, words, items, ties, standards, in
                   <span className="min-w-0">
                     <span className="block text-body font-medium text-[var(--color-text)] break-words">{it.title}</span>
                     <span className="block text-caption text-[var(--color-text-muted)]">{it.detail}</span>
+                    {it.where && <span className="block text-caption text-[var(--color-text-muted)] break-words">Filed in {it.where}</span>}
                   </span>
                 </button>
                 {link && link !== "#" && <Link href={link} onClick={() => { if (it.needKey) onNeedOpened(it.needKey); }}
