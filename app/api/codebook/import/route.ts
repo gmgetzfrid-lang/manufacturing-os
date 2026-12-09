@@ -32,6 +32,7 @@ import { ensurePdfPolyfills } from "@/lib/knowledgeText";
 import type { ProposedEntry } from "@/lib/codebook";
 import { parseModelJson } from "@/lib/modelJson";
 import { loadOrgInstructionsBlock } from "@/lib/aiInstructionsServer";
+import { pdfRenderOptions } from "@/lib/pdfFonts";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -219,7 +220,7 @@ export async function POST(req: NextRequest) {
     try {
       ensurePdfPolyfills();
       const { getDocumentProxy, renderPageAsImage } = await import("unpdf");
-      const pdf = await getDocumentProxy(new Uint8Array(buf));
+      const pdf = await getDocumentProxy(new Uint8Array(buf), pdfRenderOptions());
       for (const page of pages) {
         if (page > pdf.numPages) continue;
         const img = await renderPageAsImage(pdf, page, {

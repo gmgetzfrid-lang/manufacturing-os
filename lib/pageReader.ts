@@ -20,6 +20,7 @@ import { r2, R2_BUCKET } from "@/lib/r2";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { ensurePdfPolyfills } from "@/lib/knowledgeText";
 import type { AiCallImage } from "@/lib/ai/providerCall";
+import { pdfRenderOptions } from "@/lib/pdfFonts";
 
 const RENDER_WIDTH = 1400;
 /** A page with at least this much stored or text-layer text is read as text. */
@@ -99,7 +100,7 @@ export async function readPages(input: {
     const obj = await r2.send(new GetObjectCommand({ Bucket: R2_BUCKET, Key: input.fileKey }));
     const bytes = new Uint8Array(await new Response(obj.Body as ReadableStream).arrayBuffer());
     const m = await import("unpdf");
-    pdf = await m.getDocumentProxy(bytes);
+    pdf = await m.getDocumentProxy(bytes, pdfRenderOptions());
     render = m.renderPageAsImage;
   } catch { /* unreadable file: stored readings are all there is */ }
 

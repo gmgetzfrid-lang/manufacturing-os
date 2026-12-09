@@ -32,6 +32,15 @@ export interface AskHandlerInput {
   /** Images the asker attached to THIS turn (photos, marked-up drawings,
    *  rendered PDF pages). Context for the question — never indexed. */
   userImages?: AiCallImage[];
+  /** What was read off the asker's attachments (this turn's and the ones
+   *  carried from earlier in the conversation): every PDF page's words laid
+   *  out in rows, and which picture is which page. userImages holds the
+   *  pictures, in the order imageLabels names them. */
+  attachmentRead?: {
+    text: string;
+    imageLabels: string[];
+    files: Array<{ name: string; pages: number; textPages: number; imagePages: number[]; carried: boolean }>;
+  };
   /** Prior turns of the conversation, oldest first. Library asks already
    *  take `history` in the body; the controller takes them here. */
   priorTurns?: Array<{ question: string; answer: string }>;

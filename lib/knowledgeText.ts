@@ -171,7 +171,7 @@ export function truncateSafe(s: string, n: number): string {
 /** Pull a JSON array of strings out of model output that may be wrapped in
  *  prose or a code fence. Falls back to the raw question if nothing parses —
  *  a bad model answer must never kill the search step. */
-export function parseSearchQueries(modelOutput: string, fallback: string): string[] {
+export function parseSearchQueries(modelOutput: string, fallback: string, max = 5): string[] {
   const tryParse = (s: string): string[] | null => {
     try {
       const v = JSON.parse(s) as unknown;
@@ -184,12 +184,12 @@ export function parseSearchQueries(modelOutput: string, fallback: string): strin
   };
 
   const direct = tryParse(modelOutput.trim());
-  if (direct) return direct.slice(0, 5);
+  if (direct) return direct.slice(0, max);
 
   const match = modelOutput.match(/\[[\s\S]*?\]/);
   if (match) {
     const fromBlock = tryParse(match[0]);
-    if (fromBlock) return fromBlock.slice(0, 5);
+    if (fromBlock) return fromBlock.slice(0, max);
   }
   return [fallback];
 }
@@ -664,7 +664,16 @@ export function referencedQuote(c: {
 /** Does this line carry its provenance — a [n] citation, or an explicit
  *  "you said / you told me / per your …" for a fact the user supplied? */
 export function hasSource(text: string): boolean {
-  return /\[\d{1,3}\]/.test(text) || /\b(you said|you told|you mentioned|you stated|per your|from your (?:question|photo|attachment)|from your attachment)\b/i.test(text);
+  if (/\[\d{1,3}\]/.test(text)) return true;
+  if (/\b(you said|you told|you mentioned|you stated|per your|from your (?:question|photo|attachment|form|forms|documents?|files?)|from your attachment)\b/i.test(text)) return true;
+  const t = text.replace(/\*\*/g, "").trim();
+  // What was read off the asker's own documents is sourced by them, not by
+  // the library ("Found: 1/8 in on WPS 1-1-2-60/70").
+  if (/^(found|on the form|on your|your (?:form|wps|pqr|procedure|document))\b/i.test(t)) return true;
+  if (/\b(on|in) (?:the|your) (?:attached )?(?:form|forms|wps|pqr|procedure|attachment|document)s?\b/i.test(t)) return true;
+  // A short lead-in or heading ("Root gap:", "Checked and OK") states no fact.
+  if (t.length <= 80 && (/:$/.test(t) || !/\s/.test(t) || t.split(/\s+/).length <= 4)) return true;
+  return false;
 }
 
 /** Documents-only, enforced in code: any line the model itself marked as
