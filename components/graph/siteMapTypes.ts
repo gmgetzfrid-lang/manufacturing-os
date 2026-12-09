@@ -93,6 +93,11 @@ export interface SiteMapProps {
   ties?: GraphEdge[];
   /** Counts on structural points (areas, types, projects, libraries). */
   badges?: Map<string, { n: number; sev: LitSev }>;
+  /** Collapsed: only the roots stand, each saying what it holds; what
+   *  sits inside shows when you open it (its island) or ask for it (Find,
+   *  Only this). Expanded (the default): everything stands, each floor
+   *  one size, as small as it must be to fit. Never a few of a group. */
+  nest?: "collapsed" | "expanded";
   /** Rectangles over the map (px, map box) that names must stay clear of. */
   avoid?: Array<{ x: number; y: number; w: number; h: number }>;
   /** Pointing at a part of the count line: that kind at full strength. */

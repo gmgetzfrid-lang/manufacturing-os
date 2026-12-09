@@ -84,6 +84,19 @@ export function canGather(g: Shaped, pickId: string): boolean {
   return false;
 }
 
+/** Which group a pick opens as an island, if any: the pick itself when it
+ *  holds equipment; a piece picked on the island that's open keeps that
+ *  island; any other piece opens its own group. `was` is the island open
+ *  before this pick. */
+export function islandFor(g: Shaped, pickId: string | null | undefined, was: string | null): string | null {
+  if (!pickId || !g.info.has(pickId)) return null;
+  if (canGather(g, pickId)) return pickId;
+  let up: string | null = pickId, guard = 0;
+  while (was && up && guard++ < 64) { if (up === was) { if (canGather(g, was)) return was; break; } up = g.info.get(up)?.parentId ?? null; }
+  const parent = g.info.get(pickId)?.parentId ?? null;
+  return g.info.get(pickId)?.kind === "asset" && parent && canGather(g, parent) ? parent : null;
+}
+
 /** Where the island's pieces go, for a pick: the pick in the middle, its
  *  types in a ring round it, every piece of equipment in the band outside,
  *  each type's pieces in the slice behind it. Null when the pick holds

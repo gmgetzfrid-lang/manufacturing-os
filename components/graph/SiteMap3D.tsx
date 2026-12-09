@@ -1008,7 +1008,23 @@ export default function SiteMap3D(props: SiteMapProps) {
        *  stands, sharing the room it has, so every piece shows (owner,
        *  Dec 9: "thats not even close to all the equipment"). */
       let islandArr = new Uint8Array(0);
-      const roomGrid = new Map<number, number[]>();
+      /** Closed inside its group (Collapsed): it is not drawn at all, and
+       *  the group's name says how many it holds. Never a few of a group
+       *  shown as if that were all of it (owner, Dec 9: "you should just
+       *  show none under it until i click on [it] not lie and show a
+       *  couple like only a couple exist"). */
+      let shutArr = new Uint8Array(0);
+      /** Asked for while Collapsed (a Find match, Only this): stands at its floor's size, so all of what you asked for fits. */
+      let askArr = new Uint8Array(0);
+      /** Expanded: each point's floor (its level and kind), and how small
+       *  that floor is drawn from here so all of it fits: one size per
+       *  floor, never a few big and the rest dots. */
+      let floorOf = new Int32Array(0), floorN = 0;
+      /** The room among what you asked for while Collapsed, per floor (the
+       *  same measure as floorRoom, among those alone), kept until what you
+       *  asked for changes. */
+      let askRoom = new Float32Array(0), askPx = new Float32Array(0), askSig = "";
+      let floorRoom = new Float32Array(0), floorPx = new Float32Array(0);
       const foldBig: number[] = [];
 
       const dark = () => live.current.tone !== "light";
@@ -1070,6 +1086,21 @@ export default function SiteMap3D(props: SiteMapProps) {
           foldBy = new Int32Array(ids.length).fill(-1);
           const island = (g as { island?: Set<string> }).island;
           islandArr = new Uint8Array(ids.length);
+          shutArr = new Uint8Array(ids.length);
+          askArr = new Uint8Array(ids.length); askSig = "";
+          {
+            const fk = new Map<string, number>();
+            floorOf = new Int32Array(ids.length);
+            ids.forEach((_, i) => {
+              const key = `${infoArr[i]?.level ?? 0}:${infoArr[i]?.role ?? "document"}`;
+              let f = fk.get(key);
+              if (f === undefined) { f = fk.size; fk.set(key, f); }
+              floorOf[i] = f;
+            });
+            floorN = fk.size;
+            floorRoom = new Float32Array(floorN);
+            floorPx = new Float32Array(floorN).fill(-1);
+          }
           if (island) ids.forEach((id, i) => { if (island.has(id)) islandArr[i] = 1; });
           // A ball has no floors to read flat, and its near and far sides
           // share the same disc on screen: it takes its room whole, and more
@@ -1084,6 +1115,32 @@ export default function SiteMap3D(props: SiteMapProps) {
             const f = island?.has(id) ? Math.max(flat, 0.8) : flat;
             place3[i * 3] = q[0] * f; place3[i * 3 + 1] = q[1]; place3[i * 3 + 2] = q[2] * f;
           });
+          // Expanded: how close each floor's points sit to each other, laid
+          // out (so the size never changes as the map turns, only as you
+          // come closer).
+          // A floor is as tight as its tightest few (the 5th of a hundred),
+          // so one odd pair doesn't shrink the whole floor.
+          {
+            const CELL = 120, near = new Float32Array(ids.length).fill(1e9), grid = new Map<number, number[]>();
+            const key = (x: number, y: number, z: number) => (x * 73856093) ^ (y * 19349663) ^ (z * 83492791);
+            ids.forEach((_, i) => { const k = key(Math.floor(place3[i * 3] / CELL), Math.floor(place3[i * 3 + 1] / CELL), Math.floor(place3[i * 3 + 2] / CELL)); const c = grid.get(k); if (c) c.push(i); else grid.set(k, [i]); });
+            ids.forEach((_, i) => {
+              const x = place3[i * 3], y = place3[i * 3 + 1], z = place3[i * 3 + 2];
+              const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL), cz = Math.floor(z / CELL);
+              let best = 1e18;
+              for (let a = cx - 1; a <= cx + 1; a++) for (let b = cy - 1; b <= cy + 1; b++) for (let c = cz - 1; c <= cz + 1; c++) {
+                for (const j of grid.get(key(a, b, c)) ?? []) {
+                  if (j === i || floorOf[j] !== floorOf[i]) continue;
+                  const d = (place3[j * 3] - x) ** 2 + (place3[j * 3 + 1] - y) ** 2 + (place3[j * 3 + 2] - z) ** 2;
+                  if (d < best) best = d;
+                }
+              }
+              near[i] = best < 1e17 ? Math.max(6, Math.sqrt(best)) : 1e9;
+            });
+            const per: number[][] = Array.from({ length: floorN }, () => []);
+            ids.forEach((_, i) => { if (near[i] < 1e8) per[floorOf[i]].push(near[i]); });
+            per.forEach((l, f) => { l.sort((a, b) => a - b); floorRoom[f] = l.length ? l[Math.floor(l.length * 0.05)] : 1e9; });
+          }
           const depth = new Int32Array(ids.length);
           ids.forEach((_, i) => { let d = 0, up = parentIdx[i]; while (up >= 0 && d < 64) { d++; up = parentIdx[up]; } depth[i] = d; });
           const weight = (i: number) => { const inf = infoArr[i]; return inf ? (inf.docs ?? 0) + 3 * (inf.equipment ?? 0) : 0; };
@@ -1126,6 +1183,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           const lvl = inf?.level ?? 0;
           let s = st.get(id);
           const role = inf?.role ?? "document";
+          // Collapsed: what sits inside a group comes in closed, so it never
+          // flashes up and folds away.
+          const startShut = live.current.nest === "collapsed" && !!inf?.parentId && inf.parentId !== HUB && !(g as { island?: Set<string> }).island?.has(id) && id !== live.current.selectedId ? 1 : 0;
           if (build) {
             // Out of a loose cloud round the site, each point flies into its
             // place, a level at a time: the map blows into its shape.
@@ -1133,7 +1193,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             const dy = 2 * h1 - 1, ring = Math.sqrt(Math.max(0, 1 - dy * dy)), ang = h2 * Math.PI * 2;
             const rad = cloudR * (0.45 + 0.55 * Math.cbrt(h3));
             const from: [number, number, number] = [ring * Math.cos(ang) * rad, cloudY + dy * rad * 0.7, ring * Math.sin(ang) * rad];
-            s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (lvl * T.BUILD_LEVEL + h1 * T.BUILD_SWEEP) * TS, dur: T.BUILD_CLOUD * TS, mode: "build", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: 0, k: 1, em: 1, selT: 0, findT: 0, fold: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
+            s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: (lvl * T.BUILD_LEVEL + h1 * T.BUILD_SWEEP) * TS, dur: T.BUILD_CLOUD * TS, mode: "build", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: 0, k: 1, em: 1, selT: 0, findT: 0, fold: startShut, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
             st.set(id, s);
             continue;
           }
@@ -1156,7 +1216,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           kidCount.set(pid, nth + 1);
           const opened = (role === "document" || role === "docgroup" || role === "folder") && !gone.length && !moves;
           const delay = opened ? Math.min(T.OPEN_STAGGER_CAP, nth * T.OPEN_STAGGER) : enterAt + lvl * T.LEVEL_STAGGER;
-          s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: delay * TS, dur: T.ENTER * TS, mode: animate ? "enter" : "rest", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: animate ? 0 : 1, k: 1, em: 1, selT: 0, findT: 0, fold: 0, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
+          s = { x: from[0], y: from[1], z: from[2], fx: from[0], fy: from[1], fz: from[2], tx: p[0], ty: p[1], tz: p[2], t0: now, delay: delay * TS, dur: T.ENTER * TS, mode: animate ? "enter" : "rest", scale0: 0.6, fade0: 0, fadeDur: T.ENTER_FADE * TS, fade: animate ? 0 : 1, k: 1, em: 1, selT: 0, findT: 0, fold: startShut, kSince: 0, role, level: lvl, px: 8, color: [1, 1, 1], icon: iconCode(role, inf?.icon) };
           if (!animate) { s.x = p[0]; s.y = p[1]; s.z = p[2]; }
           st.set(id, s);
         }
@@ -1193,8 +1253,10 @@ export default function SiteMap3D(props: SiteMapProps) {
         buildGround(g);
         buildFloors(g);
         labelsDirty = true;
-        litKey = ""; // the lights refer to new indices
-        foundRef = null;
+        litKey = "\u0000"; // the lights refer to new indices (never the "" of no lights)
+        // (Never the null a cleared Find sends: clearing a Find that had
+        // gathered an island rebuilds the map, and the matches must go.)
+        foundRef = undefined;
         wakeUp(1500);
       };
 
@@ -1633,6 +1695,18 @@ export default function SiteMap3D(props: SiteMapProps) {
         return out;
       };
 
+      /** A closed group's name with what it holds ("Crude Unit · 98
+       *  equipment", a library "Procedures · 412 docs"); a name that counts
+       *  already ("Pumps (29)") stays as it is. */
+      const heldName = (i: number): [string, string] | null => {
+        const base = nodeArr[i]?.label ?? "", inf = infoArr[i];
+        if (!inf || /\([\d,]+\)$/.test(base)) return null;
+        const name = base.replace(/ · [\d,]+ docs?$/, "");
+        const eq = inf.equipment ?? 0, dc = inf.docs ?? 0;
+        const held = eq ? `${eq.toLocaleString("en-US")} equipment` : dc ? `${dc.toLocaleString("en-US")} doc${dc === 1 ? "" : "s"}` : "";
+        return held ? [name, ` · ${held}`] : null;
+      };
+
       /** What the hover card says. */
       const describe = (i: number) => {
         const n = nodeArr[i];
@@ -1940,10 +2014,15 @@ export default function SiteMap3D(props: SiteMapProps) {
         // And beside what sits on its left or right edge (a desk's Key).
         let edgeL = 0, edgeR = 0;
         for (const r of marks) {
-          if (r[1] < 24 || r[3] - r[1] > 0.4 * H || r[2] - r[0] > 0.3 * W) continue;
+          // (Not a panel: wide, or tall and wide. A tall narrow strip, the
+          // camera pad, or the Key, counts.)
+          if (r[1] < 24 || r[2] - r[0] > 0.3 * W || (r[3] - r[1] > 0.4 * H && r[2] - r[0] > 0.2 * W)) continue;
           if (r[0] < 24) edgeL = Math.max(edgeL, r[2] + 8 + half);
           else if (r[2] > W - 24) edgeR = Math.max(edgeR, W - r[0] + 8 + half);
         }
+        // Over the map's foot (the two numbers at its bottom left, while
+        // nothing is picked): framed above them, so nothing sits under one.
+        if (!live.current.selectedId) for (const r of marks) if (r[3] > H - 24 && r[1] > 0.5 * H && r[3] - r[1] < 0.3 * H) mB = Math.max(mB, H - r[1] + 8 + half);
         // The pick's sheet over the map's foot: the view is lifted by half
         // of it (the camera's offset), and what's framed sits above it.
         const inset = live.current.viewInset ?? 0;
@@ -1984,12 +2063,35 @@ export default function SiteMap3D(props: SiteMapProps) {
        *  a frame worked out before would sit under the map's buttons. Not
        *  once you've moved the map yourself. */
       let flyRedo: { ids: string[]; th: number; ph: number; island: boolean; inset: number; h: number; at: number } | null = null;
+      /** Where an island is seen from: from well above, so its rows don't
+       *  squash together, with its long side across the view; on the ball,
+       *  face on. */
+      const islandLook = (c: { x: number; y: number; z: number }) => {
+        let th = faceToward(c), ph = upright(sph.phi);
+        const g = live.current.globe;
+        const ny = c.y - (g.orb?.y ?? g.shell?.y ?? 0), l = Math.hypot(c.x, ny, c.z);
+        if ((g.orb || g.shell) && l > 1) { th = phiNear(Math.atan2(c.x, c.z), sph.theta); ph = Math.min(PHI_MAX, Math.max(PHI_MIN, Math.acos(ny / l))); }
+        else {
+          if (Math.hypot(c.x, c.z) > 20) th = phiNear(Math.atan2(c.x, c.z), sph.theta);
+          ph = Math.min(ph, 0.62);
+        }
+        return { th, ph };
+      };
       /** The tilt a fit looks from: the shape's best (flat from higher up). */
       const tilt0 = () => live.current.tilt ?? 1.15;
       let lastCam = live.current.camera?.nonce ?? 0;
       let lastShot = live.current.capture?.nonce ?? 0;
+      /** The whole site, framed: Collapsed frames what stands (the site and
+       *  its roots), not the empty floors under them. */
+      const wholeIds = (list: string[]) => {
+        const on = list.filter((id) => idx.has(id));
+        if (live.current.nest !== "collapsed") return on;
+        const top = on.filter((id) => { const p = infoArr[idx.get(id)!]?.parentId; return id === HUB || !p || p === HUB; });
+        return top.length >= 2 ? top : on;
+      };
+      let seenNest: string | null = null;
       const flyToFit = (dur?: number, ez = ease.inOut) => {
-        const v = fitView((lastFrame?.map((n) => n.id) ?? ids).filter((id) => idx.has(id)), sph.theta, tilt0(), live.current.showcase ? 1 : 0.96);
+        const v = fitView(wholeIds(lastFrame?.map((n) => n.id) ?? ids), sph.theta, tilt0(), (live.current.showcase ? 1 : 0.96) * (live.current.nest === "collapsed" ? 0.9 : 1));
         if (!v) return;
         fit = { radius: v.r, tx: v.x, ty: v.y, tz: v.z };
         refDist = v.r;
@@ -2000,10 +2102,18 @@ export default function SiteMap3D(props: SiteMapProps) {
         const fa = live.current.frame;
         const refit = live.current.refit ?? 0;
         if (refit !== seenRefit) { seenRefit = refit; movedAt = now; flyToFit(800); }
+        // Collapsed and Expanded frame what each shows: switching glides to
+        // it (not while something is picked: that keeps its frame).
+        const nestNow = live.current.nest ?? "expanded";
+        if (nestNow !== seenNest) {
+          const was = seenNest;
+          seenNest = nestNow;
+          if (was !== null && lastFrame && !live.current.selectedId) { movedAt = now; flyToFit(800); }
+        }
         if (fa && fa !== lastFrame && ids.length) {
           const firstFit = !lastFrame;
           lastFrame = fa;
-          const v = fitView(fa.map((n) => n.id).filter((id) => idx.has(id)), firstFit ? 0.7 : sph.theta, tilt0(), live.current.showcase ? 1 : 0.96);
+          const v = fitView(wholeIds(fa.map((n) => n.id)), firstFit ? 0.7 : sph.theta, tilt0(), (live.current.showcase ? 1 : 0.96) * (live.current.nest === "collapsed" ? 0.9 : 1));
           if (v) {
             const radius = v.r;
             fit = { radius, tx: v.x, ty: v.y, tz: v.z };
@@ -2049,19 +2159,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           const b = boundsOf(known);
           if (b) {
             lastFly = fly.nonce;
-            let th = faceToward(b.c), ph = upright(sph.phi);
-            if (fly.island) {
-              // An island: from well above, so its rows don't squash
-              // together; on the ball, face on.
-              const g = live.current.globe;
-              const ny = b.c.y - (g.orb?.y ?? g.shell?.y ?? 0), l = Math.hypot(b.c.x, ny, b.c.z);
-              if ((g.orb || g.shell) && l > 1) { th = phiNear(Math.atan2(b.c.x, b.c.z), sph.theta); ph = Math.min(PHI_MAX, Math.max(PHI_MIN, Math.acos(ny / l))); }
-              else {
-                // From outside the site, so its long side runs across the view.
-                if (Math.hypot(b.c.x, b.c.z) > 20) th = phiNear(Math.atan2(b.c.x, b.c.z), sph.theta);
-                ph = Math.min(ph, 0.62);
-              }
-            }
+            const { th, ph } = fly.island ? islandLook(b.c) : { th: faceToward(b.c), ph: upright(sph.phi) };
             // An island fills the view (it was made to fit it); it may come
             // closer than anything else does.
             const v = fitView(known, th, ph, fly.island ? 0.88 : 0.8, live.current.sideRoom) ?? { r: fitDistance(b.R), x: b.c.x, y: b.c.y, z: b.c.z };
@@ -2111,6 +2209,21 @@ export default function SiteMap3D(props: SiteMapProps) {
         const parents = new Set<number>();
         for (let i = 0; i < ids.length; i++) if (foundArr[i]) { list.push(ids[i]); if (parentIdx[i] >= 0) parents.add(parentIdx[i]); }
         if (!list.length) return;
+        // The matches gathered as an island (all in one group): framed as a
+        // tap on that group frames it, close enough to read every piece.
+        if (islandArr.length === ids.length && list.some((id) => islandArr[idx.get(id) ?? -1] === 1)) {
+          const isle: string[] = [];
+          for (let i = 0; i < ids.length; i++) if (islandArr[i]) isle.push(ids[i]);
+          const bi = boundsOf(isle);
+          if (!bi) return;
+          const { th, ph } = islandLook(bi.c);
+          const v = fitView(isle, th, ph, 0.88, live.current.sideRoom);
+          if (!v) return;
+          if (!preFind || movedAt > findFlownAt) preFind = { r: sph.radius, th: sph.theta, ph: sph.phi, x: target.x, y: target.y, z: target.z };
+          findFlownAt = now;
+          startFlight({ r: flyRadius(v.r, true), th, ph, x: v.x, y: v.y, z: v.z }, 900);
+          return;
+        }
         // Most of the site matching: the whole site is the frame. A few
         // groups holding them all: those come into the frame too, so you
         // see what the matches hang from.
@@ -2136,7 +2249,7 @@ export default function SiteMap3D(props: SiteMapProps) {
       let lastTone = "";
       let labelsDirty = true;
       let lastLabelPass = 0;
-      type Cand = { i: number; floor?: number; pri: number; x: number; y: number; d: number; tier: Tier; text: string; nodePx: number; key: string; muted?: boolean; markRole?: MapRole | null };
+      type Cand = { i: number; floor?: number; pri: number; x: number; y: number; d: number; tier: Tier; text: string; nodePx: number; key: string; muted?: boolean; markRole?: MapRole | null; held?: [string, string] };
       let placed = new Map<string, Cand>();
       /** Names that turning or zooming would take off or bring on: one
        *  that something passes over keeps its place a moment, and a new one
@@ -2144,6 +2257,7 @@ export default function SiteMap3D(props: SiteMapProps) {
        *  don't come and go (owner, Dec 9: "things still dissappear"). */
       const nameBlocked = new Map<string, number>(), nameWait = new Map<string, number>();
       const NAME_HOLD = 320, NAME_WAIT = 420;
+      let dbgTicks = 0;
       const debugFrames: Array<[number, number]> | null = /[?&]mapdebug/.test(window.location.search) ? [] : null;
       const frame = () => {
         if (disposed) return;
@@ -2152,6 +2266,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         const dt = Math.min(64, now - lastT);
         lastT = now;
         if (!onScreen || document.hidden) return;
+        dbgTicks++;
         rebuild();
         syncLights(now);
         syncFound();
@@ -2389,21 +2504,16 @@ export default function SiteMap3D(props: SiteMapProps) {
         const sel = selIdx;
         const branchOn = chain.length > 0;
         // Room on screen (owner, Dec 8: "when things over lap they become
-        // very hard to click and see. having space brings clarity"). The
-        // site always stands, with the pick and its trace, and what you
-        // opened (documents, a library's folders). Everything else stands
-        // when the group it sits in stands and no one that claimed room
-        // first sits too close: a group before what it holds, the fuller
-        // of two neighbours first. "Too close" is measured where they are
-        // laid out, times the screen px a map unit takes from here, so it
-        // doesn't change as the map turns or tilts: a thing never folds
-        // away at one angle and back at another (owner, Dec 8: "certain
-        // angles makes things dissapeaar"). Coming closer opens room,
-        // pulling back folds. Half again the gap to open, so nothing
-        // blinks at the edge of a zoom.
+        // very hard to click and see. having space brings clarity"). What
+        // stands is decided by Collapsed or Expanded and what you picked or
+        // asked for, never by crowding: a group is all there or closed
+        // (owner, Dec 9: "what you have here is deception"). Room is won by
+        // size instead: each floor drawn as small as its tightest few need,
+        // measured where they're laid out, so nothing changes as the map
+        // turns (owner, Dec 8: "certain angles makes things dissapeaar").
         if (sOn.length === ids.length && sx.length === ids.length && place3.length === ids.length * 3) {
           // Clear space between symbols: 10 px on a desk, 15 on touch.
-          const GAP = coarse ? 15 : 10, STAY = 0.8, OPEN = 1.5;
+          const GAP = coarse ? 15 : 10, STAY = 0.8;
           const pxPerU = focalCss() / Math.max(1, sph.radius);
           foldBig.length = 0;
           sCap.fill(1e6); standIn.fill(0);
@@ -2426,9 +2536,6 @@ export default function SiteMap3D(props: SiteMapProps) {
           /** The least that can still be read and hit (what always stands
            *  may be drawn this small to fit). */
           const rRead = (i: number) => (readPx(infoArr[i]?.role ?? "document") / 2) * ext(i);
-          /** A point's own size, its floor's: it stands at that size or
-           *  folds, never shrinks below its neighbours. */
-          const rMin = (i: number) => Math.max(rRead(i), sRest[i] * ext(i));
           /** Two of what always stands that come close share the room: each
            *  keeps its smallest readable size first, the rest goes by size. */
           const share = (i: number, j: number) => {
@@ -2445,35 +2552,18 @@ export default function SiteMap3D(props: SiteMapProps) {
             const ri = mi + (over > 0 ? (gi / over) * extra : 0), rj = mj + (over > 0 ? (gj / over) * extra : 0);
             sCap[i] = Math.min(sCap[i], ri / ext(i)); sCap[j] = Math.min(sCap[j], rj / ext(j));
           };
-          // Who claimed room, in a grid of laid-out space (cells as wide as
-          // the most any two need here).
-          let bigR = 0;
-          for (let i = 0; i < ids.length; i++) bigR = Math.max(bigR, rMin(i));
-          const cellU = Math.max(1e-3, ((2 * bigR + GAP * OPEN) * roomK) / pxPerU);
-          roomGrid.clear();
-          const keyOf = (cx: number, cy: number, cz: number) => (cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791);
-          const claim = (i: number) => {
-            const key = keyOf(Math.floor(place3[i * 3] / cellU), Math.floor(place3[i * 3 + 1] / cellU), Math.floor(place3[i * 3 + 2] / cellU));
-            const c = roomGrid.get(key); if (c) c.push(i); else roomGrid.set(key, [i]);
-          };
-          /** The first one that already claimed room too close to i, or -1. */
-          const crowdedBy = (i: number): number => {
-            const x = place3[i * 3], y = place3[i * 3 + 1], z = place3[i * 3 + 2];
-            const cx = Math.floor(x / cellU), cy = Math.floor(y / cellU), cz = Math.floor(z / cellU);
-            const ri = rMin(i), gap = GAP * (foldTo[i] ? OPEN : STAY);
-            const iIsl = isl(i), islGap = ISLAND_GAP * (foldTo[i] ? OPEN : STAY);
-            for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) for (let gz = cz - 1; gz <= cz + 1; gz++) {
-              const c = roomGrid.get(keyOf(gx, gy, gz));
-              if (!c) continue;
-              for (const j of c) {
-                // (An island faces the camera: no far side shares its room.)
-                const need = (iIsl && isl(j) ? rRead(i) + rRead(j) + islGap : (ri + rMin(j) + gap) * roomK) / pxPerU;
-                const dx = place3[j * 3] - x, dy = place3[j * 3 + 1] - y, dz = place3[j * 3 + 2] - z;
-                if (dx * dx + dy * dy + dz * dz < need * need) return j;
-              }
-            }
-            return -1;
-          };
+          // Collapsed or Expanded, never a few of a group (owner, Dec 9:
+          // "i would liike to have a collapsed mode all thinghs are nested
+          // and you onl;y see roots then exploded all things un un collapsed
+          // and everything is there"). Collapsed: the roots stand, each
+          // saying what it holds, and the rest stays inside until you open
+          // it (its island) or ask for it (Find, Only this). Expanded:
+          // everything stands, each floor drawn as small as it must be to
+          // fit, all of it one size.
+          const shut = P.nest === "collapsed";
+          const rootish = (i: number) => { const p = parentIdx[i]; return p < 0 || ids[p] === HUB; };
+          const asked = (i: number) => (anyFound && (foundArr[i] === 1 || foundPath[i] === 1)) || (!!focus && focus[i] === 1);
+          shutArr.fill(0); askArr.fill(0);
           // What always stands claims its room first (the pick, its trace),
           // then the pick's island, so nothing else stands in their way; then
           // the rest, a group before what it holds.
@@ -2481,21 +2571,64 @@ export default function SiteMap3D(props: SiteMapProps) {
             const i = treeOrder[k];
             if ((always(i) ? 0 : isl(i) ? 1 : 2) !== pass) continue;
             const p = parentIdx[i];
-            let ok: boolean, by = -1;
+            let ok: boolean, pathUp = false;
             if (always(i)) ok = true;
-            else if (p >= 0 && foldTo[p] === 1 && !always(p)) ok = false;            // in a folded group
+            else if (p >= 0 && foldTo[p] === 1 && !always(p) && !(shut && asked(i))) { ok = false; if (shut) shutArr[i] = 1; }   // in a folded group
             else if (p >= 0 && infoArr[p]?.open && (infoArr[i]?.kind === "document" || infoArr[i]?.kind === "docgroup")) ok = true;   // you opened it
             else if (p < 0) ok = true;
-            else { by = crowdedBy(i); ok = by < 0; }
+            else if (!shut || isl(i) || rootish(i) || p === sel || (branchOn && chainSet[p] === 1)) ok = true;
+            else if (!asked(i)) { ok = false; shutArr[i] = 1; }
+            // What you asked for all stands: the matches (or the branch you
+            // kept) at their floor's size, so every one fits; the way down
+            // to them shares its room like the roots.
+            else { ok = true; if (anyFound && foundPath[i] === 1 && foundArr[i] !== 1) pathUp = true; else askArr[i] = 1; }
             if (dbgOn && foldTo[i] !== (ok ? 0 : 1)) { dbgFlips++; dbgFlipBy.set(i, (dbgFlipBy.get(i) ?? 0) + 1); }
             foldTo[i] = ok ? 0 : 1;
-            foldBy[i] = by;
-            if (ok) claim(i);
+            foldBy[i] = -1;
             // What always stands, and the island's pieces, share the room
             // they have: each drawn no wider than it.
-            if (ok && (always(i) || isl(i)) && sOn[i]) foldBig.push(i);
+            if (ok && (always(i) || isl(i) || (shut && (rootish(i) || pathUp))) && sOn[i]) foldBig.push(i);
           }
           for (let a = 0; a < foldBig.length; a++) for (let b = a + 1; b < foldBig.length; b++) share(foldBig[a], foldBig[b]);
+          // Each floor as small as its tightest few need, so all of it fits
+          // with a little clear space; the same size across the floor, near
+          // or far, at any angle (Expanded, and what you asked for while
+          // Collapsed).
+          // What you asked for while Collapsed stands alone on its floor,
+          // so it takes the room among itself, not the whole floor's.
+          if (shut) {
+            const mine: number[] = [];
+            for (let i = 0; i < ids.length; i++) if (askArr[i]) mine.push(i);
+            const sig = `${ids.length}:${mine.join(",")}`;
+            if (sig !== askSig) {
+              askSig = sig;
+              if (askRoom.length !== floorN) { askRoom = new Float32Array(floorN); askPx = new Float32Array(floorN); }
+              const per: number[][] = Array.from({ length: floorN }, () => []);
+              for (const i of mine) per[floorOf[i]]?.push(i);
+              per.forEach((list, f) => {
+                const near: number[] = [];
+                for (const i of list) {
+                  let best = Infinity;
+                  for (const j of list) {
+                    if (j === i) continue;
+                    const dx = place3[j * 3] - place3[i * 3], dy = place3[j * 3 + 1] - place3[i * 3 + 1], dz = place3[j * 3 + 2] - place3[i * 3 + 2];
+                    best = Math.min(best, dx * dx + dy * dy + dz * dz);
+                  }
+                  if (best < Infinity) near.push(Math.max(6, Math.sqrt(best)));
+                }
+                near.sort((a, b) => a - b);
+                askRoom[f] = near.length ? near[Math.floor(near.length * 0.05)] : 1e9;
+              });
+            }
+          }
+          for (let f = 0; f < floorN; f++) {
+            const room = floorRoom[f] < 1e8 ? (floorRoom[f] * pxPerU) / roomK : 1e9;
+            floorPx[f] = room - Math.min(GAP * STAY, Math.max(ISLAND_GAP, 0.3 * room));
+            if (shut && askRoom.length === floorN) {
+              const ar = askRoom[f] < 1e8 ? (askRoom[f] * pxPerU) / roomK : 1e9;
+              askPx[f] = ar - Math.min(GAP * STAY, Math.max(ISLAND_GAP, 0.3 * ar));
+            }
+          }
           // A match folded away: the group it sits in takes its ring, when
           // that group stands on screen (never a far-off area).
           if (anyFound) for (let i = 0; i < ids.length; i++) {
@@ -2564,6 +2697,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         }
         const camR = Math.max(1, sph.radius);
         const zoomK = Math.max(0.62, Math.min(3.2, Math.pow(refDist / camR, 0.6)));
+        const expanded = P.nest !== "collapsed";
         for (const i of order) {
           const s = st.get(ids[i])!;
           const inf = infoArr[i];
@@ -2594,9 +2728,13 @@ export default function SiteMap3D(props: SiteMapProps) {
           // And never wider than its room on screen, where depth can bring
           // two neighbours close (a ring's side seen edge on).
           if (sCap.length === n) { sWant[i] = px / 2; if (sCap[i] < 1e5) px = Math.min(px, 2 * sCap[i]); }
-          px = Math.max(minPxOf(role), Math.min(150, px));
+          // Expanded: its floor's size from here, so the whole floor fits
+          // (the pick, its trace and its island keep their own room).
+          const floorSized = (expanded || (askArr.length === n && askArr[i] === 1)) && floorOf.length === n && floorPx[floorOf[i]] >= 0 && !isSel && !inChain && !ANCHOR.has(role) && !(islandArr.length === n && islandArr[i]);
+          if (floorSized) px = Math.min(px, (!expanded && askPx.length === floorN ? askPx[floorOf[i]] : floorPx[floorOf[i]]) / reachOf(role));
+          px = Math.max(floorSized ? (coarse ? 4 : 3) : minPxOf(role), Math.min(150, px));
           // What stands is drawn big enough to read its symbol and hit it.
-          if (foldTo.length === n && sOn[i] && !foldTo[i] && !ANCHOR.has(role)) px = Math.max(px, readPx(role));
+          if (foldTo.length === n && sOn[i] && !foldTo[i] && !ANCHOR.has(role) && !floorSized) px = Math.max(px, readPx(role));
           // Folded for want of room: it shrinks to a small dot in its own
           // color where it sits (quick to make room, a beat slower to open
           // out), so nothing leaves the map as you turn or pull back (owner,
@@ -2608,7 +2746,11 @@ export default function SiteMap3D(props: SiteMapProps) {
           s.fold += (foldTarget - s.fold) * chase(dt, reduced ? 0 : foldTarget ? T.FOLD / 3 : now - spinAt < 200 ? T.FOLD_TURN / 3 : T.UNFOLD / 3);
           if (Math.abs(foldTarget - s.fold) > 0.01) anim = true;
           const DOT = coarse ? 6 : 5;
-          px += (Math.min(px, DOT) - px) * s.fold;
+          // Closed inside its group (Collapsed): it shrinks into the group
+          // and is gone, not left as a dot.
+          const closed = shutArr.length === n && shutArr[i] === 1;
+          if (closed) px *= 1 - 0.6 * s.fold;
+          else px += (Math.min(px, DOT) - px) * s.fold;
           // Presence (entering, leaving) and the entrance's growth.
           const grow = s.mode === "rest" ? 1 : s.scale0 + (1 - s.scale0) * Math.min(1, Math.max(0, (now - s.t0 - s.delay) / s.dur));
           px *= grow;
@@ -2635,7 +2777,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (kT < s.k) { s.k += (kT - s.k) * kRecede; s.kSince = now; }
           else if (now - s.kSince > T.RESTORE_GRACE) s.k += (kT - s.k) * kRestore;
           if (Math.abs(kT - s.k) > 0.004) anim = true;
-          const kOut = s.k * s.fade * (1 - 0.35 * s.fold);
+          const kOut = s.k * s.fade * (closed ? 1 - s.fold : 1 - 0.35 * s.fold);
           // Fill: its kind; late and your turn take the status color; a gap
           // is a hollow amber ring; the pick a step deeper.
           let col = pointRgb(i, dk);
@@ -2666,7 +2808,16 @@ export default function SiteMap3D(props: SiteMapProps) {
           let pad = selMode === 1 ? 10 + (1 - s.selT) * 0.6 * px : selMode === 3 ? findPad + (1 - s.findT) * 0.5 * px : selMode === 2 ? 7 : lit ? 10 : 5;
           if (glowOn) pad = Math.max(pad, dk ? Math.min(44, px * 0.9 + 12) : 10);
           if (watchOn) pad = Math.max(pad, 17);
-          if (s.fold > 0.5) writePoint(s, px, 1.5, kOut, col, 0, 0, 1, NONE, false, true);
+          if (closed) {
+            // On its way into the group it sits in: it glides there as it
+            // shrinks and fades.
+            const p = parentIdx[i], ps = p >= 0 ? st.get(ids[p]) : undefined;
+            if (s.fold < 0.97) {
+              const t = ease.quick(Math.min(1, s.fold));
+              const g = ps ? { ...s, x: s.x + (ps.x - s.x) * t, y: s.y + (ps.y - s.y) * t, z: s.z + (ps.z - s.z) * t } : s;
+              writePoint(g, px, 1.5, kOut, col, s.fold > 0.5 ? 0 : shape, 0, 1, NONE, false, s.fold > 0.5);
+            }
+          } else if (s.fold > 0.5) writePoint(s, px, 1.5, kOut, col, 0, 0, 1, NONE, false, true);
           else writePoint(s, px, pad, kOut, col, shape + lit * 10 + (glowOn ? 100 : 0) + (watchOn ? 1000 : 0), selMode, selMode === 1 ? ease.quick(Math.max(0, Math.min(1, s.selT))) : selMode === 3 ? ease.quick(Math.max(0, Math.min(1, s.findT))) : 1, pip, isSel || isHover || inChain);
           // Where it is on screen.
           vTmp.set(s.x, s.y, s.z).project(camera);
@@ -3133,6 +3284,10 @@ export default function SiteMap3D(props: SiteMapProps) {
           labelsDirty = false;
           lastLabelPass = now;
           const cands: Cand[] = [];
+          // Collapsed: a group's name says what it holds, in words, so a
+          // closed group never reads as empty or small (owner, Dec 9: "the
+          // user might not ever knbow they should click it to show more").
+          const shutView = P.nest === "collapsed";
           for (let i = 0; i < n; i++) {
             if (sr[i] <= 0) continue;
             const inf = infoArr[i];
@@ -3159,8 +3314,9 @@ export default function SiteMap3D(props: SiteMapProps) {
             if (litSev[i]) pri += 120;
             if (placed.has(ids[i])) pri += 60;
             const tier: Tier = role === "site" || role === "area" || isRoot ? "land" : subj.includes(role) || role === "type" || role === "project" ? "mid" : "base";
-            const text = nodeArr[i].label.slice(0, 40);
-            cands.push({ i, pri, x: sx[i], y: sy[i], d: sd[i], tier, text, nodePx: sr[i], key: `${text}|${tier}|${mode}` });
+            const held = shutView && isRoot && !isSel && !inChain ? heldName(i) : null;
+            const text = held ? held.join("") : nodeArr[i].label.slice(0, 44);
+            cands.push({ i, pri, x: sx[i], y: sy[i], d: sd[i], tier, text, nodePx: sr[i], key: `${text}|${tier}|${mode}`, held: held ?? undefined });
           }
           // Floor names, at the left end of each floor ring, carry the
           // floor's kind mark: the map's own legend.
@@ -3180,6 +3336,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           for (const r of P.avoid ?? []) rects.push([r.x, r.y, r.x + r.w, r.y + r.h]);
           if (now - overlaysAt > 500) readOverlays();
           for (const r of overlayRects) rects.push([r[0] - 4, r[1] - 4, r[2] + 4, r[3] + 4]);
+          const panels = rects.length;
           // Badges keep their spot.
           for (const [bx, by, bw] of badgeSpots(P.badges, W).values()) rects.push([bx - 2, by - 2, bx + bw + 2, by + BADGE_H + 2]);
           const next = new Map<string, Cand>();
@@ -3199,12 +3356,35 @@ export default function SiteMap3D(props: SiteMapProps) {
             let text = c.text;
             const widthOf = (t: string) => measure(t, c.tier) + 8 + glyph;
             let w = widthOf(text);
+            // A closed group's count is the point of its name: when room is
+            // short the unit's own short name goes first ("LRU · 53
+            // equipment"), then the name is cut, never the count.
+            if (c.held && w > Math.min(W - 8, 0.8 * W)) {
+              const [name, tail] = c.held;
+              const abbr = /\(([A-Z][A-Z0-9]{1,5})\)$/.exec(name)?.[1];
+              let head = abbr ?? name.slice(0, 44);
+              text = head + tail; w = widthOf(text);
+              while (w > W - 8 && head.length > 4) { head = `${head.slice(0, -2).trimEnd()}…`; text = head + tail; w = widthOf(text); }
+            }
             while (w > W - 8 && text.length > 8) { text = `${text.slice(0, -2).trimEnd()}…`; w = widthOf(text); }
             let x0 = c.x - w / 2;
             if (x0 < 4) x0 = 4; else if (x0 + w > W - 4) x0 = W - 4 - w;
             const y1 = c.i >= 0 ? c.y - c.nodePx - 3 : c.y + box / 2, y0 = y1 - box;
             if (y0 < 2 || y1 > H - 2) { nameBlocked.delete(nid); nameWait.delete(nid); continue; }
-            let blocked = rects.some((r) => x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y1 > r[1]);
+            const hits = (a: number) => rects.some((r) => a < r[2] && a + w > r[0] && y0 < r[3] && y1 > r[1]);
+            let blocked = hits(x0);
+            // A panel on the map (the Key, the camera pad) in the way: the
+            // name slides clear of it, as long as it still sits over its
+            // point.
+            if (blocked && c.i >= 0) {
+              for (let k = 0; k < panels; k++) {
+                const r = rects[k];
+                if (!(x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y1 > r[1])) continue;
+                const a = c.x < (r[0] + r[2]) / 2 ? r[0] - 1 - w : r[2] + 1;
+                if (a >= 4 && a + w <= W - 4 && c.x > a + 10 && c.x < a + w - 10 && !hits(a)) { x0 = a; blocked = false; }
+                break;
+              }
+            }
             // Not over a nearer ball (it would flatten the depth).
             if (!blocked && c.i >= 0) {
               for (const j of order) {
@@ -3468,7 +3648,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         for (let i = 0; i < ids.length; i++) { if (sOn[i]) { on++; if (foldTo[i]) fTo++; if ((st.get(ids[i])?.fold ?? 0) > 0.5) fNow++; } }
         const crowd = { visible: vis.length, overlap, touch, tight, minGap: Number.isFinite(minGap) ? Math.round(minGap * 10) / 10 : null, byRole, ex, fold: { on, to: fTo, now: fNow, links: dbgFoldLinks, flips: dbgFlips, back: [...dbgFlipBy.values()].filter((v) => v >= 3).length, who: [...dbgFlipBy].filter(([, v]) => v >= 3).slice(0, 8).map(([i, v]) => `${nodeArr[i]?.label ?? ""}:${infoArr[i]?.role}:${v}`) } };
         dbgFlipBy.clear();
-        return { names: [...placed.keys()].filter((k) => !k.startsWith("__floor:")).map((k) => nodeArr[idx.get(k) ?? -1]?.label ?? k), crowd, probe, anyLit, anyFound, findCam: { pre: !!preFind, movedAt: Math.round(movedAt), flownAt: Math.round(findFlownAt), seen: seenFindFrame, ff: live.current.frameFound ?? null, room: live.current.sideRoom ?? null }, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, Math.round(f.r), f.role, f.label]), floorLanePx: +(14 * floorPerPx * focalCss() / Math.max(1, sph.radius)).toFixed(1), ground: live.current.globe.ground };
+        return { names: [...placed.keys()].filter((k) => !k.startsWith("__floor:")).map((k) => nodeArr[idx.get(k) ?? -1]?.label ?? k), nameAt: [...placed.values()].map((c) => [c.text, Math.round(c.x), Math.round(c.y)]), avoid: live.current.avoid ?? [], overlayRects, foundProp: live.current.found?.size ?? null, foundN, onScreen, ticks: dbgTicks, sel: live.current.selectedId ?? null, trace: live.current.traceId ?? null, crowd, probe, anyLit, anyFound, findCam: { pre: !!preFind, movedAt: Math.round(movedAt), flownAt: Math.round(findFlownAt), seen: seenFindFrame, ff: live.current.frameFound ?? null, room: live.current.sideRoom ?? null }, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, Math.round(f.r), f.role, f.label]), floorLanePx: +(14 * floorPerPx * focalCss() / Math.max(1, sph.radius)).toFixed(1), ground: live.current.globe.ground };
       };
       // Every point drawn as itself: where, how big, what (screen tests).
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
@@ -3498,6 +3678,26 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (sOn[i]) { on++; if ((st.get(ids[i])?.fold ?? 0) < 0.5) stand++; else dots++; }
         }
         return { n, on, stand, dots };
+      };
+      // Debug: any group showing only some of what it holds (should be none).
+      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapNest = () => {
+        const kids = new Map<number, [number, number]>();
+        let stand = 0, closed = 0, dots = 0;
+        for (let i = 0; i < ids.length; i++) {
+          const p = parentIdx[i], s = st.get(ids[i]);
+          if (!s) continue;
+          const up = (s.fold ?? 0) < 0.5;
+          if (up) stand++; else if (shutArr[i]) closed++; else dots++;
+          if (p < 0) continue;
+          const k = kids.get(p) ?? [0, 0];
+          k[0]++; if (up) k[1]++;
+          kids.set(p, k);
+        }
+        const partial: string[] = [];
+        for (const [p, [all, up]] of kids) if (up > 0 && up < all && (st.get(ids[p])?.fold ?? 0) < 0.5) partial.push(`${(nodeArr[p]?.label ?? "").slice(0, 24)} ${up}/${all}`);
+        const px: Record<string, number> = {};
+        for (let i = 0; i < ids.length; i++) if (sOn[i] && sr[i] > 0) { const r = infoArr[i]?.role ?? "?"; px[r] = Math.max(px[r] ?? 0, Math.round(sr[i] * 2)); }
+        return { nest: live.current.nest ?? "expanded", stand, closed, dots, partial: partial.slice(0, 12), nPartial: partial.length, px };
       };
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapAt = (q: string) => {
         const r = el.getBoundingClientRect();

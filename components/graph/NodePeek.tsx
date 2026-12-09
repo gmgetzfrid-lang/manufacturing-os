@@ -83,7 +83,7 @@ export default function NodePeek({
   const isAsset = node.id.startsWith("asset:");
 
   return (
-    <div className="absolute bottom-12 right-3 w-80 max-w-[calc(100%-1.5rem)] max-h-[70%] flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]/97 backdrop-blur shadow-2xl z-10">
+    <div data-peek className="absolute bottom-12 right-3 w-80 max-w-[calc(100%-1.5rem)] max-h-[70%] max-sm:max-h-[48%] flex flex-col rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]/97 backdrop-blur shadow-2xl z-10">
       {/* Header */}
       <div className="flex items-start gap-2 p-3 pb-2 shrink-0">
         {historyDepth > 0 && (

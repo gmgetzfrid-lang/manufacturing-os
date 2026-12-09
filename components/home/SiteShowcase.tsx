@@ -43,7 +43,7 @@
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Pause, Play, Route, Square, CircleHelp, RotateCcw, RotateCw, ZoomIn, ZoomOut, Scan, ArrowDownToDot, ImageDown, LocateFixed, Focus as FocusIcon, Eye, EyeOff, MonitorPlay, MessageSquareText, Moon, Sparkles, type LucideIcon } from "lucide-react";
+import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Pause, Play, Route, Square, CircleHelp, RotateCcw, RotateCw, ZoomIn, ZoomOut, Scan, ArrowDownToDot, ImageDown, LocateFixed, Focus as FocusIcon, Eye, EyeOff, MonitorPlay, MessageSquareText, Moon, Sparkles, ChevronsDownUp, ChevronsUpDown, type LucideIcon } from "lucide-react";
 import { Modal, ModalHeader, ModalBody } from "@/components/ui/Modal";
 import { useEscapeClose, escapeStackBusy } from "@/hooks/useEscapeClose";
 import { useRole } from "@/components/providers/RoleContext";
@@ -61,7 +61,7 @@ import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSy
 import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
 import { reshape, SHAPES, shapeFromSaved, type MapShapeName } from "@/lib/mapShapes";
-import { canGather, gather } from "@/lib/mapGather";
+import { canGather, gather, islandFor } from "@/lib/mapGather";
 import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, queryFacets, type QueryChip, type MapCommand, type QueryFacet } from "@/lib/mapQuery";
 import { siteFacts, lensItems, lensSummary, teamLens, recordLines, reachLines, standardsFor, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally, type ReachFacts, type Standard } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
@@ -83,11 +83,16 @@ const FOCUS_ICON: Record<Focus, LucideIcon> = { area: MapPin, equipment: Cog, do
 /** The view you left it on (this browser only): focus, layers, names,
  *  and whether motion is paused. */
 const VIEW_KEY = SITE_VIEW_KEY;
-type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; play: boolean; shape: MapShapeName; apart: boolean; night: boolean; key: boolean };
+type Nest = "collapsed" | "expanded";
+const NEST_OPTIONS: Array<{ key: Nest; label: string; icon: LucideIcon }> = [
+  { key: "collapsed", label: "Collapsed", icon: ChevronsDownUp },
+  { key: "expanded", label: "Expanded", icon: ChevronsUpDown },
+];
+type SavedView = { focus: Focus; aspects: Partial<Record<Focus, AspectState>>; names: boolean; play: boolean; shape: MapShapeName; apart: boolean; night: boolean; key: boolean; nest: Nest };
 /** Pulled apart is how the map starts (owner, Dec 8: "the pulled apart
  *  state should be default"), and playing (owner, Dec 8: "the default
  *  should be play"). */
-const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, play: true, shape: "tower", apart: true, night: false, key: true };
+const NO_VIEW: SavedView = { focus: "area", aspects: {}, names: true, play: true, shape: "tower", apart: true, night: false, key: true, nest: "collapsed" };
 /** The saved view's version: one saved before Pull apart became the
  *  start opens pulled apart once, then keeps whatever you choose. */
 const VIEW_V = 2;
@@ -105,6 +110,9 @@ function readView(): SavedView {
       apart: (v as { v?: unknown }).v === VIEW_V ? v.apart === true || shapeFromSaved(v.shape)?.apart === true : true,
       night: v.night === true,
       key: v.key !== false,
+      // Collapsed until you choose Expanded (owner, Dec 9: a collapsed mode
+      // with only the roots, and an expanded one with everything there).
+      nest: v.nest === "expanded" ? "expanded" : "collapsed",
     };
   } catch { return NO_VIEW; }
 }
@@ -195,9 +203,14 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   /** The color key on the map's edge: open until you fold it (owner, Dec 8:
    *  "i dont see a legend for color site unit equipment etc etc"). */
   const [keyOn, setKeyOn] = React.useState(saved.key);
+  /** Collapsed: only the top groups, each saying what it holds, opened
+   *  one at a time; Expanded: every piece on the map. Never a few of a
+   *  group shown as if that were all (owner, Dec 9: "what you have here
+   *  is deception"). */
+  const [nest, setNest] = React.useState<Nest>(saved.nest);
   React.useEffect(() => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ v: VIEW_V, focus, aspects, names, play, shape, apart, night, key: keyOn })); } catch { /* a remembered view is a nicety */ }
-  }, [focus, aspects, names, play, shape, apart, night, keyOn]);
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ v: VIEW_V, focus, aspects, names, play, shape, apart, night, key: keyOn, nest })); } catch { /* a remembered view is a nicety */ }
+  }, [focus, aspects, names, play, shape, apart, night, keyOn, nest]);
   // What you watch (this browser), with your starred documents.
   const [watch, setWatch] = React.useState<Set<string>>(() => (typeof window === "undefined" ? new Set() : readWatch()));
   const toggleWatch = React.useCallback((id: string) => {
@@ -288,15 +301,19 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const asp = aspects[focus];
   const on = aspectsFor(focus, asp);
   const tree = React.useMemo(() => (graph ? focusTree(focus, graph.nodes, graph.edges, asp, graph.folders) : null), [graph, focus, asp]);
-  // The Documents view is about documents: each library (or status) opens
-  // straight away into its top folders and loose documents, the way the
-  // library shows them; a folder opens with a click.
-  const holders = React.useMemo(() => (tree && focus === "document" ? new Set(tree.filter((t) => t.kind === "library" || (t.kind === "group" && t.kindLabel === "Status")).map((t) => t.id)) : null), [tree, focus]);
+  // The Documents view is about documents: Expanded, each library (or
+  // status) opens straight away into its top folders and loose documents,
+  // the way the library shows them; a folder opens with a click. Collapsed,
+  // each library stays shut, its name saying how many it holds, and opens
+  // with a click.
+  const holders = React.useMemo(() => (tree && focus === "document" && nest === "expanded" ? new Set(tree.filter((t) => t.kind === "library" || (t.kind === "group" && t.kindLabel === "Status")).map((t) => t.id)) : null), [tree, focus, nest]);
   const seeded = React.useRef<Set<string> | null>(null);
   React.useEffect(() => {
-    if (!holders || seeded.current === holders) return;
+    if (seeded.current === holders) return;
+    const was = seeded.current;
     seeded.current = holders;
-    setOpen(new Set(holders));
+    if (holders) setOpen(new Set(holders));
+    else if (was) setOpen(new Set());
   }, [holders]);
   const towerGlobe = React.useMemo(() => (graph && tree ? estateGlobe(graph.nodes, graph.edges, { open, tree }) : null), [graph, tree, open]);
   // The same site in the shape you chose: the points glide there.
@@ -305,25 +322,39 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   // every piece (owner, Dec 9: "thats not even close to all the
   // equipment"). Picking something on the island keeps it; a piece picked
   // elsewhere brings its type's island; anything else, the ring as it was.
+  // Find (more below): what it read and what it found.
+  const searching = q.trim().length >= 2;
+  const vocab = React.useMemo(() => (graph ? queryVocab(graph.nodes, graph.edges) : null), [graph]);
+  const examples = React.useMemo(() => (vocab ? queryExamples(vocab) : []), [vocab]);
+  const parsed = React.useMemo(() => (vocab && searching && qd.trim().length >= 2 ? parseMapQuery(qd, vocab) : null), [vocab, searching, qd]);
+  const ran = React.useMemo(() => (graph && parsed && !parsed.command ? runMapQuery(parsed, graph.nodes, graph.edges) : null), [graph, parsed]);
+  const hits = React.useMemo(() => ran?.hits ?? [], [ran]);
   const islandWas = React.useRef<string | null>(null);
   const islandId = React.useMemo(() => {
     const was = islandWas.current;
     let next: string | null = null;
     const id = selected?.id ?? null;
-    if (shaped && id && shaped.info.has(id)) {
-      const holds = (h: string) => canGather(shaped, h);
-      let up: string | null = id, inside = false, guard = 0;
-      while (was && up && guard++ < 64) { if (up === was) { inside = true; break; } up = shaped.info.get(up)?.parentId ?? null; }
-      if (holds(id)) next = id;
-      else if (inside && holds(was!)) next = was;
-      else {
-        const parent = shaped.info.get(id)?.parentId ?? null;
-        if (shaped.info.get(id)?.kind === "asset" && parent && holds(parent)) next = parent;
+    if (shaped && id && shaped.info.has(id)) next = islandFor(shaped, id, was);
+    else if (shaped && !id && hits.length >= 2) {
+      // A Find whose matches all sit in one group (an area, a type) opens
+      // that group, as a tap on it would: all of it, the matches lit, so
+      // "pumps in crude" draws 29 pumps you can read, never 5 and a smear.
+      let common: string[] | null = null;
+      for (const h of hits) {
+        const at = shaped.place.get(h.id) ?? h.id;
+        if (!shaped.info.has(at)) continue;
+        const chain: string[] = [];
+        let up = shaped.info.get(at)?.parentId ?? null, guard = 0;
+        while (up && guard++ < 64) { chain.push(up); up = shaped.info.get(up)?.parentId ?? null; }
+        common = common ? common.filter((c) => chain.includes(c)) : chain;
+        if (!common.length) break;
       }
+      const ONE = new Set(["area", "type", "container", "project"]);
+      next = common?.find((c) => ONE.has(shaped.info.get(c)?.role ?? "") && canGather(shaped, c)) ?? null;
     }
     islandWas.current = next;
     return next;
-  }, [shaped, selected?.id]);
+  }, [shaped, selected?.id, hits]);
   // As wide as the view it's seen in: a phone's map is a short wide band
   // between its buttons and the pick's sheet; seen from above, the depth
   // reads at about 0.8.
@@ -653,12 +684,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   // what it understood shows as chips you can take off, then one line
   // that answers, then the matches. A few words alone are a command
   // ("flatten", "tour"); a question goes on to Intelligence.
-  const searching = q.trim().length >= 2;
-  const vocab = React.useMemo(() => (graph ? queryVocab(graph.nodes, graph.edges) : null), [graph]);
-  const examples = React.useMemo(() => (vocab ? queryExamples(vocab) : []), [vocab]);
-  const parsed = React.useMemo(() => (vocab && searching && qd.trim().length >= 2 ? parseMapQuery(qd, vocab) : null), [vocab, searching, qd]);
-  const ran = React.useMemo(() => (graph && parsed && !parsed.command ? runMapQuery(parsed, graph.nodes, graph.edges) : null), [graph, parsed]);
-  const hits = React.useMemo(() => ran?.hits ?? [], [ran]);
+  // (What Find reads and finds is worked out above, with the island.)
   const [findFocus, setFindFocus] = React.useState(false);
   /** Matches by where they are now: drawn, folded into something, or not
    *  in this view at all. */
@@ -865,24 +891,30 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   /** On a desk the pick's card floats on the map's edge (the map keeps its
    *  width); in between it sits under the map; a phone has the sheet. */
   const floatCard = wide && !!selected && !!globe;
-  const layoutKey = `${selected?.id ?? ""}|${narrow}|${wide}|${full}|${away}|${focus}|${sheetOn}|${!!backTo}`;
+  const layoutKey = `${selected?.id ?? ""}|${narrow}|${wide}|${full}|${away}|${focus}|${sheetOn}|${!!backTo}|${!!keyData}|${keyOn}|${present}|${explain}|${findOpen}`;
   React.useEffect(() => {
     if (!mapEl) return;
     const measure = () => {
       setMapBox((b) => (b.w === mapEl.clientWidth && b.h === mapEl.clientHeight ? b : { w: mapEl.clientWidth, h: mapEl.clientHeight }));
+      // Where each one is drawn, shifts included: the Key and the camera
+      // pad sit centered on the map's height by a CSS shift, which the
+      // layout offsets leave out (they put the Key 225 px low on a desk,
+      // so names went under it).
       const rects: Rect[] = [];
+      const m = mapEl.getBoundingClientRect();
       for (const el of mapEl.querySelectorAll<HTMLElement>("[data-avoid]")) {
         if (!el.offsetWidth || !el.offsetHeight) continue;
-        let x = 0, y = 0, p: HTMLElement | null = el;
-        while (p && p !== mapEl) { x += p.offsetLeft; y += p.offsetTop; p = p.offsetParent as HTMLElement | null; }
-        if (p === mapEl) rects.push({ x, y, w: el.offsetWidth, h: el.offsetHeight });
+        const r = el.getBoundingClientRect();
+        rects.push({ x: Math.round(r.left - m.left), y: Math.round(r.top - m.top), w: Math.round(r.width), h: Math.round(r.height) });
       }
       setOverlays((was) => (was.length === rects.length && was.every((r, i) => r.x === rects[i].x && r.y === rects[i].y && r.w === rects[i].w && r.h === rects[i].h) ? was : rects));
     };
     const ro = new ResizeObserver(measure);
     ro.observe(mapEl);
     mapEl.querySelectorAll("[data-avoid]").forEach((el) => ro.observe(el));
-    return () => ro.disconnect();
+    // A card that floats in is measured again once it has landed.
+    mapEl.addEventListener("animationend", measure);
+    return () => { ro.disconnect(); mapEl.removeEventListener("animationend", measure); };
   }, [mapEl, layoutKey]);
   // Where Find's open results lie over the map (a desk): names and the
   // framing keep clear of them.
@@ -1101,6 +1133,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
           <span aria-hidden className="w-px h-5 bg-[var(--color-border)] mx-0.5" />
           <LayerToggle {...layers[layers.length - 1]} />
         </div>
+        {/* Collapsed or Expanded: every group closed (its name says what it
+            holds; tap to open it), or every piece on the map. */}
+        <Segmented label="What the map shows inside each group" value={nest} onPick={setNest} className="grid grid-cols-2 w-full @[30rem]/site:inline-flex @[30rem]/site:w-auto"
+          options={NEST_OPTIONS} />
         <div className="hidden @[30rem]/site:flex items-center gap-1.5 @[56rem]/site:ml-auto">
           {/* Pull apart: any shape, the areas slid out for more room. */}
           <button type="button" aria-pressed={apart} onClick={() => setApart((a) => !a)} title={apart ? "Put the areas back together" : "Pull the areas apart, for more room between things"}
@@ -1129,7 +1165,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               found={searching && placed.ring.size ? placed.ring : null} traceId={traceId}
               frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
               meta={meta} labels={names} motion={play} play={play} spin={spin} entrance={assemble}
-              subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid}
+              subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid} nest={nest}
               preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
               onSelect={onSelect} onBadge={(n) => { onSelect(n); setSheetAll((x) => ({ id: n.id, n: (x?.n ?? 0) + 1 })); }} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
             />
@@ -1733,7 +1769,9 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Find", "A tag or drawing number, or say it: \u201cpumps in crude\u201d, \u201cdrafts changed this week\u201d, \u201cchecked out\u201d. What it understood shows as chips; take one off to widen it. Words like \u201cflatten\u201d or \u201ctour\u201d are commands. A question goes on to Intelligence."],
     ["Shape", "Tower, Flat, Ball or Vase: the same site moved into another shape. Ball is an orb: the site in the middle, each floor a shell round it. The menu also has the night map."],
     ["Pull apart", "On when the map opens: each area moved out like a slice, in any shape, for more room between things. Press it to put the areas back together."],
-    ["Sizes", "Everything on one floor is drawn the same size. Where two would crowd, one folds into its group until you come closer. Turning the map never folds anything: what stands depends on how close you are, not the angle."],
+    ["Collapsed", "Only the top of each group, each saying what it holds (\u201cCrude Unit \u00b7 88 equipment\u201d). Tap one to open all of it. A search opens the group its matches are in."],
+    ["Expanded", "Everything, every piece in every group. From far it is small marks; come closer or tap a group to read it."],
+    ["Sizes", "Everything on one floor is drawn the same size, small enough for all of it to fit. A group is never shown in part: it is closed or all there. Turning the map changes nothing."],
     ["Pause", "The map turns slowly from the start. It holds while you point at, pick or move something, and picks up again by itself. Pause stops it; Play starts it again."],
     ...(coarse ? [] : [["Camera", "The buttons on the map's right edge: zoom, turn, tilt, straight down, the whole site, and a picture to paste into an email."] as [string, string]]),
     ["Explain", "Beside the title: what this view shows, in a few lines."],

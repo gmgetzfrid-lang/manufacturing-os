@@ -5,7 +5,7 @@
 // equipment".
 
 import { describe, it, expect } from "vitest";
-import { hexDisc, gatherPlan, gather, canGather, GATHER_PITCH } from "@/lib/mapGather";
+import { hexDisc, gatherPlan, gather, canGather, islandFor, GATHER_PITCH } from "@/lib/mapGather";
 import type { GlobeInfo } from "@/lib/estate3d";
 
 type V3 = [number, number, number];
@@ -194,5 +194,27 @@ describe("gather", () => {
     expect(out.pos["storage:tk:0"]).toEqual(g.pos["storage:tk:0"]);
     expect(gather(g, null, "tower")).toBe(g);
     expect(gather(g, "crude:ex:0", "tower")).toBe(g);
+  });
+});
+
+describe("islandFor", () => {
+  // The same choice on Home and Intelligence > Graph: a group opens all of
+  // itself; a piece keeps the island it's on, else opens its own group.
+  it("a group that holds equipment opens itself", () => {
+    const g = site();
+    expect(islandFor(g, "crude", null)).toBe("crude");
+    expect(islandFor(g, "crude:ex", null)).toBe("crude:ex");
+  });
+  it("a piece on the open island keeps it; a piece elsewhere opens its type", () => {
+    const g = site();
+    expect(islandFor(g, "crude:pu:3", "crude")).toBe("crude");
+    expect(islandFor(g, "storage:tk:2", "crude")).toBe("storage:tk");
+    expect(islandFor(g, "crude:pu:3", null)).toBe("crude:pu");
+  });
+  it("nothing to open: no pick, the site's lone filter, an unknown id", () => {
+    const g = site();
+    expect(islandFor(g, null, "crude")).toBeNull();
+    expect(islandFor(g, "crude:fi:0", null)).toBeNull();
+    expect(islandFor(g, "nope", "crude")).toBeNull();
   });
 });

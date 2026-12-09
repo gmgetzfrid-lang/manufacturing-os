@@ -50,6 +50,7 @@ import OrgGraph2D from "@/components/graph/OrgGraph2D";
 import EstateMap from "@/components/graph/EstateMap";
 import { foldLeaves } from "@/lib/graphFold";
 import { estateGlobe } from "@/lib/estate3d";
+import { gather, islandFor } from "@/lib/mapGather";
 import { motionPaused, reachLines, standardsFor, type ReachFacts } from "@/lib/siteShowcase";
 import { badgeText } from "@/lib/badge";
 
@@ -244,6 +245,44 @@ function GraphPageInner() {
   const [globeOpen, setGlobeOpen] = React.useState<Set<string>>(new Set());
   const globeOn = !!graph && settings.mode === "3d" && settings.layout3d !== "web";
   const layered = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { open: globeOpen, hiddenTypes: settings.hiddenTypes, folders: graph.folders }) : null), [globeOn, graph, globeOpen, settings.hiddenTypes]);
+  // A picked group (an area, a type) comes out of the floor's ring as an
+  // island with all its pieces, readable, as on Home: never a few specks.
+  // As wide as the map is wide; letting go puts everything back.
+  const mapWrap = React.useRef<HTMLDivElement>(null);
+  const [mapBox, setMapBox] = React.useState({ w: 0, h: 0 });
+  React.useEffect(() => {
+    const el = mapWrap.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setMapBox((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight })));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [view]);
+  const islandWas = React.useRef<string | null>(null);
+  const islandId = React.useMemo(() => {
+    const next = layered ? islandFor(layered, selected?.id ?? null, islandWas.current) : null;
+    islandWas.current = next;
+    return next;
+  }, [layered, selected?.id]);
+  // On a phone the pick's card spans the map's width at the bottom: what
+  // was picked is framed in the band above it.
+  const [peekH, setPeekH] = React.useState(0);
+  React.useEffect(() => {
+    const el = selected ? mapWrap.current?.querySelector<HTMLElement>("[data-peek]") : null;
+    if (!el || typeof ResizeObserver === "undefined") { setPeekH(0); return; }
+    const ro = new ResizeObserver(() => setPeekH(el.offsetHeight + 56));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [selected, view]);
+  const peekInset = mapBox.w > 0 && mapBox.w < 640 ? peekH : 0;
+  const islandAspect = !mapBox.w || !mapBox.h ? 1 : Math.round(Math.max(1, Math.min(2.6, (Math.max(120, mapBox.w - 28) * 0.8) / Math.max(60, mapBox.h - 70 - peekInset))) * 10) / 10;
+  const globe = React.useMemo(() => (layered ? gather(layered, islandId, "tower", islandAspect) : null), [layered, islandId, islandAspect]);
+  const globeFly = React.useMemo(() => (highlight ? { ...highlight, island: !!globe?.island?.has(highlight.ids[0]) } : null), [highlight, globe]);
+  const [globeRefit, setGlobeRefit] = React.useState(0);
+  const islandHad = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (islandHad.current && !islandId && !selected) setGlobeRefit((r) => r + 1);
+    islandHad.current = islandId;
+  }, [islandId, selected]);
   // Framed once per estate and lens, not every time something opens.
   const globeFrame = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { hiddenTypes: settings.hiddenTypes, folders: graph.folders }).nodes : null), [globeOn, graph, settings.hiddenTypes]);
   // Find on the estate: what matches the search box, ringed on the map.
@@ -649,7 +688,7 @@ function GraphPageInner() {
 
       {/* Map. On a phone it never shrinks below most of the screen: if the
           band above grows, the page scrolls instead of squeezing the map. */}
-      <div className="relative flex-1 min-h-0 max-sm:min-h-[max(22rem,calc(100dvh-15rem))]">
+      <div ref={mapWrap} className="relative flex-1 min-h-0 max-sm:min-h-[max(22rem,calc(100dvh-15rem))]">
         {error ? (
           <div className="px-3 sm:px-4 pt-2"><ErrorNote title="Couldn't load the graph." next={error} onRetry={() => window.location.reload()} /></div>
         ) : !view ? (
@@ -672,9 +711,12 @@ function GraphPageInner() {
                 {layered ? (
                   // The estate: the site map renderer (floors, color by kind).
                   <SiteMap3D
-                    globe={layered}
+                    globe={globe ?? layered}
                     frame={globeFrame}
-                    flyTo={highlight}
+                    flyTo={globeFly}
+                    refit={globeRefit}
+                    sideRoom={selected ? { right: 344, bottom: mapBox.h } : null}
+                    viewInset={peekInset}
                     tone={mode === "dark" ? "dark" : "light"}
                     selectedId={selected?.id ?? null}
                     found={globeFound}
