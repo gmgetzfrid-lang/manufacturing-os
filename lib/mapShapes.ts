@@ -120,9 +120,57 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName, apart = 
   // `q` is how far in or out of its ring a point sat (leaves too close
   // step in and out), kept in every shape.
   const ball = shape === "ball" ? orbOf(g, apart) : null;
-  const vaseR = (l: number) => (l <= 0 ? 0 : Math.max(l === 1 ? 0.45 * R0 : 0.35 * R0, ((count.get(l) ?? 1) * 50) / (2 * Math.PI)));
+  // Pulled apart, an area's things close up toward the middle of its
+  // wedge by this much.
+  const CLOSE = 0.8;
   const mids = new Map<string, number>();
   for (const [id, s] of g.sectors) mids.set(id, (s.a0 + s.a1) / 2);
+  const vaseBase = (l: number) => (l <= 0 ? 0 : Math.max(l === 1 ? 0.45 * R0 : 0.35 * R0, ((count.get(l) ?? 1) * 50) / (2 * Math.PI)));
+  // The Vase: each floor as wide as what it holds, but never so narrow
+  // that its things get less room than the things on the floor under
+  // them, so a parent never draws smaller than its children (owner,
+  // Dec 9: "the children are renedered a fraction of the size of the
+  // parents"). A floor's room is its tightest gaps (5th percentile) in
+  // the tower, grown with the floor's width.
+  const vaseW = new Map<number, number>();
+  if (shape === "vase") {
+    const byL = new Map<number, string[]>();
+    for (const id of ids) {
+      const i = info.get(id);
+      if (!i || isDoc(i) || i.level <= 0) continue;
+      const l = byL.get(i.level); if (l) l.push(id); else byL.set(i.level, [id]);
+    }
+    // Where a point sits across the ground in the tower, its area closed
+    // up as pulled apart closes it.
+    const seen = (id: string): [number, number, number] => {
+      const p = pos[id], r = Math.hypot(p[0], p[2]);
+      let a = angleOf(p);
+      const root = apart ? findRoot(id) : null, m = root != null ? mids.get(root) : undefined;
+      if (m != null) a = m + CLOSE * wrap(a - m);
+      return [a, r * Math.cos(a), r * Math.sin(a)];
+    };
+    const tight = (list: string[]) => {
+      if (list.length < 2) return 0;
+      const s = list.map(seen).sort((a, b) => a[0] - b[0]);
+      const n = s.length, K = Math.min(n - 1, 12), d: number[] = [];
+      for (let j = 0; j < n; j++) {
+        const p = s[j];
+        let best = Infinity;
+        for (let k = 1; k <= K; k++) for (const o of [s[(j + k) % n], s[(j - k + n) % n]]) best = Math.min(best, Math.hypot(o[1] - p[1], o[2] - p[2]));
+        d.push(best);
+      }
+      d.sort((a, b) => a - b);
+      return d[Math.floor(0.05 * (n - 1))];
+    };
+    let below = 0;
+    for (const l of [...byL.keys()].sort((a, b) => b - a)) {
+      const base = vaseBase(l), T = tight(byL.get(l)!), R = ringR(l);
+      const r = T > 1 && below > 0 ? Math.min(Math.max(base, (R * below) / T), Math.max(base, 1.5 * R)) : base;
+      vaseW.set(l, r);
+      if (T > 1) below = (T * r) / R;
+    }
+  }
+  const vaseR = (l: number) => vaseW.get(l) ?? vaseBase(l);
 
   const floorAt = (l: number): { y: number; r: number } => {
     switch (shape) {
@@ -169,7 +217,7 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName, apart = 
       const root = findRoot(id);
       const m = root != null ? mids.get(root) : undefined;
       if (root != null && m != null) {
-        const d = 0.8 * wrap(a - m);
+        const d = CLOSE * wrap(a - m);
         a = m + d;
         const k = `${l}|${root}`, sp = pieceSpan.get(k);
         pieceSpan.set(k, sp ? [Math.min(sp[0], d), Math.max(sp[1], d)] : [d, d]);

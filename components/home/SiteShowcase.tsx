@@ -1771,7 +1771,7 @@ function MapGuide({ onClose, team }: { onClose: () => void; team: boolean }) {
     ["Pull apart", "On when the map opens: each area moved out like a slice, in any shape, for more room between things. Press it to put the areas back together."],
     ["Collapsed", "Only the top of each group, each saying what it holds (\u201cCrude Unit \u00b7 88 equipment\u201d). Tap one to open all of it. A search opens the group its matches are in."],
     ["Expanded", "Everything, every piece in every group. From far it is small marks; come closer or tap a group to read it."],
-    ["Sizes", "Everything on one floor is drawn the same size, small enough for all of it to fit. A group is never shown in part: it is closed or all there. Turning the map changes nothing."],
+    ["Sizes", "Everything on one floor is drawn the same size, small enough for all of it to fit, and near the size of what it sits under: equipment stands in rows under its type. A group is never shown in part: it is closed or all there. Turning the map changes nothing."],
     ["Pause", "The map turns slowly from the start. It holds while you point at, pick or move something, and picks up again by itself. Pause stops it; Play starts it again."],
     ...(coarse ? [] : [["Camera", "The buttons on the map's right edge: zoom, turn, tilt, straight down, the whole site, and a picture to paste into an email."] as [string, string]]),
     ["Explain", "Beside the title: what this view shows, in a few lines."],

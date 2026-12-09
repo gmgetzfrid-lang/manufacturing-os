@@ -55,6 +55,10 @@ export function capDirections(u: V3, k: number, angle: number): V3[] {
   return out;
 }
 
+/** Equipment stands in at most this many rows, from its ring's edge
+ *  inward (see the band in estateGlobe). */
+export const BAND_ROWS = 4;
+
 /** Ring radius per floor, as a share of R0: the rings grow slowly, so a
  *  lower floor's back edge stays below the floor above it. */
 export const RK = (l: number) => (l <= 0 ? 0 : l === 1 ? 1 : l === 2 ? 1.25 : l === 3 ? 1.45 : l === 4 ? 1.6 : 1.6 + 0.12 * (l - 4));
@@ -557,6 +561,105 @@ export function estateGlobe(
         }
         if (d) spin(id, d);
       }
+    }
+  }
+
+  // Equipment in a band of rows, not one thin line. 240 pieces on a ring
+  // sit 44 apart while their 29 types sit hundreds apart, so a floor
+  // drawn at one size made the pieces a fraction of their types (owner,
+  // Dec 9: "i have to zoom in a ton because the children are renedered a
+  // fraction of the size of the parents"; the Ball, which spreads them
+  // over a surface, "is much more readable and consistant"). So each type
+  // gets a slice of its ring, under it, and its pieces fill the slice in
+  // rows from the ring's edge inward, one fixed step apart along each row
+  // and between rows (an outer row holds more than an inner one): the
+  // step is as big as the whole floor allows, several times the old 44.
+  // Their order round the ring is kept (the Ball and the shapes read it).
+  {
+    const TAU = Math.PI * 2;
+    const holdsKids = new Set<string>();
+    for (const [, i] of info) if (i.kind !== "document" && i.kind !== "docgroup" && i.parentId) holdsKids.add(i.parentId);
+    const byLvl = new Map<number, string[]>();
+    for (const [id, i] of info) {
+      if (i.role !== "asset" || i.level < 2 || holdsKids.has(id) || !pos[id]) continue;
+      const l = byLvl.get(i.level); if (l) l.push(id); else byLvl.set(i.level, [id]);
+    }
+    const moved = new Map<string, V3>();
+    for (const [l, list] of byLvl) {
+      const n = list.length, m = new Set(list.map((id) => info.get(id)!.parentId)).size;
+      if (n < 24 || !m) continue;
+      // Rows only where the line is much tighter than its parents' ring.
+      const rows = Math.max(1, Math.min(BAND_ROWS, Math.round((0.6 * (RK(l - 1) / m)) / (RK(l) / n))));
+      if (rows < 2) continue;
+      const R = RK(l) * R0;
+      const ang = (id: string) => Math.atan2(pos[id][2], pos[id][0]);
+      const sorted = [...list].sort((a, b) => ang(a) - ang(b) || (a < b ? -1 : 1));
+      // Round the ring from just after its widest gap, in runs by type.
+      let cut = 0, widest = -1;
+      for (let j = 0; j < n; j++) {
+        const a = ang(sorted[j]), b = j + 1 < n ? ang(sorted[j + 1]) : ang(sorted[0]) + TAU;
+        if (b - a > widest) { widest = b - a; cut = (j + 1) % n; }
+      }
+      const runs: string[][] = [];
+      for (const id of [...sorted.slice(cut), ...sorted.slice(0, cut)]) {
+        const last = runs[runs.length - 1];
+        if (last && info.get(last[0])!.parentId === info.get(id)!.parentId) last.push(id); else runs.push([id]);
+      }
+      const areaOf = (id: string) => info.get(info.get(id)!.parentId ?? "")?.parentId ?? null;
+      const breaks = runs.filter((r, k) => areaOf(r[0]) !== areaOf(runs[(k + 1) % runs.length][0])).length;
+      // How many fit a slice s (radians) at step p, rows from the edge in.
+      const fits = (s: number, p: number) => { let c = 0; for (let j = 0; j < rows; j++) c += Math.max(0, Math.floor((s * (R - j * p)) / p + 1e-9)); return c; };
+      const spanFor = (k: number, p: number) => { let s = p / R; while (fits(s, p) < k) s += (0.25 * p) / R; return s; };
+      const need = (p: number) => runs.reduce((t, r) => t + spanFor(r.length, p), 0) + (breaks * 0.6 * p) / R;
+      let lo = 20, hi = Math.min(R / rows, 600);
+      for (let it = 0; it < 30; it++) { const mid = (lo + hi) / 2; if (need(mid) <= 0.98 * TAU) lo = mid; else hi = mid; }
+      const p = lo;
+      if (p <= 44 * 1.2) continue;
+      // Slices side by side, then turned so they sit under their types.
+      const spans = runs.map((r) => spanFor(r.length, p));
+      const starts: number[] = [];
+      let a = 0;
+      runs.forEach((r, k) => { starts.push(a); a += spans[k]; if (areaOf(r[0]) !== areaOf(runs[(k + 1) % runs.length][0])) a += (0.6 * p) / R; });
+      let sx = 0, sz = 0;
+      runs.forEach((r, k) => {
+        const par = info.get(r[0])!.parentId;
+        const want = par && pos[par] && Math.hypot(pos[par][0], pos[par][2]) > 1e-6 ? Math.atan2(pos[par][2], pos[par][0]) : ang(r[0]);
+        const d = want - (starts[k] + spans[k] / 2);
+        sx += r.length * Math.cos(d); sz += r.length * Math.sin(d);
+      });
+      const turn = Math.atan2(sz, sx);
+      runs.forEach((r, k) => {
+        const s = spans[k], a0 = starts[k] + turn;
+        // Its slots, the outer rows first; a row it only partly fills is
+        // used evenly across the slice.
+        const slots: Array<[number, number]> = [];
+        let left = r.length;
+        for (let j = 0; j < rows && left > 0; j++) {
+          const rj = R - j * p, cnt = Math.max(0, Math.floor((s * rj) / p + 1e-9));
+          if (!cnt) continue;
+          const take = Math.min(cnt, left);
+          for (let t = 0; t < take; t++) {
+            const at = take === cnt ? t : Math.round(((t + 0.5) * cnt) / take - 0.5);
+            slots.push([a0 + ((at + 0.5) * s) / cnt, rj]);
+          }
+          left -= take;
+        }
+        slots.sort((x, y) => x[0] - y[0] || y[1] - x[1]);
+        r.forEach((id, t) => {
+          const [sa, rr] = slots[t], o = pos[id];
+          const q: V3 = [rr * Math.cos(sa), o[1], rr * Math.sin(sa)];
+          moved.set(id, [q[0] - o[0], 0, q[2] - o[2]]);
+          pos[id] = q;
+        });
+      });
+    }
+    // Documents go with what they hang off.
+    if (moved.size) for (const [id, i] of info) {
+      if ((i.kind !== "document" && i.kind !== "docgroup") || !pos[id]) continue;
+      let up: string | null | undefined = i.parentId, guard = 0;
+      while (up && guard++ < 16 && (info.get(up)?.kind === "document" || info.get(up)?.kind === "docgroup")) up = info.get(up)?.parentId;
+      const d = up ? moved.get(up) : undefined;
+      if (d) pos[id] = [pos[id][0] + d[0], pos[id][1], pos[id][2] + d[2]];
     }
   }
 

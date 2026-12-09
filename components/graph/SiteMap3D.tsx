@@ -3697,7 +3697,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         for (const [p, [all, up]] of kids) if (up > 0 && up < all && (st.get(ids[p])?.fold ?? 0) < 0.5) partial.push(`${(nodeArr[p]?.label ?? "").slice(0, 24)} ${up}/${all}`);
         const px: Record<string, number> = {};
         for (let i = 0; i < ids.length; i++) if (sOn[i] && sr[i] > 0) { const r = infoArr[i]?.role ?? "?"; px[r] = Math.max(px[r] ?? 0, Math.round(sr[i] * 2)); }
-        return { nest: live.current.nest ?? "expanded", stand, closed, dots, partial: partial.slice(0, 12), nPartial: partial.length, px };
+        const floors: Record<string, [number, number]> = {};
+        for (let i = 0; i < ids.length; i++) { const f = floorOf[i]; const k = `${infoArr[i]?.role ?? "?"}${infoArr[i]?.level ?? 0}`; if (!(k in floors)) floors[k] = [Math.round(floorRoom[f]), Math.round(floorPx[f])]; }
+        return { nest: live.current.nest ?? "expanded", stand, closed, dots, partial: partial.slice(0, 12), nPartial: partial.length, px, floors, r: Math.round(sph.radius) };
       };
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapAt = (q: string) => {
         const r = el.getBoundingClientRect();
