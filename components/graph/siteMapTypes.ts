@@ -144,6 +144,28 @@ export interface SiteMapProps {
   onHoverChange?: (id: string | null) => void;
   /** True once the view has moved well off its frame (show Whole site). */
   onAway?: (away: boolean) => void;
+  /** A unit's process flow on its island (Beta): false holds the trace
+   *  where it is. */
+  flowPlay?: boolean;
+  /** Changes to run the trace again from the start. */
+  flowReplay?: number;
+  /** Where the trace on the island is: the pieces it runs from, which of
+   *  the traces this is, and whether it runs from a piece you picked. Null
+   *  when no flow is on the map. */
+  onFlow?: (s: FlowNow | null) => void;
+}
+
+/** The trace on a unit's island, now. */
+export interface FlowNow {
+  /** The drawn points it sets off from. */
+  from: string[];
+  /** Which trace this is (0 first) of how many. */
+  i: number;
+  n: number;
+  /** It runs from a piece you picked, not the unit's whole tour. */
+  picked: boolean;
+  /** Every line it runs has been run (holding before it starts again). */
+  done: boolean;
 }
 
 /** One flow drawn on the map (lib/pfdMaps flowArcs). */

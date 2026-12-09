@@ -43,7 +43,7 @@
 import React, { Suspense } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Pause, Play, Route, Square, CircleHelp, RotateCcw, RotateCw, ZoomIn, ZoomOut, Scan, ArrowDownToDot, ImageDown, LocateFixed, Focus as FocusIcon, Eye, EyeOff, MonitorPlay, MessageSquareText, Moon, Sparkles, ChevronsDownUp, ChevronsUpDown, type LucideIcon } from "lucide-react";
+import { Loader2, Search, X, Maximize2, Minimize2, ArrowUpRight, Copy, Check, Waypoints, MapPin, Cog, FileText, FolderKanban, Layers, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Pause, Play, Route, Square, CircleHelp, RotateCcw, RotateCw, ZoomIn, ZoomOut, Scan, ArrowDownToDot, ImageDown, LocateFixed, Focus as FocusIcon, Eye, EyeOff, MonitorPlay, MessageSquareText, Moon, Sparkles, ChevronsDownUp, ChevronsUpDown, type LucideIcon } from "lucide-react";
 import { Modal, ModalHeader, ModalBody } from "@/components/ui/Modal";
 import { useEscapeClose, escapeStackBusy } from "@/hooks/useEscapeClose";
 import { useRole } from "@/components/providers/RoleContext";
@@ -58,11 +58,12 @@ import { themeColor, TYPE_ROLE, EQUIP, type MapRole, type EquipKind } from "@/co
 import { KindMark } from "@/components/graph/KindMark";
 import { MapKeyBody, KeySwatches, KeyDots, KEY_KINDS, RING_ROLES, keyRoom, type KeyData, type KeyLit } from "@/components/graph/MapKey";
 import { SYMBOLS, iconForCategory, type MapIcon } from "@/components/graph/mapSymbols";
-import { equipIconOf } from "@/components/graph/equipColor";
 import { categoryOf } from "@/lib/estateTree";
 import type { LitSev, CameraMove } from "@/components/graph/siteMapTypes";
 import { reshape, SHAPES, shapeFromSaved, type MapShapeName } from "@/lib/mapShapes";
-import { canGather, gather, islandFor } from "@/lib/mapGather";
+import { canGather, flowInput, gather, islandFor, type IslandFlows } from "@/lib/mapGather";
+import { traceKey, type TraceLayout } from "@/lib/flowLayout";
+import { layTraceAsync, traceReady } from "@/lib/flowLayoutClient";
 import { queryVocab, parseMapQuery, runMapQuery, dropChip, queryExamples, queryFacets, type QueryChip, type MapCommand, type QueryFacet } from "@/lib/mapQuery";
 import { siteFacts, lensItems, lensSummary, teamLens, recordLines, reachLines, standardsFor, findOnMap, rollUp, rollWords, worstSev, openWord, tiesOf, STRUCTURAL, LENSES, SITE_VIEW_KEY, type Lens, type LitItem, type FindHit, type LensColors, type SevTally, type ReachFacts, type Standard } from "@/lib/siteShowcase";
 import { FOCI, ASPECTS, SUBJECT, aspectsFor, focusTree, focusSummary, focusParts, focusEmpty, type Focus, type AspectKey, type AspectState } from "@/lib/estateFocus";
@@ -77,6 +78,8 @@ import { canVerifyPfd } from "@/lib/pfdMaps";
 import { cachedProfile } from "@/lib/userProfiles";
 import { PfdFlowSection } from "./PfdFlow";
 import { useUnitPfds } from "./useUnitPfds";
+import { FlowTraceBar } from "./FlowTraceBar";
+import type { FlowNow } from "@/components/graph/siteMapTypes";
 import type { TodayNeeds } from "./useTodayNeeds";
 
 // three.js only downloads when the map is on screen.
@@ -213,6 +216,9 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   /** The color key on the map's edge: open until you fold it (owner, Dec 8:
    *  "i dont see a legend for color site unit equipment etc etc"). */
   const [keyOn, setKeyOn] = React.useState(saved.key);
+  // A unit's flow takes all the room it can: the key folds away while it
+  // shows, until you open it again.
+  const [keyOverFlow, setKeyOverFlow] = React.useState(false);
   /** Collapsed: only the top groups, each saying what it holds, opened
    *  one at a time; Expanded: every piece on the map. Never a few of a
    *  group shown as if that were all (owner, Dec 9: "what you have here
@@ -286,6 +292,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   const [mapBox, setMapBox] = React.useState({ w: 0, h: 0 });
   const [overlays, setOverlays] = React.useState<Rect[]>([]);
   const [sheetH, setSheetH] = React.useState(0);
+  // A unit's flow trace on its island: where it is, held or running.
+  const [flowNow, setFlowNow] = React.useState<FlowNow | null>(null);
+  const [flowPlay, setFlowPlay] = React.useState(true);
+  const [flowReplay, setFlowReplay] = React.useState(0);
   /** The phone sheet's head (its least height): the map grows by it while
    *  something is picked, so the sheet sits under the map instead of
    *  taking its foot (owner, Dec 9: a picked area had a 120 px sliver). */
@@ -378,7 +388,60 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     const bandW = mapBox.w - 28 - (wide ? CARD_ROOM : 0) - (narrow ? 0 : 140);
     return Math.round(Math.max(1, Math.min(2.6, (Math.max(120, bandW) * 0.8) / Math.max(60, bandH))) * 10) / 10;
   }, [mapBox.w, mapBox.h, narrow, wide, mapBaseH]);
-  const globe = React.useMemo(() => (shaped ? gather(shaped, islandId, shape, islandAspect) : null), [shaped, islandId, shape, islandAspect]);
+  // The island's unit, when its process flow is switched on: its island is
+  // laid out the way the flow runs, and the trace runs on it.
+  const islandUnit = React.useMemo(() => {
+    if (!shaped || !islandId) return null;
+    const n = shaped.nodes.find((x) => x.id === islandId);
+    const r = n ? (n as { ref?: string }).ref ?? n.id : null;
+    return r?.startsWith("cbunit:") ? r.slice(7) : null;
+  }, [shaped, islandId]);
+  const { flowsFor, ownOf } = pfd;
+  const islandFlows = React.useMemo<IslandFlows | undefined>(() => {
+    if (!shaped || !islandUnit || !pfd.shown.has(islandUnit)) return undefined;
+    const own = ownOf(islandUnit), id = (k: string) => k.replace(/^asset:/, "");
+    const lines = flowsFor(islandUnit).filter((l) => own.has(id(l.a)) && own.has(id(l.b)));
+    if (lines.length < 2) return undefined;
+    const at = (x: string) => shaped.place.get(x) ?? x;
+    const where = new Map<string, readonly [number, number, number]>();
+    for (const l of lines) {
+      if (l.at?.a && !where.has(at(l.a))) where.set(at(l.a), l.at.a);
+      if (l.at?.b && !where.has(at(l.b))) where.set(at(l.b), l.at.b);
+    }
+    const MIX = new Set(["column", "vessel", "tank", "reactor", "mixer"]);
+    return {
+      edges: lines.map((l) => ({ a: l.a, b: l.b, stream: l.stream, color: l.color, checked: l.checked, undirected: l.undirected })),
+      hint: (x) => where.get(x),
+      mixes: (x) => MIX.has(shaped.info.get(x)?.icon ?? ""),
+      portrait: narrow,
+    };
+  }, [shaped, islandUnit, pfd.shown, flowsFor, ownOf, narrow]);
+  // Placing the flow's pieces so no two lines cross takes a moment: it is
+  // worked out off the page's thread and kept, and the island stays as it
+  // is until it's ready.
+  const flowKey = React.useMemo(() => {
+    const x = shaped && islandId && islandFlows ? flowInput(shaped, islandId, islandFlows) : null;
+    return x ? { x, key: traceKey(x) } : null;
+  }, [shaped, islandId, islandFlows]);
+  const [laid, setLaid] = React.useState<{ key: string; L: TraceLayout } | null>(null);
+  React.useEffect(() => {
+    if (!flowKey) return;
+    const ready = traceReady(flowKey.key);
+    if (ready) { setLaid({ key: flowKey.key, L: ready }); return; }
+    let live = true;
+    void layTraceAsync(flowKey.x, flowKey.key).then((L) => { if (live) setLaid({ key: flowKey.key, L }); });
+    return () => { live = false; };
+  }, [flowKey]);
+  const flowPending = !!flowKey && laid?.key !== flowKey.key;
+  const islandFlowsLaid = React.useMemo<IslandFlows | undefined>(() => {
+    if (!islandFlows || !laid || !flowKey || laid.key !== flowKey.key) return undefined;
+    const { key, L } = laid;
+    return { ...islandFlows, layout: (x) => (traceKey(x) === key ? L : null) };
+  }, [islandFlows, laid, flowKey]);
+  const globe = React.useMemo(() => (shaped ? gather(shaped, islandId, shape, islandAspect, undefined, islandFlowsLaid) : null), [shaped, islandId, shape, islandAspect, islandFlowsLaid]);
+  const flowShown = !!globe?.flowIsland;
+  React.useEffect(() => { if (!flowShown) setKeyOverFlow(false); }, [flowShown]);
+  const keyShown = keyOn && (!flowShown || keyOverFlow);
   // Letting go of a picked group sends its pieces home: the camera goes
   // back to the whole site with them, not left on the empty spot.
   const islandHad = React.useRef<string | null>(null);
@@ -552,6 +615,17 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     if (!flyFor || !globe) return;
     const down = new Map<string, string[]>(), up = new Map<string, string>();
     for (const e of globe.edges) { down.set(e.a, [...(down.get(e.a) ?? []), e.b]); up.set(e.b, e.a); }
+    // A unit laid out by its flow: the flow fills the view, whichever of
+    // it you pick (the trace then runs from that piece); its other
+    // equipment may sit past the edge.
+    const fi = globe.flowIsland;
+    if (fi && globe.island?.has(flyFor.id)) {
+      const unit = [...globe.island].find((id) => globe.info.get(id)?.role === "area");
+      // (Its own flight: the flow's layout can arrive after the pick, once
+      // it's worked out, and the camera then goes to it from above.)
+      setFly({ ids: [...fi.layout.at.keys(), ...(unit ? [unit] : [])], nonce: flyFor.nonce + 0.5, island: true });
+      return;
+    }
     let root = down.has(flyFor.id) ? flyFor.id : up.get(flyFor.id) ?? flyFor.id;
     // A piece on a picked group's island: its slice (its type's pieces and
     // what it opened), so you keep your place among them.
@@ -904,7 +978,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
   /** On a desk the pick's card floats on the map's edge (the map keeps its
    *  width); in between it sits under the map; a phone has the sheet. */
   const floatCard = wide && !!selected && !!globe;
-  const layoutKey = `${selected?.id ?? ""}|${narrow}|${wide}|${full}|${away}|${focus}|${sheetOn}|${!!backTo}|${!!keyData}|${keyOn}|${present}|${explain}|${findOpen}`;
+  const layoutKey = `${selected?.id ?? ""}|${narrow}|${wide}|${full}|${away}|${focus}|${sheetOn}|${!!backTo}|${!!keyData}|${keyShown}|${present}|${explain}|${findOpen}`;
   React.useEffect(() => {
     if (!mapEl) return;
     const measure = () => {
@@ -949,22 +1023,6 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     const out = sheetOn && sheetH ? [...overlays, { x: 0, y: mapBox.h - sheetH, w: mapBox.w, h: sheetH }] : overlays;
     return findRect ? [...out, findRect] : out;
   }, [overlays, sheetOn, sheetH, mapBox, findRect]);
-  // The picked unit's flow, for its 3D view: its lines (kept, so the view
-  // isn't built again on every change of the map) and what each piece is.
-  const flowUnit = (() => { const r = selected ? selected.ref ?? selected.id : null; return r?.startsWith("cbunit:") ? r.slice(7) : null; })();
-  // Only lines between the unit's own equipment, as the card's count says.
-  const { flowsFor, ownOf } = pfd;
-  const flowLines = React.useMemo(() => {
-    if (!flowUnit) return [];
-    const own = ownOf(flowUnit), id = (k: string) => k.replace(/^asset:/, "");
-    return flowsFor(flowUnit).filter((l) => own.has(id(l.a)) && own.has(id(l.b)));
-  }, [flowUnit, flowsFor, ownOf]);
-  const pieceOf = React.useCallback((id: string) => {
-    const n = byId.get(id);
-    if (!n) return null;
-    return { tag: clean(n.label), name: n.sub && n.sub !== n.category ? n.sub : null, icon: equipIconOf(n) };
-  }, [byId]);
-  const openRecord = React.useCallback((id: string) => { const n = byId.get(id); if (n) onOpen(n); }, [byId, onOpen]);
 
   // Where the crumbs go: the top-left corner, up to 8 px short of what
   // sits on the top-right (the phone's Shape, Layers and Key). Where that
@@ -1077,7 +1135,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
         <PfdFlowSection orgId={activeOrgId} unitCode={unitCode} docs={unitDocs?.pfd ?? []} otherDocs={unitDocs?.other ?? []}
           pfds={pfd.pfdsFor(unitCode)} shown={pfd.shown.has(unitCode)} onShown={(on) => pfd.setShown(unitCode, on)}
           canVerify={canVerifyPfd(roles)} uid={uid} userName={(uid && cachedProfile(uid)?.displayName) || userEmail}
-          assetOf={pfd.assetOf} own={pfd.ownOf(unitCode)} unitLabel={clean(selected?.label ?? "This unit")} lines={flowLines} pieceOf={pieceOf} dark={deep} reduced={reduced} onOpenRecord={openRecord}
+          assetOf={pfd.assetOf} own={pfd.ownOf(unitCode)}
           onSaved={pfd.onSaved} onRemoved={pfd.onRemoved} />
       ) : null} />
   );
@@ -1207,14 +1265,32 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
               meta={meta} labels={names} motion={play} play={play} spin={spin} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid} nest={nest}
-              preview={preview} viewInset={sheetOn ? sheetH : 0} showcase
+              preview={preview} viewInset={(sheetOn ? sheetH : 0) + (flowNow && globe?.flowIsland && !present ? 72 : 0)} showcase
               onSelect={onSelect} onBadge={(n) => { onSelect(n); setSheetAll((x) => ({ id: n.id, n: (x?.n ?? 0) + 1 })); }} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
+              flowPlay={flowPlay} flowReplay={flowReplay} onFlow={setFlowNow}
             />
           </Suspense>
           {/* Where you are: the pick's chain, Back; or the way back to the
               whole site once the view has moved off it. */}
           <MapCrumbs chain={chain} back={backTo ? { id: backTo.id, label: backTo.label } : null} onBack={goBack}
             onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} clear={crumbAt.clear} top={crumbAt.top} />
+          {/* A unit's process flow on its island: where the trace runs from
+              now, Pause, Run again; Beta and Unverified beside it. */}
+          {flowNow && globe?.flowIsland && !present && (
+            <div className="absolute left-0 z-20 flex justify-center pointer-events-none" style={{ right: floatCard ? CARD_ROOM : 0, bottom: (sheetOn ? sheetH : 0) + 12 }}>
+              <FlowTraceBar now={flowNow} label={(id) => clean(drawn.get(id)?.label ?? id)} checked={!!islandFlows?.edges.every((e) => e.checked)}
+                playing={flowPlay} reduced={reduced} onPlay={setFlowPlay} onReplay={() => { setFlowPlay(true); setFlowReplay((n) => n + 1); }} />
+            </div>
+          )}
+          {/* The flow's layout being worked out (a moment, once per unit). */}
+          {flowPending && !present && (
+            <div className="absolute left-0 z-20 flex justify-center pointer-events-none" style={{ right: floatCard ? CARD_ROOM : 0, bottom: (sheetOn ? sheetH : 0) + 12 }}>
+              <p role="status" className="inline-flex items-center gap-2 max-w-[calc(100%-24px)] h-10 px-3 rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_92%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] text-body text-[var(--color-text-muted)]">
+                <Loader2 aria-hidden className="w-4 h-4 shrink-0 animate-spin motion-reduce:animate-none" />
+                <span className="truncate">Laying out the flow so no lines cross</span>
+              </p>
+            </div>
+          )}
           {/* On a phone the layers are one picker on the map's corner, the
               way map apps do it, not rows of chips above it. */}
           <div data-avoid className="absolute right-3 top-3 z-20 flex items-start gap-2 @[30rem]/site:hidden">
@@ -1226,13 +1302,13 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               each color and symbol is, for what this view draws. */}
           {keyData && !present && !explain && (
             <div data-avoid className="absolute left-3 top-1/2 -translate-y-1/2 z-20 hidden @[30rem]/site:block">
-              {keyOn ? (
+              {keyShown ? (
                 <div role="region" aria-label="Color key"
                   className="w-48 overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_92%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] p-2.5"
                   style={{ maxHeight: Math.max(160, Math.min(460, (mapBox.h || 600) - 150)) }}>
                   <div className="flex items-center gap-1 -mt-1 -mr-1.5">
                     <p className="flex-1 text-caption font-semibold tracking-[0.06em] uppercase text-[var(--color-text-muted)]">Key</p>
-                    <button type="button" onClick={() => setKeyOn(false)} aria-label="Fold the key away" title="Fold the key away"
+                    <button type="button" onClick={() => { setKeyOn(false); setKeyOverFlow(false); }} aria-label="Fold the key away" title="Fold the key away"
                       className={`w-8 h-8 pointer-coarse:w-11 pointer-coarse:h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] ${hoverTint}`}>
                       <ChevronLeft aria-hidden className="w-4 h-4" />
                     </button>
@@ -1240,7 +1316,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
                   <MapKeyBody data={keyData} />
                 </div>
               ) : (
-                <button type="button" onClick={() => setKeyOn(true)} aria-label="Show the color key" title="What each color and symbol is"
+                <button type="button" onClick={() => { setKeyOn(true); setKeyOverFlow(true); }} aria-label="Show the color key" title="What each color and symbol is"
                   className="site-chip pointer-events-auto">
                   <KeySwatches data={keyData} />
                   <span className="text-body font-medium text-[var(--color-text)]">Key</span>
@@ -1818,7 +1894,7 @@ function MapGuide({ onClose, team, pfd = false }: { onClose: () => void; team: b
     ["Explain", "Beside the title: what this view shows, in a few lines."],
     ["Only this", "On a picked thing's card: only its branch, the rest set aside. Show everything brings it back."],
     ["Watch", "On the card: a dashed ring marks it on the map. Your starred documents are ringed too."],
-    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. With it on, Open the 3D flow shows the unit's flow on its own, as big as the screen: each piece drawn as what it is with its tag, the pipes in the drawing's stream colors running left to right (top to bottom on a phone), a line that runs back arching over the top. Point at a piece, or tap it, to light its own lines and see what feeds it and what it feeds; nothing moves until you do."] as [string, string]] : []),
+    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. With it on, the area's equipment on the map is laid out the way the process runs, joined by straight lines in the drawing's stream colors, no two crossing. Where a line could only cross another, it is drawn as two short ends that say where it goes and where it comes from (to E-101, from P-101), as on a flow sheet. A trace runs from the first pump and splits where the flow splits; on a phone the camera follows it close enough to read the tags. Pick a piece to trace what it feeds. Pause stops the trace; Run again starts it over."] as [string, string]] : []),
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
     ["Key", "What each color and symbol is, for this view. Each equipment type has its own color."],

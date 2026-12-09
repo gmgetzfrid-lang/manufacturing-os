@@ -25,6 +25,7 @@
 
 import { roomOf, spreadRing, type GlobeInfo } from "@/lib/estate3d";
 import type { MapShapeName } from "@/lib/mapShapes";
+import { layTrace, type FlowHint, type TraceInput, type TraceLayout } from "@/lib/flowLayout";
 
 type V3 = [number, number, number];
 
@@ -65,6 +66,8 @@ export function hexDisc(n: number, pitch: number, hole: number | [number, number
 
 export interface Shaped {
   pos: Record<string, V3>;
+  /** Where a record is drawn (a piece folded into another point). */
+  place?: Map<string, string>;
   info: Map<string, GlobeInfo>;
   /** Names, for the order inside a slice (X-1, X-2, X-10). */
   nodes?: Array<{ id: string; label: string }>;
@@ -97,15 +100,10 @@ export function islandFor(g: Shaped, pickId: string | null | undefined, was: str
   return g.info.get(pickId)?.kind === "asset" && parent && canGather(g, parent) ? parent : null;
 }
 
-/** Where the island's pieces go, for a pick: the pick in the middle, its
- *  types in a ring round it, every piece of equipment in the band outside,
- *  each type's pieces in the slice behind it. Null when the pick holds
- *  fewer than two pieces of equipment (nothing to gather). */
-export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch = GATHER_PITCH, aspect = 1): Map<string, V3> | null {
-  const pi = g.info.get(pickId);
-  const A = g.pos[pickId];
-  if (!pi || !A || !HOLDS.has(pi.role)) return null;
-  // Its branch: what sits under it (documents aside: they follow later).
+/** A pick's branch: what sits under it (documents aside: they follow
+ *  later), its equipment, and each piece's holder (its type; the pick
+ *  itself for pieces filed straight under it), biggest type first. */
+function branchOf(g: Shaped, pickId: string) {
   const kids = new Map<string, string[]>();
   for (const [id, i] of g.info) {
     if (isDoc(i) || !i.parentId || !g.pos[id]) continue;
@@ -115,10 +113,6 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
   const stack = [...(kids.get(pickId) ?? [])];
   while (stack.length) { const id = stack.pop()!; branch.push(id); for (const k of kids.get(id) ?? []) stack.push(k); }
   const assets = branch.filter((id) => g.info.get(id)?.kind === "asset");
-  if (assets.length < 2) return null;
-
-  // Each piece under what holds it (its type; the pick itself for a type,
-  // or for pieces filed straight under the group).
   const holderOf = (id: string) => g.info.get(id)?.parentId ?? pickId;
   const byHolder = new Map<string, string[]>();
   for (const id of assets) { const h = holderOf(id); const l = byHolder.get(h); if (l) l.push(id); else byHolder.set(h, [id]); }
@@ -127,9 +121,16 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
   const byName = (a: string, b: string) => natural.compare(names.get(a) ?? a, names.get(b) ?? b) || (a < b ? -1 : a > b ? 1 : 0);
   const holders = [...byHolder.keys()].sort((a, b) => byHolder.get(b)!.length - byHolder.get(a)!.length || byName(a, b));
   for (const h of holders) byHolder.get(h)!.sort(byName);
+  return { kids, branch, assets, byHolder, holders, byName };
+}
 
-  // The patch: its middle where the pick is, on the equipment's own floor
-  // (a ball: on the equipment's shell, round the pick's direction).
+/** The patch's frame: its middle where the pick is, on the equipment's own
+ *  floor (a ball: on the equipment's shell, round the pick's direction);
+ *  `u` across the view, `v` toward the eye, `up` toward the pick. */
+/** `rowsDown`: on the ball, +v runs down the screen (the camera looks in
+ *  from outside with the world's up as its up), so rows read top to
+ *  bottom as they do on the tower; the wheel doesn't mind either way. */
+function frameOf(g: Shaped, A: V3, assets: string[], shape: MapShapeName, rowsDown = false) {
   const ball = shape === "ball";
   const mean = (f: (p: V3) => number) => assets.reduce((s, id) => s + f(g.pos[id]), 0) / assets.length;
   let C: V3, up: V3, u: V3, v: V3;
@@ -141,7 +142,7 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
     // Toward what holds it is toward the middle of the ball.
     up = [-n[0], -n[1], -n[2]];
     const ref: V3 = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-    u = norm(cross(ref, n)); v = cross(n, u);
+    u = norm(cross(ref, n)); v = rowsDown ? cross(u, n) : cross(n, u);
   } else {
     const y = mean((p) => p[1]);
     const ra = mean((p) => Math.hypot(p[0], p[2]));
@@ -161,6 +162,20 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
     const r = Math.hypot(C[0], C[1], C[2]) - lift, l = Math.hypot(p[0], p[1], p[2]) || 1;
     return [(p[0] / l) * r, (p[1] / l) * r, (p[2] / l) * r];
   };
+  return { u, v, up, at };
+}
+
+/** Where the island's pieces go, for a pick: the pick in the middle, its
+ *  types in a ring round it, every piece of equipment in the band outside,
+ *  each type's pieces in the slice behind it. Null when the pick holds
+ *  fewer than two pieces of equipment (nothing to gather). */
+export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch = GATHER_PITCH, aspect = 1): Map<string, V3> | null {
+  const pi = g.info.get(pickId);
+  const A = g.pos[pickId];
+  if (!pi || !A || !HOLDS.has(pi.role)) return null;
+  const { kids, branch, assets, byHolder, holders } = branchOf(g, pickId);
+  if (assets.length < 2) return null;
+  const { at } = frameOf(g, A, assets, shape);
 
   // The wheel, laid out flat: x across, z deep, and a lift toward the pick.
   const k = Math.max(1, Math.min(3, aspect)), sk = Math.sqrt(k);
@@ -234,12 +249,149 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
   return out;
 }
 
+/** A unit's process flow, between drawn points: each line with its
+ *  stream, the drawing's color, and whether a person checked it; where
+ *  each piece is on the drawing; which pieces mix what comes in (a tower,
+ *  a drum); and whether the view is taller than wide (a phone: the flow
+ *  then runs down it). */
+export interface IslandFlows {
+  edges: ReadonlyArray<{ a: string; b: string; stream?: string | null; color?: string; checked?: boolean; undirected?: boolean }>;
+  hint?: FlowHint;
+  mixes?: (id: string) => boolean;
+  portrait?: boolean;
+  /** The layout, worked out ahead (off the page's thread): null while it
+   *  isn't ready (the island stays as it is till then). Without this it is
+   *  worked out on the spot. */
+  layout?: (input: TraceInput) => TraceLayout | null;
+}
+
+/** One line of the flow on the island: its corners on the map (its ends
+ *  are its two pieces, wherever they are). */
+export interface IslandLine {
+  key: string;
+  a: string;
+  b: string;
+  via: V3[];
+  kind: "on" | "back";
+  stream: string;
+  color: string | null;
+  checked: boolean;
+  undirected: boolean;
+  /** Carried across: the stretch from way[gap] to way[gap + 1] of its way
+   *  (a, ...via, b) is not drawn (see TraceLine.gap). */
+  gap?: number;
+}
+
+/** A unit's island laid out the way a trace runs its flow
+ *  (lib/flowLayout.ts): its lines, the layout (for when the trace reaches
+ *  each piece), and the island's directions: `axis` the way the flow runs,
+ *  `down` across it, `up` toward the pick. */
+export interface FlowIsland {
+  layout: TraceLayout;
+  lines: IslandLine[];
+  axis: V3;
+  down: V3;
+  up: V3;
+  /** One unit of the layout, in map units. */
+  step: number;
+}
+
+/** One unit of the layout (a pump to its spare), in steps: room for a name
+ *  under each piece and a line between. The same across and down, so a
+ *  straight line stays as straight and as clear of the pieces as laid out.
+ *  Down a phone, a little closer. */
+const FLOW_UNIT = 2.1, FLOW_UNIT_TALL = 1.7;
+
+/** What a unit's flow layout is worked out from: its lines between the
+ *  island's own equipment (where each piece is drawn), the drawing's order
+ *  and the pieces that mix. Null when fewer than two lines join them. */
+export function flowInput(g: Shaped, pickId: string, flows: IslandFlows): TraceInput | null {
+  const pi = g.info.get(pickId);
+  if (!pi || !g.pos[pickId] || pi.role !== "area") return null;
+  const { assets } = branchOf(g, pickId);
+  if (assets.length < 2) return null;
+  const mine = new Set(assets);
+  const at0 = (id: string) => g.place?.get(id) ?? id;
+  const edges = flows.edges.map((e) => ({ a: at0(e.a), b: at0(e.b), stream: e.stream ?? null })).filter((e) => e.a !== e.b && mine.has(e.a) && mine.has(e.b));
+  if (edges.length < 2) return null;
+  const ids = [...new Set(edges.flatMap((e) => [e.a, e.b]))];
+  const hint: TraceInput["hint"] = [];
+  for (const id of ids) { const h = flows.hint?.(id); if (h) hint.push([id, [h[0], h[1], h[2]]]); }
+  return { ids, edges, hint, mixes: ids.filter((id) => flows.mixes?.(id)) };
+}
+
+/** An operating area's island laid out by its process flow: the trace's
+ *  steps left to right (down a phone), the area and its types in a row
+ *  before it, its equipment on no flow in rows after it. Null when fewer
+ *  than two lines join its equipment (the wheel then). */
+export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: IslandFlows, pitch = GATHER_PITCH): { plan: Map<string, V3>; flow: FlowIsland } | null {
+  const A = g.pos[pickId];
+  const input = flowInput(g, pickId, flows);
+  if (!A || !input) return null;
+  const L = flows.layout ? flows.layout(input) : layTrace(input);
+  if (!L) return null;
+  const { branch, assets, byHolder, holders, byName } = branchOf(g, pickId);
+  const mine = new Set(assets);
+  const at0 = (id: string) => g.place?.get(id) ?? id;
+  const edges = flows.edges.map((e) => ({ ...e, a: at0(e.a), b: at0(e.b) })).filter((e) => e.a !== e.b && mine.has(e.a) && mine.has(e.b));
+  const P = !!flows.portrait;
+  // Down a phone the flow's columns are its rows.
+  const COL = (P ? FLOW_UNIT_TALL : FLOW_UNIT) * pitch, ROW = COL;
+  const W = Math.max(0, L.cols - 1) * COL, Hh = (L.bottom - L.top) * ROW;
+  /** A spot of the layout, flat: x across the view, z down it. */
+  const spot = (col: number, row: number): [number, number] => (P ? [(row - L.top) * ROW - Hh / 2, col * COL] : [col * COL - W / 2, (row - L.top) * ROW]);
+  const flat = new Map<string, [number, number, number]>();
+  for (const [id, p] of L.at) { const [x, z] = spot(p.col, p.row); flat.set(id, [x, z, 0]); }
+  const span = P ? Hh : W, deep = P ? Math.max(0, L.cols - 1) * COL : Hh;
+  // Equipment on no flow: rows after it, each type's pieces together.
+  const rest = holders.flatMap((h) => byHolder.get(h)!.filter((id) => !L.at.has(id)));
+  const across = 1.6 * pitch, per = Math.max(4, Math.floor(span / across) + 1);
+  const restTop = deep + 2 * pitch;
+  rest.forEach((id, j) => {
+    const r = Math.floor(j / per), inRow = Math.min(per, rest.length - r * per), k = j - r * per;
+    flat.set(id, [(k - (inRow - 1) / 2) * across, restTop + r * 1.4 * pitch, 0]);
+  });
+  // The area and its types (and anything between) in a row before the
+  // flow, the area in the middle.
+  const over = [...holders.filter((h) => h !== pickId), ...branch.filter((id) => !mine.has(id) && !byHolder.has(id))]
+    .filter((id, i, l) => g.pos[id] && l.indexOf(id) === i).sort(byName);
+  const topZ = -2.2 * pitch, gap = Math.min(2.6 * pitch, (span + 2 * pitch) / Math.max(1, over.length + 1));
+  const half = Math.ceil(over.length / 2);
+  over.forEach((id, i) => {
+    const side = i < half ? -(half - i) : i - half + 1;
+    flat.set(id, [side * gap, topZ, 0.5 * pitch]);
+  });
+  flat.set(pickId, [0, topZ - 0.3 * pitch, pitch]);
+  // Centred on the pick's spot, top to bottom.
+  let lo = Infinity, hi = -Infinity;
+  for (const q of flat.values()) { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); }
+  const mid = (lo + hi) / 2;
+  const { u, v, up, at } = frameOf(g, A, assets, shape, true);
+  const plan = new Map<string, V3>();
+  for (const [id, q] of flat) plan.set(id, at(q[0], q[1] - mid, q[2]));
+  const byKey = new Map<string, (typeof edges)[number]>();
+  for (const e of edges) if (!byKey.has(`${e.a}>${e.b}`)) byKey.set(`${e.a}>${e.b}`, e);
+  const lines: IslandLine[] = [];
+  for (const [key, l] of L.lines) {
+    const e = byKey.get(key);
+    lines.push({
+      key, a: l.a, b: l.b, kind: l.kind, stream: l.stream,
+      via: l.via.map((p) => { const [x, z] = spot(p.col, p.row); return at(x, z - mid, 0); }),
+      color: e?.color && /^#[0-9a-f]{6}$/i.test(e.color) ? e.color : null, checked: !!e?.checked, undirected: !!e?.undirected,
+      ...(l.gap === undefined ? {} : { gap: l.gap }),
+    });
+  }
+  return { plan, flow: { layout: L, lines, axis: P ? v : u, down: P ? u : v, up, step: COL } };
+}
+
 /** The map with the pick's island in place: what it gathers moves there,
  *  documents hanging off them move with them, and each point's room is
- *  measured again. The same map when there's nothing to gather. */
-export function gather<G extends Shaped>(g: G, pickId: string | null | undefined, shape: MapShapeName, aspect = 1, pitch = GATHER_PITCH): G & { island?: Set<string> } {
+ *  measured again. The same map when there's nothing to gather. With a
+ *  unit's flow shown, its island is laid out the way the flow runs. */
+export function gather<G extends Shaped>(g: G, pickId: string | null | undefined, shape: MapShapeName, aspect = 1, pitch = GATHER_PITCH, flows?: IslandFlows): G & { island?: Set<string>; flowIsland?: FlowIsland } {
   if (!pickId) return g;
-  const plan = gatherPlan(g, pickId, shape, pitch, aspect);
+  const fp = flows?.edges.length ? flowPlan(g, pickId, shape, flows, pitch) : null;
+  const plan = fp?.plan ?? gatherPlan(g, pickId, shape, pitch, aspect);
   if (!plan) return g;
   const pos: Record<string, V3> = { ...g.pos };
   const moved = new Map<string, V3>();
@@ -260,7 +412,7 @@ export function gather<G extends Shaped>(g: G, pickId: string | null | undefined
   const room = roomOf(pos, Object.keys(pos));
   const info = new Map<string, GlobeInfo>();
   for (const [id, i] of g.info) info.set(id, room.has(id) ? { ...i, room: room.get(id) } : i);
-  return { ...g, pos, info, island: new Set(plan.keys()) };
+  return { ...g, pos, info, island: new Set(plan.keys()), ...(fp ? { flowIsland: fp.flow } : {}) };
 }
 
 function norm(a: V3): V3 { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }

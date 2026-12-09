@@ -290,9 +290,9 @@ export function flowArcs(pfd: UnitPfd, assetOf: Map<string, string>): Array<{ ke
   return out;
 }
 
-/** Where each line of a unit's drawing ends up in its 3D flow: drawn
- *  (both ends its own equipment), or not, and why. The same rules as
- *  flowArcs, so the card says what the view shows. */
+/** Where each line of a unit's drawing ends up in its flow on the map:
+ *  drawn (both ends its own equipment), or not, and why. The same rules
+ *  as flowArcs, so the card says what the map shows. */
 export interface FlowTally { links: number; drawn: number; wrong: number; shut: number; away: number; unknown: number }
 export function flowTally(pfds: ReadonlyArray<UnitPfd>, assetOf: (pfd: UnitPfd) => Map<string, string>, own: ReadonlySet<string>): FlowTally {
   const t: FlowTally = { links: 0, drawn: 0, wrong: 0, shut: 0, away: 0, unknown: 0 };
