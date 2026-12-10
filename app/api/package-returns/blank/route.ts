@@ -53,7 +53,7 @@ export async function GET(req: NextRequest) {
   const it = pkg.items.find((i) => i.id === itemId && i.kind === "form" && !i.ref);
   if (!it) return fail("That form isn't in this package any more.", 404);
   // The crew code, when the project asks for one: a header, never in the address.
-  const refusedCrew = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: key, crew: all.returns?.crew, code: req.headers.get("x-crew-code") });
+  const refusedCrew = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: key, crew: all.returns?.crew, code: req.headers.get("x-crew-code"), origin: new URL(req.url).origin });
   if (refusedCrew) return fail(refusedCrew.why, refusedCrew.status);
 
   const [{ data: kitRow }, { data: project }, { data: org }, { data: brandRow }] = await Promise.all([

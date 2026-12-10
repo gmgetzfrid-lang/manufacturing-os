@@ -25,6 +25,8 @@
 import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "crypto";
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFStream, type PDFPage } from "pdf-lib";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { emailEventFor } from "@/lib/emailPrefs";
+import { emailUrl } from "@/lib/emailUrl";
 import type { ReturnsSettings } from "@/lib/woPackagesCore";
 
 export const LIMITS = {
@@ -354,6 +356,8 @@ export async function crewTallies(ip: string, projectId: string): Promise<{ ip15
 export async function crewGate(a: {
   ip: string; orgId: string; projectId: string; linkId: string; packageKey?: string | null;
   crew: ReturnsSettings["crew"] | undefined; code: unknown; sender?: string | null;
+  /** The request's origin: the team's email goes at once. */
+  origin?: string;
 }): Promise<{ why: string; status: number } | null> {
   if (!a.crew) return null;
   const t = await crewTallies(a.ip, a.projectId);
@@ -365,7 +369,7 @@ export async function crewGate(a: {
     await tellTeam(a.orgId, a.projectId, {
       kind: "package_return_abuse", title: "Someone is guessing your crew code",
       body: `${LIMITS.crewTriesPerProjectHour} wrong crew codes in the last hour. The code is locked for an hour. If it isn't your crews, make a new code (Work order packages, QR security).`,
-      link: `/projects/${a.projectId}?tab=plan`, actor: a.sender ?? undefined,
+      link: `/projects/${a.projectId}?tab=plan`, actor: a.sender ?? undefined, origin: a.origin,
     });
   }
   return { why: "That crew code isn't right. Ask your project contact for it.", status: 403 };
@@ -406,11 +410,52 @@ export async function teamOf(orgId: string, projectId: string): Promise<{ uids: 
   const uids = [...new Set([...((controllers ?? []) as Array<{ uid: string }>).map((c) => c.uid), ...(project?.owner_user_id ? [String(project.owner_user_id)] : [])])];
   return { uids, projectName: String(project?.name ?? "the project") };
 }
-export async function tellTeam(orgId: string, projectId: string, n: { kind: string; title: string; body: string; link: string; actor?: string; metadata?: Record<string, unknown> }): Promise<void> {
+export async function tellTeam(orgId: string, projectId: string, n: { kind: string; title: string; body: string; link: string; actor?: string; metadata?: Record<string, unknown>; origin?: string }): Promise<void> {
   const { uids } = await teamOf(orgId, projectId);
   if (!uids.length) return;
   await supabaseAdmin.from("notifications").insert(uids.map((uid) => ({
     org_id: orgId, user_id: uid, kind: n.kind, title: n.title, body: n.body, link: n.link,
     resource_type: "project", resource_id: projectId, actor_name: n.actor ?? null, metadata: n.metadata ?? {},
   }))).then(() => undefined, () => undefined);
+  await emailTeam(orgId, projectId, uids, n).catch(() => undefined);
+}
+
+/** How long one package's emails wait after the last: a crew sending a
+ *  stack of forms is one email, not one a page. */
+export const PACKAGE_EMAIL_QUIET_MS = 15 * 60_000;
+
+/** The team hears by email too, for what needs them (lib/emailPrefs): one
+ *  email per person per package in PACKAGE_EMAIL_QUIET_MS, sent at once.
+ *  The sender checks each person's own settings. */
+async function emailTeam(orgId: string, projectId: string, uids: string[], n: { kind: string; title: string; body: string; link: string; metadata?: Record<string, unknown>; origin?: string }): Promise<void> {
+  const ev = emailEventFor(n.kind);
+  if (!ev) return;
+  const pkg = typeof n.metadata?.packageKey === "string" ? n.metadata.packageKey : "";
+  const [{ data: people }, { data: recent }] = await Promise.all([
+    supabaseAdmin.from("org_members").select("uid, email").eq("org_id", orgId).eq("status", "active").in("uid", uids),
+    supabaseAdmin.from("email_notifications").select("to_user_id, metadata").in("to_user_id", uids).eq("event_type", ev).eq("resource_id", projectId)
+      .gte("created_at", new Date(Date.now() - PACKAGE_EMAIL_QUIET_MS).toISOString()),
+  ]);
+  const told = new Set(((recent ?? []) as Array<{ to_user_id: string; metadata: Record<string, unknown> | null }>)
+    .filter((r) => (r.metadata?.packageKey ?? "") === pkg).map((r) => r.to_user_id));
+  const url = emailLink(n.link, n.origin);
+  const rows = ((people ?? []) as Array<{ uid: string; email: string | null }>)
+    .filter((p) => p.email?.trim() && !told.has(p.uid))
+    .map((p) => ({
+      org_id: orgId, to_user_id: p.uid, to_email: p.email!.trim(), subject: n.title,
+      body_text: `${n.body}\n\nOpen it: ${url}`, resource_type: "project", resource_id: projectId,
+      event_type: ev, status: "queued", metadata: { packageKey: pkg, kind: n.kind },
+    }));
+  if (!rows.length) return;
+  const { error } = await supabaseAdmin.from("email_notifications").insert(rows);
+  if (error) return;
+  // Sent now, not at the next maintenance run.
+  const secret = process.env.CRON_SECRET;
+  if (secret && n.origin) void fetch(`${n.origin}/api/notifications/send-queued`, { method: "POST", headers: { Authorization: `Bearer ${secret}` } }).catch(() => undefined);
+}
+
+/** The full address for an email: the site's own, else the request's. */
+function emailLink(path: string, origin?: string): string {
+  const url = emailUrl(path);
+  return /^https?:\/\//i.test(url) || !origin ? url : `${origin.replace(/\/+$/, "")}${url}`;
 }

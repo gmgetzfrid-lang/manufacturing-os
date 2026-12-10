@@ -44,10 +44,10 @@ const DEFAULTS: Prefs = {
 
 const EVENTS: Array<{ key: keyof Prefs; title: string; hint: string }> = [
   { key: "email_on_mention", title: "Mentions", hint: "Someone @-mentions you in a comment." },
-  { key: "email_on_assignment", title: "Assignments", hint: "You're assigned as drafter or engineer reviewer on a request." },
-  { key: "email_on_status_change", title: "Status changes", hint: "A request you're on moves ahead, is approved, closed, or sent back." },
+  { key: "email_on_assignment", title: "Assignments", hint: "You're assigned on a request, named a material's owner, or a form comes back on a package for you to review." },
+  { key: "email_on_status_change", title: "Status changes", hint: "A request you're on moves ahead, is approved, closed, or sent back, or a material you're on is delivered or comes short." },
   { key: "email_on_watched_activity", title: "Watched activity", hint: "Comments and new files on requests you watch." },
-  { key: "email_on_sla_warning", title: "Due date warnings", hint: "A request you're responsible for is close to its target date." },
+  { key: "email_on_sla_warning", title: "Due date warnings", hint: "A request you're responsible for is close to its target date, or a material you own is due to be checked today or is late." },
 ];
 
 const same = (a: Prefs, b: Prefs) => (Object.keys(a) as Array<keyof Prefs>).every((k) => a[k] === b[k]);

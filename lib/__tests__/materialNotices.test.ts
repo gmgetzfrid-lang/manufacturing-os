@@ -34,6 +34,12 @@ vi.mock("@/lib/supabase", () => {
   return { supabase: { from } };
 });
 
+// Email goes through lib/notifications (its settings check, its queue).
+const mail = vi.hoisted(() => ({ queued: [] as Array<Record<string, unknown>> }));
+vi.mock("@/lib/notifications", () => ({
+  queueEmail: async (x: Record<string, unknown>) => { mail.queued.push(x); },
+}));
+
 import { reminderStage, reminderDays, readingDay, dayIn, personFinder, scanMaterialReminders, MAX_SINGLE } from "@/lib/materialReminders";
 import { planNotices, toldWords, tellLinePeople, STATUS_AUDIENCE } from "@/lib/materialNotices";
 import { blankMaterial, type MaterialFields, type SavedMaterial } from "@/lib/materials";
@@ -47,6 +53,7 @@ const saved = (x: Partial<SavedMaterial> = {}): SavedMaterial => ({
 
 beforeEach(() => {
   db.lines = []; db.members = []; db.org = []; db.sent = []; db.inserted = []; db.insertError = null;
+  mail.queued = [];
 });
 
 describe("reminder stages", () => {
@@ -145,6 +152,26 @@ describe("telling them", () => {
     expect(db.inserted[0].link).toBe("/projects/p1?tab=materials&line=m1");
     expect(told.told).toEqual([{ name: "Sam Stores", as: "warehouse owner" }]);
     expect(told.notTold).toEqual([{ name: "Night crew", as: "crew owner" }]);
+  });
+  it("emails the ones that need someone to act: a new owner, and Delivered", async () => {
+    const was = line();
+    await tellLinePeople({ orgId: "o1", projectId: "p1", line: saved({ owner: "Sam Stores", status: "ordered" }), was, actor: { id: "u-adder", name: "Ada Adder" } });
+    await Promise.resolve();
+    expect(mail.queued.map((m) => [m.toUserId, m.toEmail, m.eventType])).toEqual([["u-sam", "sam@example.test", "material_assigned"]]);
+    expect(mail.queued[0].bodyText).toMatch(/Open it: .*tab=materials&line=m1/);
+
+    mail.queued = [];
+    const ordered = line({ owner: "Sam Stores", status: "ordered" });
+    await tellLinePeople({ orgId: "o1", projectId: "p1", line: saved({ owner: "Sam Stores", status: "received" }), was: ordered, actor: { id: "u-sam", name: "Sam Stores" } });
+    await Promise.resolve();
+    expect(mail.queued.map((m) => [m.toUserId, m.eventType])).toEqual([["u-adder", "material_delivered"]]);
+  });
+  it("no email for a line just marked Ordered: the bell is enough", async () => {
+    const was = line({ owner: "Sam Stores", status: "ready" });
+    await tellLinePeople({ orgId: "o1", projectId: "p1", line: saved({ owner: "Sam Stores", status: "ordered" }), was, actor: { id: "u-pat", name: "Pat Planner" } });
+    await Promise.resolve();
+    expect(db.inserted.length).toBeGreaterThan(0);
+    expect(mail.queued).toEqual([]);
   });
   it("says so when the notices can't be saved, and doesn't throw", async () => {
     db.insertError = { message: "permission denied" };

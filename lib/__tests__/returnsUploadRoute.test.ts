@@ -93,6 +93,18 @@ describe("sending a scan from the QR", () => {
     expect(db.notifications?.[0]).toMatchObject({ user_id: "ctrl-1", kind: "package_return" });
   });
 
+  it("the team gets one email for a crew's stack of forms, not one a page", async () => {
+    db.org_members = [{ org_id: ORG, uid: "ctrl-1", status: "active", role: "DocCtrl", email: "ctrl@example.com" }];
+    expect((await send("10.0.0.9", await base())).status).toBe(200);
+    expect((await send("10.0.0.9", await base())).status).toBe(200);
+    // The bell: each send, for the controller and the project's owner.
+    expect(db.notifications).toHaveLength(4);
+    // Email: once (the owner has no email on file here).
+    expect(db.email_notifications).toHaveLength(1);
+    expect(db.email_notifications[0]).toMatchObject({ to_user_id: "ctrl-1", to_email: "ctrl@example.com", event_type: "package_return", resource_id: PROJECT, status: "queued" });
+    expect(String(db.email_notifications[0].body_text)).toMatch(/Open it: .*package=400101/);
+  });
+
   it("a robot that fills the hidden field is told it worked, and nothing is kept", async () => {
     const r = await send("10.0.0.2", { ...(await base()), website: "http://spam" });
     expect(r.body.ok).toBe(true);

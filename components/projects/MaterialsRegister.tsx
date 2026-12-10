@@ -72,16 +72,9 @@ const VERIFY_LINE = "Verify-by dates picked on a line aren’t saved until the d
 type Filter = "all" | "late" | "missing" | "offsite";
 type Step = { id: string; name: string; parent_id: string | null; is_summary: boolean | null; cancelled_at?: string | null; attributes?: Record<string, unknown> | null };
 
-export default function MaterialsRegister({ orgId, projectId, phases, canManage, canEditKit, projectName, actor }: {
-  orgId: string; projectId: string; phases: ProjectPhase[];
-  canManage: boolean;
-  /** May set up the package kit (its bill of materials): the project's editors, not the warehouse. */
-  canEditKit?: boolean;
-  projectName?: string;
-  actor: { uid: string; email: string | null };
-}) {
-  // The work orders to pick from (the tasks the schedule's steps sit under),
-  // and the phase each is in, so a line's phase fills itself.
+/** The work orders to pick from (the tasks the schedule's steps sit under),
+ *  and the phase each is in, so a line's phase fills itself. */
+export function useWorkOrders(projectId: string, phases: ProjectPhase[]) {
   const [steps, setSteps] = useState<Step[]>([]);
   useEffect(() => {
     let live = true;
@@ -102,6 +95,53 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     return { workOrders: [...new Set(wos.map((m) => m.name.trim()))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), woPhase: byName };
   }, [steps, phases]);
   const phaseOf = useCallback((wo: string) => woPhase.get(wo.trim().toLowerCase()) ?? null, [woPhase]);
+  return { workOrders, phaseOf };
+}
+
+/** The project's people, to pick an owner from (no typing), and every name
+ *  or email someone here goes by (the project's people and the
+ *  workspace's, lowercase): a line's owner among them is reminded; one who
+ *  isn't, the line's panel says so. */
+export function usePeople(projectId: string, orgId: string) {
+  const [people, setPeople] = useState<string[]>([]);
+  const [known, setKnown] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    let live = true;
+    listMembers(projectId).then((ms) => {
+      if (!live) return;
+      setPeople([...new Set(ms.map((m) => (m.userName || m.userEmail || "").trim()).filter(Boolean))]);
+      setKnown((o) => new Set([...o, ...ms.flatMap((m) => [m.userName, m.userEmail]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean)]));
+    }).catch(() => { /* typed names still work */ });
+    void Promise.resolve(supabase.from("org_members").select("email, display_name").eq("org_id", orgId).eq("status", "active")).then(({ data }) => {
+      if (!live) return;
+      const names = ((data ?? []) as Array<{ email: string | null; display_name: string | null }>).flatMap((m) => [m.email, m.display_name]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean);
+      setKnown((o) => new Set([...o, ...names]));
+    }, () => undefined);
+    return () => { live = false; };
+  }, [projectId, orgId]);
+  return { people, known };
+}
+
+/** Adding to one work order: what its bill of materials lists. The same
+ *  boxes under a work order here and on its package's bill of materials. */
+const WO_ADD_FIELDS: AddField[] = [
+  { key: "item", label: "Item", required: true, width: "w-full sm:min-w-0 md:flex-1 md:min-w-[12rem]" },
+  { key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-28 md:shrink-0" },
+  { key: "qty", label: "Qty", placeholder: "Qty", width: "w-full sm:min-w-0 md:w-24 md:shrink-0" },
+  { key: "spec", label: "Spec", placeholder: "Rating, material", width: "w-full sm:min-w-0 md:w-56 md:shrink-0" },
+  { key: "needBy", label: "Need-by", type: "date", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
+  { key: "kind", label: "Kind", type: "select", options: [{ value: "material", label: "Material" }, { value: "offsite", label: "Off-site repair" }], width: "w-full sm:min-w-0 md:w-44 md:shrink-0" },
+];
+
+export default function MaterialsRegister({ orgId, projectId, phases, canManage, canEditKit, projectName, actor }: {
+  orgId: string; projectId: string; phases: ProjectPhase[];
+  canManage: boolean;
+  /** May set up the package kit (its bill of materials): the project's editors, not the warehouse. */
+  canEditKit?: boolean;
+  projectName?: string;
+  actor: { uid: string; email: string | null };
+}) {
+  const { workOrders, phaseOf } = useWorkOrders(projectId, phases);
 
   const [rows, setRows] = useState<Material[] | null>(null);
   // The table has no crew owner column yet (false), or a save left the crew owner or "used" out.
@@ -189,27 +229,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
       return { g, lines };
     }).filter((x) => x.lines.length > 0);
   }, [groups, scopeByWo, query, filter, now]);
-  // The project's people, to pick an owner from (no typing); a name already
-  // on a line stays a choice. Reminders reach an owner who is one of them.
-  const [people, setPeople] = useState<string[]>([]);
-  // Every name or email someone here goes by (the project's people and the
-  // workspace's): a line's owner among them is reminded; one who isn't,
-  // the panel says so.
-  const [known, setKnown] = useState<Set<string>>(() => new Set());
-  useEffect(() => {
-    let live = true;
-    listMembers(projectId).then((ms) => {
-      if (!live) return;
-      setPeople([...new Set(ms.map((m) => (m.userName || m.userEmail || "").trim()).filter(Boolean))]);
-      setKnown((o) => new Set([...o, ...ms.flatMap((m) => [m.userName, m.userEmail]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean)]));
-    }).catch(() => { /* typed names still work */ });
-    void Promise.resolve(supabase.from("org_members").select("email, display_name").eq("org_id", orgId).eq("status", "active")).then(({ data }) => {
-      if (!live) return;
-      const names = ((data ?? []) as Array<{ email: string | null; display_name: string | null }>).flatMap((m) => [m.email, m.display_name]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean);
-      setKnown((o) => new Set([...o, ...names]));
-    }, () => undefined);
-    return () => { live = false; };
-  }, [projectId, orgId]);
+  const { people, known } = usePeople(projectId, orgId);
   // A notice about one line opens on it (?line=<id>): scrolled to, opened
   // for someone who can change it, and lit for a moment.
   const [lit, setLit] = useState<string | null>(null);
@@ -450,18 +470,9 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
       </div>
     );
   };
-  // Adding to one work order: what its bill of materials lists.
-  const woAddFields: AddField[] = [
-    { key: "item", label: "Item", required: true, width: "w-full sm:min-w-0 md:flex-1 md:min-w-[12rem]" },
-    { key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-28 md:shrink-0" },
-    { key: "qty", label: "Qty", placeholder: "Qty", width: "w-full sm:min-w-0 md:w-24 md:shrink-0" },
-    { key: "spec", label: "Spec", placeholder: "Rating, material", width: "w-full sm:min-w-0 md:w-56 md:shrink-0" },
-    { key: "needBy", label: "Need-by", type: "date", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
-    { key: "kind", label: "Kind", type: "select", options: [{ value: "material", label: "Material" }, { value: "offsite", label: "Off-site repair" }], width: "w-full sm:min-w-0 md:w-44 md:shrink-0" },
-  ];
   const addTo = (wo: string, key: string) => (
     <div className="px-4 sm:px-5 py-3 border-b border-[var(--color-border)]">
-      <InlineAddRow wrap fields={woAddFields} what="item" draftKey={`materials-add:${projectId}:${key}`}
+      <InlineAddRow wrap fields={WO_ADD_FIELDS} what="item" draftKey={`materials-add:${projectId}:${key}`}
         onAdd={(v) => onAdd({ ...v, workOrder: wo, kind: v.kind || "material" })} />
       <button type="button" onClick={() => setAddingTo(null)} className={`${link} mt-1`}>Done adding</button>
     </div>
@@ -664,7 +675,9 @@ function KindSwitch({ value, onChange }: { value: MaterialKind; onChange: (k: Ma
 }
 
 /** The opened line: every field of the record, grouped, changed in place. */
-function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, known, phaseOf, noCrewColumn, onClose, onSaved, onRemoved }: {
+function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, known, phaseOf, noCrewColumn, onClose, onSaved, onRemoved, quiet = false }: {
+  /** Inside a screen that has its own main button (the package): Save isn't the accent. */
+  quiet?: boolean;
   row: Material; orgId: string; projectId: string; actor: { id: string; name: string | null };
   phases: ProjectPhase[]; workOrders: string[]; owners: string[];
   /** Every name or email someone here goes by (lowercase). */
@@ -870,13 +883,115 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
       {err && <div role="alert" className={`text-body font-medium ${red} flex items-start gap-1.5`}><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{err}</span></div>}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" disabled={busy !== null} onClick={() => void remove()} className={`${btn} mr-auto`}>
-          {busy === "remove" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : <Trash2 aria-hidden className="w-4 h-4" />} {busy === "remove" ? "Removing" : "Remove"}
+          {busy === "remove" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : <Trash2 aria-hidden className="w-4 h-4" />} <span className={quiet ? "max-[399px]:sr-only" : ""}>{busy === "remove" ? "Removing" : "Remove"}</span>
         </button>
         {changedAt && <span className={`basis-full sm:basis-auto order-last sm:order-none text-caption ${muted}`}>Last changed{row.updatedByName ? ` by ${row.updatedByName}` : ""} {changedAt}</span>}
         <button type="button" disabled={busy !== null} onClick={onClose} className={btn}>Cancel</button>
-        <button type="submit" disabled={busy !== null} className={pri}>{busy === "save" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : null} {busy === "save" ? "Saving" : "Save"}</button>
+        <button type="submit" disabled={busy !== null} className={quiet ? `${btn} font-semibold` : pri}>{busy === "save" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : null} {busy === "save" ? "Saving" : "Save"}</button>
       </div>
     </form>
+  );
+}
+
+/** A package's bill of materials, changed right on the package: its lines
+ *  (one opens in the same form as on the Materials tab) and the same add
+ *  row as under a work order there. Every save goes to the register, so the
+ *  Materials tab, the reminders and the printed sheet all agree. */
+export function BomEditor({ orgId, projectId, wos, phases, actor, lines, onChanged }: {
+  orgId: string; projectId: string;
+  /** The package's work orders: an item goes on the first unless another is picked. */
+  wos: string[];
+  phases: ProjectPhase[];
+  actor: { uid: string; email: string | null };
+  /** Its lines, in the order the sheet prints them. */
+  lines: Material[];
+  /** Something was saved: read the register again. */
+  onChanged: () => void;
+}) {
+  const { workOrders, phaseOf } = useWorkOrders(projectId, phases);
+  const { people, known } = usePeople(projectId, orgId);
+  const me = useMemo(() => ({ id: actor.uid, name: actor.email }), [actor.uid, actor.email]);
+  const owners = useMemo(() => [...new Set([...people, ...lines.flatMap((r) => [r.owner.trim(), r.crewOwner.trim()]).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [people, lines]);
+  const woList = useMemo(() => [...new Set([...wos, ...workOrders])], [wos, workOrders]);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [held, setHeld] = useState<string[]>([]);
+  const [said, setSaid] = useState<string | null>(null);
+  const { showToast } = useToast();
+  // What a save held back (a database update not applied yet) and who it told.
+  const done = (s: SavedMaterial & { told?: Told | null }) => {
+    const h: string[] = [];
+    if (s.heldBack.some((x) => x === "crewOwner" || x === "used")) h.push(UPDATE_LINE);
+    if (s.heldBack.some((x) => x === "size" || x === "lineNo" || x === "corrections")) h.push(BOM_LINE);
+    if (s.heldBack.includes("verifyBy")) h.push(VERIFY_LINE);
+    if (h.length) setHeld((o) => [...new Set([...o, ...h])]);
+    const w = s.told ? toldWords([s.told]) : null;
+    if (w) showToast({ type: w.tone, title: w.title, message: w.message, duration: w.tone === "warning" ? 10_000 : 5_000 });
+  };
+  // With more than one work order on the package, which one it goes on (the first unless picked).
+  const fields: AddField[] = wos.length > 1
+    ? [...WO_ADD_FIELDS, { key: "workOrder", label: "Work order", type: "select", options: wos.map((w, i) => ({ value: i ? w : "", label: `WO ${w}` })), width: "w-full sm:min-w-0 md:w-40 md:shrink-0" }]
+    : WO_ADD_FIELDS;
+  const onAdd = async (v: Record<string, string>): Promise<AddResult> => {
+    const needBy = v.needBy ? parseDay(v.needBy, todayDay()) : null;
+    if (v.needBy && !needBy) return "Pick the need-by date on the calendar.";
+    const wo = v.workOrder || wos[0] || "";
+    const offsite = v.kind === "offsite";
+    try {
+      done(await saveAndTell({ orgId, projectId, actor: me, fields: {
+        ...blankMaterial(phaseOf(wo)), kind: offsite ? "offsite" : "material", item: v.item, spec: v.spec ?? "", size: v.size ?? "", qty: v.qty ?? "", workOrder: wo, needBy,
+      } }));
+    } catch (e) { return sayError(e); }
+    setSaid(null);
+    onChanged();
+    return { ok: true, text: offsite
+      ? `Added ${v.item} as an off-site repair on the Materials tab. The bill of materials lists materials only.`
+      : `Added ${v.item} to the bill of materials and the Materials tab.` };
+  };
+
+  return (
+    <div className="grid gap-3" data-bom-editor>
+      {lines.length > 0 && (
+        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
+          <p className={`px-3 pt-2.5 pb-1 text-caption ${muted}`}>{lines.length} line{lines.length === 1 ? "" : "s"}, as the sheet prints them. Press one to change it.</p>
+          <ul className="divide-y divide-[var(--color-border)]">
+            {lines.map((r, i) => {
+              const isOpen = openId === r.id;
+              const sub = [r.size.trim(), r.qty.trim() ? `Qty ${r.qty.trim()}` : "", r.spec.trim(), wos.length > 1 ? `WO ${r.workOrder}` : ""].filter(Boolean).join(" · ");
+              return (
+                <li key={r.id} className={isOpen ? "bg-[var(--color-surface-2)]" : ""}>
+                  <button type="button" onClick={() => { setOpenId(isOpen ? null : r.id); setSaid(null); }} aria-expanded={isOpen}
+                    className="ui-press w-full flex items-start gap-2.5 px-3 py-2 min-h-11 text-left hover:bg-[var(--color-surface-2)]">
+                    <span className={`w-6 shrink-0 pt-0.5 text-caption tabular-nums ${muted}`}>{r.lineNo ?? i + 1}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-body font-medium text-[var(--color-text)] break-words">{r.item}</span>
+                      {sub && <span className={`block text-caption ${muted} break-words`}>{sub}</span>}
+                      {/* On a phone the status goes under the item: the item gets the width. */}
+                      <span className="block sm:hidden mt-1"><span className={`ui-pill ${statusTone(r.status)}`}>{STATUS_WORD[r.status]}</span></span>
+                    </span>
+                    <span className="max-sm:hidden shrink-0"><span className={`ui-pill ${statusTone(r.status)}`}>{STATUS_WORD[r.status]}</span></span>
+                  </button>
+                  {isOpen && (
+                    <div className="border-t border-[var(--color-border)]">
+                      <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={woList} owners={owners} known={known} phaseOf={phaseOf}
+                        noCrewColumn={false} quiet
+                        onClose={() => setOpenId(null)}
+                        onSaved={(s) => { done(s); setOpenId(null); setSaid(`Saved ${s.item || r.item}.`); onChanged(); }}
+                        onRemoved={() => { setOpenId(null); setSaid(`Removed ${r.item} from the register.`); onChanged(); }} />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {said && <p role="status" className="text-body text-[var(--state-released-text)]">{said}</p>}
+      {held.map((h) => <p key={h} role="status" className="text-body text-[var(--state-held-text)]">{h}</p>)}
+      <div>
+        <p className={`${groupHead} mb-1`}>Add an item</p>
+        <InlineAddRow wrap fields={fields} what="item" draftKey={`bom-add:${projectId}:${wos[0] ?? ""}`} onAdd={onAdd} />
+      </div>
+    </div>
   );
 }
 

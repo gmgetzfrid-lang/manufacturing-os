@@ -1111,7 +1111,7 @@ function ProjectDetail() {
         )}
         {/* The scope, as the work order list says it (components/projects/setup). */}
         {tab === "plan" && project.id && (
-          <ScopeList orgId={project.orgId} projectId={project.id} projectName={project.name} uid={uid ?? null} canManage={!!canManage} noSchedule={!!noSchedule} actorEmail={userEmail ?? undefined} tz={tz}
+          <ScopeList orgId={project.orgId} projectId={project.id} projectName={project.name} phases={phases} uid={uid ?? null} canManage={!!canManage} noSchedule={!!noSchedule} actorEmail={userEmail ?? undefined} tz={tz}
             finish={project.targetCompletionDate ? String(project.targetCompletionDate).slice(0, 10) : undefined}
             onNext={setScopeNext} pathButton={nextBtn || reviewFirst ? "quiet" : "accent"} />
         )}

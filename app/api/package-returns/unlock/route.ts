@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
   const key = only ?? (cleanText(body.key, 120) || null);
   if (only && !visiblePackages(all, only).length) return no("This package has been filed or taken off the project. Ask your project contact.", 404);
   const crew = all.returns?.crew;
-  const refused = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: key, crew, code: body.crew, sender });
+  const refused = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: key, crew, code: body.crew, sender, origin: new URL(req.url).origin });
   if (refused) return no(refused.why, refused.status, { field: "crew" });
   if (crew) await recordEvent({ ...ev, package_key: key, kind: "unlock", sender });
 

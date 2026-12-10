@@ -52,6 +52,7 @@ const KIND_TODO: Record<string, string> = {
   package_return: "Check the scan: accept or reject",
   material_verify: "Get it in and check it",
   material_assigned: "Yours to look after",
+  package_stale: "Print the package again",
 };
 
 /** Kinds whose title is "<what happened>: <document>", so the document is

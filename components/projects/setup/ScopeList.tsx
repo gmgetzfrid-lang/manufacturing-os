@@ -12,6 +12,7 @@
 // list, are named. "Import the list again" shows what changed before
 // anything changes; packages stay with their work orders.
 
+import type { ProjectPhase } from "@/lib/projectPhases";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -59,8 +60,12 @@ const KIND: Record<ScopeChange["kind"], { word: string; tone: TimelineTone }> = 
  *  (its next-step card carries it as the screen's one accent button). */
 export interface ScopeNext { key: PathKey; label: string; run?: () => void; href?: string; busy: boolean }
 
-export default function ScopeList({ orgId, projectId, projectName, uid, canManage, noSchedule, actorEmail, finish, tz, onNext, pathButton = "accent" }: {
+const NO_PHASES: ProjectPhase[] = [];
+
+export default function ScopeList({ orgId, projectId, projectName, phases = NO_PHASES, uid, canManage, noSchedule, actorEmail, finish, tz, onNext, pathButton = "accent" }: {
   orgId: string; projectId: string; projectName: string; uid: string | null; canManage: boolean; noSchedule: boolean; actorEmail?: string;
+  /** The project's phases: an item added to a package's bill of materials takes its work order's. */
+  phases?: ProjectPhase[];
   /** The plant's time zone, for a schedule made from the jobs. */
   tz: string;
   /** The target completion ("YYYY-MM-DD"), for the RFQ. */
@@ -689,7 +694,7 @@ export default function ScopeList({ orgId, projectId, projectName, uid, canManag
         const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building) : null);
         return g ? (
           <PackageBuilder key={building} orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
-            uid={uid} group={g} pkgKey={building} listChange={listChanges.find((c) => c.key === building) ?? null} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit}
+            uid={uid} phases={phases} group={g} pkgKey={building} listChange={listChanges.find((c) => c.key === building) ?? null} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit}
             nav={navIn(walk ?? liveWalk, building, openPackage)} openStepOut={soFirst}
             reviewId={reviewing} onReviewShown={reviewShown}
             onMarkScope={(what) => markScope(g.map((x) => x.wo), what)} />

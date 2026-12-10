@@ -18,7 +18,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera, Check, ClipboardList, ClipboardCopy, Clock, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
-  ListChecks, MoveDown, MoveUp, Pencil, Plus, Printer, Upload, X, Eye, History, Undo2,
+  ChevronUp, ListChecks, ListPlus, MoveDown, MoveUp, Pencil, Plus, Printer, Upload, X, Eye, History, Undo2,
 } from "lucide-react";
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
 import PackageNavBar from "@/components/projects/packages/PackageNavBar";
@@ -42,6 +42,8 @@ import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/Pa
 import type { FormFills } from "@/components/viewers/FullScreenViewer";
 import { useLetterheadFor } from "@/lib/letterheadStore";
 import { listMaterials, type Material } from "@/lib/materials";
+import type { ProjectPhase } from "@/lib/projectPhases";
+import dynamic from "next/dynamic";
 import { bomLinesFor, changedSince } from "@/lib/bom";
 import { assetDocs, findPackageAsset, type PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
@@ -80,7 +82,8 @@ const when = (iso: string, tz?: string) => new Date(iso).toLocaleString("en-US",
  *  every package opened (it was read whole on each one), again after half a
  *  minute or when asked. */
 const registers = new Map<string, { at: number; rows: Promise<Material[]> }>();
-function registerOf(projectId: string, fresh = false): Promise<Material[]> {
+function registerOf(projectId: string, fresh: boolean | "now" = false): Promise<Material[]> {
+  if (fresh === "now") registers.delete(projectId);
   const hit = registers.get(projectId);
   if (hit && !fresh && Date.now() - hit.at < 30_000) return hit.rows;
   if (hit && fresh && Date.now() - hit.at < 3_000) return hit.rows;
@@ -90,14 +93,24 @@ function registerOf(projectId: string, fresh = false): Promise<Material[]> {
   return rows;
 }
 
+// The bill of materials changed on the package: the Materials tab's add row
+// and line form, read in only when opened.
+const BomEditor = dynamic(() => import("@/components/projects/MaterialsRegister").then((m) => m.BomEditor), {
+  ssr: false,
+  loading: () => <p role="status" className="text-body text-[var(--color-text-muted)]">Opening the list…</p>,
+});
+const NO_PHASES: ProjectPhase[] = [];
+
 export default function PackageBuilder({
-  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, group, pkgKey, listChange = null, kit, all, onClose, onMarkScope, onOpenKit, nav, openStepOut = false,
+  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, phases = NO_PHASES, canManage, group, pkgKey, listChange = null, kit, all, onClose, onMarkScope, onOpenKit, nav, openStepOut = false,
   reviewId = null, onReviewShown,
 }: {
   orgId: string; projectId: string; projectName: string; workspace: string; logoUrl?: string | null; tz?: string;
   /** The signed-in person (filing a file to the equipment makes a controlled document). */
   uid?: string | null;
   actorEmail?: string; canManage: boolean;
+  /** The project's phases: an item added to the bill of materials takes its work order's. */
+  phases?: ProjectPhase[];
   /** The equipment's work orders (they share one package). */
   group: ScopeWO[];
   /** The package's key (lib/packageSync: it stays when the list's order or
@@ -191,13 +204,18 @@ export default function PackageBuilder({
   useEffect(() => {
     if (!hasBom) return;
     let on = true;
-    const read = (fresh = false) => void registerOf(projectId, fresh).then((rows) => { if (on) setRegister(rows); }, () => { if (on) setRegister([]); });
+    const read = (fresh: boolean | "now" = false) => void registerOf(projectId, fresh).then((rows) => { if (on) setRegister(rows); }, () => { if (on) setRegister((o) => o ?? []); });
     read();
+    rereadRegister.current = () => read("now");
     // Back on the tab after changing the register elsewhere: read it again.
     const again = () => { if (document.visibilityState === "visible") read(true); };
     document.addEventListener("visibilitychange", again);
-    return () => { on = false; document.removeEventListener("visibilitychange", again); };
+    return () => { on = false; rereadRegister.current = () => {}; document.removeEventListener("visibilitychange", again); };
   }, [hasBom, projectId]);
+  // A line added or changed on the package's bill of materials: read it again at once.
+  const rereadRegister = useRef<() => void>(() => {});
+  // The bill of materials item whose lines are open to change.
+  const [bomOpen, setBomOpen] = useState<string | null>(null);
   const signedFor = useRef<string | null>(null);
 
   // A package that isn't there yet is drafted from the kit as it opens:
@@ -874,7 +892,8 @@ export default function PackageBuilder({
               Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${hoursRange(soTotals.hours, soTotals.upTo)} hrs${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
             </span>
           </span>
-          <Button variant="secondary" onClick={() => setStepOutOpen(true)}>{soStarted ? (canManage && !filed ? "Edit" : "Open") : "Write the step-out"}</Button>
+          {/* Nothing to read and no right to write: no button (the line above says it isn't written). */}
+          {(soStarted || (canManage && !filed)) && <Button variant="secondary" onClick={() => setStepOutOpen(true)}>{soStarted ? (canManage && !filed ? "Edit" : "Open") : "Write the step-out"}</Button>}
         </li>
         {/* The bill of materials, where it belongs in the list: set up from here when the kit has none, added here when this package doesn't have it. */}
         {canManage && !filed && !kit.forms.some((f) => f.bom) && (
@@ -932,13 +951,21 @@ export default function PackageBuilder({
               {it.signed ? `${it.kind === "form" ? "Signed" : it.kind === "drawing" ? "Marked-up copy in" : "Newer copy in"}, ${when(it.signed.at, tz)}${it.signed.from ? ` (${it.signed.from.name})` : ""}` : "Blank"}{it.history?.length ? ` · ${it.history.length} earlier cop${it.history.length === 1 ? "y" : "ies"} kept` : ""}
             </span>
           );
+          // Its bill of materials: changed right here (beside its name; on a phone, on a line of its own under the row).
+          const bomToggle = it.formId && bomForm.has(it.formId) && bomLines && canManage && !filed ? (
+            <button type="button" onClick={() => setBomOpen((o) => (o === it.id ? null : it.id))} aria-expanded={bomOpen === it.id}
+              className="ui-press mt-0.5 -mx-2 px-2 inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)] whitespace-nowrap">
+              {bomOpen === it.id ? <ChevronUp aria-hidden className="w-4 h-4" /> : <ListPlus aria-hidden className="w-4 h-4" />}
+              {bomOpen === it.id ? "Done changing the list" : bomLines.length ? "Add or change items" : "Add items"}
+            </button>
+          ) : null;
           const row = (
             <li key={it.id}
               draggable={canManage && !filed}
               onDragStart={() => setDrag(i)} onDragEnd={() => { setDrag(null); setOver(null); }}
               onDragOver={(e) => { if (drag === null) return; e.preventDefault(); setOver(i); }}
               onDrop={(e) => { e.preventDefault(); if (drag !== null && drag !== i && items[drag]) void move(items[drag].id, it.id); setDrag(null); setOver(null); }}
-              className={`flex items-center gap-2.5 max-sm:gap-1.5 px-2.5 max-sm:px-1.5 py-2 min-h-14 bg-[var(--color-surface)] ${drag === i ? "opacity-50" : ""} ${over === i && drag !== null && drag !== i ? "shadow-[inset_0_2px_0_var(--color-current)]" : ""}`}>
+              className={`flex items-center gap-2.5 max-sm:gap-1.5 px-2.5 max-sm:px-1.5 py-2 min-h-14 bg-[var(--color-surface)] ${bomToggle ? "max-sm:!border-b-0" : ""} ${drag === i ? "opacity-50" : ""} ${over === i && drag !== null && drag !== i ? "shadow-[inset_0_2px_0_var(--color-current)]" : ""}`}>
               {canManage && !filed && <GripVertical aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)] cursor-grab pointer-coarse:hidden" />}
               <span className="w-6 shrink-0 text-center text-caption tabular-nums text-[var(--color-text-muted)]">{k + 1}</span>
               {/* On a phone the line under the name says the kind; the name gets the room. */}
@@ -958,6 +985,7 @@ export default function PackageBuilder({
                 {it.formId && bomForm.has(it.formId) && bomLines && (bomStale.length > 0 && (pkg.status === "issued" || pkg.status === "approved") && pkg.issuedAt
                   ? <span className="block text-caption font-medium text-[var(--state-held-text)]">The materials register changed after it was printed ({bomStale.length} line{bomStale.length === 1 ? "" : "s"}). Print again so the crew has the list as it stands.</span>
                   : bomLines.length === 0 ? <span className="block text-caption text-[var(--color-text-muted)]">No lines in the materials register for {pkg.wos.length === 1 ? `WO ${pkg.wos[0]}` : "these work orders"} yet: it prints with the header filled and the rows blank.</span> : null)}
+                {bomToggle && <span className="block max-sm:hidden">{bomToggle}</span>}
               </span>
               {status && <span className="shrink-0 max-sm:hidden">{status}</span>}
               {canManage && !filed && (
@@ -999,7 +1027,16 @@ export default function PackageBuilder({
               </ul>
             </li>
           ) : null;
-          return undoAt === i ? <React.Fragment key={it.id}>{outRow}{row}{copies}</React.Fragment> : copies ? <React.Fragment key={it.id}>{row}{copies}</React.Fragment> : row;
+          // Its bill of materials, changed right here: the Materials tab's add row and line form.
+          const bomEdit = bomOpen === it.id && bomLines && canManage && !filed ? (
+            <li key={`${it.id}-bom`} className="px-2.5 max-sm:px-1.5 py-3 bg-[var(--color-surface-2)]">
+              <BomEditor orgId={orgId} projectId={projectId} wos={pkg.wos} phases={phases} actor={{ uid: uid ?? "", email: actorEmail ?? null }}
+                lines={bomLines} onChanged={() => rereadRegister.current()} />
+            </li>
+          ) : null;
+          const phoneToggle = bomToggle ? <li key={`${it.id}-bomtoggle`} className="sm:hidden pl-9 pr-1.5 pb-1.5 bg-[var(--color-surface)]">{bomToggle}</li> : null;
+          const under = <>{phoneToggle}{copies}{bomEdit}</>;
+          return undoAt === i ? <React.Fragment key={it.id}>{outRow}{row}{under}</React.Fragment> : copies || bomEdit || phoneToggle ? <React.Fragment key={it.id}>{row}{under}</React.Fragment> : row;
         })}
         {out && out.key === key && undoAt == null && outRow}
         {!listed.length && <li className="px-3 py-3 text-body text-[var(--color-text-muted)]">Nothing in it yet. {kit.forms.length ? "Add forms, drawings or files." : "The kit has no forms yet: add them once and every package gets the right ones."}</li>}
@@ -1066,7 +1103,7 @@ export default function PackageBuilder({
             coverPhoto={(() => { const p = kit.cover ? null : coverPhotos(items)[0]; return p?.path ? { path: p.path, title: p.title } : null; })()}
             others={Object.values(all.packages ?? {}).filter((p) => p.key !== key).map((p) => p.stepOut)}
             meta={{ workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), timeZone: tz }}
-            projectType={ptype} actorEmail={actorEmail} canEdit={canManage} onClose={() => setStepOutOpen(false)}
+            projectType={ptype} actorEmail={actorEmail} canEdit={canManage && !filed} onClose={() => setStepOutOpen(false)}
             nav={nav ? { ...nav, go: (k) => nav.go(k, { stepOut: true }) } : null} />
     )}
     {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary} secondary={viewSecondary}

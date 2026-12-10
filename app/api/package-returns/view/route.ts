@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
   if (name.length < 2) return no("Put your name.", 400, { field: "name" });
   if (company.length < 2) return no("Put your company.", 400, { field: "company" });
   const sender = `${name}, ${company}`;
-  const refused = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: pkg.key, crew, code: body.crew, sender });
+  const refused = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: pkg.key, crew, code: body.crew, sender, origin: new URL(req.url).origin });
   if (refused) return no(refused.why, refused.status, { field: "crew" });
   const limited = await buildVerdict(ip, link.id, link.project_id);
   if (limited) return no(limited.why, limited.status);

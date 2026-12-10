@@ -17,6 +17,9 @@ import { supabase } from "@/lib/supabase";
 import type { NotificationKind } from "@/lib/inAppNotifications";
 import { saveMaterial, verifyDate, STATUS_WORD, type MaterialFields, type MaterialStatus, type SavedMaterial } from "@/lib/materials";
 import { dayIn, personFinder, reminderFor, reminderStage } from "@/lib/materialReminders";
+import { emailEventFor } from "@/lib/emailPrefs";
+import { queueEmail } from "@/lib/notifications";
+import { emailUrl } from "@/lib/emailUrl";
 
 export type LineRole = "owner" | "crew" | "creator" | "projectOwner";
 export const ROLE_WORD: Record<LineRole, string> = { owner: "warehouse owner", crew: "crew owner", creator: "added the line", projectOwner: "project owner" };
@@ -152,6 +155,20 @@ export async function tellLinePeople(input: {
     }));
     const { error } = await supabase.from("notifications").insert(rows);
     if (error) return { told: [], notTold: [...notTold.values()], failed: true };
+    // By email too, for the ones that need someone to act (named owner,
+    // delivered or short, due today or late: lib/emailPrefs). The person's
+    // settings decide; the save doesn't wait on it.
+    const emailOf = (uid: string) => (org.find((x) => x.uid === uid)?.email || members.find((m) => m.user_id === uid)?.user_email || "").trim();
+    void Promise.all(rows.map((r) => {
+      const ev = emailEventFor(r.kind, r.metadata);
+      const to = emailOf(r.user_id);
+      if (!ev || !to) return undefined;
+      return queueEmail({
+        orgId, toUserId: r.user_id, toEmail: to, subject: r.title,
+        bodyText: `${r.body}\n\nOpen it: ${emailUrl(r.link)}`,
+        resourceId: line.id, eventType: ev, metadata: { item: line.item, status: line.status },
+      });
+    })).catch(() => undefined);
     return {
       told: [...per].map(([uid, x]) => ({ name: nameOf(uid) ?? "someone", as: x.as.map((r) => ROLE_WORD[r]).join(" and ") })),
       notTold: [...notTold.values()],

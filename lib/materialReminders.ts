@@ -22,6 +22,8 @@
 
 import { supabase } from "@/lib/supabase";
 import { verifyDate, type MaterialStatus } from "@/lib/materials";
+import { emailEventFor } from "@/lib/emailPrefs";
+import { emailUrl } from "@/lib/emailUrl";
 
 /** Days before the verify-by date the reminders start. */
 export const REMIND_DAYS = 3;
@@ -221,5 +223,22 @@ export async function scanMaterialReminders(orgId: string, now = Date.now()): Pr
   }
   const { error: insErr } = await supabase.from("notifications").insert(rows);
   if (insErr) throw new Error(insErr.message);
+  // By email too when it's due today or late (3 days ahead stays on the
+  // bell: lib/emailPrefs). The sender checks each person's settings; the
+  // maintenance run sends the queue right after this.
+  const emailOf = new Map<string, string>();
+  for (const m of (members ?? []) as Array<{ user_id: string; user_email: string | null }>) if (m.user_email?.trim()) emailOf.set(m.user_id, m.user_email.trim());
+  for (const o of (orgPeople ?? []) as Array<{ uid: string; email: string | null }>) if (o.email?.trim()) emailOf.set(o.uid, o.email.trim());
+  const mail = rows.flatMap((r) => {
+    const uid = String(r.user_id), to = emailOf.get(uid);
+    const ev = emailEventFor(String(r.kind), r.metadata as Record<string, unknown>);
+    return ev && to ? [{
+      org_id: orgId, to_user_id: uid, to_email: to, subject: String(r.title),
+      body_text: `${String(r.body)}\n\nOpen it: ${emailUrl(String(r.link))}`,
+      resource_type: null, resource_id: r.resource_id, event_type: ev, status: "queued",
+      metadata: { materials: true },
+    }] : [];
+  });
+  if (mail.length) await supabase.from("email_notifications").insert(mail).then(() => undefined, () => undefined);
   return rows.length;
 }

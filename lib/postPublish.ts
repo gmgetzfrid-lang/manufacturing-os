@@ -110,6 +110,19 @@ export async function runPostPublishSideEffects(input: PostPublishInput): Promis
     }),
   ).catch(() => { /* non-blocking */ });
 
+  // Work order packages printed with this drawing: whoever printed each,
+  // and the project's owner, are told to print it again.
+  void import("@/lib/packageRevNotices").then(({ notifyPrintedPackages }) =>
+    notifyPrintedPackages({
+      orgId: input.orgId,
+      documentId: input.documentId,
+      docLabel: input.docLabel,
+      newRev: input.newRev,
+      actorUserId: input.actorUserId,
+      actorName: input.actorName,
+    }),
+  ).catch(() => { /* non-blocking */ });
+
   // Revision impact: walk one hop out along the real link web (continuation
   // sheets, shared equipment, curated pins) and warn anyone actively drafting
   // against a connected document. The blind spot watching can't cover — you
