@@ -555,6 +555,17 @@ export default function FullScreenViewer({
     return () => { c.off("text:editing:exited", done); };
   }, [isOpen]);
 
+  // What Undo, Redo and Clear page can do on this page: the buttons show it.
+  const [hist, setHist] = useState({ undo: false, redo: false, marks: 0 });
+  // "Took all 3 marks off page 1" stays only until the page changes again.
+  const [cleared, setCleared] = useState<string | null>(null);
+  const syncHist = useCallback(() => {
+    const c = fabricRef.current;
+    setCleared(null);
+    const next = { undo: (undoRef.current[currentPage]?.length ?? 0) > 1, redo: (redoRef.current[currentPage]?.length ?? 0) > 0, marks: c ? c.getObjects().length : 0 };
+    setHist((h) => (h.undo === next.undo && h.redo === next.redo && h.marks === next.marks ? h : next));
+  }, [currentPage]);
+
   // Undo snapshot
   const pushSnapshot = useCallback(() => {
     const canvas = fabricRef.current;
@@ -566,7 +577,11 @@ export default function FullScreenViewer({
     if (stack.length > 100) stack.shift();
     undoRef.current[currentPage] = stack;
     redoRef.current[currentPage] = [];
-  }, [currentPage]);
+    syncHist();
+  }, [currentPage, syncHist]);
+  // (For handlers kept across renders: always this page's stack.)
+  const pushRef = useRef(pushSnapshot);
+  useEffect(() => { pushRef.current = pushSnapshot; });
 
   useEffect(() => {
     const canvas = fabricRef.current;
@@ -594,8 +609,8 @@ export default function FullScreenViewer({
     const prev = stack[stack.length - 1];
     restoringRef.current = true;
     try { await canvas.loadFromJSON(JSON.parse(prev)); canvas.requestRenderAll(); }
-    finally { restoringRef.current = false; }
-  }, [currentPage]);
+    finally { restoringRef.current = false; syncHist(); }
+  }, [currentPage, syncHist]);
 
   const redo = useCallback(async () => {
     const canvas = fabricRef.current;
@@ -606,8 +621,8 @@ export default function FullScreenViewer({
     undoRef.current[currentPage] = [...(undoRef.current[currentPage] ?? []), next];
     restoringRef.current = true;
     try { await canvas.loadFromJSON(JSON.parse(next)); canvas.requestRenderAll(); }
-    finally { restoringRef.current = false; }
-  }, [currentPage]);
+    finally { restoringRef.current = false; syncHist(); }
+  }, [currentPage, syncHist]);
 
   // ─── Tool-state on canvas ─────────────────────────────────────────────
   useEffect(() => {
@@ -695,11 +710,12 @@ export default function FullScreenViewer({
         canvas.requestRenderAll();
         undoRef.current[currentPage] = [JSON.stringify(canvas.toJSON())];
         redoRef.current[currentPage] = [];
-      }).finally(() => { pageLoadingRef.current = false; });
+      }).finally(() => { pageLoadingRef.current = false; syncHist(); });
     } else {
       pageLoadingRef.current = false;
       undoRef.current[currentPage] = [JSON.stringify(canvas.toJSON())];
       redoRef.current[currentPage] = [];
+      syncHist();
     }
   };
 
@@ -793,11 +809,44 @@ export default function FullScreenViewer({
     const g = new fabric.Group([box, txt], { ...inView((txt.width ?? 0) + padX * 2, (txt.height ?? 0) + padY * 2), angle: -8, opacity: 0.85 });
     c.add(g); c.setActiveObject(g); setStampMenuOpen(false); setTool("select");
   };
-  const deleteSelected = () => {
+  // Take marks off as one step (one Undo puts them all back).
+  const takeOff = useCallback((marks: fabric.FabricObject[]) => {
+    const c = fabricRef.current; if (!c || !marks.length) return;
+    restoringRef.current = true;
+    try { c.discardActiveObject(); marks.forEach((o) => c.remove(o)); }
+    finally { restoringRef.current = false; }
+    c.requestRenderAll();
+    pushRef.current();
+  }, []);
+  const deleteSelected = useCallback(() => { const c = fabricRef.current; if (c) takeOff(c.getActiveObjects()); }, [takeOff]);
+  // Every mark on this page off at once, said, with Undo beside it.
+  const clearPage = () => {
     const c = fabricRef.current; if (!c) return;
-    const a = c.getActiveObjects();
-    if (a.length) { c.discardActiveObject(); a.forEach((o) => c.remove(o)); }
+    const n = c.getObjects().length; if (!n) return;
+    takeOff([...c.getObjects()]);
+    setCleared(`Took ${n === 1 ? "the mark" : `all ${n} marks`} off page ${currentPage}. Undo puts ${n === 1 ? "it" : "them"} back.`);
   };
+  useEffect(() => { if (!cleared) return; const t = window.setTimeout(() => setCleared(null), 6000); return () => window.clearTimeout(t); }, [cleared]);
+  useEffect(() => { setCleared(null); }, [currentPage, editing]);
+
+  // The picked mark's corner, where its × sits (a press on × takes it off).
+  const [picked, setPicked] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    const c = fabricRef.current;
+    if (!isOpen || !c) return;
+    const place = () => {
+      const a = c.getActiveObject() as (fabric.FabricObject & { isEditing?: boolean }) | undefined;
+      let next: { x: number; y: number } | null = null;
+      if (a && editingRef.current && !a.isEditing) {
+        const r = a.getBoundingRect();
+        next = { x: Math.round(Math.min(c.getWidth(), Math.max(0, r.left + r.width))), y: Math.round(Math.min(c.getHeight(), Math.max(0, r.top))) };
+      }
+      setPicked((p) => (p?.x === next?.x && p?.y === next?.y ? p : next));
+    };
+    c.on("after:render", place);
+    c.on("selection:cleared", place);
+    return () => { c.off("after:render", place); c.off("selection:cleared", place); };
+  }, [isOpen]);
 
   // ─── Drag-to-draw for line/arrow/rect/cloud ───────────────────────────
   const draftRef = useRef<fabric.Object | null>(null);
@@ -1118,7 +1167,7 @@ export default function FullScreenViewer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, undo, redo, addStickyNote]);
+  }, [isOpen, undo, redo, addStickyNote, deleteSelected]);
 
   // ─── Download / Print (original document, optionally stamped) ─────────
   const controlState = docRecord && currentUserId
@@ -1731,7 +1780,10 @@ export default function FullScreenViewer({
               onPick={(n) => { goPage(n); if (isMobile) setThumbsOpen(false); }} onClose={() => setThumbsOpen(false)} />
           )}
           {/* TOOL RAIL (in Edit) */}
-          {editing && <div className="relative z-[60] w-12 sm:w-14 border-r border-[var(--color-border)] flex flex-col items-center py-2 gap-1 shrink-0" role="toolbar" aria-label="Markup tools" aria-orientation="vertical">
+          {editing && <div className="relative z-[60] w-12 sm:w-14 border-r border-[var(--color-border)] flex flex-col shrink-0" role="toolbar" aria-label="Markup tools" aria-orientation="vertical">
+            {/* Scrolls when the screen is shorter than the tools (a phone, a
+                laptop): none falls off the bottom. The stamp list opens beside it. */}
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:none] flex flex-col items-center py-2 gap-1">
             {hasForms && <>{toolBtn("fill", TextCursorInput, "Fill in the form (F): press a box to type in it")}{railLine}</>}
             {toolBtn("pan", Move, "Pan / move page (H or Esc)")}
             {toolBtn("select", MousePointer2, "Select markups (V)")}
@@ -1744,10 +1796,10 @@ export default function FullScreenViewer({
             {toolBtn("cloud", Cloud, "Rev cloud (drag to draw the box)")}
             {toolBtn("text", Type, "Text (T): press where it goes, then type")}
             <button type="button" onClick={addStickyNote} className={railBtn} title="Sticky note (N)" aria-label="Sticky note"><StickyNote className="w-5 h-5" /></button>
-            <div className="relative">
+            <div>
               <button type="button" onClick={() => { setStampMenuOpen((v) => !v); setRemovedStamp(null); }} aria-expanded={stampMenuOpen} aria-label="Stamp" title="Stamp" className={vTool(stampMenuOpen)}><StampIcon className="w-5 h-5" /></button>
               {stampMenuOpen && (
-                <div className="absolute left-12 bottom-0 w-64 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-2xl p-2 z-50 max-h-[min(52vh,30rem)] overflow-y-auto">
+                <div className="absolute left-full ml-1 bottom-2 w-64 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-2xl p-2 z-50 max-h-[min(52vh,30rem)] overflow-y-auto">
                   <div className="text-body font-medium text-[var(--color-text-muted)] px-2 pb-2">Standard</div>
                   {/* Each stamp shown as it lands on the sheet: its color on paper. */}
                   <div className="grid grid-cols-1 gap-1">
@@ -1812,11 +1864,9 @@ export default function FullScreenViewer({
               )}
             </div>
             {railLine}
-            {toolBtn("eraser", Eraser, "Eraser (E)")}
-            <button type="button" onClick={deleteSelected} className={`${railBtn} hover:text-[var(--on-dark-bad)]`} title="Delete what's selected" aria-label="Delete what's selected"><Trash2 className="w-5 h-5" /></button>
-            {railLine}
-            <button type="button" onClick={() => void undo()} className={railBtn} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="w-5 h-5" /></button>
-            <button type="button" onClick={() => void redo()} className={railBtn} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 className="w-5 h-5" /></button>
+            {toolBtn("eraser", Eraser, "Eraser (E): press a mark to take it off")}
+            <button type="button" onClick={deleteSelected} className={`${railBtn} hover:text-[var(--on-dark-bad)]`} title="Take off the picked mark (Delete)" aria-label="Take off the picked mark"><Trash2 className="w-5 h-5" /></button>
+            </div>
           </div>}
 
           {/* PROPERTY BAR + CANVAS */}
@@ -1848,6 +1898,7 @@ export default function FullScreenViewer({
                 <span className="text-body tabular-nums text-[var(--color-text)] w-5 text-right">{strokeWidth}</span>
               </label>
               {tool === "text" && <span className="shrink-0 text-body text-[var(--color-text-muted)]">Press where the text goes, then type.</span>}
+              {(tool === "select" || tool === "eraser") && <span className="max-sm:hidden shrink-0 text-body text-[var(--color-text-muted)]">{tool === "eraser" ? "Press a mark to take it off." : "Press a mark to pick it; its × takes it off."}</span>}
               </>}
               {/* Where things stand, on a phone (the header has no room). */}
               <span role="status" className={`sm:hidden ml-auto shrink-0 text-body ${dirty ? "text-[var(--on-dark-warn)] font-medium" : "text-[var(--color-text-muted)]"}`}>{dirty ? "Not saved yet" : saved ? "Saved" : ""}</span>
@@ -1888,7 +1939,7 @@ export default function FullScreenViewer({
               </button>
             ))}
 
-            <div ref={canvasScrollRef} className={`flex-1 overflow-auto relative bg-[var(--color-surface)] p-4 sm:p-6 ${panZoom.cursorClass}`}
+            <div ref={canvasScrollRef} className={`flex-1 overflow-auto relative bg-[var(--color-surface)] p-4 sm:p-6 ${editing && tool !== "fill" ? "!pb-20" : ""} ${panZoom.cursorClass}`}
                  onPointerDown={(e) => { panZoom.panHandlers.onPointerDown(e); if (tool !== "pan" && tool !== "fill") onCanvasMouseDown(e); }}
                  onPointerMove={(e) => { panZoom.panHandlers.onPointerMove(e); if (tool !== "pan" && tool !== "fill") onCanvasMouseMove(e); }}
                  onPointerUp={(e) => panZoom.panHandlers.onPointerUp(e)}
@@ -1965,6 +2016,16 @@ export default function FullScreenViewer({
                   <div className="absolute top-0 left-0 z-[50]" style={{ width: "100%", height: "100%", pointerEvents: editing && tool !== "fill" ? undefined : "none" }}>
                     <canvas ref={canvasRef} />
                   </div>
+                  {/* The picked mark's ×, just off its top-right corner (clear of
+                      the handle that sizes it): a press takes the mark off. */}
+                  {editing && picked && tool !== "fill" && (
+                    <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={deleteSelected}
+                      aria-label="Take this mark off" title="Take this mark off (Delete)"
+                      className="group absolute z-[70] -translate-x-1/2 -translate-y-1/2 size-9 pointer-coarse:size-11 grid place-items-center"
+                      style={{ left: picked.x + 24, top: picked.y - 24 }}>
+                      <span className="size-6 pointer-coarse:size-7 grid place-items-center rounded-full bg-[var(--state-overdue)] text-[#fff] shadow-md ring-2 ring-[#fff] transition-transform group-hover:scale-110"><X className="w-3.5 h-3.5" strokeWidth={3} /></span>
+                    </button>
+                  )}
                   {/* The forms' boxes: press one to type in it (looking, or with Fill in or Pan). */}
                   {hasForms && pageView && pageBoxes.length > 0 && (
                     <BoxLayer boxes={pageBoxes} view={pageView} fill={fill}
@@ -1981,6 +2042,22 @@ export default function FullScreenViewer({
                 </div>
               </div>
             </div>
+            {/* Undo, Redo and Clear page, always in view while marking up (the
+                tools beside can scroll; these never go off the screen). */}
+            {editing && tool !== "fill" && (
+              <div className="absolute left-3 bottom-3 z-[55] flex flex-col items-start gap-1.5 pointer-events-none">
+                {cleared && <p role="status" className="pointer-events-auto max-w-[17rem] rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] shadow-lg px-3 py-2 text-body text-[var(--color-text)]">{cleared}</p>}
+                <div role="group" aria-label="Undo and clear" className="pointer-events-auto flex items-center gap-1 p-1 rounded-xl bg-[var(--color-surface-2)] border border-[var(--color-border)] shadow-lg">
+                  <button type="button" onClick={() => void undo()} disabled={!hist.undo} className={`${railBtn} disabled:opacity-40 disabled:pointer-events-none`} title="Undo (Ctrl+Z)" aria-label="Undo"><Undo2 className="w-5 h-5" /></button>
+                  <button type="button" onClick={() => void redo()} disabled={!hist.redo} className={`${railBtn} disabled:opacity-40 disabled:pointer-events-none`} title="Redo (Ctrl+Y)" aria-label="Redo"><Redo2 className="w-5 h-5" /></button>
+                  <span aria-hidden className="w-px h-6 mx-0.5 bg-[var(--color-border)]" />
+                  <button type="button" onClick={clearPage} disabled={!hist.marks} title="Take every mark off this page"
+                    className="h-9 sm:h-10 pointer-coarse:h-11 px-3 rounded-lg inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-ink-2)] transition-colors disabled:opacity-40 disabled:pointer-events-none">
+                    <Eraser aria-hidden className="w-4 h-4" />Clear page
+                  </button>
+                </div>
+              </div>
+            )}
             {/* The open form box: its name, its field, Back and Next. */}
             {hasForms && fill.open && <FillBar fill={fill} className="relative z-[60]" />}
           </div>

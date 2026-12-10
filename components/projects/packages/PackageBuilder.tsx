@@ -515,6 +515,20 @@ export default function PackageBuilder({
     // (Kept marks are said under the package's heading; clearing them is said once here.)
     if (!sameMarks && !Object.keys(next).length) setNote("The marks are cleared from the package.");
   };
+  // Every mark drawn on the package off at once (what's typed in its forms
+  // stays), with Undo to put them all back.
+  const removeMarks = async () => {
+    const n = markedPages(pkg);
+    if (!n) return;
+    if (!(await appConfirm({ title: `Remove the marks from ${n === 1 ? "1 page" : `${n} pages`}?`, message: "Everything drawn on the package comes off: pen, text, clouds, stamps and notes. What's typed in its forms stays. You can undo it.", confirmLabel: "Remove the marks", tone: "danger" }))) return;
+    const before = pkg.markups ?? {};
+    if (!(await change("Removing the marks", (p) => ({ ...p, markups: {} })))) return;
+    setNote(`The marks are off ${n === 1 ? "the page" : `all ${n} pages`}. Copies print without them.`);
+    setUndo({ label: "Undo", run: async () => {
+      if (!(await change("Putting the marks back", (p) => ({ ...p, markups: { ...before, ...(p.markups ?? {}) } })))) return;
+      setNote("The marks are back.");
+    } });
+  };
   const approve = async () => {
     // Approving is looking: what the list changed is no longer news.
     await change("Approving", (p) => ({ ...withoutListChange(p), status: "approved", approvedAt: new Date().toISOString(), approvedBy: actorEmail }));
@@ -808,6 +822,7 @@ export default function PackageBuilder({
         <p className="text-body text-[var(--color-text-muted)] flex flex-wrap items-center gap-x-2">
           <span>Marked up on {markedPages(pkg)} page{markedPages(pkg) === 1 ? "" : "s"}: the marks print on every copy.</span>
           {canManage && !filed && <button type="button" onClick={() => void preview()} disabled={!!busy} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Open to change them</button>}
+          {canManage && !filed && <button type="button" onClick={() => void removeMarks()} disabled={!!busy} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--state-overdue-text)] hover:underline underline-offset-2">Remove the marks</button>}
         </p>
       )}
       {/* Where the cover's QR lands, checked as someone scanning it would (no account). */}
@@ -1141,7 +1156,7 @@ export default function PackageBuilder({
     )}
     {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary} secondary={viewSecondary}
       onPrinted={shown.mode === "print" ? () => printed(shown.drawings) : undefined}
-      onMarks={shown.mode === "review" || shown.mode === "copy" ? undefined : (states, fills) => saveMarks(states, shown.anchors, fills)} />}
+      onMarks={shown.mode === "review" || shown.mode === "copy" || !canManage || filed ? undefined : (states, fills) => saveMarks(states, shown.anchors, fills)} />}
     </>
   );
 }
