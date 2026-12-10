@@ -39,6 +39,8 @@ export async function saveLetterhead(projectId: string, lh: Letterhead | null): 
   if (error) throw new Error(/shift_times/.test(error.message) ? "Not saved - the project's settings column is missing (migration 20261027_project_shift_times.sql)." : `Not saved: ${error.message}`);
   if (!data || data.length === 0) throw new Error("Not saved - only the project owner or an admin can change the letterhead.");
   cache.set(projectId, clean);
+  // Any project's letterhead can be the workspace's: every answer is worked out again.
+  resolved.clear();
   try { window.dispatchEvent(new CustomEvent(EVENT, { detail: { projectId } })); } catch { /* SSR */ }
 }
 
@@ -67,8 +69,21 @@ export function useLetterhead(projectId?: string | null): { lh: Letterhead | nul
  *  workspace's (the company's letterhead is the same on every job: the one
  *  saved most recently on any of the workspace's projects). `from` names the
  *  project it was saved on when it isn't this one. */
-export async function letterheadFor(orgId: string, projectId: string): Promise<{ lh: Letterhead | null; from: string | null }> {
-  const own = await loadLetterhead(projectId).catch(() => null);
+// Worked out once a visit per project (it was read again, three reads deep
+// with the pictures, every time a package opened), and again after a save.
+const resolved = new Map<string, Promise<{ lh: Letterhead | null; from: string | null }>>();
+export function letterheadFor(orgId: string, projectId: string): Promise<{ lh: Letterhead | null; from: string | null }> {
+  const k = `${orgId}|${projectId}`;
+  let p = resolved.get(k);
+  if (!p) {
+    p = resolveLetterhead(orgId, projectId);
+    p.catch(() => resolved.delete(k));
+    resolved.set(k, p);
+  }
+  return p;
+}
+async function resolveLetterhead(orgId: string, projectId: string): Promise<{ lh: Letterhead | null; from: string | null }> {
+  const own = cache.has(projectId) ? cache.get(projectId) ?? null : await loadLetterhead(projectId).catch(() => null);
   if (own) return { lh: own, from: null };
   const { data } = await supabase.from("projects").select("id, name, saved:shift_times->letterhead->>savedAt").eq("org_id", orgId).neq("id", projectId);
   const withOne = ((data ?? []) as Array<{ id: string; name: string | null; saved: string | null }>).filter((p) => p.saved)

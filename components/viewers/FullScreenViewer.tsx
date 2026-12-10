@@ -35,6 +35,7 @@ import {
   Check,
   PanelLeft,
   Save,
+  TextCursorInput,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -74,6 +75,8 @@ import {
 import { applyStampToPdfDoc } from "@/lib/stamping";
 import { publicOrigin } from "@/lib/publicOrigin";
 import { useViewerPanZoom } from "@/lib/useViewerPanZoom";
+import { BoxLayer, FillBar, useAboveKeyboard, useFormFill, type FillBox, type FillVals, type PageView } from "@/components/forms/FormFill";
+import { drawFields, type FillValue, type FormBox } from "@/lib/formFields";
 
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
@@ -90,7 +93,9 @@ pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
 type Tool =
   | "select" | "pan" | "pen" | "highlight" | "line" | "arrow"
-  | "rect" | "cloud" | "text" | "sticky" | "stamp" | "eraser";
+  | "rect" | "cloud" | "text" | "sticky" | "stamp" | "eraser"
+  // Typing in a form's boxes (a work package's fillable forms).
+  | "fill";
 
 type ColorKey = "red" | "blue" | "black" | "yellow" | "green" | "orange";
 
@@ -109,7 +114,18 @@ type CanvasJson = {
   [k: string]: unknown;
 };
 // The slice of react-pdf's PageCallback we use in onRenderSuccess.
-type PdfPageProxy = { getViewport(opts: { scale: number }): { width: number; height: number } };
+type PdfPageProxy = { getViewport(opts: { scale: number }): PageView };
+/** Values typed in a package's form boxes, by page item, then field name. */
+export type FormFills = Record<string, Record<string, FillValue>>;
+/** The values typed here, by page item (keys are "item\u0000field"). */
+function fillsByItem(vals: FillVals): FormFills {
+  const out: FormFills = {};
+  for (const [k, v] of Object.entries(vals)) {
+    const i = k.indexOf("\u0000");
+    if (i > 0) (out[k.slice(0, i)] ??= {})[k.slice(i + 1)] = v;
+  }
+  return out;
+}
 
 const COLOR_HEX: Record<ColorKey, string> = {
   red: "#dc2626", blue: "#2563eb", black: "#0f172a",
@@ -160,7 +176,11 @@ interface FullScreenViewerProps {
   onCommit?: (states: Record<number, object>) => Promise<void>;
   /** Where Save keeps the marks (a work package's own place). Without it a
    *  document's marks are saved with its revision (lib/documentMarkups). */
-  onSave?: (marks: Record<number, object>) => Promise<void>;
+  onSave?: (marks: Record<number, object>, fills?: FormFills) => Promise<void>;
+  /** The boxes of the fillable forms on its pages (a work package): typed
+   *  in here (Fill in), kept by Save with the marks, and printed on its
+   *  Download, Print and main action. */
+  formBoxes?: Array<FormBox & { itemId: string }>;
   /** The file's name when `url` doesn't carry one (a blob, e.g. a work package). */
   fileName?: string;
   /** The file's bytes, when the caller already has them: nothing is fetched. */
@@ -175,7 +195,7 @@ interface FullScreenViewerProps {
     /** Each gets the PDF with the marks on it, and the marks by page (to keep them). */
     download: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>;
     print: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>;
-    primary?: { label: string; icon?: LucideIcon; run: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>; prints?: boolean };
+    primary?: { label: string; icon?: LucideIcon; run: (pdf: Uint8Array, marks: Record<number, object>, fills?: FormFills) => void | Promise<void>; prints?: boolean };
     /** A second choice beside the main one, quiet (Reject, beside Accept). Its word shows on a phone too. */
     secondary?: { label: string; icon?: LucideIcon; run: () => void | Promise<void> };
   };
@@ -185,7 +205,7 @@ export default function FullScreenViewer({
   isOpen, onClose, url, title, docNumber, rev, document: docRecord,
   userRole, currentUserId, currentUserEmail, onCheckout,
   orgId, customColumns, initialPageStates, onPageStatesChange, onCommit,
-  fileName, bytes, file, onSave,
+  fileName, bytes, file, onSave, formBoxes,
 }: FullScreenViewerProps) {
   const canManageAssets = userRole === 'Admin' || userRole === 'Manager' || userRole === 'Supervisor'
     || (userRole?.includes('Engineer') ?? false) || userRole === 'Drafter' || userRole === 'DocCtrl';
@@ -417,11 +437,8 @@ export default function FullScreenViewer({
     const ImageCtor = ((fabric as unknown as { FabricImage?: FabricImageCtor; Image?: FabricImageCtor }).FabricImage
       ?? (fabric as unknown as { Image?: FabricImageCtor }).Image)!;
     const img = await ImageCtor.fromURL(src, { crossOrigin: "anonymous" });
-    img.set({
-      left: 120 * scale, top: 120 * scale,
-      scaleX: Math.min(0.5, (200 * scale) / (img.width ?? 200)),
-      scaleY: Math.min(0.5, (200 * scale) / (img.width ?? 200)),
-    });
+    const k = Math.min(0.5, (200 * scale) / (img.width ?? 200));
+    img.set({ ...inView((img.width ?? 200) * k, (img.height ?? 200) * k), scaleX: k, scaleY: k });
     c.add(img); c.setActiveObject(img);
     setStampMenuOpen(false);
     setTool("select");
@@ -451,6 +468,24 @@ export default function FullScreenViewer({
   const marksDoc = !onSave && docRecord?.id && docRecord.currentVersionId && currentUserId ? String(docRecord.id) : null;
   const marksVer = marksDoc ? String(docRecord!.currentVersionId) : null;
   const canSave = !!onSave || !!marksDoc;
+
+  // ─── Form boxes (a work package's fillable forms) ─────────────────────
+  // Typed in with Fill in (or a press on a box), kept by Save with the
+  // marks, printed on Download, Print and the main action. A value shows in
+  // its box as it will print; the file itself changes when it's built again.
+  const fillBoxes = React.useMemo<FillBox[]>(() => (formBoxes ?? []).map((b) => ({ ...b, key: `${b.itemId}\u0000${b.name}` })), [formBoxes]);
+  const hasForms = fillBoxes.length > 0;
+  const fill = useFormFill(fillBoxes, { onEdit: () => { if (editingRef.current) setDirty(true); } });
+  // The values as last saved: Discard puts these back.
+  const savedFills = useRef<FillVals>({});
+  // A phone's keyboard up (typing in a box or a text mark): the viewer fits above it.
+  const lift = useAboveKeyboard(isOpen && isMobile && editing);
+  const hasFormsRef = useRef(hasForms);
+  useEffect(() => { hasFormsRef.current = hasForms; });
+  // The viewer itself (a text mark's typing box lives in it, so focus stays in the dialog).
+  const rootRef = useRef<HTMLDivElement>(null);
+  // The page on screen, as pdf.js drew it (the boxes go over it).
+  const [shownPage, setShownPage] = useState<{ n: number; page: PdfPageProxy } | null>(null);
   useEffect(() => {
     if (!isOpen || !marksDoc || !marksVer) return;
     let live = true;
@@ -505,6 +540,19 @@ export default function FullScreenViewer({
     const c = new fabric.Canvas(canvasRef.current, { isDrawingMode: false, selection: true });
     fabricRef.current = c;
     return () => { c.dispose(); fabricRef.current = null; };
+  }, [isOpen]);
+
+  // A text mark left empty when typing ends is taken off (a press that
+  // placed it by mistake leaves nothing behind).
+  useEffect(() => {
+    const c = fabricRef.current;
+    if (!isOpen || !c) return;
+    const done = (e: { target?: unknown }) => {
+      const t = e.target as { text?: string } | undefined;
+      if (t && typeof t.text === "string" && !t.text.trim()) c.remove(t as unknown as fabric.FabricObject);
+    };
+    c.on("text:editing:exited", done);
+    return () => { c.off("text:editing:exited", done); };
   }, [isOpen]);
 
   // Undo snapshot
@@ -584,6 +632,8 @@ export default function FullScreenViewer({
       canvas.defaultCursor = canvas.hoverCursor = "crosshair";
     } else if (tool === "select") canvas.selection = true;
     else if (tool === "pan") canvas.defaultCursor = canvas.hoverCursor = "grab";
+    else if (tool === "text") canvas.defaultCursor = canvas.hoverCursor = "text";
+    else if (tool === "fill") canvas.defaultCursor = canvas.hoverCursor = "default";
     else if (tool === "eraser") canvas.defaultCursor = canvas.hoverCursor = "not-allowed";
     else canvas.defaultCursor = canvas.hoverCursor = "crosshair";
 
@@ -622,6 +672,7 @@ export default function FullScreenViewer({
   // On a phone the first page opens fit to the screen's width (pinch to zoom from there).
   const fitted = useRef(false);
   const onPageLoaded = (page: PdfPageProxy) => {
+    setShownPage({ n: currentPage, page });
     if (isMobile && !fitted.current) {
       fitted.current = true;
       const room = (canvasScrollRef.current?.clientWidth ?? 0) - 16;
@@ -653,6 +704,16 @@ export default function FullScreenViewer({
   };
 
   const goPage = (n: number) => { if (n < 1 || n > numPages) return; saveCurrentPage(); setCurrentPage(n); };
+  // A box opened on another page (Next, or Fill in): that page comes up.
+  const goPageRef = useRef(goPage);
+  useEffect(() => { goPageRef.current = goPage; });
+  useEffect(() => {
+    if (!fill.open) return;
+    const b = fillBoxes.find((x) => x.key === fill.open);
+    if (b && b.page !== currentPage - 1) goPageRef.current(b.page + 1);
+    // (Only when the open box changes: paging by hand stays where it's put.)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fill.open]);
   // The arrow keys turn the page (left goes back a page, right forward).
   const pageStepRef = useRef<(d: number) => void>(() => {});
   useEffect(() => { pageStepRef.current = (d: number) => goPage(currentPage + d); });
@@ -663,33 +724,73 @@ export default function FullScreenViewer({
   // only (no drag-pan): this editor has its own Pan tool + Fabric overlay.
   const scaleRef = useRef(scale);
   useEffect(() => { scaleRef.current = scale; });
+  // On a phone, Edit's tool rail takes some width: the page fits again.
+  const shownRef = useRef(shownPage);
+  useEffect(() => { shownRef.current = shownPage; });
+  useEffect(() => {
+    if (!isMobile) return;
+    const id = requestAnimationFrame(() => {
+      const p = shownRef.current?.page;
+      const room = (canvasScrollRef.current?.clientWidth ?? 0) - 16;
+      const w = p?.getViewport({ scale: 1 }).width ?? 0;
+      if (room <= 100 || w <= 0) return;
+      const fit = Math.min(3, Math.max(0.3, room / w));
+      if (Math.abs(fit - scaleRef.current) > 0.02) { saveCurrentPage(); setScale(fit); }
+    });
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, isMobile]);
   const panZoom = useViewerPanZoom({
     containerRef: canvasScrollRef,
     onZoom: (f) => setZoom(scaleRef.current * f),
-    enabled: tool === "pan",
+    enabled: tool === "pan" || tool === "fill",
     anchorZoom: true,
   });
 
   // ─── Shape constructors ───────────────────────────────────────────────
-  const addText = useCallback(() => {
-    const c = fabricRef.current; if (!c) return;
-    const t = new fabric.IText("Text", { left: 60 * scale, top: 60 * scale, fontFamily: "Helvetica", fill: COLOR_HEX[color], fontSize: 20 * scale });
-    c.add(t); c.setActiveObject(t); setTool("select");
-  }, [scale, color]);
+  // Where a new note or stamp lands: the middle of the part of the page on
+  // screen (not the page's top corner, which may be scrolled out of sight).
+  const inView = useCallback((w: number, h: number): { left: number; top: number } => {
+    const el = canvasRef.current;
+    const sc = canvasScrollRef.current;
+    if (!el || !sc) return { left: 80 * scale, top: 80 * scale };
+    const r = el.getBoundingClientRect();
+    const v = sc.getBoundingClientRect();
+    const cx = Math.min(Math.max(v.left + v.width / 2, r.left), r.right) - r.left;
+    const cy = Math.min(Math.max(v.top + v.height / 2, r.top), r.bottom) - r.top;
+    return {
+      left: Math.max(4, Math.min(cx - w / 2, r.width - w - 4)),
+      top: Math.max(4, Math.min(cy - h / 2, r.height - h - 4)),
+    };
+  }, [scale]);
+  // Text: the Text tool, then a press where it goes; it opens ready to type.
+  const textAt = (canvas: fabric.Canvas, pt: { x: number; y: number }) => {
+    const size = 14 * scale;
+    const t = new fabric.IText("", {
+      left: pt.x, top: pt.y - size * 0.6, fontFamily: "Helvetica", fill: COLOR_HEX[color], fontSize: size,
+      cursorColor: COLOR_HEX[color], cursorWidth: Math.max(1.5, 2 * scale), editingBorderColor: "#2262e6", padding: 2,
+      ...(rootRef.current ? { hiddenTextareaContainer: rootRef.current } : {}),
+    });
+    canvas.add(t);
+    canvas.setActiveObject(t);
+    t.enterEditing();
+    t.hiddenTextarea?.focus({ preventScroll: true });
+    canvas.requestRenderAll();
+  };
   const addStickyNote = useCallback(() => {
     const c = fabricRef.current; if (!c) return;
     const w = 180 * scale, h = 110 * scale;
     const r = new fabric.Rect({ width: w, height: h, fill: "rgba(254, 240, 138, 0.92)", stroke: "#ca8a04", strokeWidth: 1, rx: 6, ry: 6, shadow: new fabric.Shadow({ color: "rgba(0,0,0,0.25)", blur: 6, offsetX: 2, offsetY: 3 }) });
     const txt = new fabric.Textbox("Note…", { width: w - 16 * scale, top: 8 * scale, left: 8 * scale, fontSize: 14 * scale, fill: "#713f12", fontFamily: "Helvetica" });
-    const g = new fabric.Group([r, txt], { left: 80 * scale, top: 80 * scale });
+    const g = new fabric.Group([r, txt], inView(w, h));
     c.add(g); c.setActiveObject(g); setTool("select");
-  }, [scale]);
+  }, [scale, inView]);
   const addStamp = (label: string, tone: ColorKey) => {
     const c = fabricRef.current; if (!c) return;
     const txt = new fabric.Text(label, { fontFamily: "Helvetica", fontSize: 28 * scale, fontWeight: 900, fill: COLOR_HEX[tone], originX: "center", originY: "center" });
     const padX = 18 * scale, padY = 8 * scale;
     const box = new fabric.Rect({ width: (txt.width ?? 0) + padX * 2, height: (txt.height ?? 0) + padY * 2, fill: "transparent", stroke: COLOR_HEX[tone], strokeWidth: 3 * scale, originX: "center", originY: "center" });
-    const g = new fabric.Group([box, txt], { left: 120 * scale, top: 120 * scale, angle: -8, opacity: 0.85 });
+    const g = new fabric.Group([box, txt], { ...inView((txt.width ?? 0) + padX * 2, (txt.height ?? 0) + padY * 2), angle: -8, opacity: 0.85 });
     c.add(g); c.setActiveObject(g); setStampMenuOpen(false); setTool("select");
   };
   const deleteSelected = () => {
@@ -777,6 +878,25 @@ export default function FullScreenViewer({
   const onCanvasMouseDown = (e: React.PointerEvent) => {
     const canvas = fabricRef.current;
     if (!canvas) return;
+
+    if (tool === "text") {
+      const pt = canvas.getScenePoint(e.nativeEvent);
+      const editing = canvas.getActiveObject() as (fabric.FabricObject & { isEditing?: boolean; exitEditing?: () => void }) | undefined;
+      const hit = canvas.getObjects().reverse().find((o) => o.containsPoint(pt));
+      // On a text mark: type in it.
+      if (hit && (hit.type === "i-text" || hit.type === "textbox")) {
+        const t = hit as fabric.IText;
+        if (editing && editing !== hit && editing.isEditing) editing.exitEditing?.();
+        canvas.setActiveObject(t);
+        if (!t.isEditing) { t.enterEditing(); t.hiddenTextarea?.focus({ preventScroll: true }); }
+        canvas.requestRenderAll();
+        return;
+      }
+      // Typing in one: a press away finishes it.
+      if (editing?.isEditing) { editing.exitEditing?.(); canvas.discardActiveObject(); canvas.requestRenderAll(); return; }
+      textAt(canvas, pt);
+      return;
+    }
 
     if (tool === "eraser") {
       const pt = canvas.getScenePoint(e.nativeEvent);
@@ -932,8 +1052,10 @@ export default function FullScreenViewer({
   // phone code, and once nothing is open it closes the viewer (same as the X).
   // It shares the dialog stack, so a dialog opened over the viewer (the
   // stamped-copy question, a confirm) closes first.
-  const escState = useRef({ tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen, editing });
-  useEffect(() => { escState.current = { tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen, editing }; });
+  const escState = useRef({ tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen, editing, boxOpen: !!fill.open });
+  useEffect(() => { escState.current = { tool, stampMenuOpen, pending: !!pending, diffOpen, phoneQrOpen, editing, boxOpen: !!fill.open }; });
+  const closeBoxRef = useRef(() => fill.go(null));
+  useEffect(() => { closeBoxRef.current = () => fill.go(null); });
   const leaveRef = useRef<(to: "view" | "close") => void>(() => {});
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   // A menu open in the chrome closes itself on Escape; the viewer stays. The
@@ -952,6 +1074,8 @@ export default function FullScreenViewer({
     if (st.diffOpen) return; // the compare window handles its own Escape
     if (menuOpenAtEsc.current) return;
     if (st.phoneQrOpen) { setPhoneQrOpen(false); return; }
+    // A form box open: Escape closes it (the tool stays).
+    if (st.boxOpen) { closeBoxRef.current(); return; }
     if (st.stampMenuOpen || st.tool !== "pan") { setStampMenuOpen(false); setTool("pan"); return; }
     if (st.editing) { leaveRef.current("view"); return; }
     const active = document.activeElement;
@@ -961,6 +1085,11 @@ export default function FullScreenViewer({
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
+      // Typing (a form box, a text mark, any field): the keys are the words.
+      const act = fabricRef.current?.getActiveObject() as { isEditing?: boolean } | undefined;
+      if (act?.isEditing) return;
+      const tgt = e.target as HTMLElement | null;
+      if (tgt instanceof HTMLInputElement || tgt instanceof HTMLTextAreaElement || tgt instanceof HTMLSelectElement || tgt?.isContentEditable) return;
       // Looking, not editing: only the page keys.
       if (!editingRef.current && !["ArrowLeft", "ArrowRight", "PageUp", "PageDown"].includes(e.key)) return;
       const meta = e.ctrlKey || e.metaKey;
@@ -982,13 +1111,14 @@ export default function FullScreenViewer({
       else if (k === "l") setTool("line");
       else if (k === "a") setTool("arrow");
       else if (k === "r") setTool("rect");
-      else if (k === "t") addText();
+      else if (k === "t") setTool("text");
+      else if (k === "f" && hasFormsRef.current) setTool("fill");
       else if (k === "n") addStickyNote();
       else if (k === "e") setTool("eraser");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, undo, redo, addText, addStickyNote]);
+  }, [isOpen, undo, redo, addStickyNote]);
 
   // ─── Download / Print (original document, optionally stamped) ─────────
   const controlState = docRecord && currentUserId
@@ -1022,11 +1152,13 @@ export default function FullScreenViewer({
       saveCurrentPage();
       const states = currentStates();
       let at = new Date().toISOString();
-      if (onSave) await onSave(states);
+      const vals = fill.vals;
+      if (onSave) await onSave(states, hasForms && Object.keys(vals).length ? fillsByItem(vals) : undefined);
       else if (marksDoc && marksVer && docRecord?.orgId && currentUserId) {
         at = await saveDocumentMarks({ orgId: String(docRecord.orgId), documentId: marksDoc, versionId: marksVer, pages: states, uid: currentUserId });
       }
       savedStates.current = states;
+      savedFills.current = vals;
       setSaved({ at, by: currentUserEmail ?? null });
       setDirty(false);
       return true;
@@ -1037,11 +1169,19 @@ export default function FullScreenViewer({
   };
   const discardMarks = () => {
     setPageStates(savedStates.current);
+    fill.reset(savedFills.current);
     undoRef.current = {}; redoRef.current = {};
     setDirty(false); setSaveError(null);
     setPaintKey((k) => k + 1);
   };
-  const stopEditing = () => { setEditing(false); setTool("pan"); setStampMenuOpen(false); };
+  const stopEditing = () => { setEditing(false); setTool("pan"); setStampMenuOpen(false); fill.go(null); };
+  // Fill in: into Edit with the form tool, at a box (or the first empty one).
+  const startFill = (key?: string | null) => {
+    if (!editingRef.current) { editingRef.current = true; setEditing(true); setSaveError(null); }
+    setTool("fill");
+    setStampMenuOpen(false);
+    if (key !== undefined) fill.go(key);
+  };
   // Leaving Edit, or the viewer: marks not saved are asked about first.
   const requestLeave = (to: "view" | "close") => {
     if (dirty) { setLeaving(to); return; }
@@ -1054,16 +1194,20 @@ export default function FullScreenViewer({
 
   // A file that isn't a library document: the PDF with the marks drawn on
   // it, handed to the caller's Download, Print or main action.
-  const runFile = async (fn: (pdf: Uint8Array, marks: Record<number, object>) => void | Promise<void>) => {
+  const runFile = async (fn: (pdf: Uint8Array, marks: Record<number, object>, fills?: FormFills) => void | Promise<void>) => {
     setActionBusy(true); setActionError(null);
     try {
       saveCurrentPage();
       const states: Record<number, object> = { ...pageStates };
       if (fabricRef.current) states[currentPage] = normalize(fabricRef.current.toJSON(), scale) as object;
-      const src = await ensureBytes();
+      let src = await ensureBytes();
       if (!src) throw new Error("The file couldn't be read. Close it and open it again.");
+      // What's typed in the form boxes goes on first (the marks go over it).
+      const vals = fill.vals;
+      const filled = hasForms && Object.keys(vals).length > 0;
+      if (filled) src = await drawFields(src, fillBoxes.map((b) => ({ ...b, name: b.key })), vals);
       const marked = Object.values(states).some((st) => ((st as { objects?: unknown[] }).objects?.length ?? 0) > 0);
-      await fn(marked ? await bakeMarkupIntoPdf(src, states) : src, states);
+      await fn(marked ? await bakeMarkupIntoPdf(src, states) : src, states, filled ? fillsByItem(vals) : undefined);
     } catch (e) {
       setActionError(friendlyError(e));
     } finally { setActionBusy(false); }
@@ -1375,14 +1519,17 @@ export default function FullScreenViewer({
   ];
 
   const closePending = () => { setPending(null); setActionError(null); setMarkupError(null); };
+  // The forms' boxes on the page on screen, where pdf.js drew it.
+  const pageView = hasForms && shownPage && shownPage.n === currentPage ? shownPage.page.getViewport({ scale }) : null;
+  const pageBoxes = hasForms ? fillBoxes.filter((b) => b.page === currentPage - 1) : [];
   const pendingBusy = actionBusy || markupBusy;
   // A failed download or print says so here, next to the drawing, unless the
   // stamped-copy question is open (then it says so in there).
   const chromeError = !pending ? (actionError || markupError || saveError) : null;
 
   return (
-    <div data-fullscreen-viewer role="dialog" aria-modal="true" aria-label={title}
-      className="fixed inset-0 z-[100]" onPointerUp={onCanvasMouseUp} onPointerCancel={onCanvasMouseUp} onMouseLeave={onCanvasMouseUp}>
+    <div ref={rootRef} data-fullscreen-viewer role="dialog" aria-modal="true" aria-label={title}
+      className="fixed inset-0 z-[100]" style={lift} onPointerUp={onCanvasMouseUp} onPointerCancel={onCanvasMouseUp} onMouseLeave={onCanvasMouseUp}>
       {/* The page behind stays in view at the edges, dimmed. */}
       <div className={vDim} aria-hidden="true" />
 
@@ -1450,13 +1597,20 @@ export default function FullScreenViewer({
                 <span role="status" className={`min-w-0 truncate text-body max-sm:hidden ${dirty ? "text-[var(--on-dark-warn)] font-medium" : "text-[var(--color-text-muted)]"}`}>{savedWords}</span>
                 <button type="button" onClick={() => requestLeave("view")} disabled={saving} className={vQuiet} title="Stop editing (Esc)">Done</button>
                 {canSave && (
-                  <button type="button" onClick={() => void saveMarks()} disabled={!dirty || saving} className={vPrimary} aria-label="Save" title={dirty ? "Save your marks" : "Nothing to save"}>
+                  <button type="button" onClick={() => void saveMarks()} disabled={!dirty || saving} className={vPrimary} aria-label="Save" title={dirty ? (hasForms ? "Save your marks and what's typed in the forms" : "Save your marks") : "Nothing to save"}>
                     {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                     <span className="max-md:hidden">Save</span>
                   </button>
                 )}
               </>
             ) : <>
+            {/* The forms in it: type in their boxes. */}
+            {hasForms && !notViewable && (
+              <button type="button" onClick={() => startFill(fill.firstEmpty())} disabled={!resolvedUrl}
+                className={vQuiet} aria-label="Fill in the forms" title="Type in the forms' boxes and sign them. Save keeps what you type.">
+                <TextCursorInput className="w-4 h-4" /> <span className="max-sm:hidden">Fill in</span>
+              </button>
+            )}
             {/* Mark it up: the tools, and Save. */}
             {!notViewable && (
               <button type="button" onClick={() => { setEditing(true); setSaveError(null); }} disabled={!resolvedUrl}
@@ -1578,6 +1732,7 @@ export default function FullScreenViewer({
           )}
           {/* TOOL RAIL (in Edit) */}
           {editing && <div className="relative z-[60] w-12 sm:w-14 border-r border-[var(--color-border)] flex flex-col items-center py-2 gap-1 shrink-0" role="toolbar" aria-label="Markup tools" aria-orientation="vertical">
+            {hasForms && <>{toolBtn("fill", TextCursorInput, "Fill in the form (F): press a box to type in it")}{railLine}</>}
             {toolBtn("pan", Move, "Pan / move page (H or Esc)")}
             {toolBtn("select", MousePointer2, "Select markups (V)")}
             {railLine}
@@ -1587,7 +1742,7 @@ export default function FullScreenViewer({
             {toolBtn("arrow", ArrowUpRight, "Arrow (A)")}
             {toolBtn("rect", Square, "Rectangle (R)")}
             {toolBtn("cloud", Cloud, "Rev cloud (drag to draw the box)")}
-            <button type="button" onClick={addText} className={railBtn} title="Text (T)" aria-label="Text"><Type className="w-5 h-5" /></button>
+            {toolBtn("text", Type, "Text (T): press where it goes, then type")}
             <button type="button" onClick={addStickyNote} className={railBtn} title="Sticky note (N)" aria-label="Sticky note"><StickyNote className="w-5 h-5" /></button>
             <div className="relative">
               <button type="button" onClick={() => { setStampMenuOpen((v) => !v); setRemovedStamp(null); }} aria-expanded={stampMenuOpen} aria-label="Stamp" title="Stamp" className={vTool(stampMenuOpen)}><StampIcon className="w-5 h-5" /></button>
@@ -1667,6 +1822,16 @@ export default function FullScreenViewer({
           {/* PROPERTY BAR + CANVAS */}
           <div className="relative flex-1 min-w-0 flex flex-col">
             {editing && <div className="h-10 border-b border-[var(--color-border)] flex items-center px-3 gap-3 shrink-0 overflow-x-auto">
+              {tool === "fill" ? (
+                <span className="min-w-0 truncate text-body text-[var(--color-text)]">
+                  {/* A phone keeps the count and the next step; the tinted boxes say where to press. */}
+                  <span className="max-sm:hidden">Press a box on a form to type in it.{" "}</span>
+                  <span className="sm:text-[var(--color-text-muted)] tabular-nums">{fill.done} of {fill.total} filled<span className="max-sm:hidden"> in</span>{fill.total > fill.done ? "" : "."}</span>
+                  {fill.total > fill.done && !fill.open && (
+                    <> <button type="button" onClick={() => fill.go(fill.firstEmpty())} className="pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">Next empty box</button></>
+                  )}
+                </span>
+              ) : <>
               {/* Pen colors stay the markup colors drawn on the sheet. */}
               <div className="flex items-center gap-1.5 shrink-0" role="radiogroup" aria-label="Markup color">
                 {(Object.keys(COLOR_HEX) as ColorKey[]).map((c) => (
@@ -1682,6 +1847,8 @@ export default function FullScreenViewer({
                   className="w-24 h-1 rounded-lg accent-[var(--color-ink-fg)] cursor-pointer" />
                 <span className="text-body tabular-nums text-[var(--color-text)] w-5 text-right">{strokeWidth}</span>
               </label>
+              {tool === "text" && <span className="shrink-0 text-body text-[var(--color-text-muted)]">Press where the text goes, then type.</span>}
+              </>}
               {/* Where things stand, on a phone (the header has no room). */}
               <span role="status" className={`sm:hidden ml-auto shrink-0 text-body ${dirty ? "text-[var(--on-dark-warn)] font-medium" : "text-[var(--color-text-muted)]"}`}>{dirty ? "Not saved yet" : saved ? "Saved" : ""}</span>
             </div>}
@@ -1722,8 +1889,8 @@ export default function FullScreenViewer({
             ))}
 
             <div ref={canvasScrollRef} className={`flex-1 overflow-auto relative bg-[var(--color-surface)] p-4 sm:p-6 ${panZoom.cursorClass}`}
-                 onPointerDown={(e) => { panZoom.panHandlers.onPointerDown(e); if (tool !== "pan") onCanvasMouseDown(e); }}
-                 onPointerMove={(e) => { panZoom.panHandlers.onPointerMove(e); if (tool !== "pan") onCanvasMouseMove(e); }}
+                 onPointerDown={(e) => { panZoom.panHandlers.onPointerDown(e); if (tool !== "pan" && tool !== "fill") onCanvasMouseDown(e); }}
+                 onPointerMove={(e) => { panZoom.panHandlers.onPointerMove(e); if (tool !== "pan" && tool !== "fill") onCanvasMouseMove(e); }}
                  onPointerUp={(e) => panZoom.panHandlers.onPointerUp(e)}
                  onPointerCancel={(e) => panZoom.panHandlers.onPointerCancel(e)}
                  onPointerLeave={(e) => panZoom.panHandlers.onPointerLeave(e)}
@@ -1734,7 +1901,7 @@ export default function FullScreenViewer({
                    // In select/none/pen mode we leave native scroll intact (Fabric
                    // handles pen drawing on its own canvas).
                    touchAction:
-                     tool === "pan" || tool === "line" || tool === "arrow" ||
+                     tool === "pan" || tool === "fill" || tool === "line" || tool === "arrow" ||
                      tool === "rect" || tool === "cloud" || tool === "eraser"
                        ? "none"
                        : "auto",
@@ -1772,7 +1939,8 @@ export default function FullScreenViewer({
                 </div>
               )}
 
-              <div className="min-w-full min-h-full flex items-center justify-center">
+              {/* "safe": a page wider than the screen starts at its left edge (scrolls), never cut off. */}
+              <div className="min-w-full min-h-full flex items-center-safe justify-center-safe">
                 <div className="relative shadow-2xl shadow-black/40 bg-white">
                   <div className="relative z-0" style={{ pointerEvents: "none", userSelect: "none" }}>
                     {resolvedUrl && (
@@ -1794,9 +1962,15 @@ export default function FullScreenViewer({
                       </Document>
                     )}
                   </div>
-                  <div className="absolute top-0 left-0 z-[50]" style={{ width: "100%", height: "100%", pointerEvents: editing ? undefined : "none" }}>
+                  <div className="absolute top-0 left-0 z-[50]" style={{ width: "100%", height: "100%", pointerEvents: editing && tool !== "fill" ? undefined : "none" }}>
                     <canvas ref={canvasRef} />
                   </div>
+                  {/* The forms' boxes: press one to type in it (looking, or with Fill in or Pan). */}
+                  {hasForms && pageView && pageBoxes.length > 0 && (
+                    <BoxLayer boxes={pageBoxes} view={pageView} fill={fill}
+                      active={!editing || tool === "fill" || tool === "pan"}
+                      onPick={() => startFill()} />
+                  )}
                   {/* Snap point indicator — green dot, pointer-events-none */}
                   {snapDot && (
                     <div
@@ -1807,6 +1981,8 @@ export default function FullScreenViewer({
                 </div>
               </div>
             </div>
+            {/* The open form box: its name, its field, Back and Next. */}
+            {hasForms && fill.open && <FillBar fill={fill} className="relative z-[60]" />}
           </div>
         </div>
 
@@ -1845,10 +2021,10 @@ export default function FullScreenViewer({
       {/* ─── Marks not saved: asked before leaving Edit or the viewer ───── */}
       {leaving && (
         <Modal onClose={() => setLeaving(null)} dismissable={!saving} size="sm" zIndex={400}>
-          <ModalHeader icon={Save} title={leaving === "close" ? "Save your marks before closing?" : "Save your marks?"}
+          <ModalHeader icon={Save} title={leaving === "close" ? `Save your ${hasForms ? "changes" : "marks"} before closing?` : `Save your ${hasForms ? "changes" : "marks"}?`}
             subtitle={canSave ? "They aren't saved yet." : "Marks here can't be saved. Download with markups (under More) keeps a copy."}
             onClose={saving ? undefined : () => setLeaving(null)} />
-          <ModalBody><p className="text-body text-[var(--color-text-muted)]">{canSave ? (onSave ? "Saved marks stay with it and print on every copy." : "Saved marks stay with this revision of the drawing, under your name, and open with it next time. They aren't part of the drawing.") : "Leaving drops them."}</p></ModalBody>
+          <ModalBody><p className="text-body text-[var(--color-text-muted)]">{canSave ? (onSave ? (hasForms ? "Saved marks and what's typed in the forms stay with it and print on every copy." : "Saved marks stay with it and print on every copy.") : "Saved marks stay with this revision of the drawing, under your name, and open with it next time. They aren't part of the drawing.") : "Leaving drops them."}</p></ModalBody>
           <ModalFooter>
             <Button variant="ghost" onClick={() => setLeaving(null)} disabled={saving}>Keep editing</Button>
             <Button variant="secondary" disabled={saving} onClick={() => { const to = leaving; setLeaving(null); discardMarks(); if (to === "view") stopEditing(); else void handleClose(); }}>

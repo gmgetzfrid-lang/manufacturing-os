@@ -1,109 +1,65 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { supabase } from "@/lib/supabase";
-import { useRole } from "./RoleContext";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { NOTICES_ARRIVED, type ArrivedNotice } from "@/hooks/useTicketNotifications";
+import { useInboxBadge } from "@/hooks/useInboxBadge";
 import { useToast } from "./ToastProvider";
 
 export function NotificationListener() {
-  const { activeOrgId, userEmail, uid } = useRole();
   const { showToast } = useToast();
-  const isFirstRun = useRef(true);
-  const processedIds = useRef<Set<string>>(new Set());
-
+  const router = useRouter();
+  // The app's icon (installed on a phone or a computer) carries the same
+  // number as the bell: what is waiting on you.
+  const { decisions } = useInboxBadge();
   useEffect(() => {
-    if (!activeOrgId || !userEmail) return;
+    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+    if (!nav.setAppBadge) return;
+    const done = decisions > 0 ? nav.setAppBadge(decisions) : nav.clearAppBadge?.();
+    void done?.catch(() => { /* not installed, or not allowed: nothing to do */ });
+  }, [decisions]);
+  // Checkout chat and lock hand-overs reach the people in that checkout as
+  // notices of their own (lib/activityThread, lib/checkoutEpisodes), so they
+  // pop up below like any other. Dec 10: every line of every checkout used
+  // to pop up for the whole workspace.
 
-    isFirstRun.current = true;
-
-    // Seed processed IDs from the latest messages on mount
-    const seed = async () => {
-      const { data } = await supabase
-        .from("checkout_messages")
-        .select("id")
-        .eq("org_id", activeOrgId)
-        .order("created_at", { ascending: false })
-        .limit(5);
-
-      if (data) {
-        for (const row of data as { id: string }[]) {
-          processedIds.current.add(row.id);
-        }
+  // A notice that just arrived pops up once, from the same feed as the bell
+  // (hooks/useTicketNotifications), so the toast and the bell never
+  // disagree and a missed live push still shows (the feed catches up).
+  // Daily round-ups stay on the bell only. More than three at once is one
+  // line, not a wall of pop-ups.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const list = ((e as CustomEvent<{ notices?: ArrivedNotice[] }>).detail?.notices ?? [])
+        .filter((n) => !QUIET_KINDS.has(n.row.kind));
+      if (list.length === 0) return;
+      const shown = list.length > 3 ? list.slice(0, 2) : list;
+      for (const n of shown) {
+        showToast({
+          type: n.decision ? "warning" : "info",
+          title: n.row.title,
+          message: n.row.body ?? "",
+          duration: n.decision ? 10_000 : 6_000,
+          action: { label: "Open", onClick: () => router.push(n.link) },
+        });
       }
-      isFirstRun.current = false;
+      if (list.length > shown.length) {
+        const more = list.length - shown.length;
+        showToast({
+          type: "info",
+          title: `${more} more new notice${more === 1 ? "" : "s"}`,
+          message: "They're on the bell.",
+          duration: 6_000,
+          action: { label: "Open", onClick: () => router.push("/inbox") },
+        });
+      }
     };
-
-    seed();
-
-    const channel = supabase
-      .channel(`checkout-messages-${activeOrgId}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "checkout_messages",
-          filter: `org_id=eq.${activeOrgId}`,
-        },
-        (payload) => {
-          if (isFirstRun.current) return;
-
-          const data = payload.new as {
-            id: string;
-            user_id: string;
-            user_name: string;
-            text: string;
-          };
-
-          if (processedIds.current.has(data.id)) return;
-          processedIds.current.add(data.id);
-
-          const isSystem = data.user_id === "system";
-          const isMe = !isSystem && data.user_id === uid;
-          if (isMe) return;
-
-          showToast({
-            type: isSystem ? "info" : "warning",
-            title: isSystem ? "System Alert" : `New Message from ${data.user_name}`,
-            message: data.text || "New activity in document.",
-            duration: 5000,
-          });
-        }
-      )
-      .subscribe();
-
-    // Also fire toasts for new in-app notifications. Channel is
-    // scoped to the recipient (uid) so we only see our own inbox
-    // events, not the whole org's. Mentions / conflict events surface
-    // as a toast so the user doesn't have to open the bell drawer.
-    const seenNotifIds = new Set<string>();
-    const notifChannel = !uid ? null : supabase
-      .channel(`notifs-listener-${uid}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "notifications", filter: `user_id=eq.${uid}` },
-        (payload) => {
-          const row = payload.new as { id: string; kind: string; title: string; body: string | null };
-          if (seenNotifIds.has(row.id)) return;
-          seenNotifIds.add(row.id);
-          // Tone the toast by kind for instant scannability.
-          const isError = row.kind === "checkout_conflict" || row.kind === "hold_opened";
-          const isMention = row.kind === "ticket_mention";
-          showToast({
-            type: isError ? "warning" : isMention ? "info" : "info",
-            title: row.title,
-            message: row.body ?? "",
-            duration: 6000,
-          });
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-      if (notifChannel) supabase.removeChannel(notifChannel);
-    };
-  }, [activeOrgId, userEmail, uid, showToast]);
+    window.addEventListener(NOTICES_ARRIVED, on);
+    return () => window.removeEventListener(NOTICES_ARRIVED, on);
+  }, [showToast, router]);
 
   return null;
 }
+
+/** Round-ups sent on a timer: the bell has them, no pop-up. */
+const QUIET_KINDS: ReadonlySet<string> = new Set(["morning_digest", "task_overdue_digest", "retention_eligible", "access_recert_due"]);

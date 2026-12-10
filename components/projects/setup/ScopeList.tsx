@@ -35,11 +35,14 @@ import { loadScope, readSheets, saveScope, scheduleFacts, LIST_ACCEPT, OPEN_SCHE
 import { draftMissing, kitItem, loadKit, loadPackages, navIn, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type PackageWalk, type ProjectPackages } from "@/lib/woPackages";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import PackagesBar from "@/components/projects/packages/PackagesBar";
+import dynamic from "next/dynamic";
+// The builder and the kit load when one is opened (with them came the PDF
+// code, on every tab of the project page).
+const PackageBuilder = dynamic(() => import("@/components/projects/packages/PackageBuilder"), { ssr: false });
+const PackageKitDialog = dynamic(() => import("@/components/projects/packages/PackageKitDialog"), { ssr: false });
 import ListChanges, { ListChangesPreview } from "@/components/projects/packages/ListChanges";
 import { groupsWithPackages, packageChanges, syncPackages } from "@/lib/packageSync";
 import WoRegister from "@/components/projects/setup/WoRegister";
-import PackageBuilder from "@/components/projects/packages/PackageBuilder";
-import PackageKitDialog from "@/components/projects/packages/PackageKitDialog";
 import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
 import { supabase } from "@/lib/supabase";
 

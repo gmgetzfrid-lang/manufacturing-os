@@ -13,6 +13,7 @@
 
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { emailWanted } from "@/lib/emailPrefs";
 
 // A full batch is up to MAX_BATCH sequential-ish Resend round-trips — far
 // beyond the platform's default ~10s function budget. Without this, the
@@ -34,6 +35,8 @@ const MAX_ATTEMPTS = 5;
 interface EmailNotificationRow {
   id: string;
   org_id: string;
+  to_user_id?: string | null;
+  created_at?: string | null;
   to_email: string;
   subject: string;
   body_text: string;
@@ -204,6 +207,36 @@ export async function POST(req: Request) {
     }).in("id", refused.map((r) => r.id));
   }
 
+  // Each recipient's own email settings, read here with the service role
+  // (the browser that queued a row can't read someone else's, so its check
+  // always said "send"). A transmittal goes to someone outside: their
+  // email isn't anyone's setting. A failed read sends as before.
+  const uids = [...new Set(queued.filter((r) => r.event_type !== "transmittal_issued").map((r) => r.to_user_id).filter((u): u is string => !!u))];
+  const prefsBy = new Map<string, Record<string, unknown>>();
+  if (uids.length > 0) {
+    const { data, error } = await supabase.from("notification_preferences").select("*").in("user_id", uids);
+    if (!error) for (const p of (data ?? []) as Array<Record<string, unknown>>) prefsBy.set(String(p.user_id), p);
+  }
+  // The same email to the same person about the same thing within a
+  // minute (a burst of watchers and assignments) goes once.
+  const firstOf = new Map<string, EmailNotificationRow>();
+  const doubled = new Set<string>();
+  for (const r of [...queued].sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")))) {
+    const k = `${r.to_user_id ?? norm(r.to_email)}|${r.event_type ?? ""}|${r.resource_id ?? ""}`;
+    const had = firstOf.get(k);
+    if (had && Math.abs(Date.parse(String(r.created_at ?? "")) - Date.parse(String(had.created_at ?? ""))) < 60_000) doubled.add(r.id);
+    else firstOf.set(k, r);
+  }
+  const unwanted = queued.filter((r) => r.event_type !== "transmittal_issued" && r.to_user_id && !emailWanted(prefsBy.get(r.to_user_id), r.event_type ?? ""));
+  const skip = new Set([...unwanted.map((r) => r.id), ...doubled]);
+  if (skip.size > 0) {
+    await supabase.from("email_notifications").update({
+      status: "suppressed",
+      error_message: "Not sent: they turned these emails off, or it was the same email again within a minute.",
+    }).in("id", [...skip]);
+  }
+  const toSend = queued.filter((r) => !skip.has(r.id));
+
   let sent = 0;
   let failed = refused.length;
 
@@ -254,11 +287,11 @@ export async function POST(req: Request) {
         .eq("id", row.id);
     }
   };
-  for (let i = 0; i < queued.length; i += 5) {
-    await Promise.all(queued.slice(i, i + 5).map(sendOne));
+  for (let i = 0; i < toSend.length; i += 5) {
+    await Promise.all(toSend.slice(i, i + 5).map(sendOne));
   }
 
-  return NextResponse.json({ processed: claimedRows.length, sent, failed });
+  return NextResponse.json({ processed: claimedRows.length, sent, failed, suppressed: skip.size });
 }
 
 export async function GET(req: Request) {

@@ -11,7 +11,7 @@ import { logoLinkFor } from "@/lib/brandServer";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { deskCode, openReturns, readPackagesAdmin, visiblePackages } from "@/lib/packageReturnsServer";
 import { clientIp, ipHash, networkBlocked, recordEvent, viewAllowed } from "@/lib/returnsGuard";
-import { sendState, type PackageStatus } from "@/lib/woPackagesCore";
+import { pageItems, replaceable, sendState, type PackageStatus } from "@/lib/woPackagesCore";
 import { packageChanges, printedCopyChange } from "@/lib/packageSync";
 import type { ScopeWO } from "@/lib/woIntake";
 
@@ -19,8 +19,22 @@ export const runtime = "nodejs";
 
 export interface ReturnsForm { id: string; title: string; signed: { at: string; via: string } | null; waiting: boolean }
 export interface ReturnsDrawing { title: string; rev: string | null; current: boolean; currentRev: string | null }
+/** A page in the package a copy from the field can take the place of, in
+ *  print order: a form (its signed copy), a drawing (a marked-up copy), a
+ *  file or a photo (a newer copy). */
+export interface ReturnsPage {
+  id: string; title: string; kind: "form" | "drawing" | "file" | "photo";
+  /** A copy from the field is in its place now (when it came). */
+  back: { at: string } | null;
+  /** Sent, and waiting for the project team. */
+  waiting: boolean;
+  /** A drawing: the revision printed. */
+  rev?: string | null;
+}
 export interface ReturnsPackage {
   key: string; wos: string[]; equipment: string; description: string; forms: ReturnsForm[]; added: Array<{ id: string; title: string; at: string | null }>; drawings: ReturnsDrawing[];
+  /** Every page a copy from the field can take the place of, in print order. */
+  pages: ReturnsPage[];
   /** Whether it takes scans now, and why not. */
   send: { open: boolean; why?: string };
   /** Scans sent and waiting for the team (count only). */
@@ -115,7 +129,14 @@ export async function GET(req: NextRequest) {
       changed: printedCopyChange(p, moved.get(p.key)),
       replaced: only !== null && version !== null && version < (p.qrVersion ?? 1),
       forms: p.items.filter((i) => i.kind === "form" && !i.ref).map((i) => ({ id: i.id, title: i.title, signed: i.signed ? { at: i.signed.at, via: i.signed.via } : null, waiting: (p.pending ?? []).some((x) => x.itemId === i.id) })),
-      added: p.items.filter((i) => i.kind === "file" && i.signed).map((i) => ({ id: i.id, title: i.title, at: i.signed?.at ?? null })),
+      // Pages that came in from the field as pages of their own.
+      added: p.items.filter((i) => i.kind === "file" && i.signed && i.signed.path === i.path).map((i) => ({ id: i.id, title: i.title, at: i.signed?.at ?? null })),
+      pages: pageItems(p.items).filter(replaceable).map((i) => ({
+        id: i.id, title: i.title, kind: i.kind,
+        back: i.signed && !(i.kind === "file" && i.signed.path === i.path) ? { at: i.signed.at } : null,
+        waiting: (p.pending ?? []).some((x) => x.itemId === i.id),
+        ...(i.kind === "drawing" ? { rev: i.rev ?? null } : {}),
+      })),
       drawings: p.items.filter((i) => i.kind === "drawing").map((i) => {
         const c = i.documentId ? current.get(i.documentId) : undefined;
         return { title: i.title, rev: i.rev ?? null, current: !c || !i.versionId || c.versionId === i.versionId, currentRev: c?.rev ?? null };

@@ -29,6 +29,7 @@
 // the legacy document-scoped behavior instead of breaking checkout.
 
 import { supabase } from "@/lib/supabase";
+import { notify } from "@/lib/inAppNotifications";
 
 type SupabaseLike = typeof supabase;
 
@@ -574,6 +575,20 @@ export async function finishMySession(input: {
       episodeId: episode?.id ?? null,
       text: `${input.userName} checked in - lock passed to ${heir.userName ?? "the next collaborator"}. Still checked out: ${stillOut.join(", ")}.`,
     });
+    // The one the lock passed to hears it on their own bell (it used to be
+    // only a pop-up for the whole workspace).
+    if (heir.userId && heir.userId !== input.userId) {
+      const { data: d } = await supabase.from("documents").select("library_id, document_number, title").eq("id", input.documentId).maybeSingle();
+      const doc = d as { library_id?: string | null; document_number?: string | null; title?: string | null } | null;
+      await notify({
+        orgId: input.orgId, userId: heir.userId, kind: "checkout_handoff",
+        title: `The lock is yours: ${doc?.document_number || doc?.title || "a document"}`,
+        body: `${input.userName ?? "The holder"} checked in, so you hold the checkout now. Check it in when you're done.`,
+        link: doc?.library_id ? `/documents/${doc.library_id}?doc=${input.documentId}` : undefined,
+        resourceType: "document", resourceId: input.documentId,
+        actorUserId: input.userId, actorName: input.userName ?? undefined,
+      });
+    }
   } else {
     // A collaborator (not the holder) left: rebuild the display list only.
     const stillOut = activeCollaboratorNames(sessions.filter((s) => s.userId !== input.userId));

@@ -161,7 +161,7 @@ export function ModalBody({ className = "", children }: { className?: string; ch
 export function ModalFooter({ className = "", children }: { className?: string; children: React.ReactNode }) {
   return (
     <div
-      className={`flex items-center justify-end gap-2 px-5 py-3.5 border-t border-[var(--color-border)] bg-[var(--color-surface-2)] rounded-b-xl shrink-0 ${className}`}
+      className={`flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-[var(--color-border)] bg-[var(--color-surface-2)] rounded-b-xl shrink-0 ${className}`}
     >
       {children}
     </div>

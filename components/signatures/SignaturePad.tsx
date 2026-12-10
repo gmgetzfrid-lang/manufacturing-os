@@ -37,9 +37,16 @@ export default function SignaturePad({ onChange, height = 160, className = "" }:
 
   useEffect(() => { setup(); }, [setup]);
 
-  // A resize changes the backing store and wipes the drawing — reset cleanly.
+  // A resize changes the backing store and wipes the drawing: reset cleanly.
+  // Only a real change of width counts (a phone's address bar sliding away,
+  // or its keyboard, fires resize too, and must not wipe a signature).
+  const shownWidth = useRef(0);
+  useEffect(() => { shownWidth.current = canvasRef.current?.getBoundingClientRect().width ?? 0; }, []);
   useEffect(() => {
     const onResize = () => {
+      const w = canvasRef.current?.getBoundingClientRect().width ?? 0;
+      if (Math.abs(w - shownWidth.current) < 1) return;
+      shownWidth.current = w;
       setup();
       if (inkRef.current) { inkRef.current = false; setHasInk(false); onChange(null); }
     };
@@ -90,7 +97,9 @@ export default function SignaturePad({ onChange, height = 160, className = "" }:
 
   return (
     <div className={className}>
-      <div className="relative rounded-lg border border-[var(--color-border)] bg-white overflow-hidden">
+      {/* Paper in both themes: the ink is dark, as it is on the page it goes on
+          (the dark theme turns bg-white into a dark surface, hiding the ink). */}
+      <div className="relative rounded-lg border border-[var(--color-border)] bg-[#fff] overflow-hidden">
         <canvas
           ref={canvasRef}
           style={{ width: "100%", height, touchAction: "none", cursor: "crosshair", display: "block" }}
@@ -100,16 +109,17 @@ export default function SignaturePad({ onChange, height = 160, className = "" }:
           onPointerLeave={end}
           onPointerCancel={end}
         />
-        <div className="pointer-events-none absolute inset-x-6 bottom-7 border-b border-dashed border-[var(--color-border-strong)]" />
+        <div className="pointer-events-none absolute inset-x-6 bottom-7 border-b border-dashed border-[#94a3b8]" />
         {!hasInk && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-caption text-[var(--color-text-faint)] select-none">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-caption text-[#64748b] select-none">
             Sign here with your mouse, finger, or stylus
           </div>
         )}
       </div>
       <div className="flex justify-end mt-1">
-        <button type="button" onClick={clear} className="inline-flex items-center gap-1 text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
-          <Eraser className="w-3 h-3" /> Clear
+        <button type="button" onClick={clear} disabled={!hasInk}
+          className="inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 px-2 -mr-2 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-40">
+          <Eraser className="w-4 h-4" /> Clear
         </button>
       </div>
     </div>

@@ -25,6 +25,7 @@ import type { PDFFont, PDFPage, PDFImage } from "pdf-lib";
 import type { Letterhead, LhItem, LhLayer, LhPara } from "@/lib/letterhead";
 import { crewWords, hoursRange, hoursWord, liftingWords, phasesFor, stepHours, stepOutTotals, stepPlan, type DecisionOption, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
 import type { ProjectType } from "@/lib/projectType";
+import { drawLater, fillFields, isSignature, readFormBoxes, type FillValues, type FormBox } from "@/lib/formFields";
 
 /** "stepout": the package's step-out, drawn here (lib/stepOut), always
  *  page 2 when it's the first part. */
@@ -37,12 +38,16 @@ export interface PackPart {
   /** The file: a PDF, or a JPEG/PNG image (one page). */
   bytes: Uint8Array;
   mime: "application/pdf" | "image/jpeg" | "image/png";
-  /** A signed copy has replaced the blank form (shown in the contents). */
+  /** A copy back from the field has replaced it: a signed form, a marked-up
+   *  drawing (shown in the contents). */
   signed?: boolean;
   /** Text for a small QR code printed on each page of a FORM (so a scan of it can be matched back), e.g. "pkgform:400101:it_3". Omit for no QR. */
   qr?: string;
   /** Values the app writes on a blank form (its header: WO, equipment, date). */
   fields?: FieldPlacement[];
+  /** What was typed into the blank form's own fields in the app, by field
+   *  name (lib/formFields). A copy back from the field has its own. */
+  fill?: FillValues;
   /** kind "stepout": what it says (no file). */
   stepOut?: StepOut;
 }
@@ -106,7 +111,13 @@ export interface Assembled {
    *  signed copy). Marks drawn on a page are kept by this, so they stay on
    *  the same sheet when items are added or moved. */
   anchors: string[];
+  /** The boxes on the blank forms someone can fill in, where they are on
+   *  the package's pages (page 0 is the cover). */
+  fields: PackField[];
 }
+
+/** A box on one of the package's forms: page is the package's page. */
+export interface PackField extends FormBox { itemId: string }
 
 // ─── Look ────────────────────────────────────────────────────────────────
 
@@ -563,7 +574,7 @@ function drawFooter(page: PDFPage, fonts: Fonts, f: Frame, left: string, center:
 export interface TocCols { no?: number; item?: number; kind?: number; pageR?: number }
 interface Region { x: number; y: number; w: number; h: number; cols?: TocCols }
 /** One line of the contents. `d`: set close (a cover that holds the whole list that way). */
-interface Row { idx: number; lines: string[]; note: "" | "signed" | "missing"; kind: string; h: number; d?: boolean }
+interface Row { idx: number; lines: string[]; note: "" | "signed" | "marked" | "missing"; kind: string; h: number; d?: boolean }
 
 const GEN_REGION: Region = { x: 60, y: 72, w: 492, h: 588 };
 const HEAD_H = 22;          // the "#  Item  Kind  Page" row
@@ -573,7 +584,7 @@ const DENSE_H = 18;         // the same, set close
 const DENSE_LINE2 = 12;
 const TITLE_PT = 10.5;
 /** A row's state, in the kind column: a dot and a word (a signed copy, a file that couldn't be added). */
-const NOTE: Record<"signed" | "missing", { word: string; color: Color }> = { signed: { word: "Signed", color: STATE_DONE }, missing: { word: "Missing", color: STATE_OVERDUE } };
+const NOTE: Record<"signed" | "marked" | "missing", { word: string; color: Color }> = { signed: { word: "Signed", color: STATE_DONE }, marked: { word: "Marked up", color: STATE_DONE }, missing: { word: "Missing", color: STATE_OVERDUE } };
 
 /** Pages the contents will take for n items (one line each), on the
  *  app's page or on a workspace's own with a list area `regionH` tall. The
@@ -607,7 +618,8 @@ function layoutRows(parts: PackPart[], failed: boolean[], fonts: Fonts, r: Regio
   if (!parts.length) return [{ idx: -1, lines: ["No items yet"], note: "", kind: "", h: ROW_H }];
   const c = columns(r);
   return parts.map((p, idx) => {
-    const note: Row["note"] = failed[idx] ? "missing" : p.signed ? "signed" : "";
+    // A copy back from the field: a form signed, a drawing marked up.
+    const note: Row["note"] = failed[idx] ? "missing" : p.signed ? (p.kind === "drawing" ? "marked" : "signed") : "";
     const title = plain(fonts.reg, itemTitle(p)) || "Untitled item";
     const lines = wrap(fonts.reg, title, TITLE_PT, Math.max(20, c.itemW), 2);
     return { idx, lines, note, kind: KIND_WORD[p.kind] ?? "File", h: ROW_H + (lines.length - 1) * LINE2 };
@@ -1202,24 +1214,6 @@ function writeFills(page: PDFPage, font: PDFFont, fields: FieldPlacement[], page
   return n;
 }
 
-/** A fillable form's own fields: the ones the app knows get their values,
- *  then the form is flattened so it prints as one page of ink. */
-function fillAcro(doc: PDFDocument, values: Record<FieldKey, string>, font: PDFFont): Set<FieldKey> {
-  const filled = new Set<FieldKey>();
-  if (!hasAcroForm(doc)) return filled;
-  try {
-    const fields = doc.getForm().getFields();
-    for (const field of fields) {
-      if (!(field instanceof PDFTextField)) continue;
-      const key = keyForField(field);
-      if (!key || !values[key]) continue;
-      try { field.setText(fitField(field, values[key], font)); filled.add(key); } catch { /* leave it blank */ }
-    }
-    if (fields.length) flattenForm(doc);
-  } catch { /* print it as it is */ }
-  return filled;
-}
-
 const KEY_RULES: Array<[FieldKey, RegExp]> = [
   ["equipment", /equip|\btags?\b|\basset/],
   ["description", /desc|scope|\btasks?\b/],
@@ -1773,20 +1767,43 @@ function addPlaceholder(out: PDFDocument, fonts: Fonts, title: string, why: "loc
   }
 }
 
+/** A blank form read with its fields live: what was typed into it in the
+ *  app goes into them by name, where each box sits is noted (to fill in on
+ *  screen), then it's flattened like any other file. A form that won't
+ *  take its values or flatten is read again plain (no boxes). */
+async function readBlankForm(bytes: Uint8Array, fill: FillValues | undefined, font: PDFFont): Promise<{ read: Read; boxes: FormBox[] }> {
+  const read = await readPdf(bytes, false);
+  if (!("doc" in read) || !hasAcroForm(read.doc)) return { read, boxes: [] };
+  try {
+    const { later } = fillFields(read.doc, fill, font);
+    // A signature is drawn on the page, not held by its field: its box says
+    // it's signed (true), so it counts as filled in and a new one papers over it.
+    const boxes = readFormBoxes(read.doc).map((b) => (isSignature(fill?.[b.name]) ? { ...b, value: true } : b));
+    flattenForm(read.doc);
+    await drawLater(read.doc, later);
+    return { read, boxes };
+  } catch {
+    return { read: await readPdf(bytes, true), boxes: [] };
+  }
+}
+
 /** Copy one part's pages onto the end of `out`. False when the file
- *  couldn't be read and a placeholder page went in instead. */
-async function addPart(out: PDFDocument, fonts: Fonts, part: PackPart, values?: Record<FieldKey, string>): Promise<boolean> {
+ *  couldn't be read and a placeholder page went in instead. The boxes of a
+ *  blank form go in `boxes`, on the part's own pages (0 its first). */
+async function addPart(out: PDFDocument, fonts: Fonts, part: PackPart, values?: Record<FieldKey, string>, boxes?: FormBox[]): Promise<boolean> {
   const bytes = toU8(part?.bytes);
   const title = itemTitle(part);
   const kind = bytes.length ? sniff(bytes, part.mime) : null;
   if (kind === "pdf") {
-    const read = await readPdf(bytes, true);
+    const live = part.kind === "form" && !part.signed;
+    const { read, boxes: found } = live ? await readBlankForm(bytes, part.fill, fonts.reg) : { read: await readPdf(bytes, true), boxes: [] as FormBox[] };
     if ("doc" in read) {
-      // A blank form's header filled in: its own fillable fields first,
-      // then the spots set up in the kit (the rest is filled by hand).
-      const blank = part.kind === "form" && !part.signed && !!values;
-      const acro = blank ? fillAcro(read.doc, values!, fonts.reg) : new Set<FieldKey>();
-      const fills = blank ? (part.fields ?? []).filter((f) => f && !acro.has(f.key)) : [];
+      // A blank form's header filled in at the spots the kit set up (the
+      // rest is filled by hand, or typed in the app by field name). Field
+      // names alone aren't used for the header: on a form they're too loose
+      // to guess from ("Date" is often the day of the test).
+      const blank = live && !!values;
+      const fills = blank ? (part.fields ?? []).filter(Boolean) : [];
       // A blank form gets its code in the bottom corner. Forms often have
       // a signature box down there, so the form is drawn a little smaller
       // (top kept, centered) to leave a clear strip for the code and the
@@ -1797,6 +1814,7 @@ async function addPart(out: PDFDocument, fonts: Fonts, part: PackPart, values?: 
           const src = read.doc.getPages();
           if (src.every((pg) => !(pg.getRotation().angle % 360))) {
             const embedded = await out.embedPages(src);
+            const placed: Array<{ x: number; y: number; s: number }> = [];
             embedded.forEach((ep, i) => {
               const { width: W, height: H } = src[i].getSize();
               const k = Math.min(6, Math.max(1, Math.min(Math.max(W, H) / 1224, Math.min(W, H) / 792)));
@@ -1805,8 +1823,16 @@ async function addPart(out: PDFDocument, fonts: Fonts, part: PackPart, values?: 
               const page = out.addPage([W, H]);
               const at = { x: (W - W * s) / 2, y: H - H * s - 6 * k };
               page.drawPage(ep, { ...at, xScale: s, yScale: s });
+              placed.push({ ...at, s });
               if (fills.length) writeFills(page, fonts.reg, fills, i, values!, { ...at, s }, W);
             });
+            // The boxes moved and shrank with the form.
+            if (boxes) {
+              for (const b of found) {
+                const p = placed[b.page];
+                if (p) boxes.push({ ...b, x: p.x + b.x * p.s, y: p.y + b.y * p.s, w: b.w * p.s, h: b.h * p.s, ...(b.size ? { size: b.size * p.s } : {}) });
+              }
+            }
             return true;
           }
         } catch { /* copied as is below */ }
@@ -1820,6 +1846,8 @@ async function addPart(out: PDFDocument, fonts: Fonts, part: PackPart, values?: 
           const mb = box(p.getMediaBox());
           writeFills(p, fonts.reg, fills, i, values!, { x: mb.x0, y: mb.y0, s: 1 }, mb.x1 - mb.x0);
         });
+        // Copied as they are: the boxes are where the form had them.
+        if (boxes) boxes.push(...found);
         return true;
       } catch { /* placeholder */ }
     }
@@ -1852,6 +1880,12 @@ export async function pageCount(bytes: Uint8Array, mime: PackPart["mime"]): Prom
  *  code as hidden text and in the file's keywords), so a copy filled in on a
  *  computer sorts itself back to this form. */
 export async function formPdf(meta: PackMeta, part: PackPart): Promise<Uint8Array> {
+  return (await formPdfWithFields(meta, part)).pdf;
+}
+
+/** The same blank, and where each box on it sits (its own pages, 0 the
+ *  first), for filling it in on a phone. */
+export async function formPdfWithFields(meta: PackMeta, part: PackPart): Promise<{ pdf: Uint8Array; fields: FormBox[] }> {
   const out = await PDFDocument.create();
   const fonts: Fonts = {
     reg: await out.embedFont(StandardFonts.Helvetica),
@@ -1859,7 +1893,8 @@ export async function formPdf(meta: PackMeta, part: PackPart): Promise<Uint8Arra
   };
   const makeQr = await qrMaker();
   const when = printedWords(meta.printedAt, meta.timeZone);
-  if (!(await addPart(out, fonts, part, fillValues(fonts.reg, meta, when)))) throw new Error("The blank form couldn't be read.");
+  const fields: FormBox[] = [];
+  if (!(await addPart(out, fonts, part, fillValues(fonts.reg, meta, when), fields))) throw new Error("The blank form couldn't be read.");
   const look = await pdfQrLook(out, meta.qrStyle);
   const q = makeQr(part.qr);
   const pages = out.getPages();
@@ -1876,7 +1911,7 @@ export async function formPdf(meta: PackMeta, part: PackPart): Promise<Uint8Arra
   out.setTitle(`${itemTitle(part)}${job ? ` - ${job}` : ""}`);
   if (part.qr) out.setKeywords([part.qr]);
   if (String(meta.project ?? "").trim()) out.setSubject(String(meta.project).trim());
-  return out.save();
+  return { pdf: await out.save(), fields };
 }
 
 /** Cover, contents, then every part in order, footers on every page after
@@ -1896,9 +1931,12 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   // 1. Every part's pages, in order. One source file is open at a time.
   const placed: Array<{ first: number; count: number; failed: boolean }> = [];
   const owner: number[] = [];   // part page index → part index
+  const boxes: FormBox[][] = [];  // each part's form boxes, on its own pages
   for (let i = 0; i < list.length; i += 1) {
     const first = out.getPageCount();
-    const ok = list[i].kind === "stepout" ? (addStepOut(out, fonts, meta, list[i].stepOut), true) : await addPart(out, fonts, list[i], fillVals);
+    const found: FormBox[] = [];
+    boxes.push(found);
+    const ok = list[i].kind === "stepout" ? (addStepOut(out, fonts, meta, list[i].stepOut), true) : await addPart(out, fonts, list[i], fillVals, found);
     const n = out.getPageCount() - first;
     placed.push({ first, count: n, failed: !ok });
     for (let k = 0; k < n; k += 1) owner.push(i);
@@ -2010,8 +2048,14 @@ export async function assemblePackage(meta: PackMeta, parts: PackPart[], kit?: K
   }
 
   const pdf = await out.save();
+  // Each form's boxes on the package's pages.
+  const fields: PackField[] = [];
+  list.forEach((p, i) => {
+    for (const b of boxes[i]) if (b.page >= 0 && b.page < placed[i].count) fields.push({ ...b, page: starts[i] - 1 + b.page, itemId: p.id });
+  });
   return {
     pdf,
+    fields,
     pages: total,
     toc: list.map((p, i) => ({ id: p.id, title: p.title, page: starts[i], pages: placed[i].count })),
     anchors: [

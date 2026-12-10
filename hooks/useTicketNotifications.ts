@@ -10,6 +10,7 @@ import {
   isActionRequired, attentionLabel, isManagementRole, isEngineerRole,
 } from '@/lib/ticketAttention';
 import { askForNotification, withAsk } from '@/lib/asks';
+import { sayPackagesChanged } from '@/lib/woPackagesCore';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Single source of truth for "what needs my attention right now".
@@ -100,6 +101,9 @@ export function sectionForKind(kind: NotificationRow['kind'] | 'ticket'): Attent
     case 'project_status':
     case 'package_return':
     case 'package_return_abuse':
+    case 'material_verify':
+    case 'material_status':
+    case 'material_assigned':
       return 'projects';
     default:
       return 'other';
@@ -124,6 +128,9 @@ export interface AttentionItem {
   notificationId?: string;
   /** The project it's about, for the badge on that project's row. */
   projectId?: string;
+  /** Its due date ("YYYY-MM-DD") when the notice carries one (a material's
+   *  verify-by date): late counts as needing you. */
+  due?: string | null;
 }
 
 export interface SectionCount { total: number; actionRequired: number; }
@@ -282,15 +289,18 @@ export async function loadAttention(orgId: string, uid: string, roles: Role[]): 
 }
 
 // A change pushed by the database refreshes every reader of the feed with
-// one load: the readers that hear it within a moment share it. The load
-// waits 1 to 3 s (random, so open tabs don't all reload at the same
-// instant) and a burst of changes in that time is one reload, not one per
-// change. A change after the wait has started its load gets a new one.
+// one load: the readers that hear it within a moment share it. A request
+// changing reaches every account in the workspace, so that load waits 1 to
+// 3 s (random, so open tabs don't all reload at the same instant); a notice
+// is for this account only, so it waits a third of a second. A burst of
+// changes in that time is one reload, not one per change. A change after
+// the wait has started its load gets a new one.
 const refreshing = new Map<string, Promise<AttentionLoad>>();
-function refreshSoon(key: string, load: () => Promise<AttentionLoad>): Promise<AttentionLoad> {
+function refreshSoon(key: string, load: () => Promise<AttentionLoad>, quick = false): Promise<AttentionLoad> {
   let p = refreshing.get(key);
   if (!p) {
-    const mine: Promise<AttentionLoad> = new Promise<void>((r) => setTimeout(r, 1_000 + Math.random() * 2_000)).then(() => {
+    const wait = quick ? 300 + Math.random() * 400 : 1_000 + Math.random() * 2_000;
+    const mine: Promise<AttentionLoad> = new Promise<void>((r) => setTimeout(r, wait)).then(() => {
       if (refreshing.get(key) === mine) refreshing.delete(key);
       return sharedLoad(key, load, { fresh: true });
     });
@@ -300,25 +310,145 @@ function refreshSoon(key: string, load: () => Promise<AttentionLoad>): Promise<A
   return p;
 }
 
+/** How a reader of the feed hears that it changed:
+ *  - `notice`: a notice for me was pushed (reload in a moment);
+ *  - `ticket`: a request in the workspace was pushed (reload in 1 to 3 s);
+ *  - `catchup`: the tab was looked at again, came back online or rejoined
+ *    the live channel, or the check every 30 s saw a change (reload now). */
+export type FeedNews = 'notice' | 'ticket' | 'catchup';
+
+// The live push is quick but not sure: a phone asleep, a laptop lid shut, a
+// dropped connection or a sign-in that ran out loses every change in the
+// gap, and the bell used to wait for the next push, which may never come.
+// Dec 10: a scan sent from the field reached the bell late or not at all.
+// So the feed also reads again when the tab is looked at again, comes back
+// online or rejoins the live channel, and a light check (the unread count,
+// the newest notice and the newest change to a request: one row each, not
+// the feed) runs every 30 s while the tab is in view, every 15 s while the
+// live channel is down. A channel that stays down is started again.
+export const FEED_CHECK_MS = 30_000;
+const FEED_CHECK_DOWN_MS = 15_000;
+
 // ONE realtime channel per tab for the feed, shared by every reader of it
 // (the side menu, the bell, Home, the inbox...): each reader used to open
 // its own, up to 7 per tab, and each heard every change.
-type FeedChannel = { channel: ReturnType<typeof supabase.channel>; listeners: Set<() => void> };
+type FeedChannel = { listeners: Set<(how: FeedNews) => void>; close: () => void };
 const feedChannels = new Map<string, FeedChannel>();
 let feedChannelSeq = 0;
-function subscribeFeed(orgId: string, uid: string, listener: () => void): () => void {
+
+function openFeed(orgId: string, uid: string): FeedChannel {
+  const listeners = new Set<(how: FeedNews) => void>();
+  const fire = (how: FeedNews) => { for (const l of [...listeners]) l(how); };
+  let closed = false;
+  let channel: ReturnType<typeof supabase.channel> | null = null;
+  let up = false;       // the live channel is joined
+  let dropped = false;  // it dropped since: what came in the gap is read when it's back
+  let tries = 0;
+  let rejoin: ReturnType<typeof setTimeout> | null = null;
+  let tick: ReturnType<typeof setTimeout> | null = null;
+  let mark: string | null = null;  // what the last check saw
+  let lastCatchup = 0;
+
+  const catchUp = (minGapMs = 0) => {
+    const now = Date.now();
+    if (now - lastCatchup < minGapMs) return;
+    lastCatchup = now;
+    fire('catchup');
+  };
+
+  const join = () => {
+    if (closed) return;
+    if (channel) { const old = channel; channel = null; void supabase.removeChannel(old); }
+    // A fresh name each time: a channel being removed keeps its name for a moment.
+    const ch = supabase
+      .channel(`attention-${orgId}-${uid}-${++feedChannelSeq}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets', filter: `org_id=eq.${orgId}` }, () => fire('ticket'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, () => fire('notice'));
+    channel = ch;
+    ch.subscribe((status) => {
+      if (closed || channel !== ch) return;
+      if (status === 'SUBSCRIBED') {
+        up = true; tries = 0;
+        if (rejoin) { clearTimeout(rejoin); rejoin = null; }
+        if (dropped) { dropped = false; catchUp(); }
+        return;
+      }
+      // CHANNEL_ERROR, TIMED_OUT or CLOSED. The library rejoins on its own
+      // when it can; one still down after the wait is started again (a
+      // sign-in that ran out never rejoins).
+      up = false; dropped = true;
+      if (!rejoin) {
+        const wait = Math.min(60_000, 5_000 * 2 ** tries) + Math.random() * 1_000;
+        tries++;
+        rejoin = setTimeout(() => { rejoin = null; if (!up) join(); }, wait);
+      }
+      plan();
+    });
+  };
+
+  // The light check. Three facts, one row each; a change reads the feed.
+  const check = async () => {
+    if (closed || document.visibilityState !== 'visible') return;
+    const [n, t] = await Promise.all([
+      supabase.from('notifications').select('id', { count: 'exact' }).eq('user_id', uid).eq('org_id', orgId)
+        .is('read_at', null).order('created_at', { ascending: false }).limit(1),
+      supabase.from('tickets').select('id, last_modified').eq('org_id', orgId)
+        .order('last_modified', { ascending: false, nullsFirst: false }).limit(1),
+    ]);
+    if (closed || n.error || t.error) return;
+    const newest = (n.data?.[0] as { id?: string } | undefined)?.id ?? '';
+    const req = t.data?.[0] as { id?: string; last_modified?: string } | undefined;
+    const now = `${n.count ?? 0}|${newest}|${req?.id ?? ''}@${req?.last_modified ?? ''}`;
+    if (mark !== null && now !== mark) catchUp();
+    mark = now;
+  };
+  const plan = () => {
+    if (closed) return;
+    if (tick) clearTimeout(tick);
+    tick = setTimeout(() => {
+      tick = null;
+      void check().catch(() => { /* the next check tries again */ }).finally(plan);
+    }, up ? FEED_CHECK_MS : FEED_CHECK_DOWN_MS);
+  };
+
+  const onVisible = () => {
+    if (document.visibilityState !== 'visible') return;
+    catchUp(5_000);
+    plan();
+    if (!up && !rejoin) join();
+  };
+  const onFocus = () => catchUp(10_000);
+  const onOnline = () => { catchUp(); if (!up) join(); };
+  const onShow = (e: PageTransitionEvent) => { if (e.persisted) catchUp(); };
+  document.addEventListener('visibilitychange', onVisible);
+  window.addEventListener('focus', onFocus);
+  window.addEventListener('online', onOnline);
+  window.addEventListener('pageshow', onShow);
+
+  join();
+  void check().catch(() => { /* the next check tries again */ });
+  plan();
+
+  return {
+    listeners,
+    close: () => {
+      closed = true;
+      if (tick) clearTimeout(tick);
+      if (rejoin) clearTimeout(rejoin);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pageshow', onShow);
+      if (channel) { const old = channel; channel = null; void supabase.removeChannel(old); }
+    },
+  };
+}
+
+function subscribeFeed(orgId: string, uid: string, listener: (how: FeedNews) => void): () => void {
   const k = `${orgId}|${uid}`;
   let entry = feedChannels.get(k);
   if (!entry) {
-    const listeners = new Set<() => void>();
-    const fire = () => { for (const l of [...listeners]) l(); };
-    // A fresh name each time: a channel being removed keeps its name for a moment.
-    const channel = supabase
-      .channel(`attention-${orgId}-${uid}-${++feedChannelSeq}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets', filter: `org_id=eq.${orgId}` }, fire)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, fire)
-      .subscribe();
-    entry = { channel, listeners };
+    entry = openFeed(orgId, uid);
     feedChannels.set(k, entry);
   }
   const mine = entry;
@@ -327,9 +457,40 @@ function subscribeFeed(orgId: string, uid: string, listener: () => void): () => 
     mine.listeners.delete(listener);
     if (mine.listeners.size === 0 && feedChannels.get(k) === mine) {
       feedChannels.delete(k);
-      void supabase.removeChannel(mine.channel);
+      mine.close();
     }
   };
+}
+
+/** Told on the page when notices arrive while it's open: the toast says
+ *  each one, and the screens they're about read again (a scan from the
+ *  field shows in its package at once). Detail: { notices: ArrivedNotice[] }. */
+export const NOTICES_ARRIVED = 'mfgos:notices-arrived';
+export interface ArrivedNotice { row: NotificationRow; link: string; decision: boolean }
+
+// The notices each feed has shown in this tab. The first answer for a feed
+// is what was there already (nothing to announce); a notice in a later one
+// that wasn't, and was sent in the last 15 minutes, has just arrived. Each
+// answer is looked at once, however many readers share it.
+const knownNotices = new Map<string, Set<string>>();
+const lookedAt = new WeakSet<AttentionLoad>();
+const ARRIVAL_WINDOW_MS = 15 * 60_000;
+
+function noteArrivals(key: string, v: AttentionLoad) {
+  if (lookedAt.has(v)) return;
+  lookedAt.add(v);
+  const known = knownNotices.get(key);
+  if (!known) { knownNotices.set(key, new Set(v.notifs.map((n) => n.id))); return; }
+  const since = Date.now() - ARRIVAL_WINDOW_MS;
+  const fresh = v.notifs.filter((n) => !known.has(n.id) && Date.parse(n.createdAt) > since);
+  for (const n of v.notifs) known.add(n.id);
+  if (fresh.length === 0 || typeof window === 'undefined') return;
+  // A scan from the field: the project's packages read again (the scans
+  // card, the scope list, the open package's "Waiting for your review").
+  const projects = new Set(fresh.filter((n) => n.kind === 'package_return' && n.resourceId).map((n) => n.resourceId as string));
+  for (const id of projects) sayPackagesChanged(id);
+  const notices: ArrivedNotice[] = fresh.map((row) => ({ row, link: noticeLink(row), decision: DECISION_KINDS.has(row.kind) }));
+  window.dispatchEvent(new CustomEvent(NOTICES_ARRIVED, { detail: { notices } }));
 }
 
 /** A scan's notice opens the scan itself: its project, its package, and
@@ -342,6 +503,17 @@ function scanLink(n: NotificationRow): string {
   const sp = new URLSearchParams({ tab: 'plan', package: pkg });
   if (id) sp.set('review', id);
   return `/projects/${n.resourceId}?${sp.toString()}`;
+}
+
+/** Where a notice opens: what it's about, with what is wanted said at the
+ *  top (?ask=, lib/asks.ts). A scan opens itself, with Accept and Reject. */
+export function noticeLink(n: NotificationRow): string {
+  if (n.kind === 'package_return') return scanLink(n);
+  return withAsk(n.link || (n.resourceId
+    ? (n.resourceType === 'document' ? `/search?q=${encodeURIComponent(n.resourceId)}`
+       : n.resourceType === 'library' ? `/documents/${n.resourceId}`
+       : `/requests/${n.resourceId}`)
+    : '/inbox'), askForNotification(n.kind, n.metadata), n.id);
 }
 
 export function useTicketNotifications() {
@@ -366,7 +538,7 @@ export function useTicketNotifications() {
     let alive = true;
     const load = () => loadAttention(activeOrgId, uid, roles);
     const take = (p: Promise<AttentionLoad>) => p
-      .then((v) => { if (alive) setGot({ key, v }); })
+      .then((v) => { noteArrivals(key, v); if (alive) setGot({ key, v }); })
       .catch((e: unknown) => {
         console.error('Attention feed fetch failed', e);
         if (alive) setGot({ key, err: (e as Error)?.message || "It didn't load." });
@@ -378,8 +550,13 @@ export function useTicketNotifications() {
     void take(sharedLoad(key, load, { maxAgeMs: 1500 }));
 
     // The tab's one feed channel (shared by every reader); a change reloads
-    // the feed once for all of them, a moment later.
-    const off = subscribeFeed(activeOrgId, uid, () => { if (alive) void take(refreshSoon(key, load)); });
+    // the feed once for all of them, a moment later. A catch-up (the tab
+    // looked at again, back online, or the 30 s check saw a change) reads
+    // it now, once for all of them.
+    const off = subscribeFeed(activeOrgId, uid, (how) => {
+      if (!alive) return;
+      void take(how === 'catchup' ? sharedLoad(key, load, { maxAgeMs: 3_000 }) : refreshSoon(key, load, how === 'notice'));
+    });
 
     return () => { alive = false; off(); };
   // `key` carries the roles, the workspace and the account.
@@ -453,14 +630,11 @@ export function useTicketNotifications() {
         // The link carries what is wanted (?ask=), so the screen it opens
         // says it at the top with the button (lib/asks.ts). A scan opens
         // itself, with Accept and Reject.
-        link: scan ? scanLink(n) : withAsk(n.link || (n.resourceId
-          ? (n.resourceType === 'document' ? `/search?q=${encodeURIComponent(n.resourceId)}`
-             : n.resourceType === 'library' ? `/documents/${n.resourceId}`
-             : `/requests/${n.resourceId}`)
-          : '/inbox'), askForNotification(n.kind, n.metadata), n.id),
+        link: noticeLink(n),
         when: n.createdAt,
         ...(scan ? {} : { notificationId: n.id }),
         ...(n.resourceType === 'project' && n.resourceId ? { projectId: n.resourceId } : {}),
+        ...(typeof n.metadata?.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(n.metadata.due) ? { due: n.metadata.due } : {}),
       });
       tally(section, actionKinds.has(n.kind));
       if (actionKinds.has(n.kind)) ar++; else ur++;

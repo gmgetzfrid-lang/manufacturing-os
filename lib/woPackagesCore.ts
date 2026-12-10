@@ -101,6 +101,13 @@ export interface PkgItem {
   shared?: boolean;
   /** Added straight onto the cover (never a page): taking it off the cover takes it out of the package. */
   coverOnly?: boolean;
+  /** A blank form typed into in the app (the package viewer), by its
+   *  fields' names (lib/formFields). Printed on every copy until a copy
+   *  back from the field takes the form's place. */
+  fill?: Record<string, string | boolean>;
+  /** When it was last typed into, and by whom. */
+  fillAt?: string;
+  fillBy?: string;
 }
 
 /** Photos that go on the cover: two at most, in package order. */
@@ -292,12 +299,39 @@ const hasObjects = (st: object | undefined) => Array.isArray((st as { objects?: 
  *  shown keep theirs, and marks on items no longer in it go. */
 export function pagesToMarks(states: Record<number, object>, anchors: string[], kept: Record<string, object> | undefined, items: PkgItem[]): Record<string, object> {
   const ids = new Set(items.map((i) => i.id));
-  const live = (a: string) => !a.startsWith("item:") || ids.has(a.split(":")[1]);
+  // The step-out's pages ("item:stepout:<n>") are the package's own, not an item's.
+  const live = (a: string) => !a.startsWith("item:") || a.split(":")[1] === "stepout" || ids.has(a.split(":")[1]);
   const out: Record<string, object> = {};
   for (const [a, st] of Object.entries(kept ?? {})) if (live(a) && !anchors.includes(a)) out[a] = st;
   anchors.forEach((a, i) => { if (live(a) && hasObjects(states[i + 1])) out[a] = states[i + 1]; });
   return out;
 }
+/** Most a form's typed values can hold (a drawn signature is a few KB). */
+export const FILL_MAX = 160_000;
+
+/** Values typed into the package's blank forms, by item then field name,
+ *  merged over what each form had: a value typed again replaces the last
+ *  ("" empties a box). Values that aren't text, a tick or a drawn
+ *  signature are dropped, and so is a form whose values would run past
+ *  FILL_MAX. Items no longer in the package are skipped. */
+export function setFills(p: WoPackage, fills: Record<string, Record<string, string | boolean>>, by: string, at: string): WoPackage {
+  const ok = (v: unknown): v is string | boolean => typeof v === "boolean" || (typeof v === "string" && (v.length <= 4000 || (v.length <= 120_000 && /^data:image\/png;base64,/.test(v))));
+  let changed = false;
+  const items = p.items.map((it) => {
+    const typed = fills[it.id];
+    if (!typed || it.kind !== "form") return it;
+    const next: Record<string, string | boolean> = { ...(it.fill ?? {}) };
+    for (const [name, v] of Object.entries(typed)) if (name && name.length <= 300 && ok(v)) next[name] = v;
+    if (JSON.stringify(next).length > FILL_MAX || JSON.stringify(next) === JSON.stringify(it.fill ?? {})) return it;
+    changed = true;
+    return { ...it, fill: next, fillAt: at, fillBy: by };
+  });
+  return changed ? { ...p, items } : p;
+}
+
+/** Forms with something typed into them in the app (for "2 forms filled in"). */
+export const filledForms = (p: WoPackage) => p.items.filter((i) => i.kind === "form" && i.fill && Object.values(i.fill).some((v) => v === true || (typeof v === "string" && v.trim()))).length;
+
 /** Marks kept on a package, as a number (for "3 pages marked up"). */
 export const markedPages = (p: WoPackage) => Object.values(p.markups ?? {}).filter(hasObjects).length;
 
@@ -325,30 +359,48 @@ export function workingPaths(p: WoPackage): string[] {
 /** Scans waiting for the team. */
 export const pendingCount = (p: WoPackage | undefined) => p?.pending?.length ?? 0;
 
-/** A waiting scan accepted: it takes its blank's place (the copy it
- *  replaces is kept in the form's history), or joins the package as new
- *  pages. If its form was taken out since, it joins as new pages. */
+/** Pages a copy from the field can take the place of: a form that comes
+ *  back (the signed copy), a drawing (a marked-up copy), a file or a photo
+ *  printed as a page (a newer copy). Reference sheets never come back, and
+ *  a cover photo stays a photo. (Dec 10: only forms could be replaced, so
+ *  a newer copy of anything else went in as extra pages.) */
+export const replaceable = (i: PkgItem): boolean =>
+  i.kind === "form" ? !i.ref : i.kind === "drawing" ? true : (i.kind === "file" || i.kind === "photo") && !i.cover && !i.coverOnly;
+
+/** What a copy that came back is called, by what it replaces. */
+export const copyWord = (i: Pick<PkgItem, "kind">): { one: string; the: string } =>
+  i.kind === "form" ? { one: "a signed copy", the: "the signed copy" }
+  : i.kind === "drawing" ? { one: "a marked-up copy", the: "the marked-up copy" }
+  : { one: "a newer copy", the: "the newer copy" };
+
+/** A waiting scan accepted: it takes the place of the page it was sent for
+ *  (the copy it replaces is kept in that page's history, so Copies puts it
+ *  back), or joins the package as new pages. If that page was taken out
+ *  since, it joins as new pages. */
 export function acceptPending(p: WoPackage, id: string, by: string, at = new Date().toISOString()): WoPackage {
   const x = (p.pending ?? []).find((r) => r.id === id);
   if (!x) return p;
   const signed: SignedCopy = { path: x.path, pages: x.pages, at: x.at, by: `${x.from.name}, ${x.from.company}`, via: "link", mime: "application/pdf", from: { name: x.from.name, company: x.from.company }, acceptedBy: by, acceptedAt: at, pendingId: x.id };
   const pending = (p.pending ?? []).filter((r) => r.id !== id);
-  const target = x.itemId === "add" ? undefined : p.items.find((i) => i.id === x.itemId && i.kind === "form");
+  const target = x.itemId === "add" ? undefined : p.items.find((i) => i.id === x.itemId && replaceable(i));
   if (!target) {
     return { ...p, pending, items: [...p.items, { id: newItemId(), kind: "file", title: x.title, path: x.path, mime: "application/pdf", pages: x.pages, signed }] };
   }
   return { ...p, pending, items: p.items.map((i) => (i.id !== target.id ? i : { ...i, signed, history: i.signed ? [...(i.history ?? []), i.signed] : i.history })) };
 }
 
-/** An accept taken back: the scan waits for review again, and the form has
- *  the copy it had before (an earlier signed copy, or the blank). Pages it
- *  added come out. Nothing is deleted. */
+/** A scan that came in as pages of its own (not in place of a page). */
+const cameAsNew = (i: PkgItem, path: string) => i.kind === "file" && i.path === path;
+
+/** An accept taken back: the scan waits for review again, and the page it
+ *  replaced has the copy it had before (an earlier copy, the blank or the
+ *  original). Pages it added come out. Nothing is deleted. */
 export function undoAccept(p: WoPackage, x: PendingReturn): WoPackage {
   const pending = (p.pending ?? []).some((r) => r.id === x.id) ? p.pending : [...(p.pending ?? []), x];
   const items = p.items.flatMap((i): PkgItem[] => {
     if (i.signed?.path !== x.path) return [i];
     // It came in as pages of its own: out again.
-    if (i.kind !== "form") return [];
+    if (cameAsNew(i, x.path)) return [];
     const history = (i.history ?? []).slice();
     const before = history.pop();
     return [{ ...i, signed: before, history: history.length ? history : undefined }];

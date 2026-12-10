@@ -26,30 +26,44 @@ export * from "@/lib/woPackagesCore";
 
 // ── Reading and saving ───────────────────────────────────────
 
+// The last copy of each row this page read or wrote, with its time: a save
+// starts from it (one trip to the database, not two) and only reads again
+// when someone saved in between. Dec 10: every edit waited for a read, a
+// write and then a reload of everything, so rows snapped back and jumped.
+const lastSeen = new Map<string, { data: unknown; updatedAt: string | null }>();
+const seenKey = (orgId: string, key: string) => `${orgId}|${key}`;
+
 export async function readConfig<T>(orgId: string, key: string): Promise<{ data: T | null; updatedAt: string | null }> {
   const { data, error } = await supabase.from("org_configurations").select("data, updated_at").eq("org_id", orgId).eq("key", key).maybeSingle();
   if (error) throw new Error(error.message);
   const row = data as { data?: T | null; updated_at?: string | null } | null;
-  return { data: row?.data ?? null, updatedAt: row?.updated_at ?? null };
+  const out = { data: row?.data ?? null, updatedAt: row?.updated_at ?? null };
+  if (out.data !== null) lastSeen.set(seenKey(orgId, key), out);
+  return out;
 }
 
 /** Change a settings row from its latest copy; if someone saved in between,
- *  do it again on theirs (up to 4 times). */
+ *  do it again on theirs (up to 4 times). The first try starts from the copy
+ *  this page last read or wrote, and the write only lands if it still is
+ *  the latest. */
 export async function mutateConfig<T>(orgId: string, key: string, empty: T, fn: (cur: T) => T): Promise<T> {
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const { data, updatedAt } = await readConfig<T>(orgId, key);
+  const sk = seenKey(orgId, key);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const hint = attempt === 0 ? lastSeen.get(sk) : undefined;
+    const { data, updatedAt } = hint && hint.updatedAt ? { data: hint.data as T | null, updatedAt: hint.updatedAt } : await readConfig<T>(orgId, key);
     const next = fn(data ?? empty);
     const now = new Date().toISOString();
     if (updatedAt === null && data === null) {
       const { error } = await supabase.from("org_configurations").insert({ org_id: orgId, key, data: next, updated_at: now });
-      if (!error) return next;
+      if (!error) { lastSeen.set(sk, { data: next, updatedAt: now }); return next; }
       if (!/duplicate|unique|23505/i.test(error.message + (error.code ?? ""))) throw new Error(error.message);
       continue; // someone made it first: do it again on theirs
     }
     const q = supabase.from("org_configurations").update({ data: next, updated_at: now }).eq("org_id", orgId).eq("key", key);
     const { data: rows, error } = await (updatedAt ? q.eq("updated_at", updatedAt) : q.is("updated_at", null)).select("key");
     if (error) throw new Error(error.message);
-    if ((rows ?? []).length) return next;
+    if ((rows ?? []).length) { lastSeen.set(sk, { data: next, updatedAt: now }); return next; }
+    lastSeen.delete(sk); // someone saved in between: read theirs
   }
   throw new Error("Someone else kept saving these packages. Try again in a moment.");
 }
@@ -62,12 +76,35 @@ export function updateKit(orgId: string, by: string | undefined, fn: (k: Package
   return mutateConfig(orgId, KIT_KEY, EMPTY_KIT, (k) => ({ ...fn({ ...EMPTY_KIT, ...k, forms: k.forms ?? [] }), updatedAt: new Date().toISOString(), updatedBy: by }));
 }
 
+// Everything on the page that shows packages (the list, the glance, the
+// scans card, the builder) reads them when one changes: one read for all of
+// them, and the copy a save just wrote is handed out without reading at all.
+const reading = new Map<string, Promise<ProjectPackages>>();
+const justSaved = new Map<string, { at: number; data: ProjectPackages }>();
+const JUST_SAVED_MS = 4000;
+const fullPackages = (data: ProjectPackages | null): ProjectPackages => ({ ...EMPTY_PROJECT_PACKAGES, ...(data ?? {}), packages: data?.packages ?? {} });
+
 export async function loadPackages(orgId: string, projectId: string): Promise<ProjectPackages> {
-  const { data } = await readConfig<ProjectPackages>(orgId, packagesKey(projectId));
-  return { ...EMPTY_PROJECT_PACKAGES, ...(data ?? {}), packages: data?.packages ?? {} };
+  const k = seenKey(orgId, packagesKey(projectId));
+  const fresh = justSaved.get(k);
+  if (fresh && Date.now() - fresh.at < JUST_SAVED_MS) return fresh.data;
+  let p = reading.get(k);
+  if (!p) {
+    p = readConfig<ProjectPackages>(orgId, packagesKey(projectId)).then(({ data }) => fullPackages(data)).finally(() => reading.delete(k));
+    reading.set(k, p);
+  }
+  return p;
 }
-export function updatePackages(orgId: string, projectId: string, fn: (p: ProjectPackages) => ProjectPackages): Promise<ProjectPackages> {
-  return mutateConfig(orgId, packagesKey(projectId), EMPTY_PROJECT_PACKAGES, (p) => fn({ ...EMPTY_PROJECT_PACKAGES, ...p, packages: p.packages ?? {} }));
+export async function updatePackages(orgId: string, projectId: string, fn: (p: ProjectPackages) => ProjectPackages): Promise<ProjectPackages> {
+  const next = await mutateConfig(orgId, packagesKey(projectId), EMPTY_PROJECT_PACKAGES, (p) => fn(fullPackages(p)));
+  justSaved.set(seenKey(orgId, packagesKey(projectId)), { at: Date.now(), data: fullPackages(next) });
+  return next;
+}
+/** Read the packages from the database again, whatever this page last saw
+ *  (a scan sent from the field, a save on another computer). */
+export function forgetPackages(orgId: string, projectId: string) {
+  const k = seenKey(orgId, packagesKey(projectId));
+  justSaved.delete(k);
 }
 /** One package changed (stamped with when). */
 export function updatePackage(orgId: string, projectId: string, key: string, fn: (p: WoPackage) => WoPackage): Promise<ProjectPackages> {

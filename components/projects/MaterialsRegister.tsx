@@ -27,10 +27,13 @@ import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import {
   OWNER_WORD, QUESTION_LIMIT_H, STATUSES, STATUS_WORD, ageWord, arrived, blankMaterial, closed, deleteMaterial, late, listMaterials, nextStatus,
-  parseDay, pastedLines, questionAgeH, questionOpen, saveMaterial, specIncomplete, statusAllowed, summarize, verifyDate, VERIFY_LEAD_DAYS,
+  parseDay, pastedLines, questionAgeH, questionOpen, specIncomplete, statusAllowed, summarize, verifyDate, VERIFY_LEAD_DAYS,
   type Material, type MaterialFields, type MaterialKind, type MaterialStatus, type NewLine, type SavedMaterial, CORRECTION_KIND_WORD, CORRECTION_CAUSE_WORD, newCorrectionId, type Correction, type CorrectionKind, type CorrectionCause, type CorrectedFields,
 } from "@/lib/materials";
 import { appConfirm } from "@/components/providers/DialogProvider";
+import { useToast } from "@/components/providers/ToastProvider";
+import { saveAndTell, toldWords, type Told } from "@/lib/materialNotices";
+import { dayIn, daysBetween, reminderDays } from "@/lib/materialReminders";
 import { sayError } from "@/components/projects/sayError";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { InlineAddRow, type AddField, type AddResult } from "@/components/ui/InlineAddRow";
@@ -129,10 +132,24 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     listMaterials(projectId).then((r) => { setRows(r.rows); setCrewColumn(r.crewColumn); }).catch((e) => { setErr(sayError(e)); setRows((o) => o ?? []); });
   }, [projectId]);
   useEffect(() => { load(); }, [load]);
-  const saved = (s: SavedMaterial) => {
+  // Who each save told (lib/materialNotices): said once for a burst of
+  // saves (a paste, an import), not once a line.
+  const { showToast } = useToast();
+  const toldQueue = React.useRef<Told[]>([]);
+  const toldTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (toldTimer.current) clearTimeout(toldTimer.current); }, []);
+  const saved = (s: SavedMaterial & { told?: Told | null }) => {
     if (s.heldBack.some((h) => h === "crewOwner" || h === "used")) setHeldBack(true);
     if (s.heldBack.some((h) => h === "size" || h === "lineNo" || h === "corrections")) setBomHeld(true);
     if (s.heldBack.includes("verifyBy")) setVerifyHeld(true);
+    if (!s.told) return;
+    toldQueue.current.push(s.told);
+    if (toldTimer.current) clearTimeout(toldTimer.current);
+    toldTimer.current = setTimeout(() => {
+      const w = toldWords(toldQueue.current);
+      toldQueue.current = [];
+      if (w) showToast({ type: w.tone, title: w.title, message: w.message, duration: w.tone === "warning" ? 10_000 : 5_000 });
+    }, 700);
   };
 
   const scoped = useMemo(() => (rows ?? []).filter((r) => !phaseId || r.phaseId === phaseId), [rows, phaseId]);
@@ -175,11 +192,45 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   // The project's people, to pick an owner from (no typing); a name already
   // on a line stays a choice. Reminders reach an owner who is one of them.
   const [people, setPeople] = useState<string[]>([]);
+  // Every name or email someone here goes by (the project's people and the
+  // workspace's): a line's owner among them is reminded; one who isn't,
+  // the panel says so.
+  const [known, setKnown] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     let live = true;
-    listMembers(projectId).then((ms) => { if (live) setPeople([...new Set(ms.map((m) => (m.userName || m.userEmail || "").trim()).filter(Boolean))]); }).catch(() => { /* typed names still work */ });
+    listMembers(projectId).then((ms) => {
+      if (!live) return;
+      setPeople([...new Set(ms.map((m) => (m.userName || m.userEmail || "").trim()).filter(Boolean))]);
+      setKnown((o) => new Set([...o, ...ms.flatMap((m) => [m.userName, m.userEmail]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean)]));
+    }).catch(() => { /* typed names still work */ });
+    void Promise.resolve(supabase.from("org_members").select("email, display_name").eq("org_id", orgId).eq("status", "active")).then(({ data }) => {
+      if (!live) return;
+      const names = ((data ?? []) as Array<{ email: string | null; display_name: string | null }>).flatMap((m) => [m.email, m.display_name]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean);
+      setKnown((o) => new Set([...o, ...names]));
+    }, () => undefined);
     return () => { live = false; };
-  }, [projectId]);
+  }, [projectId, orgId]);
+  // A notice about one line opens on it (?line=<id>): scrolled to, opened
+  // for someone who can change it, and lit for a moment.
+  const [lit, setLit] = useState<string | null>(null);
+  const [wantLine, setWantLine] = useState<string | null>(null);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("line");
+    if (id) setWantLine(id);
+  }, []);
+  useEffect(() => {
+    if (!wantLine || !rows) return;
+    const hit = rows.find((r) => r.id === wantLine);
+    setWantLine(null);
+    if (!hit) return;
+    setFilter("all"); setQ("");
+    setShut((o) => { const n = new Set(o); n.delete(woKey(hit.workOrder)); return n; });
+    if (canManage) setOpenId(hit.id);
+    setLit(hit.id);
+    const t1 = setTimeout(() => document.getElementById(`mat-line-${hit.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 150);
+    const t2 = setTimeout(() => setLit(null), 2_500);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [wantLine, rows, canManage]);
   const owners = useMemo(() => [...new Set([...people, ...(rows ?? []).flatMap((r) => [r.owner.trim(), r.crewOwner.trim()]).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [rows, people]);
   // The work orders a line can go on: the scope's (by number, with what each
   // is), then any on the schedule the scope doesn't have.
@@ -199,7 +250,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
 
   // ── Adding, like a spreadsheet ──
   const addOne = async (l: NewLine) => {
-    saved(await saveMaterial({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(l.workOrder) ?? phaseId), kind, item: l.item, qty: l.qty, workOrder: l.workOrder, needBy: l.needBy } }));
+    saved(await saveAndTell({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(l.workOrder) ?? phaseId), kind, item: l.item, qty: l.qty, workOrder: l.workOrder, needBy: l.needBy } }));
   };
   const onAdd = async (v: Record<string, string>): Promise<string | undefined> => {
     const needBy = v.needBy ? parseDay(v.needBy, todayDay()) : null;
@@ -208,7 +259,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     if (v.verifyBy && !verifyBy) return "Pick the verify-by date on the calendar.";
     const wo = v.workOrder ?? "";
     try {
-      saved(await saveMaterial({ orgId, projectId, actor: me, fields: {
+      saved(await saveAndTell({ orgId, projectId, actor: me, fields: {
         ...blankMaterial(v.phase || phaseOf(wo) || phaseId), kind: v.kind === "offsite" || v.kind === "material" ? v.kind : kind, item: v.item, spec: v.spec ?? "", size: v.size ?? "", qty: v.qty ?? "", workOrder: wo,
         needBy, verifyBy, owner: v.owner ?? "", crewOwner: v.crewOwner ?? "",
       } }));
@@ -233,7 +284,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   // ── One tap on a line: received to checked, checked to used ──
   const step = async (r: Material, to: MaterialStatus) => {
     setStepping(r.id); setLineErr(null);
-    try { saved(await saveMaterial({ id: r.id, orgId, projectId, fields: { ...r, status: to }, was: r, actor: me })); load(); }
+    try { saved(await saveAndTell({ id: r.id, orgId, projectId, fields: { ...r, status: to }, was: r, actor: me })); load(); }
     catch (e) { setLineErr({ id: r.id, text: sayError(e) }); }
     finally { setStepping(null); }
   };
@@ -308,7 +359,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     );
   };
   const panel = (r: Material) => (
-    <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={woValues} owners={owners} phaseOf={phaseOf}
+    <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={woValues} owners={owners} known={known} phaseOf={phaseOf}
       noCrewColumn={crewColumn === false}
       onClose={() => setOpenId(null)}
       onSaved={(s) => { saved(s); setOpenId(null); load(); }}
@@ -323,8 +374,8 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     const isOpen = openId === r.id;
     return (
       <React.Fragment key={r.id}>
-        <tr onClick={() => toggle(r.id)}
-          className={`border-b border-[var(--color-border)] align-top ${canManage ? "cursor-pointer hover:bg-[var(--color-surface-2)]" : ""} ${isOpen ? "bg-[var(--color-surface-2)]" : ""} ${closed(r.status) ? muted : "text-[var(--color-text)]"}`}>
+        <tr id={`mat-line-${r.id}`} onClick={() => toggle(r.id)}
+          className={`border-b border-[var(--color-border)] align-top transition-colors ${canManage ? "cursor-pointer hover:bg-[var(--color-surface-2)]" : ""} ${lit === r.id ? "bg-[var(--color-accent-soft)]" : isOpen ? "bg-[var(--color-surface-2)]" : ""} ${closed(r.status) ? muted : "text-[var(--color-text)]"}`}>
           <td className="pl-5 pr-2 py-2.5 tabular-nums whitespace-nowrap">{r.lineNo ?? ""}</td>
           <td className="px-3 py-2.5 min-w-44">
             {canManage
@@ -349,7 +400,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     const isOpen = openId === r.id;
     const next = stepButton(r);
     return (
-      <li key={r.id} className={isOpen ? "bg-[var(--color-surface-2)]" : ""}>
+      <li key={r.id} id={`mat-line-${r.id}`} className={`transition-colors ${lit === r.id ? "bg-[var(--color-accent-soft)]" : isOpen ? "bg-[var(--color-surface-2)]" : ""}`}>
         <div className="px-4 py-3">
           <button type="button" disabled={!canManage} onClick={() => toggle(r.id)} aria-expanded={canManage ? isOpen : undefined} className={`w-full text-left text-body disabled:cursor-default ${closed(r.status) ? muted : "text-[var(--color-text)]"}`}>
             <span className="flex items-start gap-2"><span className="min-w-0 flex-1 text-reading font-semibold">{r.item}</span><span className={`ui-pill ${statusTone(r.status)}`}>{STATUS_WORD[r.status]}</span></span>
@@ -581,15 +632,15 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
           <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan) => {
             for (const a of plan.add) {
               const no = Number.parseInt(a.row.no, 10);
-              saved(await saveMaterial({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(wo) ?? phaseId), kind: "material", item: a.item, spec: a.spec, size: a.row.size, qty: a.row.qty, lineNo: Number.isFinite(no) ? no : null, workOrder: wo } }));
+              saved(await saveAndTell({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(wo) ?? phaseId), kind: "material", item: a.item, spec: a.spec, size: a.row.size, qty: a.row.qty, lineNo: Number.isFinite(no) ? no : null, workOrder: wo } }));
             }
             for (const c of plan.change) {
-              saved(await saveMaterial({ id: c.line.id, orgId, projectId, actor: me, was: c.line, fields: { ...c.line, ...(c.qty !== undefined ? { qty: c.qty } : {}), ...(c.lineNo !== undefined ? { lineNo: c.lineNo } : {}) } }));
+              saved(await saveAndTell({ id: c.line.id, orgId, projectId, actor: me, was: c.line, fields: { ...c.line, ...(c.qty !== undefined ? { qty: c.qty } : {}), ...(c.lineNo !== undefined ? { lineNo: c.lineNo } : {}) } }));
             }
             load();
           }} />
           <p className="mt-1 text-caption text-[var(--color-text-muted)]">
-            Verify by: when it is to be in hand and checked. Left blank, it is the need-by date less {VERIFY_LEAD_DAYS} days, a default until your turnaround book&apos;s number is in. The warehouse owner gets a reminder in the app from 3 days before it until the line is checked.
+            Verify by: when it is to be in hand and checked. Left blank, it is the need-by date less {VERIFY_LEAD_DAYS} days, a default until your turnaround book&apos;s number is in. The warehouse owner is reminded 3 days before it, on the day, and weekly while it&apos;s late; the line&apos;s people hear when it&apos;s ordered, delivered or checked.
           </p>
         </div>
       )}
@@ -613,9 +664,12 @@ function KindSwitch({ value, onChange }: { value: MaterialKind; onChange: (k: Ma
 }
 
 /** The opened line: every field of the record, grouped, changed in place. */
-function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, phaseOf, noCrewColumn, onClose, onSaved, onRemoved }: {
+function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, known, phaseOf, noCrewColumn, onClose, onSaved, onRemoved }: {
   row: Material; orgId: string; projectId: string; actor: { id: string; name: string | null };
-  phases: ProjectPhase[]; workOrders: string[]; owners: string[]; phaseOf: (wo: string) => string | null;
+  phases: ProjectPhase[]; workOrders: string[]; owners: string[];
+  /** Every name or email someone here goes by (lowercase). */
+  known: Set<string>;
+  phaseOf: (wo: string) => string | null;
   noCrewColumn: boolean;
   onClose: () => void; onSaved: (s: SavedMaterial) => void; onRemoved: () => void;
 }) {
@@ -652,7 +706,7 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, p
       fields = { ...f, corrections: [...(row.corrections ?? []), entry] };
     }
     setBusy("save"); setErr(null);
-    try { onSaved(await saveMaterial({ id: row.id, orgId, projectId, fields, was: row, actor })); }
+    try { onSaved(await saveAndTell({ id: row.id, orgId, projectId, fields, was: row, actor })); }
     catch (e) { setErr(sayError(e)); setBusy(null); }
   };
   const remove = async () => {
@@ -676,6 +730,26 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, p
       {k === "verifyBy" && !f.verifyBy && verifyDate(f) && <span className="block mt-0.5 text-caption text-[var(--color-text-muted)]">{verifyDate(f)} from the need-by date</span>}
     </label>
   );
+  // When the reminders come and to whom, so a date set says what it does.
+  const remindWords = (() => {
+    const d = verifyDate(f);
+    if (!d || f.status === "checked" || closed(f.status)) return null;
+    let tz: string | undefined;
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { tz = undefined; }
+    const today = dayIn(Date.now(), tz);
+    const owner = f.owner.trim();
+    const mine = (n: string) => !!actor.name && n.toLowerCase() === actor.name.trim().toLowerCase();
+    const adder = row.createdBy && row.createdBy === actor.id ? "you" : (row.createdByName || "whoever added the line");
+    const to = owner && (known.size === 0 || known.has(owner.toLowerCase()))
+      ? (mine(owner) ? "you" : owner)
+      : owner ? `${adder}, as nobody here goes by "${owner}"` : `${adder}, as no warehouse owner is named`;
+    const dw = (x: string) => new Date(`${x}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+    const n = daysBetween(today, d);
+    if (n < 0) return `It's late: reminders go to ${to} each week until it's checked.`;
+    const days = reminderDays(d, today);
+    const when = [days.before ? dw(days.before) : null, n === 0 ? "today" : dw(days.on)].filter(Boolean).join(" and ");
+    return `Reminders go to ${to} on ${when}, then weekly from ${dw(days.after)} until it's checked. The line's people hear when it's ordered, delivered or checked.`;
+  })();
   const folded = [f.question, f.answer, f.note].filter((x) => x.trim()).length;
   const changedAt = Number.isFinite(row.updatedAt) ? new Date(row.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : null;
 
@@ -733,6 +807,7 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, p
         <div className="grid gap-3 sm:grid-cols-3">
           {date("verifyBy", "Verify by")}
         </div>
+        {remindWords && <p className="text-caption text-[var(--color-text-muted)]">{remindWords}</p>}
         <div className="grid gap-3 sm:grid-cols-2">
           {text("vendor", f.kind === "material" ? "Supplier" : "Shop")}
           {text("etaNote", "About the date")}

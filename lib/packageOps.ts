@@ -11,22 +11,14 @@
 import { PDFDocument } from "pdf-lib";
 import { supabase } from "@/lib/supabase";
 import { getSignedUrlForPath, deleteFile } from "@/lib/storage";
-import { applyStampToPdfDoc } from "@/lib/stamping";
 import { publicOrigin } from "@/lib/publicOrigin";
-import { assemblePackage, suggestFileName, type CoverPhoto, type PackPart, type KitTemplates } from "@/lib/packagePdf";
-import { coverPhotos, marksToPages, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
+import { workingPaths, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import { letterheadFor } from "@/lib/letterheadStore";
 import { qrStyleFor } from "@/lib/workspaceQr";
-import { stepOutWithDefaults } from "@/lib/stepOut";
-import type { ScopeWO } from "@/lib/woIntake";
-import type { ProjectType } from "@/lib/projectType";
-import { listMaterials, type Material } from "@/lib/materials";
-import { bomLinesFor, bomRows } from "@/lib/bom";
-import { fillBom } from "@/lib/bomForm";
+import { listMaterials } from "@/lib/materials";
+import { buildPackageCore, type BuildDeps, type BuildInput, type Built, type DrawingFile } from "@/lib/packageBuild";
 
-type Mime = PackPart["mime"];
-const mimeOf = (m?: string | null, path?: string): Mime =>
-  m === "image/jpeg" || /\.jpe?g$/i.test(path ?? "") ? "image/jpeg" : m === "image/png" || /\.png$/i.test(path ?? "") ? "image/png" : "application/pdf";
+export type { BuildInput, Built } from "@/lib/packageBuild";
 
 async function authToken(): Promise<string> {
   const { data: { session } } = await supabase.auth.getSession();
@@ -42,48 +34,34 @@ export async function fetchStored(path: string): Promise<Uint8Array> {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-/** A library drawing at its CURRENT revision, stamped for the field (the
- *  verify QR and "check the current revision" footer, like a doc pack). */
-export async function currentDrawing(documentId: string, who: { email?: string | null }): Promise<{ bytes: Uint8Array; versionId: string | null; rev: string | null; label: string }> {
+/** A library drawing's current file, as the signed-in person may read it. */
+async function browserDrawing(documentId: string): Promise<DrawingFile> {
   const { data: d } = await supabase.from("documents").select("id, document_number, title, name, current_version_id").eq("id", documentId).maybeSingle();
   const doc = d as { id: string; document_number: string | null; title: string | null; name: string | null; current_version_id: string | null } | null;
   if (!doc?.current_version_id) throw new Error("That drawing has no current file.");
   const { data: v } = await supabase.from("document_versions").select("id, file_url, revision_label").eq("id", doc.current_version_id).maybeSingle();
   const ver = v as { id: string; file_url: string | null; revision_label: string | null } | null;
   if (!ver?.file_url) throw new Error("That drawing has no current file.");
-  const raw = await fetchStored(ver.file_url);
-  const label = doc.document_number || doc.title || doc.name || "Drawing";
-  try {
-    const single = await PDFDocument.load(raw, { ignoreEncryption: true });
-    await applyStampToPdfDoc(single, {
-      sourceBytes: raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer,
-      userLabel: who.email?.split("@")[0] ?? undefined,
-      email: who.email ?? undefined,
-      timestamp: new Date(),
-      watermarkText: "UNCONTROLLED - WORK PACKAGE",
-      footerNotice: `${label} Rev ${ver.revision_label ?? "?"} at time of print - verify the current revision before use.`,
-      verifyUrl: publicOrigin() ? `${publicOrigin()}/verify/${doc.id}?v=${ver.id}` : undefined,
-    });
-    return { bytes: await single.save(), versionId: ver.id, rev: ver.revision_label, label };
-  } catch {
-    // Not a PDF the stamper can open (an image drawing): as it is.
-    return { bytes: raw, versionId: ver.id, rev: ver.revision_label, label };
-  }
+  return { id: doc.id, label: doc.document_number || doc.title || doc.name || "Drawing", versionId: ver.id, rev: ver.revision_label, path: ver.file_url };
 }
 
 /** How many pages a library drawing's current file has (for the
- *  package's page numbers before it's printed). */
-export async function drawingPages(documentId: string): Promise<number | null> {
-  try {
-    const { data: d } = await supabase.from("documents").select("current_version_id").eq("id", documentId).maybeSingle();
-    const vid = (d as { current_version_id: string | null } | null)?.current_version_id;
-    if (!vid) return null;
-    const { data: v } = await supabase.from("document_versions").select("file_url").eq("id", vid).maybeSingle();
-    const url = (v as { file_url: string | null } | null)?.file_url;
-    if (!url) return null;
-    const bytes = await fetchStored(url);
-    return /\.pdf$/i.test(url.split("?")[0]) || (bytes[0] === 0x25 && bytes[1] === 0x50) ? await pagesOf(bytes, "application/pdf") : 1;
-  } catch { return null; }
+ *  package's page numbers before it's printed). Read once a visit per
+ *  drawing, and a drawing that can't be read isn't fetched again. */
+const pageCounts = new Map<string, Promise<number | null>>();
+export function drawingPages(documentId: string): Promise<number | null> {
+  let p = pageCounts.get(documentId);
+  if (!p) {
+    p = (async () => {
+      try {
+        const d = await browserDrawing(documentId);
+        const bytes = await fetchStored(d.path);
+        return /\.pdf$/i.test(d.path.split("?")[0]) || (bytes[0] === 0x25 && bytes[1] === 0x50) ? await pagesOf(bytes, "application/pdf") : 1;
+      } catch { return null; }
+    })();
+    pageCounts.set(documentId, p);
+  }
+  return p;
 }
 
 /** The QR codes for packages' covers (the project's printed-packages link),
@@ -126,149 +104,34 @@ export function checkQrLands(): Promise<QrCheck> {
 }
 export const packageUrl = (code: string) => `${publicOrigin() || (typeof window !== "undefined" ? window.location.origin : "")}/r/${code}`;
 
-export interface BuildInput {
-  orgId: string;
-  projectId: string;
-  projectName: string;
-  workspace: string;
-  logoUrl?: string | null;
-  pkg: WoPackage;
-  kit: PackageKit;
-  tz?: string;
-  who: { email?: string | null };
-  /** Print the cover's QR (the package's own page). */
-  withQr?: boolean;
-  /** Use the signed copies in place of the blank forms (filing, or a preview). */
-  signed?: boolean;
-  /** The copy being filed: its cover says "Filed". A preview says what the package is. */
-  filing?: boolean;
-  /** Print the package's marks on it (default). Off for the viewer, which
-   *  shows them as marks it can still change. */
-  marks?: boolean;
-  /** The package's work orders as the list has them: the step-out's facts start from them. */
-  group?: ScopeWO[];
-  /** The kind of project: the step-out names its phases for it. */
-  projectType?: ProjectType | null;
-  onStep?: (words: string) => void;
-}
-export interface Built {
-  pdf: Uint8Array;
-  pages: number;
-  fileName: string;
-  /** Drawings printed at a newer revision than the package had: the package
-   *  is updated to them. */
-  drawings: Array<{ id: string; versionId: string | null; rev: string | null }>;
-  /** Items that couldn't be added, in words. */
-  problems: string[];
-  /** What each page is (Assembled.anchors), for the package's marks. */
-  anchors: string[];
-}
-
-/** The package's PDF, in its order. */
-export async function buildPackagePdf(input: BuildInput): Promise<Built> {
-  const { pkg, kit } = input;
-  const say = input.onStep ?? (() => undefined);
-  const problems: string[] = [];
-  const drawings: Built["drawings"] = [];
-  const parts: PackPart[] = [];
-  const formFile = new Map(kit.forms.map((f) => [f.id, f]));
-  // Photos on the generated cover don't print again as pages (a kit's own
-  // cover sheet has no room for them: they print as pages then).
-  const onCover = kit.cover ? [] : coverPhotos(pkg.items);
-  const coverIds = new Set(onCover.map((i) => i.id));
-  // The materials register, read once for the bill of materials.
-  let register: Material[] | null = null;
-  const cover: CoverPhoto[] = [];
-  for (const it of onCover) {
-    try { cover.push({ bytes: await fetchStored(it.path!), mime: mimeOf(it.mime, it.path!) === "image/png" ? "image/png" : "image/jpeg", caption: it.title }); }
-    catch (e) { problems.push(`${it.title} (cover photo): ${(e as Error).message}`); }
-  }
-  const drawingNos: string[] = [];
-  let n = 0;
-  for (const it of pkg.items) {
-    if (coverIds.has(it.id)) continue;
-    n++;
-    say(`Adding ${it.title} (${n} of ${pkg.items.length - coverIds.size})`);
-    try {
-      if (it.kind === "form") {
-        if (input.signed && it.signed) {
-          parts.push({ id: it.id, title: it.title, kind: "form", signed: true, bytes: await fetchStored(it.signed.path), mime: mimeOf(it.signed.mime, it.signed.path) });
-          continue;
-        }
-        const f = it.formId ? formFile.get(it.formId) : undefined;
-        if (!f) { problems.push(`${it.title}: the blank is no longer in the kit`); continue; }
-        // A reference sheet never comes back, so it carries no code.
-        const back = !it.ref && f.returns !== false;
-        // The bill of materials: the register's lines for these work orders, as the register stands now.
-        if (f.bom) {
-          register ??= await listMaterials(input.projectId).then((r) => r.rows).catch((e) => { problems.push(`${it.title}: the materials register didn't load (${(e as Error).message}); printed blank`); return [] as Material[]; });
-          const when = new Date().toLocaleDateString("en-US", { timeZone: input.tz, month: "short", day: "numeric", year: "numeric" });
-          const filled = await fillBom(await fetchStored(f.path), { wo: pkg.wos.join(", "), equipment: pkg.equipment, project: input.projectName, date: when, by: input.who.email ?? "" }, bomRows(bomLinesFor(register, pkg.wos))).catch(() => null);
-          if (filled) { parts.push({ id: it.id, title: it.title, kind: "form", bytes: filled.bytes, mime: "application/pdf", ...(back ? { qr: `pkgform:${pkg.key}:${it.id}` } : {}) }); continue; }
-          problems.push(`${it.title}: no rows the app can fill on it; printed blank`);
-        }
-        parts.push({ id: it.id, title: it.title, kind: "form", bytes: await fetchStored(f.path), mime: "application/pdf", fields: f.fields, ...(back ? { qr: `pkgform:${pkg.key}:${it.id}` } : {}) });
-      } else if (it.kind === "drawing" && it.documentId) {
-        const d = await currentDrawing(it.documentId, input.who);
-        if (d.versionId !== (it.versionId ?? null)) drawings.push({ id: it.id, versionId: d.versionId, rev: d.rev });
-        drawingNos.push(d.label);
-        parts.push({ id: it.id, title: `${d.label}${d.rev ? ` rev ${d.rev}` : ""}`, kind: "drawing", bytes: d.bytes, mime: "application/pdf" });
-      } else {
-        const path = it.signed?.path ?? it.path;
-        if (!path) { problems.push(`${it.title}: no file`); continue; }
-        parts.push({ id: it.id, title: it.title, kind: it.kind === "photo" ? "photo" : "file", bytes: await fetchStored(path), mime: mimeOf(it.signed?.mime ?? it.mime, path) });
-      }
-    } catch (e) {
-      problems.push(`${it.title}: ${(e as Error).message}`);
-    }
-  }
-
-  // The step-out: always page 2, with what the app knows filled in where it's blank.
-  parts.unshift({
-    id: "stepout", title: "Step-out", kind: "stepout", bytes: new Uint8Array(0), mime: "application/pdf",
-    stepOut: stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group: input.group, drawings: drawingNos }),
-  });
-
-  say("Putting the cover and contents together");
-  const templates: KitTemplates = {};
-  if (kit.cover) templates.cover = { bytes: await fetchStored(kit.cover.path), fields: kit.cover.fields };
-  if (kit.toc) templates.toc = { bytes: await fetchStored(kit.toc.path), region: kit.toc.region };
-  // The generated cover sits on the project's letterhead when it has one.
-  // The project's own, else the workspace's (the company's letterhead, saved on another of its projects).
-  const letterhead = kit.cover ? null : (await letterheadFor(input.orgId, input.projectId).catch(() => ({ lh: null }))).lh;
-  let logo: { bytes: Uint8Array; mime: "image/png" | "image/jpeg" } | null = null;
-  if (input.logoUrl && !kit.cover && !letterhead) {
-    try {
-      const res = await fetch(input.logoUrl);
-      const type = res.headers.get("content-type") ?? "";
-      if (res.ok && /png|jpe?g/.test(type)) logo = { bytes: new Uint8Array(await res.arrayBuffer()), mime: /png/.test(type) ? "image/png" : "image/jpeg" };
-    } catch { /* the workspace name instead */ }
-  }
-  let landingUrl: string | null = null;
-  let deskCode: string | null = null;
-  if (input.withQr) {
-    try {
-      const c = await packageCodesWithDesk(input.projectId, [pkg.key]);
-      landingUrl = packageUrl(c.codes[pkg.key]);
-      deskCode = c.desk[pkg.key] ?? null;
-    } catch (e) { problems.push(`The cover's QR: ${(e as Error).message}`); }
-  }
-  const qrStyle = await qrStyleFor(input.orgId);
-  const meta = {
-    workspace: input.workspace, project: input.projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description,
-    printedAt: new Date(), timeZone: input.tz, logo, landingUrl, deskCode, qrStyle, projectType: input.projectType ?? null, preparedBy: input.who.email ?? undefined, letterhead, coverPhotos: cover,
-    status: input.filing || pkg.status === "filed" ? "Filed" : pkg.status === "draft" ? "Draft" : pkg.status === "approved" ? "Approved" : "Issued",
+/** How the app reads what a package needs: as the person signed in. */
+function browserDeps(logoUrl?: string | null): BuildDeps {
+  return {
+    fetchStored,
+    drawing: browserDrawing,
+    materials: (projectId) => listMaterials(projectId).then((r) => r.rows),
+    letterhead: (orgId, projectId) => letterheadFor(orgId, projectId).then((r) => r.lh),
+    qrStyle: (orgId) => qrStyleFor(orgId),
+    codes: async (projectId, key) => {
+      const c = await packageCodesWithDesk(projectId, [key]);
+      return { url: packageUrl(c.codes[key]), desk: c.desk[key] ?? null };
+    },
+    logo: async () => {
+      if (!logoUrl) return null;
+      try {
+        const res = await fetch(logoUrl);
+        const type = res.headers.get("content-type") ?? "";
+        if (res.ok && /png|jpe?g/.test(type)) return { bytes: new Uint8Array(await res.arrayBuffer()), mime: /png/.test(type) ? "image/png" : "image/jpeg" };
+      } catch { /* the workspace name instead */ }
+      return null;
+    },
+    bakeMarks: async (pdf, marks) => (await import("@/lib/markupExport")).bakeMarkupIntoPdf(pdf, marks),
   };
-  const out = await assemblePackage(meta, parts, templates);
-  // The marks drawn on it in the viewer, printed on their sheets.
-  let pdf = out.pdf;
-  const marks = input.marks === false ? {} : marksToPages(pkg.markups, out.anchors);
-  if (Object.keys(marks).length) {
-    say("Adding the marks");
-    try { pdf = await (await import("@/lib/markupExport")).bakeMarkupIntoPdf(out.pdf, marks); }
-    catch (e) { problems.push(`The marks on it: ${(e as Error).message}`); }
-  }
-  return { pdf, pages: out.pages, fileName: suggestFileName(meta), drawings, problems, anchors: out.anchors };
+}
+
+/** The package's PDF, in its order (lib/packageBuild does the work). */
+export function buildPackagePdf(input: BuildInput): Promise<Built> {
+  return buildPackageCore(input, browserDeps(input.logoUrl));
 }
 
 /** Pages a stored file has (for the list), or 1 when it can't be read. */

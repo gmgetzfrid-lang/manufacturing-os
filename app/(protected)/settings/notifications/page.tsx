@@ -26,7 +26,10 @@ interface Prefs {
   email_on_status_change: boolean;
   email_on_watched_activity: boolean;
   email_on_sla_warning: boolean;
-  digest_frequency: "immediate" | "hourly" | "daily" | "never";
+  // The database's own words (its check allows only these): "instant" is
+  // shown as "Right away". Dec 10: the page saved "immediate", which the
+  // database turned down, so the default choice could never be saved.
+  digest_frequency: "instant" | "hourly" | "daily" | "never";
 }
 
 const DEFAULTS: Prefs = {
@@ -36,7 +39,7 @@ const DEFAULTS: Prefs = {
   email_on_status_change: true,
   email_on_watched_activity: true,
   email_on_sla_warning: true,
-  digest_frequency: "immediate",
+  digest_frequency: "instant",
 };
 
 const EVENTS: Array<{ key: keyof Prefs; title: string; hint: string }> = [
@@ -77,7 +80,7 @@ export default function NotificationSettingsPage() {
         email_on_status_change: data.email_on_status_change ?? true,
         email_on_watched_activity: data.email_on_watched_activity ?? true,
         email_on_sla_warning: data.email_on_sla_warning ?? true,
-        digest_frequency: (data.digest_frequency as Prefs["digest_frequency"]) ?? "immediate",
+        digest_frequency: (["instant", "hourly", "daily", "never"] as const).find((v) => v === data.digest_frequency) ?? "instant",
       } : DEFAULTS;
       setPrefs(next);
       setSavedPrefs(next);
@@ -162,20 +165,26 @@ export default function NotificationSettingsPage() {
 
         <Card label="How often">
           <div className={bandSeg} role="radiogroup" aria-label="How often to email">
-            {(["immediate", "hourly", "daily", "never"] as const).map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                role="radio"
-                onClick={() => setPrefs({ ...prefs, digest_frequency: opt })}
-                aria-checked={prefs.digest_frequency === opt}
-                className={bandSegItem(prefs.digest_frequency === opt)}
-              >
-                {opt === "immediate" ? "Right away" : opt[0].toUpperCase() + opt.slice(1)}
-              </button>
-            ))}
+            {/* Only what works: emails go right away, or not at all (an hourly
+                or daily round-up isn't built, so it isn't offered; one saved
+                earlier sends right away, and shows so). */}
+            {(["instant", "never"] as const).map((opt) => {
+              const on = opt === "never" ? prefs.digest_frequency === "never" : prefs.digest_frequency !== "never";
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  role="radio"
+                  onClick={() => setPrefs({ ...prefs, digest_frequency: opt })}
+                  aria-checked={on}
+                  className={bandSegItem(on)}
+                >
+                  {opt === "instant" ? "Right away" : "Never"}
+                </button>
+              );
+            })}
           </div>
-          <p className="mt-2 text-body text-[var(--color-text-muted)]">Only Right away and Never work today. Hourly and daily batching isn&apos;t built yet.</p>
+          <p className="mt-2 text-body text-[var(--color-text-muted)]">The bell in the app always has everything, whichever you pick.</p>
         </Card>
         </PageBody>
     </PageShell>

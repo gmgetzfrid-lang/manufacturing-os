@@ -13,7 +13,7 @@
 // owner + Admin/DocCtrl instead of quietly counting as "done".
 
 import { supabase } from "@/lib/supabase";
-import { notify } from "@/lib/inAppNotifications";
+import { notify, remind } from "@/lib/inAppNotifications";
 import { logAuditAction } from "@/lib/audit";
 import { recordSignature } from "@/lib/eSignatures";
 import { resolveEffectiveOwner, effectiveOwnerForDocument, getOrgControllers } from "@/lib/ownership";
@@ -576,7 +576,9 @@ export async function scanAndNotifyAcks(orgId: string, opts?: { cooldownDays?: n
     const rev = (r.revision_label as string) || "";
     const link = `/documents/${doc.library_id as string}?doc=${r.document_id as string}`;
 
-    await notify({
+    // A reminder refreshes the person's unread one (remind), not another
+    // on the pile: an ask stays until it's done, so every nag used to stack up.
+    await remind({
       orgId, userId: r.assignee_user_id as string, kind: "ack_requested",
       title: `Reminder - acknowledge ${label}${rev ? ` Rev ${rev}` : ""}`,
       body: "You still need to confirm you've read and understood this revision.",

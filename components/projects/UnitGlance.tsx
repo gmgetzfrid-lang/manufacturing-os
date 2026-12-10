@@ -66,10 +66,13 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
   const [scope, setScope] = useState<ScopeState | null | undefined>(undefined);
   const [pkgs, setPkgs] = useState<ProjectPackages | null>(null);
   const [book, setBook] = useState<Codebook>(EMPTY_CODEBOOK);
-  const [rev, setRev] = useState(0);
+  // The scope is read again when the scope changes, the packages when a
+  // package does (each change read both, every time).
+  const [scopeRev, setScopeRev] = useState(0);
+  const [pkgRev, setPkgRev] = useState(0);
   useEffect(() => {
-    const onScope = (e: Event) => { if ((e as CustomEvent).detail === projectId) setRev((r) => r + 1); };
-    const onPkg = (e: Event) => { if ((e as CustomEvent<{ projectId: string }>).detail?.projectId === projectId) setRev((r) => r + 1); };
+    const onScope = (e: Event) => { if ((e as CustomEvent).detail === projectId) setScopeRev((r) => r + 1); };
+    const onPkg = (e: Event) => { if ((e as CustomEvent<{ projectId: string }>).detail?.projectId === projectId) setPkgRev((r) => r + 1); };
     window.addEventListener(SCOPE_CHANGED, onScope);
     window.addEventListener(PACKAGES_CHANGED, onPkg);
     return () => { window.removeEventListener(SCOPE_CHANGED, onScope); window.removeEventListener(PACKAGES_CHANGED, onPkg); };
@@ -77,9 +80,13 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
   useEffect(() => {
     let live = true;
     loadScope(projectId).then((s) => { if (live) setScope(s); }, () => { if (live) setScope(null); });
+    return () => { live = false; };
+  }, [projectId, scopeRev]);
+  useEffect(() => {
+    let live = true;
     loadPackages(orgId, projectId).then((p) => { if (live) setPkgs(p); }, () => undefined);
     return () => { live = false; };
-  }, [orgId, projectId, rev]);
+  }, [orgId, projectId, pkgRev]);
   useEffect(() => {
     let live = true;
     loadCodebook(orgId).then((b) => { if (live) setBook(b); }, () => undefined);

@@ -60,7 +60,9 @@ export type NotificationKind =
   | "security_export"            // (to other Admins/DocCtrl) a full workspace export was run
   | "package_return"             // (to the project's controllers + owner) a scan came back from a package's QR: review it
   | "package_return_abuse"       // (same) someone is guessing the crew code or sending too much
-  | "material_verify";           // (to a material's warehouse owner) it is to be in hand and checked by its date
+  | "material_verify"            // (to a material's warehouse owner) it is to be in hand and checked by its date
+  | "material_status"            // (to a material line's people) it was ordered, delivered, checked, short...
+  | "material_assigned";         // (to the person named) you are a material line's warehouse or crew owner
 
 export interface NotificationInput {
   orgId: string;

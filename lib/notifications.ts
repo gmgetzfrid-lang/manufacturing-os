@@ -13,6 +13,7 @@
 
 import { supabase } from "@/lib/supabase";
 import { orIlike } from "@/lib/orFilter";
+import { emailWanted } from "@/lib/emailPrefs";
 
 export type QueueEmailInput = {
   orgId: string;
@@ -57,9 +58,9 @@ export async function queueEmail(input: QueueEmailInput): Promise<void> {
       .eq("user_id", input.toUserId)
       .maybeSingle();
 
-    if (prefs?.email_enabled === false) return;
-    if (prefs?.digest_frequency === "never") return;
-    if (!shouldSendForEvent(prefs, input.eventType)) return;
+    // (Read with the sender's own session, this finds only their own
+    // settings; the sender checks everyone's again before sending.)
+    if (!emailWanted(prefs, input.eventType)) return;
 
     // Dedupe: if the same recipient got the same event for the same resource
     // within the last 60 seconds, suppress this one (prevents burst-spam when
@@ -145,25 +146,6 @@ export async function queueExternalEmail(input: QueueExternalEmailInput): Promis
   void kickEmailDrain().then((r) => {
     if (r && !r.ok) console.warn(`send-queued kick returned HTTP ${r.status}; queued for cron retry`);
   });
-}
-
-function shouldSendForEvent(
-  prefs: Record<string, unknown> | null,
-  eventType: string
-): boolean {
-  if (!prefs) return true;
-  switch (eventType) {
-    case "comment_mention":           return prefs.email_on_mention !== false;
-    case "assignment":
-    case "engineer_review_requested": return prefs.email_on_assignment !== false;
-    case "ticket_status_changed":
-    case "ticket_approved":
-    case "ticket_revision_requested":
-    case "ticket_closed":             return prefs.email_on_status_change !== false;
-    case "watcher_activity":          return prefs.email_on_watched_activity !== false;
-    case "sla_warning":               return prefs.email_on_sla_warning !== false;
-    default:                          return true;
-  }
 }
 
 // ─── MENTION PARSING ─────────────────────────────────────────────────────

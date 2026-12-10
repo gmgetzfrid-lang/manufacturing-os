@@ -62,7 +62,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={toast.id}
             className="
- pointer-events-auto w-80 p-4 rounded-xl shadow-lg border animate-in slide-in-from-right-full fade-in duration-300
+ pointer-events-auto w-80 max-w-full p-4 rounded-xl shadow-lg border animate-in slide-in-from-right-full fade-in duration-300
               flex items-start gap-3 bg-[var(--color-surface)] border-[var(--color-border)] text-[var(--color-text)]
             "
           >
@@ -98,9 +98,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 {toast.action.label}
               </button>
             )}
-            <button 
+            <button
+              type="button"
+              aria-label="Close"
               onClick={() => removeToast(toast.id)}
-              className="text-[var(--color-text-faint)] hover:text-[var(--color-text)] transition-colors"
+              className="shrink-0 -m-1.5 p-1.5 pointer-coarse:-m-[14px] pointer-coarse:p-[14px] rounded-lg text-[var(--color-text-faint)] hover:text-[var(--color-text)] transition-colors"
             >
               <X className="w-4 h-4" />
             </button>

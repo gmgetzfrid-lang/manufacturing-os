@@ -1,13 +1,14 @@
 // POST /api/package-returns/upload  (multipart)
 //   c (package code) or t (returns link token), key (the package),
-//   itemId (the blank form it's for, or "add" for pages to add),
+//   itemId (the page it takes the place of: a blank form, a drawing, a file
+//   or a photo in the package; or "add" for pages to add),
 //   title (for added pages), name and company (who's sending),
 //   crew (the crew code, when the project asks for one), file (PDF, JPEG
 //   or PNG; a phone scan is a PDF), website (left empty by people).
 //
 // No account. Nothing sent here changes the package: it waits in the
 // package's review list until someone on the project team accepts it
-// (then it takes its blank's place, and the copy it replaces is kept) or
+// (then it takes that page's place, and the copy it replaces is kept) or
 // rejects it (then it's deleted). Nothing is ever deleted by a send.
 //
 // The guard (lib/returnsGuard) comes first: a network that keeps failing is
@@ -21,8 +22,8 @@ import { randomUUID } from "crypto";
 import { r2, R2_BUCKET } from "@/lib/r2";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { openReturns, readPackagesAdmin, updatePackageAdmin, visiblePackages } from "@/lib/packageReturnsServer";
-import { LIMITS, cleanText, cleanToPdf, clientIp, crewCodeMatches, crewTallies, crewVerdict, ipHash, networkBlocked, recordEvent, sendTallies, sendVerdict, tally, tellTeam } from "@/lib/returnsGuard";
-import { sendState, type PendingReturn } from "@/lib/woPackagesCore";
+import { LIMITS, cleanText, cleanToPdf, clientIp, crewGate, ipHash, networkBlocked, recordEvent, sendTallies, sendVerdict, tally, tellTeam } from "@/lib/returnsGuard";
+import { copyWord, replaceable, sendState, type PendingReturn } from "@/lib/woPackagesCore";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -69,28 +70,12 @@ export async function POST(req: NextRequest) {
   if (!pkg) { await recordEvent({ ...ev, kind: "bad_code", sender, detail: "no such package" }); return bad("That package isn't open for returns.", 404); }
   const state = sendState(pkg, all.returns, only ? version : null);
   if (!state.open) return bad(state.why ?? "This package isn't taking scans now.", 403);
-  const target = itemId === "add" ? null : pkg.items.find((i) => i.id === itemId && i.kind === "form" && !i.ref);
-  if (itemId !== "add" && !target) return bad("That form isn't in the package.", 404);
+  const target = itemId === "add" ? null : pkg.items.find((i) => i.id === itemId && replaceable(i));
+  if (itemId !== "add" && !target) return bad("That page isn't in the package any more. Check the page again and pick it once more.", 404);
 
   // 6. The crew code, when the project asks for one: tries are counted.
-  const crew = all.returns?.crew;
-  if (crew) {
-    const t = await crewTallies(ip, link.project_id);
-    const locked = crewVerdict(t.ip15m, t.project1h);
-    if (locked) return bad(locked.why, locked.status);
-    if (!crewCodeMatches(form.get("crew"), crew)) {
-      await recordEvent({ ...ev, package_key: key, kind: "bad_crew_code", sender });
-      // The project's code being guessed: the team is told once, as it locks.
-      if (t.project1h + 1 === LIMITS.crewTriesPerProjectHour) {
-        await tellTeam(link.org_id, link.project_id, {
-          kind: "package_return_abuse", title: "Someone is guessing your crew code",
-          body: `${LIMITS.crewTriesPerProjectHour} wrong crew codes in the last hour. Sending is locked for an hour. If it isn't your crews, make a new code (Work order packages, QR security).`,
-          link: `/projects/${link.project_id}?tab=plan`, actor: sender,
-        });
-      }
-      return bad("That crew code isn't right. Ask your project contact for it.", 403);
-    }
-  }
+  const refusedCrew = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: key, crew: all.returns?.crew, code: form.get("crew"), sender });
+  if (refusedCrew) return bad(refusedCrew.why, refusedCrew.status);
 
   // 7. The counts: per network, per sheet, per project, per package.
   const file = form.get("file");
@@ -142,7 +127,9 @@ export async function POST(req: NextRequest) {
   await tellTeam(link.org_id, link.project_id, {
     kind: "package_return",
     title: `To review: ${title}, ${woWords}`,
-    body: `${sender} sent ${itemId === "add" ? "pages to add" : "a signed copy"} for ${pkg.equipment}. It changes nothing until you accept it.`,
+    body: itemId === "add"
+      ? `${sender} sent pages to add for ${pkg.equipment}. It changes nothing until you accept it.`
+      : `${sender} sent ${copyWord(target!).one} of ${target!.title} for ${pkg.equipment}, to take its place. It changes nothing until you accept it.`,
     link: `/projects/${link.project_id}?tab=plan&package=${encodeURIComponent(key)}&review=${encodeURIComponent(waiting.id)}`, actor: sender,
     metadata: { packageKey: key, itemId, pendingId: waiting.id },
   });
@@ -151,5 +138,5 @@ export async function POST(req: NextRequest) {
     user_id: null, user_email: null, details: { key, itemId, title, by: sender, pages: cleaned.pages, via: only ? "qr" : "link" },
   }).then(() => undefined, () => undefined);
 
-  return NextResponse.json({ ok: true, message: `Sent. ${title} is waiting for the project team to check it.` });
+  return NextResponse.json({ ok: true, id: waiting.id, at, pages: cleaned.pages, message: `Sent. ${title} is waiting for the project team to check it.` });
 }

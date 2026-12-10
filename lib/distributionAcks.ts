@@ -12,7 +12,7 @@
 // applied.
 
 import { supabase } from "@/lib/supabase";
-import { notify } from "@/lib/inAppNotifications";
+import { notify, remind } from "@/lib/inAppNotifications";
 import { emit } from "@/lib/notify/dispatch";
 
 export interface DistributionAck {
@@ -255,7 +255,9 @@ export async function scanDistributionAcks(orgId: string, opts?: {
     const label = (doc?.document_number as string) || (doc?.title as string) || (doc?.name as string) || "Document";
     const link = doc?.library_id ? `/documents/${doc.library_id as string}?doc=${docId}&ask=dist` : undefined;
     if (!recentlyNagged.has(`${r.recipient_user_id as string}:${docId}`)) {
-      sends.push(() => notify({
+      // A reminder refreshes the person's unread one (remind), not another
+      // on the pile: an ask stays until it's done, so every nag used to stack up.
+      sends.push(() => remind({
         orgId,
         userId: r.recipient_user_id as string,
         kind: "ack_requested",

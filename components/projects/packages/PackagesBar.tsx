@@ -8,11 +8,11 @@
 // job, or file every one whose forms are all back. The rest (the kit, a
 // contractor's returns link, the network folder) is under its menu.
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { FileStack, FolderOpen, Link2, Printer, Settings2, ShieldCheck } from "lucide-react";
-import { PDFDocument } from "pdf-lib";
 import { Button } from "@/components/ui/Button";
-import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
+import type { ShownPdf } from "@/components/projects/packages/PackagePdfView";
 import ReturnsSecurity from "@/components/projects/packages/ReturnsSecurity";
 import MoreMenu from "@/components/ui/MoreMenu";
 import { ErrorNote } from "@/components/ui/ErrorNote";
@@ -26,9 +26,12 @@ import {
   joinPath, packageStage, sayPackagesChanged, updatePackages,
   type PackageKit, type ProjectPackages,
 } from "@/lib/woPackages";
-import {
-  buildPackagePdf, canWriteToFolder, deleteWorkingCopies, printPdf, projectFolder, withDrawings, writeToFolder,
-} from "@/lib/packageOps";
+import type { Built } from "@/lib/packageOps";
+
+// The PDF tools load just after the page (they were part of it, on every
+// tab): ready by the time Print or File is pressed.
+const PackagePdfView = dynamic(() => import("@/components/projects/packages/PackagePdfView"), { ssr: false });
+const ops = () => import("@/lib/packageOps");
 
 export default function PackagesBar({
   orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, items, kit, all, onOpenKit,
@@ -48,7 +51,8 @@ export default function PackagesBar({
   const [folder, setFolder] = useState(all.folder ?? "");
   // The approved packages as one file, shown with Print; marked printed
   // when it's printed or saved.
-  type Done = Array<{ key: string; drawings: Awaited<ReturnType<typeof buildPackagePdf>>["drawings"] }>;
+  type Done = Array<{ key: string; drawings: Built["drawings"] }>;
+  useEffect(() => { const t = window.setTimeout(() => { void ops(); }, 1200); return () => window.clearTimeout(t); }, []);
   const [shown, setShown] = useState<(ShownPdf & { done: Done }) | null>(null);
 
   const groups = groupsWithPackages(items, all.packages);
@@ -68,6 +72,7 @@ export default function PackagesBar({
   const printApproved = async () => {
     setBusy("Putting the packages together"); setError(null); setNote(null);
     try {
+      const [{ PDFDocument }, { buildPackagePdf }] = await Promise.all([import("pdf-lib"), ops()]);
       const merged = await PDFDocument.create();
       const done: Done = [];
       const problems: string[] = [];
@@ -88,6 +93,7 @@ export default function PackagesBar({
   };
   const markPrinted = async (done: Done) => {
     try {
+      const { withDrawings } = await ops();
       const at = new Date().toISOString();
       await updatePackages(orgId, projectId, (all2) => {
         const next = { ...all2.packages };
@@ -103,6 +109,7 @@ export default function PackagesBar({
   const fileComplete = async () => {
     const path = (all.folder ?? "").trim();
     if (!path) { setPanel("folder"); setError("Set the network folder first: the app keeps each file's path in it."); return; }
+    const { buildPackagePdf, canWriteToFolder, deleteWorkingCopies, projectFolder, writeToFolder } = await ops();
     if (!canWriteToFolder()) { setError("This browser can't write into a folder. Open each package and file it (it downloads to save there). Chrome and Edge can do them all at once."); return; }
     setError(null); setNote(null);
     const dir = await projectFolder(projectId);
@@ -207,7 +214,7 @@ export default function PackagesBar({
       )}
       {panel === "security" && <ReturnsSecurity projectId={projectId} all={all} onClose={() => setPanel(null)} />}
       {shown && <PackagePdfView shown={shown} onClose={() => setShown(null)} onPrinted={() => markPrinted(shown.done)}
-        primary={{ label: "Print", icon: Printer, prints: true, run: async (pdf) => { await printPdf(pdf); await markPrinted(shown.done); setShown(null); } }} />}
+        primary={{ label: "Print", icon: Printer, prints: true, run: async (pdf) => { await (await ops()).printPdf(pdf); await markPrinted(shown.done); setShown(null); } }} />}
     </section>
   );
 }

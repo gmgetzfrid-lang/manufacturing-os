@@ -96,6 +96,8 @@ export interface MaterialFields {
 }
 export interface Material extends MaterialFields {
   id: string; orgId: string; projectId: string;
+  /** Who put it on the register (their account), when known. */
+  createdBy?: string | null;
   createdByName: string | null; createdAt: number; updatedByName: string | null; updatedAt: number;
 }
 
@@ -293,7 +295,7 @@ interface Row {
   id: string; org_id: string; project_id: string; phase_id: string | null; kind: string; item: string; spec: string | null; spec_missing: string | null;
   qty: string | null; size?: string | null; line_no?: number | null; corrections?: unknown; work_order: string | null; owner: string | null; crew_owner?: string | null; vendor: string | null; status: string; need_by: string | null; verify_by?: string | null; eta: string | null; eta_note: string | null;
   question: string | null; question_at: string | null; question_by: string | null; answer: string | null; note: string | null;
-  created_by_name: string | null; created_at: string; updated_by_name: string | null; updated_at: string;
+  created_by?: string | null; created_by_name: string | null; created_at: string; updated_by_name: string | null; updated_at: string;
 }
 export function materialFromRow(r: Row): Material {
   return {
@@ -304,7 +306,7 @@ export function materialFromRow(r: Row): Material {
     status: (STATUSES as string[]).includes(r.status) ? (r.status as MaterialStatus) : "to_specify",
     needBy: r.need_by, verifyBy: r.verify_by ?? null, eta: r.eta, etaNote: r.eta_note ?? "", question: r.question ?? "", questionAt: r.question_at ? Date.parse(r.question_at) : null, questionBy: r.question_by,
     answer: r.answer ?? "", note: r.note ?? "",
-    createdByName: r.created_by_name, createdAt: Date.parse(r.created_at), updatedByName: r.updated_by_name, updatedAt: Date.parse(r.updated_at),
+    createdBy: r.created_by ?? null, createdByName: r.created_by_name, createdAt: Date.parse(r.created_at), updatedByName: r.updated_by_name, updatedAt: Date.parse(r.updated_at),
   };
 }
 

@@ -25,6 +25,7 @@
 import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "crypto";
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFStream, type PDFPage } from "pdf-lib";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import type { ReturnsSettings } from "@/lib/woPackagesCore";
 
 export const LIMITS = {
   fileBytes: 25 * 1024 * 1024,
@@ -44,6 +45,10 @@ export const LIMITS = {
   crewTriesPerIp15m: 5,
   crewTriesPerProjectHour: 30,
   viewsPerIpMinute: 60,
+  /** The latest package built for a phone (heavy): per network, per sheet, per project. */
+  buildsPerIpHour: 12,
+  buildsPerLinkHour: 40,
+  buildsPerProjectDay: 400,
   /** Limits hit on one sheet in an hour before the team is told (once). */
   floodNoticeAt: 3,
 } as const;
@@ -219,7 +224,11 @@ export async function cleanToPdf(bytes: Uint8Array): Promise<{ pdf: Uint8Array; 
 
 // ── The log, and the counts ──────────────────────────────────────────
 
-export type EventKind = "send" | "bad_code" | "bad_crew_code" | "bad_file" | "limited" | "blocked" | "bot";
+/** "unlock": a crew code given right (the page's first step); "view": the
+ *  latest package built for someone in the field. Both need the log's
+ *  newer kinds (20261210_package_return_events_view.sql); until that runs
+ *  they're counted in this server's memory. */
+export type EventKind = "send" | "bad_code" | "bad_crew_code" | "bad_file" | "limited" | "blocked" | "bot" | "unlock" | "view";
 export interface ReturnEvent {
   ip_hash: string; kind: EventKind;
   org_id?: string | null; project_id?: string | null; link_id?: string | null; package_key?: string | null;
@@ -227,6 +236,9 @@ export interface ReturnEvent {
 }
 const mem: Array<ReturnEvent & { at: number }> = [];
 let noTable = false;
+/** Kinds the log's table turns down (its older check, before the SQL that
+ *  adds them): counted from this server's memory instead. */
+const memOnly = new Set<EventKind>();
 const missing = (e: { code?: string; message?: string } | null) => !!e && (e.code === "42P01" || e.code === "PGRST205" || /package_return_events/.test(e.message ?? "") && /does not exist|schema cache|not find/i.test(e.message ?? ""));
 
 export async function recordEvent(e: ReturnEvent): Promise<void> {
@@ -238,6 +250,7 @@ export async function recordEvent(e: ReturnEvent): Promise<void> {
     package_key: e.package_key ?? null, bytes: Math.max(0, Math.round(e.bytes ?? 0)), sender: e.sender ?? null, detail: e.detail?.slice(0, 300) ?? null,
   });
   if (missing(error)) { noTable = true; return; }
+  if (error && (error.code === "23514" || /check constraint/i.test(error.message ?? ""))) { memOnly.add(e.kind); return; }
   // Now and then, the old rows go (90 days).
   if (Math.random() < 0.005) {
     void supabaseAdmin.from("package_return_events").delete().lt("created_at", new Date(Date.now() - 90 * DAY).toISOString()).then(() => undefined, () => undefined);
@@ -250,6 +263,15 @@ type Where = Partial<Pick<ReturnEvent, "ip_hash" | "link_id" | "project_id" | "p
  *  over any limit anyway, so it counts as the most). */
 export async function tally(where: Where, kinds: EventKind[], ms: number, withBytes = false): Promise<{ n: number; bytes: number }> {
   const since = Date.now() - ms;
+  // Kinds the table won't keep yet: from memory, with the rest from the table.
+  const inMem = kinds.filter((k) => memOnly.has(k));
+  if (inMem.length && !noTable) {
+    const rest = kinds.filter((k) => !memOnly.has(k));
+    const fromMem = memTally(where, inMem, since);
+    if (!rest.length) return fromMem;
+    const fromTable = await tally(where, rest, ms, withBytes);
+    return { n: fromTable.n + fromMem.n, bytes: fromTable.bytes + fromMem.bytes };
+  }
   if (!noTable) {
     const sinceIso = new Date(since).toISOString();
     let q = supabaseAdmin.from("package_return_events").select("id", { count: "exact", head: true }).in("kind", kinds).gte("created_at", sinceIso);
@@ -268,6 +290,9 @@ export async function tally(where: Where, kinds: EventKind[], ms: number, withBy
     }
     if (missing(error)) noTable = true;
   }
+  return memTally(where, kinds, since);
+}
+function memTally(where: Where, kinds: EventKind[], since: number): { n: number; bytes: number } {
   const rows = mem.filter((r) => r.at >= since && kinds.includes(r.kind) && Object.entries(where).every(([k, v]) => !v || (r as unknown as Record<string, unknown>)[k] === v));
   return { n: rows.length, bytes: rows.reduce((a, r) => a + (r.bytes ?? 0), 0) };
 }
@@ -319,6 +344,41 @@ export async function networkBlocked(ip: string): Promise<boolean> {
 export async function crewTallies(ip: string, projectId: string): Promise<{ ip15m: number; project1h: number }> {
   const [a, b] = await Promise.all([tally({ ip_hash: ip }, ["bad_crew_code"], 15 * MIN), tally({ project_id: projectId }, ["bad_crew_code"], HOUR)]);
   return { ip15m: a.n, project1h: b.n };
+}
+
+/** The crew code, when the project asks for one. Every step past the first
+ *  look goes through it (the page's Continue, a send, the latest package, a
+ *  blank to fill in), and every wrong try counts: 5 from one network waits
+ *  15 minutes, 30 on a project in an hour locks the code for an hour and
+ *  tells the team, once. Null: let them through (or no code is asked). */
+export async function crewGate(a: {
+  ip: string; orgId: string; projectId: string; linkId: string; packageKey?: string | null;
+  crew: ReturnsSettings["crew"] | undefined; code: unknown; sender?: string | null;
+}): Promise<{ why: string; status: number } | null> {
+  if (!a.crew) return null;
+  const t = await crewTallies(a.ip, a.projectId);
+  const locked = crewVerdict(t.ip15m, t.project1h);
+  if (locked) return { why: locked.why, status: locked.status };
+  if (crewCodeMatches(a.code, a.crew)) return null;
+  await recordEvent({ ip_hash: a.ip, org_id: a.orgId, project_id: a.projectId, link_id: a.linkId, package_key: a.packageKey ?? null, kind: "bad_crew_code", sender: a.sender ?? null });
+  if (t.project1h + 1 === LIMITS.crewTriesPerProjectHour) {
+    await tellTeam(a.orgId, a.projectId, {
+      kind: "package_return_abuse", title: "Someone is guessing your crew code",
+      body: `${LIMITS.crewTriesPerProjectHour} wrong crew codes in the last hour. The code is locked for an hour. If it isn't your crews, make a new code (Work order packages, QR security).`,
+      link: `/projects/${a.projectId}?tab=plan`, actor: a.sender ?? undefined,
+    });
+  }
+  return { why: "That crew code isn't right. Ask your project contact for it.", status: 403 };
+}
+
+/** Whether the latest package may be built for one more phone now. */
+export async function buildVerdict(ip: string, linkId: string, projectId: string): Promise<{ why: string; status: number } | null> {
+  const [a, b, c] = await Promise.all([
+    tally({ ip_hash: ip }, ["view"], HOUR), tally({ link_id: linkId }, ["view"], HOUR), tally({ project_id: projectId }, ["view"], DAY),
+  ]);
+  if (a.n >= LIMITS.buildsPerIpHour) return { why: "This phone has opened the package many times this hour. Wait a while, or use the copy you have open.", status: 429 };
+  if (b.n >= LIMITS.buildsPerLinkHour || c.n >= LIMITS.buildsPerProjectDay) return { why: "The package has been opened too many times from this QR for now. Try again in an hour, or ask your project contact.", status: 429 };
+  return null;
 }
 
 // ── Looking (no log: a page view writes nothing) ─────────────────────

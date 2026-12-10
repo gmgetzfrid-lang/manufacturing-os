@@ -1213,7 +1213,7 @@ html.vt-on .side-marker { view-transition-name: side-marker; }
 }
 .ui-chip:hover { color: var(--color-text); border-color: var(--color-border-control); }
 .ui-chip:active { transform: scale(0.97); }
-.ui-chip[aria-pressed="true"] {
+.ui-chip[aria-pressed="true"], .ui-chip[role="radio"][aria-checked="true"] {
   color: var(--color-text);
   background: color-mix(in srgb, var(--color-current) 9%, var(--color-surface));
   border-color: color-mix(in srgb, var(--color-current) 50%, transparent);

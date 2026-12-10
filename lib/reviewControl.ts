@@ -13,7 +13,7 @@
 // upload + draft-version creation live in lib/revisions.ts (submitForReview).
 
 import { supabase } from "@/lib/supabase";
-import { notify } from "@/lib/inAppNotifications";
+import { notify, remind } from "@/lib/inAppNotifications";
 import { logAuditAction } from "@/lib/audit";
 import { recordSignature } from "@/lib/eSignatures";
 import { effectiveOwnerForDocument, resolveEffectiveOwner, getOrgControllers } from "@/lib/ownership";
@@ -565,7 +565,9 @@ export async function scanReviews(orgId: string, opts?: { cooldownDays?: number 
     if (r.notified_at && now - new Date(r.notified_at as string).getTime() < cooldownMs) continue;
 
     work.push(async () => {
-      await notify({
+      // A reminder refreshes the person's unread one (remind), not another
+      // on the pile: an ask stays until it's done, so every nag used to stack up.
+      await remind({
         orgId, userId: r.reviewer_user_id as string, kind: "review_requested",
         title: `Reminder - review ${label}`,
         body: "A draft revision is still waiting on your sign-off.",

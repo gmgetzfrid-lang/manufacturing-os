@@ -46,15 +46,20 @@ export type StampOptions = {
   verifyUrl?: string;
   /** The QR's look (lib/brandQr); the open workspace's when not given. */
   qrStyle?: QrStyle | null;
+  /** IANA time zone for the stamped times (a server has none of its own:
+   *  the project's). The device's when not given. */
+  timeZone?: string;
   /** The original PDF bytes. When provided (and a DOM exists), each page is
    *  rasterized at thumbnail size to find its empty regions so the QR and
    *  footer land where the drawing ISN'T. Omit → conventional placements. */
   sourceBytes?: ArrayBuffer | Uint8Array;
 };
 
-function formatDate(d?: Date | null) {
+function formatDate(d?: Date | null, timeZone?: string) {
   if (!d) return "";
-  return d.toLocaleString();
+  if (!timeZone) return d.toLocaleString();
+  try { return d.toLocaleString("en-US", { timeZone, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }); }
+  catch { return d.toLocaleString(); }
 }
 
 function buildStampText(opts: StampOptions) {
@@ -62,8 +67,8 @@ function buildStampText(opts: StampOptions) {
   if (opts.watermarkText) parts.push(opts.watermarkText);
   if (opts.userLabel) parts.push(opts.userLabel);
   if (opts.email) parts.push(opts.email);
-  if (opts.timestamp) parts.push(`Downloaded: ${formatDate(opts.timestamp)}`);
-  if (opts.expiresAt) parts.push(`Expires: ${formatDate(opts.expiresAt)}`);
+  if (opts.timestamp) parts.push(`Downloaded: ${formatDate(opts.timestamp, opts.timeZone)}`);
+  if (opts.expiresAt) parts.push(`Expires: ${formatDate(opts.expiresAt, opts.timeZone)}`);
   return parts.filter(Boolean).join(" • ");
 }
 
@@ -212,7 +217,7 @@ function drawFooter(input: {
   const maxLineW = width - marginX * 2 - qrReserve;
   const xStart = marginX + (qrOnThisEdge && qrOnLeft ? qrReserve : 0);
 
-  const mainText = `UNCONTROLLED COPY • Downloaded: ${formatDate(opts.timestamp)} • Do Not Distribute`;
+  const mainText = `UNCONTROLLED COPY • Downloaded: ${formatDate(opts.timestamp, opts.timeZone)} • Do Not Distribute`;
   const mainLines = wrapToWidth(mainText, maxLineW, (s) => font.widthOfTextAtSize(s, mainSize));
   const noticeLines = opts.footerNotice
     ? wrapToWidth(opts.footerNotice, maxLineW, (s) => font.widthOfTextAtSize(s, noticeSize))

@@ -1,36 +1,34 @@
 // GET /api/package-returns/blank?c=<package code>&item=<form item id>
 //     (or ?t=<returns link token>&key=<package key>&item=...)
 //
+// With &fill=1 the answer is JSON { pdf (base64), fields, name }: the same
+// blank and where each box on it sits, to fill in and sign on the phone
+// (components/projects/packages/FillAndSign).
+//
 // One blank form from a package, for someone filling it in on a computer:
 // the same sheet the package prints (its header filled in, the bill of
 // materials filled from the register), with the form's code on every page
 // as a QR, as hidden text and in the file's keywords. A copy filled in and
 // saved, or printed to PDF, then sorts itself back to this form when it's
-// dropped on the package's page. Only forms of a package the code opens.
+// dropped on the package's page. Only forms of a package the code opens,
+// and only with the crew code (header x-crew-code) when the project has one.
 
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { fetchBytes } from "@/lib/r2Bytes";
-import { fetchAllRows } from "@/lib/fetchAllRows";
 import { openReturns, readPackagesAdmin, visiblePackages } from "@/lib/packageReturnsServer";
-import { clientIp, ipHash, networkBlocked, recordEvent, viewAllowed } from "@/lib/returnsGuard";
+import { clientIp, crewGate, ipHash, networkBlocked, recordEvent, viewAllowed } from "@/lib/returnsGuard";
 import { EMPTY_KIT, KIT_KEY, type PackageKit } from "@/lib/woPackagesCore";
-import { formPdf, type PackPart } from "@/lib/packagePdf";
+import { formPdfWithFields, type PackPart } from "@/lib/packagePdf";
+import type { FormBox } from "@/lib/formFields";
 import { qrInks } from "@/lib/brandColors";
-import { materialFromRow, type Material } from "@/lib/materials";
+import { registerOf } from "@/lib/packageBuildServer";
 import { bomLinesFor, bomRows } from "@/lib/bom";
 import { fillBom } from "@/lib/bomForm";
 
 export const runtime = "nodejs";
 
 const fail = (error: string, status: number) => NextResponse.json({ error }, { status });
-
-/** The register's lines for the project, as the app reads them (the table and the ones kept on the project). */
-async function registerOf(projectId: string, keptRows: unknown): Promise<Material[]> {
-  const { rows } = await fetchAllRows<unknown>((from, to) => supabaseAdmin.from("project_materials").select("*").eq("project_id", projectId).order("created_at").order("id").range(from, to));
-  const kept = Array.isArray(keptRows) ? keptRows.filter((r) => r && typeof (r as { id?: unknown }).id === "string" && typeof (r as { item?: unknown }).item === "string") : [];
-  return [...rows, ...kept].map((r) => materialFromRow(r as Parameters<typeof materialFromRow>[0]));
-}
 
 /** A file name a computer keeps: letters, numbers, spaces and a few marks. */
 const fileWord = (s: string) => s.replace(/[^\w .()-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
@@ -54,6 +52,9 @@ export async function GET(req: NextRequest) {
   if (!pkg) return fail("This package isn't open here any more. Ask your project contact.", 404);
   const it = pkg.items.find((i) => i.id === itemId && i.kind === "form" && !i.ref);
   if (!it) return fail("That form isn't in this package any more.", 404);
+  // The crew code, when the project asks for one: a header, never in the address.
+  const refusedCrew = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: key, crew: all.returns?.crew, code: req.headers.get("x-crew-code") });
+  if (refusedCrew) return fail(refusedCrew.why, refusedCrew.status);
 
   const [{ data: kitRow }, { data: project }, { data: org }, { data: brandRow }] = await Promise.all([
     supabaseAdmin.from("org_configurations").select("data").eq("org_id", link.org_id).eq("key", KIT_KEY).maybeSingle(),
@@ -84,19 +85,26 @@ export async function GET(req: NextRequest) {
     } catch { /* the blank sheet */ }
   }
   const palette = (brandRow?.data as { palette?: { primary?: string; secondary?: string; deep?: string } | null } | null)?.palette;
-  const part: PackPart = { id: it.id, title: it.title, kind: "form", bytes, mime: "application/pdf", fields, ...(qr ? { qr } : {}) };
+  const part: PackPart = { id: it.id, title: it.title, kind: "form", bytes, mime: "application/pdf", fields, ...(it.fill && !f.bom ? { fill: it.fill } : {}), ...(qr ? { qr } : {}) };
   let pdf: Uint8Array;
+  let boxes: FormBox[] = [];
   try {
-    pdf = await formPdf({
+    ({ pdf, fields: boxes } = await formPdfWithFields({
       workspace: String(org?.name ?? ""), project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description,
       printedAt: new Date(), timeZone: tz,
       qrStyle: palette?.primary ? { ...qrInks(palette.primary, palette.secondary, palette.deep), logo: null } : null,
       status: pkg.status === "approved" ? "Approved" : "Issued",
-    }, part);
+    }, part));
   } catch {
     return fail("The blank form couldn't be read. Ask your project contact.", 422);
   }
   const name = `${fileWord(`${pkg.wos[0] ?? pkg.key} ${it.title}`) || "Form"}.pdf`;
+  if (q.get("fill") === "1") {
+    // A phone fills it in: the file and its boxes in one answer (kept well
+    // under the host's 4.5 MB answer limit).
+    if (pdf.length > 3_000_000) return fail("This form is too big to fill in on a phone. Use Get the blank on a computer, or print it and send a scan.", 413);
+    return NextResponse.json({ name, pdf: Buffer.from(pdf).toString("base64"), fields: boxes }, { headers: { "cache-control": "no-store" } });
+  }
   return new NextResponse(Buffer.from(pdf), {
     headers: {
       "content-type": "application/pdf",

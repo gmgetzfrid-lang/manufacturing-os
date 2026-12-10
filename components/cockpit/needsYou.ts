@@ -50,6 +50,8 @@ const KIND_TODO: Record<string, string> = {
   ack_overdue: "Remind who hasn't acknowledged",
   review_overdue: "Follow up on the sign-off",
   package_return: "Check the scan: accept or reject",
+  material_verify: "Get it in and check it",
+  material_assigned: "Yours to look after",
 };
 
 /** Kinds whose title is "<what happened>: <document>", so the document is
@@ -59,6 +61,8 @@ const LABELLED_KINDS = new Set([
   "review_due", "review_overdue", "review_requested", "review_invalidated", "review_signed", "review_complete",
   "ack_overdue", "owner_behind", "access_recert_due", "owner_assigned",
   "ack_requested", "deletion_requested", "markup_request", "package_return",
+  // "Seal rings: to be checked by Sun, Dec 14", "Delivered: Seal rings".
+  "material_verify", "material_status",
 ]);
 
 /** "KE-DDRT-26-0003 do stuff" → ["KE-DDRT-26-0003", "do stuff"]. */
@@ -86,11 +90,13 @@ export function needsRow(it: AttentionItem, now = Date.now()): NeedsRow {
   } else {
     // "Review overdue: 5602-D 1000" → item 5602-D 1000, the label is the task.
     const m = LABELLED_KINDS.has(it.kind) ? /^([^:]{3,48}):\s+(.+)$/.exec(it.title) : null;
-    if (m) { name = m[2]; todo = KIND_TODO[it.kind] ?? m[1]; }
+    // A material's reminder names the item first: "Seal rings: to be checked by Sun, Dec 14".
+    if (m && it.kind === "material_verify") { name = m[1]; todo = KIND_TODO[it.kind] ?? m[2]; }
+    else if (m) { name = m[2]; todo = KIND_TODO[it.kind] ?? m[1]; }
     else if (KIND_TODO[it.kind]) todo = KIND_TODO[it.kind];
   }
   const dueM = /\bdue(?: for review)?(?: on)? (\d{4}-\d{2}-\d{2})/i.exec(it.subtitle || "");
-  const due = dueM ? dueM[1] : null;
+  const due = it.due ?? (dueM ? dueM[1] : null);
   const overdue = LATE_KINDS.has(it.kind) || /\boverdue\b/i.test(it.title) || (!!due && due < today);
   const dueSoon = !overdue && !!due && due <= weekOut;
   return {
