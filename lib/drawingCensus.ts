@@ -29,6 +29,7 @@ import { computeForKnowledgeDoc, applyForDocument } from "@/lib/equipmentBridgeS
 import { resolveEstate } from "@/lib/estate/resolverServer";
 import type { AiCallImage } from "@/lib/ai/providerCall";
 import { snapshotDoc, recordDocChange, recordReading, type RunCtx } from "@/lib/estate/runJournal";
+import { pdfRenderOptions } from "@/lib/pdfFonts";
 
 export interface CensusSheet {
   equipment: Array<{ tag: string; code: string | null; name: string | null; details?: string | null }>;
@@ -401,7 +402,7 @@ export async function censusPage(input: { orgId: string; userId: string; knowled
   const bytes = new Uint8Array(await new Response(obj.Body as ReadableStream).arrayBuffer());
   ensurePdfPolyfills();
   const { getDocumentProxy } = await import("unpdf");
-  const pdf = await getDocumentProxy(bytes);
+  const pdf = await getDocumentProxy(bytes, pdfRenderOptions());
   const read = await readDrawingSheet(pdf, input.page, k.name, async (a) => (await governedAiCall({
     orgId: input.orgId, userId: input.userId, op: "drawingCensus", instructionScope: "equipment",
     ...a, timeoutMs: Math.max(15_000, input.deadlineMs - Date.now() - 3_000),

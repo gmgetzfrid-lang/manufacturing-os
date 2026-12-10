@@ -15,6 +15,7 @@ import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { r2, R2_BUCKET } from "@/lib/r2";
 import { ensurePdfPolyfills } from "@/lib/knowledgeText";
 import type { AiCallImage } from "@/lib/ai/providerCall";
+import { pdfRenderOptions } from "@/lib/pdfFonts";
 
 export const MAX_DEEP_READ_PAGES = 6;
 const RENDER_WIDTH = 1400;          // readable table text, modest tokens
@@ -49,7 +50,7 @@ export async function renderPdfPages(
   try {
     ensurePdfPolyfills();
     const { getDocumentProxy, renderPageAsImage } = await import("unpdf");
-    const pdf = await getDocumentProxy(bytes);
+    const pdf = await getDocumentProxy(bytes, pdfRenderOptions());
     const out: Array<AiCallImage & { page: number }> = [];
     for (const page of wanted) {
       if (page < 1 || page > pdf.numPages) continue;

@@ -31,6 +31,7 @@ import { jobModel } from "@/lib/ai/jobModelsServer";
 import { loadOrgInstructionsBlock } from "@/lib/aiInstructionsServer";
 import { loadCodebookAdmin } from "@/lib/codebookServer";
 import { readAutoRead, pagesLeft, withPagesUsed } from "@/lib/estate/autoRead";
+import { pdfRenderOptions } from "@/lib/pdfFonts";
 
 export const PAGE_BATCH = 50;
 
@@ -174,7 +175,7 @@ export async function ingestKnowledgeDocBatch(
   const bytes = new Uint8Array(await new Response(obj.Body as ReadableStream).arrayBuffer());
 
   const { getDocumentProxy, renderPageAsImage } = await import("unpdf");
-  const pdf = await getDocumentProxy(bytes);
+  const pdf = await getDocumentProxy(bytes, pdfRenderOptions());
   const pageCount = pdf.numPages;
 
   const from = Number(doc.pages_indexed ?? 0);           // 0-based next page

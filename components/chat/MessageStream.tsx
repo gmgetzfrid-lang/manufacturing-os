@@ -1,12 +1,16 @@
 "use client";
 
 // MessageStream — the conversation, scrolled the way people read answers:
-//   • while a question runs, the thread stays put and a ghost turn shows the
-//     live status line and the answer as it streams;
-//   • when the answer lands, the START of it is brought into view (not the
-//     footer), unless the reader has scrolled away — then a "latest" pill;
-//   • auto-follow while pinned to the bottom, hands-off the moment you
-//     scroll up.
+//   • a new question is brought up to the top ONCE, and the answer writes
+//     itself below it, into room kept for it (a screen's height), so the
+//     page never has to move while the words arrive;
+//   • nothing scrolls on its own after that: the reader can scroll up to
+//     earlier answers while one is being written, and is never pulled back
+//     (Dec 9: "the typing on the screen jitters the screen and wont let me
+//     scroll to answers above"). Following every word to the bottom was
+//     the jitter, and it fought anyone who scrolled less than 80 px;
+//   • when the answer lands it keeps that room, so nothing jumps; a
+//     "Latest" pill shows when the end is out of sight.
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -61,6 +65,10 @@ export default function MessageStream({
   const [atBottom, setAtBottom] = useState(true);
   const lastAssistantId = useRef<string | null>(null);
   const wasStreaming = useRef(false);
+  const streamRef = useRef<HTMLDivElement>(null);
+  /** Room kept under the question being answered: the screen's height less
+   *  the question above it. The last answer keeps it once it lands. */
+  const [room, setRoom] = useState(0);
 
   const onScroll = useCallback(() => {
     const el = scrollerRef.current;
@@ -69,25 +77,24 @@ export default function MessageStream({
     setAtBottom(gap < 80);
   }, []);
 
-  // A new question: go to the bottom so the pending turn is in view. Keyed
-  // on the question alone — every streamed delta must NOT drag the reader
-  // back down if they scrolled up to re-read.
+  // A new question: keep a screen's room under it and bring it to the top,
+  // once. Keyed on the question alone; the streamed words never move the
+  // page.
   const activeQuestion = streaming?.question ?? null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!activeQuestion) return;
     const el = scrollerRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (!el) return;
+    setRoom(Math.max(0, el.clientHeight - 140));
     wasStreaming.current = true;
   }, [activeQuestion]);
-
-  // Follow the stream only while pinned to the bottom.
-  const draftLength = streaming?.draft.length ?? 0;
-  const statusText = streaming?.status ?? "";
   useEffect(() => {
-    if (!activeQuestion || !atBottom) return;
-    const el = scrollerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [draftLength, statusText, activeQuestion, atBottom]);
+    if (!activeQuestion || room === 0) return;
+    const el = scrollerRef.current, node = streamRef.current;
+    if (!el || !node) return;
+    // The question bubble sits just above the answer being written.
+    el.scrollTo({ top: Math.max(0, node.offsetTop - 120), behavior: "smooth" });
+  }, [activeQuestion, room]);
 
   // Opening a long conversation lands at the top: measure once the turns
   // are in, so the "Latest" pill tells the truth without a first scroll.
@@ -104,12 +111,16 @@ export default function MessageStream({
     lastAssistantId.current = last.id;
     if (!fresh) return;
     wasStreaming.current = false;
+    // The answer keeps the room it was written into (the last turn keeps
+    // `room`), so the page doesn't jump when the words become the answer
+    // card. Only if the reader is still at the answer is its start brought
+    // into view.
     const el = scrollerRef.current;
     const node = el?.querySelector<HTMLElement>(`[data-turn="${last.id}"]`);
     if (!el || !node) return;
-    // Leave room for the one-line question pill that pins above it.
-    const top = node.offsetTop - 48;
-    el.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    const top = node.offsetTop - 120;
+    const near = Math.abs(el.scrollTop - top) < el.clientHeight;
+    if (near) el.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
   }, [messages]);
 
   const jump = () => {
@@ -176,7 +187,8 @@ export default function MessageStream({
                 return m.role === "user" ? (
                   <React.Fragment key={m.id}>{renderUser(m)}</React.Fragment>
                 ) : (
-                  <div key={m.id} data-turn={m.id} className="pb-6 animate-rise sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3">
+                  <div key={m.id} data-turn={m.id} className="pb-6 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3 sm:content-start"
+                    style={isLast && room > 0 ? { minHeight: room } : undefined}>
                     {/* The AI's face beside its answer (a phone keeps the width). */}
                     <AiMark size={28} className="max-sm:hidden mt-0.5" />
                     <div className="min-w-0">{renderAssistant(m, isLast)}</div>
@@ -184,7 +196,8 @@ export default function MessageStream({
                 );
               })}
               {streaming && (
-                <div className="pb-6 animate-rise sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3">
+                <div ref={streamRef} className="pb-6 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3 sm:content-start"
+                  style={room > 0 ? { minHeight: room } : undefined}>
                   <AiMark size={28} thinking className="max-sm:hidden mt-0.5" />
                   {/* Typing while it works; then the answer's words as they
                       arrive, in the answer card's own shape. */}

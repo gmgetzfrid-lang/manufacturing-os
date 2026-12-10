@@ -17,18 +17,18 @@
 //     that outlives a crash is still a question), the answer after
 //   • the context the shell adds: per-thread instructions, the asker's
 //     profile, prior turns, and the asker's own attachments as images
-//   • attachments are context for THIS turn only — read from storage, handed
-//     to the model, never indexed into a library
+//   • attachments are context for the conversation — read from storage
+//     (every PDF page's words, plus page pictures shared across the files),
+//     handed to the model, never indexed into a library. A follow-up keeps
+//     the files attached earlier in the thread, so "what about the PQR?"
+//     still sees the PQR.
 
 import { NextRequest } from "next/server";
-import { GetObjectCommand } from "@aws-sdk/client-s3";
-import { r2, R2_BUCKET } from "@/lib/r2";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { handleKnowledgeAsk } from "@/lib/ask/knowledgeAskHandler";
 import { handleOrchestrator } from "@/lib/ask/orchestratorHandler";
 import type { AskEvent, AskHandlerResult } from "@/lib/ask/types";
-import { renderKnowledgePages } from "@/lib/knowledgePageRender";
-import type { AiCallImage } from "@/lib/ai/providerCall";
+import { readAttachments, type AttachmentRef, type AttachmentReading } from "@/lib/attachmentRead";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -36,18 +36,8 @@ export const maxDuration = 120;
 type Scope = "library" | "tools" | "internet";
 const SCOPES: Scope[] = ["library", "tools", "internet"];
 
-interface AttachmentRef {
-  id: string;
-  kind: "image" | "pdf";
-  name: string;
-  path: string;
-  size: number;
-  mediaType: string;
-}
-
-const MAX_IMAGES = 4;
-const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
-const MAX_PDF_PAGES = 3;
+/** Files a conversation keeps reading: this turn's plus earlier ones. */
+const MAX_THREAD_ATTACHMENTS = 6;
 
 /** Errors that mean the question never ran (precondition failed). The saved
  *  question is withdrawn so the thread doesn't keep a dangling turn. */
@@ -130,7 +120,7 @@ export async function POST(req: NextRequest) {
   const [profileRes, priorRes] = await Promise.all([
     supabaseAdmin.from("chat_user_profiles").select("discipline, units, notes")
       .eq("org_id", orgId).eq("user_id", user.id).maybeSingle(),
-    supabaseAdmin.from("chat_messages").select("role, content, status, payload")
+    supabaseAdmin.from("chat_messages").select("role, content, status, payload, attachments")
       .eq("thread_id", threadId).eq("status", "done")
       .order("created_at", { ascending: false }).limit(16),
   ]);
@@ -188,6 +178,25 @@ export async function POST(req: NextRequest) {
     pinned.splice(12);
   }
 
+  // Files attached earlier in this conversation stay in it: a follow-up
+  // ("what doesn't comply?") is about the same forms. This turn's first.
+  const readList: Array<AttachmentRef & { carried?: boolean }> = [...attachments];
+  {
+    const seen = new Set(attachments.map((a) => a.path));
+    const userRows = ((priorRes.data ?? []) as Array<{ role: string; attachments: unknown }>)
+      .filter((r) => r.role === "user" && Array.isArray(r.attachments));
+    for (const r of userRows) {
+      for (const a of r.attachments as AttachmentRef[]) {
+        if (readList.length >= MAX_THREAD_ATTACHMENTS) break;
+        if (!a || typeof a.path !== "string" || seen.has(a.path)) continue;
+        if (!a.path.startsWith(`orgs/${orgId}/chat/`) || a.path.includes("..")) continue;
+        if (a.kind !== "image" && a.kind !== "pdf") continue;
+        seen.add(a.path);
+        readList.push({ ...a, carried: true });
+      }
+    }
+  }
+
   // ── The question, saved before anything runs ─────────────────────────────
   const userPayload: Record<string, unknown> = {};
   if (Array.isArray(body.focus) && body.focus.length > 0) userPayload.focus = body.focus;
@@ -214,12 +223,19 @@ export async function POST(req: NextRequest) {
         send({ t: "thread", thread });
         if (userMsg) send({ t: "user", message: userMsg });
 
-        // Attachments → images for the model.
-        let userImages: AiCallImage[] = [];
-        if (attachments.length > 0) {
-          send({ t: "status", text: `Reading ${attachments.length} attachment${attachments.length === 1 ? "" : "s"}` });
-          userImages = await loadAttachmentImages(attachments);
+        // Attachments → every page's words and page pictures for the model.
+        let reading: AttachmentReading | null = null;
+        if (readList.length > 0) {
+          const carried = readList.length - attachments.length;
+          send({ t: "status", text: attachments.length > 0
+            ? `Reading every page of ${readList.length} attached file${readList.length === 1 ? "" : "s"}`
+            : `Reading the ${carried} file${carried === 1 ? "" : "s"} attached earlier` });
+          reading = await readAttachments(readList);
         }
+        const userImages = reading?.images ?? [];
+        const attachmentRead = reading
+          ? { text: reading.text, imageLabels: reading.imageLabels, files: reading.files }
+          : undefined;
 
         const emit = (ev: AskEvent) => send(ev as unknown as Record<string, unknown>);
         let result: AskHandlerResult;
@@ -227,7 +243,7 @@ export async function POST(req: NextRequest) {
           result = await handleOrchestrator({
             user: { id: user.id },
             body: { orgId, question, approved: body.approved ?? [] },
-            emit, extraSystem, userImages, priorTurns,
+            emit, extraSystem, userImages, attachmentRead, priorTurns,
           });
         } else {
           result = await handleKnowledgeAsk({
@@ -240,7 +256,7 @@ export async function POST(req: NextRequest) {
               ...(Array.isArray(body.skills) ? { skills: body.skills } : {}),
               history: priorTurns.slice(-4), threadId, pinned,
             },
-            emit, extraSystem, userImages,
+            emit, extraSystem, userImages, attachmentRead,
           });
         }
 
@@ -296,33 +312,6 @@ export async function POST(req: NextRequest) {
       "x-accel-buffering": "no",
     },
   });
-}
-
-/** Read the asker's attachments from storage as model images: images as
- *  they are (bounded), PDFs as their first pages rendered. Best-effort —
- *  an unreadable attachment is skipped, never a reason the turn fails. */
-async function loadAttachmentImages(attachments: AttachmentRef[]): Promise<AiCallImage[]> {
-  const out: AiCallImage[] = [];
-  for (const a of attachments) {
-    if (out.length >= MAX_IMAGES) break;
-    try {
-      if (a.kind === "image") {
-        if (a.size > MAX_IMAGE_BYTES) continue;
-        const obj = await r2.send(new GetObjectCommand({ Bucket: R2_BUCKET, Key: a.path }));
-        const bytes = Buffer.from(await new Response(obj.Body as ReadableStream).arrayBuffer());
-        if (bytes.length > MAX_IMAGE_BYTES) continue;
-        const mediaType = /^image\/(png|jpeg|webp|gif)$/.test(a.mediaType) ? a.mediaType : "image/png";
-        out.push({ base64: bytes.toString("base64"), mediaType });
-      } else {
-        const pages = await renderKnowledgePages(a.path, [1, 2, 3], MAX_PDF_PAGES);
-        for (const p of pages) {
-          if (out.length >= MAX_IMAGES) break;
-          out.push({ base64: p.base64, mediaType: p.mediaType });
-        }
-      }
-    } catch { /* skip */ }
-  }
-  return out;
 }
 
 /** { documentId → source_rev | "" } for every library document an answer

@@ -122,6 +122,11 @@ export async function handleOrchestrator(input: AskHandlerInput): Promise<AskHan
       ? `\n\nASKER ATTACHMENTS: ${userImages.length} image${userImages.length === 1 ? "" : "s"} attached ` +
         "by the asker for this question (a photo, a marked-up drawing, a screenshot, or PDF pages). " +
         "Read them as context - e.g. a tag on a nameplate photo is the tag to look up."
+      : "") +
+    (input.attachmentRead?.text
+      ? "\n\nATTACHED DOCUMENTS - the words on every page of the asker's files, row by row (\" | \" " +
+        "separates a label from its value). Values written there are given: read them off, never " +
+        "ask for them, never call a filled-in form blank:\n" + input.attachmentRead.text.slice(0, 30_000)
       : "");
 
   // The conversation so far rides on the question, so "what about the other

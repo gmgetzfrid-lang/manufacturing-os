@@ -126,6 +126,10 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
   let skillsApplied: Array<{ id: string; name: string }> = [];
   const extraSystem = input.extraSystem ?? "";
   const userImages = input.userImages ?? [];
+  // Words read off the asker's attached files, every page (lib/attachmentRead).
+  const attached = input.attachmentRead;
+  const attachedText = (attached?.text ?? "").trim();
+  const attachedNames = (attached?.files ?? []).map((f) => f.name);
   const body = input.body as {
     orgId?: string; libraryId?: string; question?: string; mode?: string;
     focus?: unknown; inputs?: unknown;
@@ -407,7 +411,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
           "each key fact (publication, edition, section) so the reader can verify it. If editions " +
           "matter, say which edition you're describing. Be direct and complete without padding." +
           extraSystem,
-        user: question,
+        user: attachedText ? `ATTACHED DOCUMENTS (the asker's files, every page, row by row):\n${attachedText}\n\nQUESTION: ${question}` : question,
         maxTokens: 3000,
         webSearch: true,
         ...(userImages.length > 0 ? { images: userImages } : {}),
@@ -476,7 +480,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
 
   try {
     // ── Step 1: question → search queries ────────────────────────────────
-    emit({ t: "status", text: userImages.length > 0 ? "Reading your attachment and writing search queries" : "Writing search queries" });
+    emit({ t: "status", text: attachedText || userImages.length > 0 ? "Reading your attachment and writing search queries" : "Writing search queries" });
     const queryText = await callFast({
       system:
         'You generate full-text search queries for a technical document library. ' +
@@ -502,6 +506,17 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         'ATTACHED IMAGES are the asker\'s own photo, markup, or document: read every identifying string ' +
         'in them - spec and grade stencils ("A312 TP304 WLD"), heat numbers, tags, nameplates, drawing ' +
         'and document numbers - and use those exact terms in the queries alongside the question\'s. ' +
+        (attachedText
+          ? 'ATTACHED DOCUMENTS TO CHECK: the asker attached filled-in documents (their words are under ' +
+            'ATTACHED TEXT). The question is about whether what is written on them meets the library. ' +
+            'Write 6-10 queries, one per kind of value on the documents that a standard could govern, ' +
+            'named the way a standard words it (for a welding procedure: the process by name, e.g. ' +
+            '"SMAW requirements", "GTAW tungsten"; filler metal and electrode class, low hydrogen ' +
+            'electrode storage; preheat temperature table; interpass temperature maximum; postweld heat ' +
+            'treatment; shielding and backing purge gas; root gap and joint design; procedure ' +
+            'qualification record PQR requirements; hardness testing; impact testing). Use the material ' +
+            '(P-number, grade) and process actually written on the documents. '
+          : '') +
         'No prose, no code fence - just the JSON array.',
       user: [
         // Follow-ups arrive as fragments ("what about at the boiler?") —
@@ -522,11 +537,12 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         question,
         focus.length > 0 ? `(The user narrowed this to: ${focus.join(", ")} - target the queries there.)` : "",
         inputs ? `(User-provided inputs: ${inputs} - include queries for the tables/values these imply.)` : "",
+        attachedText ? `ATTACHED TEXT (the asker's files, every page):\n${truncateSafe(attachedText, 9000)}` : "",
       ].filter(Boolean).join("\n\n"),
       maxTokens: 1000,
       ...(userImages.length > 0 ? { images: userImages } : {}),
     });
-    const queries = parseSearchQueries(queryText.text, question);
+    const queries = parseSearchQueries(queryText.text, question, attachedText ? 10 : 5);
     // A pressure class in the question is searched as the exact phrase too,
     // whatever the query writer did — "class 150" never matches "1500".
     // A question can name two ("300 class flanges in a 150 class line"):
@@ -2038,7 +2054,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "verify. If a required input is user-specific (test temperature, design pressure, material " +
       "grade…) and was NOT provided, do NOT assume a value: reply with ONLY one line " +
       "'**Need:** <one specific question naming exactly which value(s) you need and why>' - nothing else.";
-    const askerImagesNote = userImages.length > 0
+    const askerImagesNote = (attachedText ? attachedDocsDirective(attachedNames, attached?.imageLabels ?? []) : "") + (userImages.length > 0
       ? `\n\nASKER ATTACHMENTS: the first ${userImages.length} image${userImages.length === 1 ? "" : "s"} ` +
         "in the image list were attached by the asker for THIS question (a photo, a marked-up " +
         "drawing, a screenshot, or pages of a PDF they attached). Read them as context for the " +
@@ -2048,7 +2064,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         "bullet starts \"From your attachment:\" and says exactly what you read and where in the " +
         "image - so the asker can confirm you looked at the right thing. If the image is unclear " +
         "or doesn't show what the question needs, say what's missing in that bullet."
-      : "";
+      : "");
     const buildPagesNote = (imgs: typeof pageImages) => askerImagesNote + (imgs.length > 0
       ? "\n\nPRINTED PAGES: attached are the actual page images, in order: " +
         imgs.map((img, i) =>
@@ -2322,7 +2338,10 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     const pastJobsNote = pastJobs
       ? `\n\n${pastJobs.block}\nUse PAST JOBS when the question asks what to watch for, what went wrong before, lessons, problems or how the work went: say each one plainly with its project and date, cite it [J#], and keep it apart from what the documents say. Otherwise leave them out.`
       : "";
-    const answerUser = `${conversationBlock}PASSAGES:\n\n${passages}${pastJobsNote}${providedInputs}\n\nQUESTION: ${question}`;
+    const attachedBlock = attachedText
+      ? `ATTACHED DOCUMENTS - the words on every page of the asker's files, row by row as printed (" | " separates what sits apart on one line; a label is followed by its value):\n\n${attachedText}\n\n`
+      : "";
+    const answerUser = `${conversationBlock}${attachedBlock}PASSAGES:\n\n${passages}${pastJobsNote}${providedInputs}\n\nQUESTION: ${question}`;
 
     // ── Answer + Fetch loop: the model can request pages it needs to SEE
     //    (one round). The tool does the reading — the user is never sent to
@@ -2804,4 +2823,40 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     if (e instanceof AiCallError) return bad(e.message, e.status >= 400 && e.status < 600 ? e.status : 502);
     return bad(`Ask failed: ${(e as Error).message}`, 502);
   }
+}
+
+
+/** Rules for checking the asker's own filled-in documents (a WPS, a PQR, a
+ *  datasheet, an inspection report) against the library. Written after the
+ *  Dec 9 failure: the AI called three filled-in welding procedures blank,
+ *  asked for the welding process printed on them, took a passing remark as
+ *  a fact about the form, and never said what didn't comply. */
+export function attachedDocsDirective(names: string[], imageLabels: string[]): string {
+  return "\n\nCHECKING THE ASKER'S DOCUMENTS (they attached " +
+    (names.length > 0 ? names.map((n) => `"${n}"`).join(", ") : "documents") + "):\n" +
+    "- Their words, every page, are in the user message under ATTACHED DOCUMENTS; the page images " +
+    (imageLabels.length > 0 ? `are ${imageLabels.join("; ")}` : "may be missing") + ". The text is the " +
+    "document: a field with a value in the text is filled in, even if a page image looks empty. NEVER " +
+    "call a document blank, a template, or unfilled when its text has values.\n" +
+    "- Everything written on them is GIVEN: the welding process, base metal P-number and grade, filler " +
+    "class, preheat, interpass, PWHT, gas, current, tungsten, thickness ranges, PQR test results, dates. " +
+    "Read it off and use it. NEVER ask the asker for a value that is on the documents, never write " +
+    "\"<value>: not given\" for it, and never answer \"if the process is X\" when the process is written.\n" +
+    "- The documents outrank the asker's wording. A remark in the question or conversation never " +
+    "changes what a document says; if the two seem to disagree, quote the document.\n" +
+    "- \"Is it compliant / what isn't compliant / does it meet our standards\": go value by value " +
+    "through each document and compare every value a passage governs. Use mode compliance. The " +
+    "Answer line: DOES NOT COMPLY - followed by how many items fail and their short names, or " +
+    "COMPLIES - when nothing found fails, or CAN'T DETERMINE - only when no passage governs anything " +
+    "on the documents. Never CAN'T DETERMINE because of something the documents don't say: check what " +
+    "they do say.\n" +
+    "- Why: ONLY the failures, worst first, one bullet each, all on one line: \"**<document no.> - " +
+    "<field>:** `value on the form` - requires <the rule> [n] - fix: <what to change>\". Then, if " +
+    "anything passed, one \"### Checked and OK\" heading with one short bullet per value that passed " +
+    "and its [n]. Name each document by its own number (\"WPS 1-1-2-60/70\", \"PQR 652\").\n" +
+    "- A rule that turns on something the documents can't show (the service, the line's diameter) " +
+    "is not a failure: at most two bullets under Don't miss, never the One question, and never " +
+    "a reason to hold back the verdict on what IS there. Leave One question out unless nothing " +
+    "else can be checked.\n" +
+    "- Only rules from the passages; never a requirement from memory.";
 }
