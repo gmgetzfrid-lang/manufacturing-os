@@ -268,13 +268,13 @@ export default function SkillStudio({ orgId, userId, userName, kind = "connectio
               <div role="group" aria-labelledby="skill-sharing" className="mt-1.5 flex items-center gap-2">
                 <button type="button" onClick={() => setVisibility("org")} aria-pressed={visibility === "org"}
                   className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 pointer-coarse:min-h-11 rounded-lg border text-body font-semibold ${visibility === "org"
-                    ? "border-[var(--color-text)] text-[var(--color-surface)] bg-[var(--color-text)] dark:bg-[var(--color-surface-2)]"
+                    ? "border-[color-mix(in_srgb,var(--color-current)_50%,transparent)] text-[var(--color-text)] bg-[color-mix(in_srgb,var(--color-current)_9%,var(--color-surface))]"
                     : "border-[var(--color-border-strong)] text-[var(--color-text-muted)]"}`}>
                   <Users className="w-3.5 h-3.5" /> Share org-wide
                 </button>
                 <button type="button" onClick={() => setVisibility("private")} aria-pressed={visibility === "private"}
                   className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 pointer-coarse:min-h-11 rounded-lg border text-body font-semibold ${visibility === "private"
-                    ? "border-[var(--color-text)] text-[var(--color-surface)] bg-[var(--color-text)] dark:bg-[var(--color-surface-2)]"
+                    ? "border-[color-mix(in_srgb,var(--color-current)_50%,transparent)] text-[var(--color-text)] bg-[color-mix(in_srgb,var(--color-current)_9%,var(--color-surface))]"
                     : "border-[var(--color-border-strong)] text-[var(--color-text-muted)]"}`}>
                   <Lock className="w-3.5 h-3.5" /> Just me
                 </button>

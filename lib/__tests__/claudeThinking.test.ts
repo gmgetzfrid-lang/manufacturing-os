@@ -18,4 +18,14 @@ describe("claudeThinking", () => {
       expect(claudeThinking(m, 500)).toEqual({ max_tokens: 500, thinking: { type: "disabled" } });
     }
   });
+  it("a final answer asks for more thinking, with room for it on top", () => {
+    expect(claudeThinking("claude-opus-5-5", 2000, "high")).toEqual({ max_tokens: 26000, output_config: { effort: "high" } });
+    expect(claudeThinking("claude-opus-5-5", 2000, "medium")).toEqual({ max_tokens: 16000, output_config: { effort: "medium" } });
+    expect(claudeThinking("claude-sonnet-5-5", 2000, "medium"))
+      .toEqual({ max_tokens: 16000, thinking: { type: "adaptive" }, output_config: { effort: "medium" } });
+    expect(claudeThinking("claude-sonnet-5-5", 2000, "low")).toEqual({ max_tokens: 2000, thinking: { type: "between_tools" } });
+  });
+  it("models that can't be asked for effort ignore it", () => {
+    expect(claudeThinking("claude-haiku-4-5", 500, "high")).toEqual({ max_tokens: 500, thinking: { type: "disabled" } });
+  });
 });

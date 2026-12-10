@@ -20,9 +20,28 @@ describe("classifyAttachment", () => {
     expect("error" in bigPdf && bigPdf.error).toMatch(/book\.pdf/);
   });
 
-  it("rejects anything that is not an image or a PDF", () => {
+  it("rejects a file it can't read, naming what it can", () => {
     const r = classifyAttachment(file("model.step", "application/octet-stream", 10));
-    expect("error" in r && r.error).toMatch(/image .* or a PDF/);
+    expect("error" in r && r.error).toMatch(/model\.step/);
+    expect("error" in r && r.error).toMatch(/PDF, an image, or a Word, Excel, PowerPoint or text file/);
+  });
+
+  it("takes Word, Excel, PowerPoint and text files as files it reads", () => {
+    expect(classifyAttachment(file("spec.docx", "", 1024))).toEqual({ kind: "file" });
+    expect(classifyAttachment(file("list.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", 1024))).toEqual({ kind: "file" });
+    expect(classifyAttachment(file("deck.pptx", "", 1024))).toEqual({ kind: "file" });
+    expect(classifyAttachment(file("notes.txt", "text/plain", 1024))).toEqual({ kind: "file" });
+    expect(classifyAttachment(file("data.csv", "text/csv", 1024))).toEqual({ kind: "file" });
+  });
+
+  it("asks for the newer format for old Office files", () => {
+    const r = classifyAttachment(file("old.doc", "application/msword", 1024));
+    expect("error" in r && r.error).toMatch(/\.docx/);
+  });
+
+  it("holds a file to its own size limit", () => {
+    const big = classifyAttachment(file("huge.docx", "", ATTACHMENT_LIMITS.fileBytes + 1));
+    expect("error" in big && big.error).toMatch(/huge\.docx/);
   });
 });
 

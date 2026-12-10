@@ -8,7 +8,7 @@
 // and a JSON body. The original routes are thin wrappers that call it with
 // a no-op emitter; the chat route calls it with a streaming one.
 
-import type { AiCallImage } from "@/lib/ai/providerCall";
+import type { PreparedAttachments } from "@/lib/attachmentRead";
 
 /** Progress events an engine can raise while it works. */
 export type AskEvent =
@@ -29,18 +29,15 @@ export interface AskHandlerInput {
   /** Extra system-prompt text from the chat shell: per-thread instructions
    *  and the asker's standing profile. Appended after org playbooks. */
   extraSystem?: string;
-  /** Images the asker attached to THIS turn (photos, marked-up drawings,
-   *  rendered PDF pages). Context for the question — never indexed. */
-  userImages?: AiCallImage[];
-  /** What was read off the asker's attachments (this turn's and the ones
-   *  carried from earlier in the conversation): every PDF page's words laid
-   *  out in rows, and which picture is which page. userImages holds the
-   *  pictures, in the order imageLabels names them. */
-  attachmentRead?: {
-    text: string;
-    imageLabels: string[];
-    files: Array<{ name: string; pages: number; textPages: number; imagePages: number[]; carried: boolean }>;
-  };
+  /** What the asker attached (this turn's files and the ones carried from
+   *  earlier in the conversation), read and ready (lib/attachmentRead):
+   *  every file's words, the whole files for a model that reads documents
+   *  itself, and photos and page pictures drawn on demand. Context for the
+   *  question, never indexed. */
+  attachments?: PreparedAttachments;
+  /** Fires when the asker stops the answer: model calls end right away,
+   *  so a stopped answer stops costing. */
+  signal?: AbortSignal;
   /** Prior turns of the conversation, oldest first. Library asks already
    *  take `history` in the body; the controller takes them here. */
   priorTurns?: Array<{ question: string; answer: string }>;

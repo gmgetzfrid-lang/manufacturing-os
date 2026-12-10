@@ -240,14 +240,24 @@ export function buildAnswerExport(question: string, answer: KnowledgeAnswer): An
     rows.push(stepsHtml(parts.trail, "#64748b"));
     listText("Engineering trail", parts.trail, true);
   }
+  if (parts.ties.length > 0) {
+    rows.push(heading("How it ties together"));
+    rows.push(stepsHtml(parts.ties, "#64748b"));
+    listText("How it ties together", parts.ties, false);
+  }
   if (parts.before.length > 0) {
     rows.push(heading(compliance ? "Required corrections" : "Before you act"));
     rows.push(checklistHtml(parts.before));
     listText(compliance ? "Required corrections" : "Before you act", parts.before, false);
   }
   if (parts.dontMiss.length > 0) {
-    rows.push(calloutHtml("Don't miss", parts.dontMiss, { bg: "#fef2f2", border: "#fecaca", ink: "#b91c1c" }, true));
-    listText("Don't miss", parts.dontMiss, false);
+    rows.push(calloutHtml("Watch out for", parts.dontMiss, { bg: "#fef2f2", border: "#fecaca", ink: "#b91c1c" }, true));
+    listText("Watch out for", parts.dontMiss, false);
+  }
+  if (parts.extra.length > 0) {
+    // General knowledge travels with its label, never as proof.
+    rows.push(calloutHtml("Extra knowledge - not from your documents", parts.extra, { bg: "#f8fafc", border: "#e2e8f0", ink: "#475569" }));
+    listText("Extra knowledge - not from your documents, check before relying on it", parts.extra, false, false);
   }
   if (support.length > 0) {
     rows.push(heading("Supporting passages"));

@@ -35,7 +35,7 @@ import {
 } from "@/lib/chatClient";
 import {
   listKnowledgeLibraries, listKnowledgeDocuments, listLibraryLinks, acceptAiAgreement,
-  type KnowledgeLibrary, type KnowledgeDocument, type KnowledgeCitation,
+  type KnowledgeLibrary, type KnowledgeDocument, type KnowledgeCitation, type AnswerContext,
 } from "@/lib/knowledge";
 import { countActiveInstructions, saveAiInstruction } from "@/lib/aiInstructions";
 import { executeAction, type PendingAction } from "@/lib/orchestratorClient";
@@ -51,7 +51,24 @@ import RightPanel, { type PanelState, type ViewerTarget } from "./RightPanel";
 import { UserTurn, AssistantTurn, type ActionState } from "./Turns";
 import { SCOPE_META } from "./shared";
 
+/** How a question is sent: the choices that ride with it. */
+type SendOpts = {
+  focus?: string[]; inputs?: string; approved?: string[]; retry?: boolean;
+  answerMode?: AnswerMode;
+  /** Choices handed over with the question (from a library page). */
+  skills?: string[] | null; web?: boolean;
+  /** A steer: the answer being written was stopped to ask this instead. */
+  steer?: boolean;
+};
+
 const LAST_SCOPE_KEY = "chat-last-scope";
+// The library used last, kept apart from the scope: a chat with the system
+// tools must not make every new chat skip the library.
+const LAST_LIB_KEY = "chat-last-library";
+// The answer shape picked in the composer. A new key: the old one was also
+// set by re-asking a single answer in another shape, so one tap on "Direct
+// answer" quietly made every later answer the short one.
+const MODE_KEY = "chat.answerShape";
 const EMPTY_PROFILE: ChatProfile = { discipline: "", units: "", defaultLibraryId: null, notes: "" };
 
 export default function ChatShell() {
@@ -112,6 +129,8 @@ export default function ChatShell() {
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const overloadRetried = useRef(false);
+  /** The choices the answer being written was asked with (a steer keeps them). */
+  const lastOptsRef = useRef<SendOpts>({});
   const [statusBump, setStatusBump] = useState(0);
   // Whether this person has an AI key saved (StatusChip reads it): the
   // empty chat says what to do when not.
@@ -158,22 +177,27 @@ export default function ChatShell() {
       setLibraries(libs);
       if (prof) setProfile(prof);
       setStandingCount(count);
-      // Default scope: the deep link, else what was used last, else the
-      // profile's default library, else the first library, else the tools.
+      // Default scope: the deep link, else the library used last (or the
+      // internet, if that was last), else the profile's default library,
+      // else the first library, else the tools. The system tools are never
+      // remembered: they answer without the library's stepped answer, and a
+      // remembered "tools" made every new chat skip the library unseen.
       const wanted = searchParams.get("scope");
       let last: string | null = null;
-      try { last = window.localStorage.getItem(LAST_SCOPE_KEY); } catch { /* ignore */ }
+      let lastLibKept: string | null = null;
+      try {
+        last = window.localStorage.getItem(LAST_SCOPE_KEY);
+        lastLibKept = window.localStorage.getItem(LAST_LIB_KEY);
+      } catch { /* ignore */ }
       const lastScope = (last?.split(":")[0] ?? "") as ChatScope;
-      const lastLib = last?.split(":")[1] ?? null;
+      const lastLib = last?.split(":")[1] || lastLibKept;
       if (libraryFilterId && libs.some((l) => l.id === libraryFilterId)) {
         setDraftScope(wanted === "internet" ? "internet" : "library");
         setDraftLibraryId(libraryFilterId);
       } else if (wanted === "tools") {
         setDraftScope("tools"); setDraftLibraryId(null);
-      } else if (lastScope === "tools") {
-        setDraftScope("tools"); setDraftLibraryId(null);
-      } else if ((lastScope === "library" || lastScope === "internet") && lastLib && libs.some((l) => l.id === lastLib)) {
-        setDraftScope(lastScope); setDraftLibraryId(lastLib);
+      } else if (lastLib && libs.some((l) => l.id === lastLib)) {
+        setDraftScope(lastScope === "internet" ? "internet" : "library"); setDraftLibraryId(lastLib);
       } else if (prof?.defaultLibraryId && libs.some((l) => l.id === prof.defaultLibraryId)) {
         setDraftScope("library"); setDraftLibraryId(prof.defaultLibraryId);
       } else if (libs[0]) {
@@ -268,7 +292,10 @@ export default function ChatShell() {
   // over what was remembered, so the last source never came back.
   useEffect(() => {
     if (scope !== "tools" && !libraryId) return;
-    try { window.localStorage.setItem(LAST_SCOPE_KEY, `${scope}:${libraryId ?? ""}`); } catch { /* ignore */ }
+    try {
+      window.localStorage.setItem(LAST_SCOPE_KEY, `${scope}:${libraryId ?? ""}`);
+      if (libraryId) window.localStorage.setItem(LAST_LIB_KEY, libraryId);
+    } catch { /* ignore */ }
   }, [scope, libraryId]);
 
   // Asked-before: debounced, strong matches only, remembered dismissals.
@@ -359,7 +386,7 @@ export default function ChatShell() {
   }, [orgId, uid, attachments.length, active?.id, showToast]);
   // One file's upload, on its own: a failure shows on its pill with Try
   // again (and on the corner card), and never holds up the others.
-  const startUpload = (localId: string, file: File, kind: "image" | "pdf") => {
+  const startUpload = (localId: string, file: File, kind: "image" | "pdf" | "file") => {
     if (!orgId || !uid) return;
     const put = (patch: Partial<PendingAttachment>) => setAttachments((as) => as.map((a) => (a.localId === localId ? { ...a, ...patch } : a)));
     put({ error: undefined, retryable: false, percent: 0 });
@@ -381,23 +408,25 @@ export default function ChatShell() {
     return as.filter((x) => x.localId !== localId);
   });
 
-  // ── The answer's shape, picked before asking (Auto lets the assistant
-  //    choose). Rethinking an answer as another shape moves the picker too,
-  //    so the next question keeps the shape you just chose — visibly.
+  // ── The answer's shape, picked before asking (Auto: the full stepped
+  //    engineering answer, or the shape the question plainly asks for).
+  //    Re-asking one answer in another shape does NOT move this picker: that
+  //    made one tap on "Direct answer" shorten every later answer, unseen.
   const [pickedMode, setPickedMode] = useState<AnswerMode | null>(null);
   // Remembered on this device; read after mount so the server render and
   // the first client render agree.
   useEffect(() => {
     void Promise.resolve().then(() => {
       try {
-        const v = window.localStorage.getItem("chat.answerMode");
+        window.localStorage.removeItem("chat.answerMode");
+        const v = window.localStorage.getItem(MODE_KEY);
         if (ANSWER_MODES.some((m) => m.id === v)) setPickedMode(v as AnswerMode);
       } catch { /* nothing remembered */ }
     });
   }, []);
   const pickMode = useCallback((m: AnswerMode | null) => {
     setPickedMode(m);
-    try { if (m) window.localStorage.setItem("chat.answerMode", m); else window.localStorage.removeItem("chat.answerMode"); } catch { /* this tab only */ }
+    try { if (m) window.localStorage.setItem(MODE_KEY, m); else window.localStorage.removeItem(MODE_KEY); } catch { /* this tab only */ }
   }, []);
 
   // ── Reasoning Skills: the workspace's, and any picked for this question
@@ -428,14 +457,11 @@ export default function ChatShell() {
   }, [searchParams]);
 
   // ── The turn ──
-  const send = useCallback(async (question: string, opts: {
-    focus?: string[]; inputs?: string; approved?: string[]; retry?: boolean;
-    answerMode?: "answer" | "compliance" | "explore" | "deviation";
-    /** Choices handed over with the question (from a library page). */
-    skills?: string[] | null; web?: boolean;
-  } = {}) => {
+  const send = useCallback(async (question: string, opts: SendOpts = {}) => {
     const q = question.trim();
-    if (!orgId || !uid || !q || streaming) return;
+    // A steer replaces the answer being written (already stopped), so it
+    // may start while that one is still on screen.
+    if (!orgId || !uid || !q || (streaming && !opts.steer)) return;
     if (attachments.some((a) => !a.att && !a.error)) {
       showToast({ type: "info", title: "Wait for the attachment to finish uploading, then ask again." });
       return;
@@ -461,6 +487,7 @@ export default function ChatShell() {
       attachments: atts, userId: uid, userName, status: "done", error: null, createdAt: new Date().toISOString(),
     }]);
     setStreaming({ status: "Starting", draft: "", question: q, attachmentsCount: atts.length });
+    lastOptsRef.current = opts;
     setValue(""); setPast(null); dismissedRef.current = "";
     if (chatDraftKey) clearDraft(chatDraftKey);
     const controller = new AbortController();
@@ -595,20 +622,92 @@ export default function ChatShell() {
     });
   }, [askParam, orgId, uid, streaming, active, libraryFilterId, draftLibraryId, send, searchParams]);
 
+  // ── Stop, and steer: a note typed while the answer is being written
+  //    stops it and asks the same question again with the note added (the
+  //    same files, shape and skills). The stopped turn stays, said quietly.
+  //    The server stops the AI call too and keeps the turn as "Stopped".
+  const stoppedTurn = (question: string): ChatMessage => ({
+    id: `stopped-${Date.now()}`, threadId: active?.id ?? "", role: "assistant", content: "",
+    payload: { kind: scope === "tools" ? "tools" : "library", question } as unknown as AssistantPayload,
+    attachments: [], userId: uid ?? null, userName, status: "error", error: "Stopped before it finished.",
+    createdAt: new Date().toISOString(),
+  });
   const stop = () => {
+    const q = streaming?.question ?? "";
     abortRef.current?.abort();
     setStreaming(null);
-    showToast({ type: "info", title: "Stopped. If the answer still lands, reopen the conversation to see it." });
-    if (active) void listMessages(active.id).then(setMessages).catch((e: unknown) => setThreadError(`Couldn't reload the conversation: ${friendlyError(e)}`));
+    setMessages((ms) => [...ms, stoppedTurn(q)]);
   };
+  const steer = () => {
+    const note = value.trim();
+    const q = streaming?.question;
+    if (!note || !q) return;
+    abortRef.current?.abort();
+    setMessages((ms) => [...ms, stoppedTurn(q)]);
+    void send(`${q}\n\nSteer: ${note}`, { ...lastOptsRef.current, steer: true });
+  };
+
+  // How full the AI's reading window was on the last answer (the composer's
+  // gauge). Each question reads the library afresh, so this is per answer.
+  const lastContext = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role !== "assistant" || m.status !== "done") continue;
+      return ((m.payload as { context?: AnswerContext } | null)?.context) ?? null;
+    }
+    return null;
+  }, [messages]);
 
   // ── Citations open the real page ──
   const docById = useMemo(() => new Map(docs.map((d) => [d.id, d])), [docs]);
-  const openCitation = useCallback((c: KnowledgeCitation) => {
+  /** The citations of the answer a citation belongs to. */
+  const citationPool = useCallback((c: KnowledgeCitation): KnowledgeCitation[] => {
+    const pools = messages.map((m) => (m.payload as AssistantPayload | null)?.kind === "library" ? ((m.payload as AssistantPayload & { citations?: KnowledgeCitation[] }).citations ?? []) : []);
+    return pools.find((p) => p.includes(c)) ?? [c];
+  }, [messages]);
+  // The whole document a citation is from: every page, searchable, with
+  // every passage this answer cited from it marked. A file the asker
+  // attached opens the same way (its proof came from reading it whole).
+  const openWhole = useCallback((c: KnowledgeCitation) => {
+    const pool = citationPool(c);
+    const proofsOf = (same: (x: KnowledgeCitation) => boolean) => pool.filter((x) => !x.url && same(x))
+      .map((x) => ({ n: x.n, page: x.page ?? 1, quote: x.highlight ?? x.quote ?? null, label: x.claim ?? x.section ?? null }));
+    if (c.attachment) {
+      const a = c.attachment;
+      if (a.kind !== "pdf") {
+        setPanel({ kind: "attachment", att: { id: a.path, kind: a.kind === "image" ? "image" : "file", name: a.name, path: a.path, size: 0, mediaType: "" } });
+        return;
+      }
+      setPanel({ kind: "document", target: {
+        fileKey: a.path, title: a.name, page: c.page ?? 1, source: "attachment",
+        proofs: proofsOf((x) => x.attachment?.path === a.path),
+      } });
+      return;
+    }
     const doc = docById.get(c.documentId ?? "");
     if (!doc) { showToast({ type: "error", title: "That document is no longer in the library." }); return; }
-    const pools = messages.map((m) => (m.payload as AssistantPayload | null)?.kind === "library" ? ((m.payload as AssistantPayload & { citations?: KnowledgeCitation[] }).citations ?? []) : []);
-    const siblings = pools.find((p) => p.includes(c)) ?? [c];
+    setPanel({ kind: "document", target: {
+      fileKey: doc.fileKey, title: c.documentName ?? doc.name, page: c.page ?? 1, documentId: doc.id, source: "library",
+      proofs: proofsOf((x) => x.documentId === doc.id),
+    } });
+  }, [citationPool, docById, showToast]);
+  // From the cited-page viewer: the same, for the page on screen.
+  const openWholeAt = useCallback((at: { fileKey: string; title: string; documentId?: string; page: number }) => {
+    setPanel((p) => {
+      const t = p?.kind === "viewer" ? p.target : null;
+      const list = t ? (t.sources ?? [{ fileKey: t.fileKey, page: t.page, quote: t.quote, title: t.title, section: t.section, documentId: t.documentId, n: undefined }]) : [];
+      const key = at.documentId ?? at.fileKey;
+      const proofs = list.filter((s) => (s.documentId ?? s.fileKey) === key)
+        .map((s, i) => ({ n: s.n ?? i + 1, page: s.page, quote: s.quote, label: s.section ?? null }));
+      return { kind: "document", target: { fileKey: at.fileKey, title: at.title, page: at.page, documentId: at.documentId, source: "library", proofs } };
+    });
+  }, []);
+  const openCitation = useCallback((c: KnowledgeCitation) => {
+    // Proof from the asker's own file: it opens whole, at the cited words.
+    if (c.attachment) { openWhole(c); return; }
+    const doc = docById.get(c.documentId ?? "");
+    if (!doc) { showToast({ type: "error", title: "That document is no longer in the library." }); return; }
+    const siblings = citationPool(c);
     const sources = siblings.filter((x) => !x.url && x.documentId).map((x) => {
       const d = docById.get(x.documentId!);
       return d ? { fileKey: d.fileKey, page: x.page ?? 1, quote: x.highlight ?? x.quote ?? null, title: x.documentName ?? d.name, section: x.section ?? null, documentId: d.id, tags: x.tags, n: x.n } : null;
@@ -621,7 +720,7 @@ export default function ChatShell() {
       ...(sources.length > 1 ? { sources, sourceIndex } : {}),
     };
     setPanel({ kind: "viewer", target });
-  }, [docById, messages, showToast]);
+  }, [docById, citationPool, openWhole, showToast]);
   const openMentionedDoc = useCallback((d: DocLink) => {
     setPanel({ kind: "viewer", target: { fileKey: d.fileKey, page: d.page, quote: null, title: d.name, section: null, documentId: d.id } });
   }, []);
@@ -794,16 +893,13 @@ export default function ChatShell() {
           renderAssistant={(m, isLast) => (
             <AssistantTurn
               m={m} isLast={isLast}
-              onCite={openCitation} onOpenDoc={openMentionedDoc} onOpenTag={openTag}
+              onCite={openCitation} onOpenWhole={openWhole} onOpenDoc={openMentionedDoc} onOpenTag={openTag}
               onClarify={(question, focus) => void send(question, { focus })}
               onNeed={(question, values, focus, priorInputs) => void send(question, { focus, inputs: priorInputs ? `${priorInputs}; ${values}` : values })}
               onConfirm={confirmAction}
               actions={actions[m.id] ?? { approved: [], outcomes: {} }}
               onRetry={(question) => void send(question)}
-              onRethink={(question, answerMode) => {
-                if (answerMode) pickMode(answerMode);
-                void send(question, answerMode ? { answerMode } : {});
-              }}
+              onRethink={(question, answerMode) => void send(question, answerMode ? { answerMode } : {})}
               onAttach={addFiles}
               onRated={onRated}
             />
@@ -820,7 +916,8 @@ export default function ChatShell() {
             )}
             <Composer
               value={value} onChange={setValue}
-              onSend={() => void send(value)} onStop={stop} busy={!!streaming}
+              onSend={() => void send(value)} onStop={stop} onSteer={steer} busy={!!streaming}
+              context={scope === "library" ? lastContext : null}
               scope={scope} libraryId={libraryId} libraries={libraries}
               onScopeChange={(s, lib) => {
                 if (active) startNew({ scope: s, libraryId: lib });
@@ -864,6 +961,7 @@ export default function ChatShell() {
             instructions={instructions} onSaveInstructions={saveInstructions}
             profile={profile} onSaveProfile={saveProfileNow} standingCount={standingCount}
             onPromote={promote} onReuse={(p) => void reusePast(p)} onCite={openCitation}
+            onOpenWhole={openWholeAt}
           />
         </div>
       )}

@@ -18,23 +18,30 @@
 //   • the context the shell adds: per-thread instructions, the asker's
 //     profile, prior turns, and the asker's own attachments as images
 //   • attachments are context for the conversation — read from storage
-//     (every PDF page's words, plus page pictures shared across the files),
-//     handed to the model, never indexed into a library. A follow-up keeps
-//     the files attached earlier in the thread, so "what about the PQR?"
-//     still sees the PQR.
+//     (photos, PDFs, Word, Excel, PowerPoint, text), handed to the model
+//     whole where it reads documents itself (Claude) or as every page's
+//     words plus page pictures, never indexed into a library. A follow-up
+//     keeps the files attached earlier in the thread, so "what about the
+//     PQR?" still sees the PQR.
+//   • a stopped answer stops: the request's signal ends the model calls.
 
 import { NextRequest } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { handleKnowledgeAsk } from "@/lib/ask/knowledgeAskHandler";
 import { handleOrchestrator } from "@/lib/ask/orchestratorHandler";
 import type { AskEvent, AskHandlerResult } from "@/lib/ask/types";
-import { readAttachments, type AttachmentRef, type AttachmentReading } from "@/lib/attachmentRead";
+import { prepareAttachments, type AttachmentRef, type PreparedAttachments } from "@/lib/attachmentRead";
 
 export const runtime = "nodejs";
-export const maxDuration = 120;
+// A long file read whole, a fetched page and a chase round can take a few
+// minutes on the strongest models; the stream keeps the browser posted.
+export const maxDuration = 300;
 
 type Scope = "library" | "tools" | "internet";
 const SCOPES: Scope[] = ["library", "tools", "internet"];
+
+/** Photos, PDFs, and other files (Word, Excel, PowerPoint, text). */
+const ATTACHMENT_KINDS = new Set<string>(["image", "pdf", "file"]);
 
 /** Files a conversation keeps reading: this turn's plus earlier ones. */
 const MAX_THREAD_ATTACHMENTS = 6;
@@ -42,6 +49,8 @@ const MAX_THREAD_ATTACHMENTS = 6;
 /** Errors that mean the question never ran (precondition failed). The saved
  *  question is withdrawn so the thread doesn't keep a dangling turn. */
 const PRECONDITION = new Set([400, 401, 402, 403, 404, 412, 428]);
+/** What a stopped turn says in the thread (the chat shows it quietly). */
+const STOPPED = "Stopped before it finished.";
 
 async function authUser(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
@@ -82,7 +91,7 @@ export async function POST(req: NextRequest) {
       && typeof (a as AttachmentRef).path === "string"
       && (a as AttachmentRef).path.startsWith(`orgs/${orgId}/chat/`)
       && !(a as AttachmentRef).path.includes("..")
-      && ((a as AttachmentRef).kind === "image" || (a as AttachmentRef).kind === "pdf"))
+      && ATTACHMENT_KINDS.has((a as AttachmentRef).kind))
     .slice(0, 6)
     .map((a) => ({
       id: String(a.id ?? ""), kind: a.kind, name: String(a.name ?? "").slice(0, 160),
@@ -168,7 +177,8 @@ export async function POST(req: NextRequest) {
       }>;
       if (!Array.isArray(cites)) continue;
       for (const c of [...cites].sort((a, b) => roleRank(a.role) - roleRank(b.role))) {
-        if (c.url || typeof c.documentId !== "string" || typeof c.page !== "number") continue;
+        // Library pages only: web pages and the asker's own files have no document id.
+        if (c.url || typeof c.documentId !== "string" || !c.documentId || typeof c.page !== "number") continue;
         const key = `${c.documentId}:${c.page}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -190,7 +200,7 @@ export async function POST(req: NextRequest) {
         if (readList.length >= MAX_THREAD_ATTACHMENTS) break;
         if (!a || typeof a.path !== "string" || seen.has(a.path)) continue;
         if (!a.path.startsWith(`orgs/${orgId}/chat/`) || a.path.includes("..")) continue;
-        if (a.kind !== "image" && a.kind !== "pdf") continue;
+        if (!ATTACHMENT_KINDS.has(a.kind)) continue;
         seen.add(a.path);
         readList.push({ ...a, carried: true });
       }
@@ -223,19 +233,17 @@ export async function POST(req: NextRequest) {
         send({ t: "thread", thread });
         if (userMsg) send({ t: "user", message: userMsg });
 
-        // Attachments → every page's words and page pictures for the model.
-        let reading: AttachmentReading | null = null;
+        // Attachments → every file read in full: the words of every page,
+        // the whole files for a model that reads documents itself, and
+        // pictures drawn when the answer needs them.
+        let prepared: PreparedAttachments | undefined;
         if (readList.length > 0) {
           const carried = readList.length - attachments.length;
           send({ t: "status", text: attachments.length > 0
-            ? `Reading every page of ${readList.length} attached file${readList.length === 1 ? "" : "s"}`
+            ? `Reading all of ${readList.length === 1 ? "your file" : `the ${readList.length} attached files`}`
             : `Reading the ${carried} file${carried === 1 ? "" : "s"} attached earlier` });
-          reading = await readAttachments(readList);
+          prepared = await prepareAttachments(readList);
         }
-        const userImages = reading?.images ?? [];
-        const attachmentRead = reading
-          ? { text: reading.text, imageLabels: reading.imageLabels, files: reading.files }
-          : undefined;
 
         const emit = (ev: AskEvent) => send(ev as unknown as Record<string, unknown>);
         let result: AskHandlerResult;
@@ -243,7 +251,7 @@ export async function POST(req: NextRequest) {
           result = await handleOrchestrator({
             user: { id: user.id },
             body: { orgId, question, approved: body.approved ?? [] },
-            emit, extraSystem, userImages, attachmentRead, priorTurns,
+            emit, extraSystem, attachments: prepared, priorTurns, signal: req.signal,
           });
         } else {
           result = await handleKnowledgeAsk({
@@ -256,12 +264,15 @@ export async function POST(req: NextRequest) {
               ...(Array.isArray(body.skills) ? { skills: body.skills } : {}),
               history: priorTurns.slice(-4), threadId, pinned,
             },
-            emit, extraSystem, userImages, attachmentRead,
+            emit, extraSystem, attachments: prepared, signal: req.signal,
           });
         }
 
         if (result.status !== 200) {
-          if (PRECONDITION.has(result.status) && userMsg) {
+          // Stopped by the asker (Stop, or Steer, which stops and asks again
+          // with a note): kept as a quiet "Stopped", never as a failure.
+          const stopped = req.signal.aborted;
+          if (PRECONDITION.has(result.status) && userMsg && !stopped) {
             await supabaseAdmin.from("chat_messages").delete().eq("id", userMsg.id as string);
             // A brand-new thread with nothing in it is noise in the rail.
             if (!threadIdIn) await supabaseAdmin.from("chat_threads").delete().eq("id", threadId);
@@ -270,7 +281,7 @@ export async function POST(req: NextRequest) {
               org_id: orgId, thread_id: threadId, role: "assistant", content: "",
               payload: { kind: threadScope === "tools" ? "tools" : "library", question },
               user_id: user.id, user_name: userName, status: "error",
-              error: String(result.json.error ?? "The question failed."),
+              error: stopped ? STOPPED : String(result.json.error ?? "The question failed."),
             });
           }
           send({ t: "error", status: result.status, ...result.json, threadId, withdrawn: PRECONDITION.has(result.status) });
@@ -297,6 +308,14 @@ export async function POST(req: NextRequest) {
         }).eq("id", threadId);
         send({ t: "result", message: assistantMsg, reply, threadId });
       } catch (e) {
+        if (req.signal.aborted && userMsg) {
+          // The thread keeps the stopped question with its quiet "Stopped".
+          await supabaseAdmin.from("chat_messages").insert({
+            org_id: orgId, thread_id: threadId, role: "assistant", content: "",
+            payload: { kind: threadScope === "tools" ? "tools" : "library", question },
+            user_id: user.id, user_name: userName, status: "error", error: STOPPED,
+          }).then(() => undefined, () => undefined);
+        }
         send({ t: "error", status: 500, error: e instanceof Error ? e.message : "The question failed.", threadId });
       } finally {
         clearInterval(ping);

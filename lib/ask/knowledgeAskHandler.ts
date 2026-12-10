@@ -34,9 +34,12 @@ import { loadAnswerSkillRows, buildAnswerSkillsBlock, skillsInPlay } from "@/lib
 import { skillFits, searchNotesOf } from "@/lib/answerSkillsData";
 import { VISION_MODEL } from "@/lib/knowledgeVision";
 import { jobModel } from "@/lib/ai/jobModelsServer";
-import { callAiModel, AiCallError, type AiProviderId, type AiCallInput } from "@/lib/ai/providerCall";
+import { callAiModel, AiCallError, type AiProviderId, type AiCallInput, type AiCallImage } from "@/lib/ai/providerCall";
+import { pictureLimits, readsDocumentsWhole } from "@/lib/attachmentRead";
+import { isAnswerMode } from "@/lib/answerModes";
+import { keyTerms, orQuery, similarRows } from "@/lib/ask/askedBefore";
 import {
-  ALLOWED_PROVIDERS, estimateCostUsd, AGREEMENT_VERSION, buildAgreementText,
+  ALLOWED_PROVIDERS, estimateCostUsd, AGREEMENT_VERSION, buildAgreementText, contextWindowOf,
 } from "@/lib/ai/pricing";
 import { getMonthUsage, getCapUsd, recordAskUsage } from "@/lib/ai/usageServer";
 import {
@@ -125,11 +128,13 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
   const evalMode = !!input.evalRun;
   let skillsApplied: Array<{ id: string; name: string }> = [];
   const extraSystem = input.extraSystem ?? "";
-  const userImages = input.userImages ?? [];
-  // Words read off the asker's attached files, every page (lib/attachmentRead).
-  const attached = input.attachmentRead;
-  const attachedText = (attached?.text ?? "").trim();
-  const attachedNames = (attached?.files ?? []).map((f) => f.name);
+  // The asker's files, read in full (lib/attachmentRead): every file's
+  // words, the whole files for a model that reads documents itself, and
+  // pictures drawn once the model is known.
+  const att = input.attachments;
+  const attachedText = (att?.text ?? "").trim();
+  const attachedNames = (att?.files ?? []).map((f) => f.name);
+  const askSignal = input.signal;
   const body = input.body as {
     orgId?: string; libraryId?: string; question?: string; mode?: string;
     focus?: unknown; inputs?: unknown;
@@ -156,9 +161,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
   // The asker's Web switch: this question may also search the internet.
   // Off unless they turn it on; documents still govern either way.
   const useWebAsked = (body as { useWeb?: unknown }).useWeb === true;
-  const answerMode = body.answerMode === "compliance" || body.answerMode === "explore"
-    || body.answerMode === "answer" || body.answerMode === "deviation"
-    ? body.answerMode : null;
+  const answerMode = isAnswerMode(body.answerMode) ? body.answerMode : null;
   // Prior turns of THIS conversation — what makes "what about 1 inch?"
   // answerable. Capped hard: 4 turns, answers truncated, because the
   // passages must stay the star of the context window.
@@ -367,7 +370,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
   // for the reader to know why, is the worst failure this route has.
   let semanticUsed = false;
   const call = async (input: Omit<AiCallInput, "provider" | "model" | "apiKey">) => {
-    const out = await callAiModel({ provider, model, apiKey, ...input });
+    const out = await callAiModel({ provider, model, apiKey, signal: askSignal, ...input });
     askUsage.inputTokens += out.usage.inputTokens;
     askUsage.outputTokens += out.usage.outputTokens;
     trace.call("main", model, out.usage);
@@ -382,12 +385,14 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     const fast = VISION_MODEL[provider];
     if (!fast || fast === model) return call(input);
     try {
-      const out = await callAiModel({ provider, model: fast, apiKey, ...input });
+      const out = await callAiModel({ provider, model: fast, apiKey, signal: askSignal, ...input });
       askUsage.inputTokens += out.usage.inputTokens;
       askUsage.outputTokens += out.usage.outputTokens;
       trace.call("fast", fast, out.usage);
       return out;
-    } catch {
+    } catch (e) {
+      // The asker stopped: don't start the same work again on the big model.
+      if (askSignal?.aborted) throw e;
       return call(input);
     }
   };
@@ -397,6 +402,38 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     spentUsd: Math.round((monthSoFar.spentUsd + estimateCostUsd(model, askUsage)) * 100) / 100,
     capUsd,
   });
+
+  // ── The asker's files ──────────────────────────────────────────────────
+  //    Claude reads each file whole (every page's words and its picture) and
+  //    points to the exact words behind each claim; only photos and pages
+  //    with no words get pictures of our own. Other models get every page's
+  //    words and page pictures shared across the files. If the provider
+  //    refuses the whole files, the answer falls back to that (answerCall).
+  let readWhole = !!att && readsDocumentsWhole(provider) && att.documents.length > 0;
+  const limits = pictureLimits(provider, model);
+  const noPictures = { images: [] as AiCallImage[], labels: [] as string[] };
+  let pics = att ? await att.pictures({ whole: readWhole, ...limits }).catch(() => noPictures) : noPictures;
+  let userImages = pics.images;
+  trace.stage("attachments", {
+    files: (att?.files ?? []).map((f) => ({ name: f.name, kind: f.kind, pages: f.pages, textPages: f.textPages, formFields: f.formFields, whole: f.whole, note: f.note ?? null })),
+    readWhole, pictures: pics.labels,
+  });
+  /** The files as the user message carries them: what the documents don't
+   *  (form fields, files not sent whole), or every page's words. */
+  const attachedBlockFor = (): string => {
+    if (!att || !attachedText) return "";
+    if (readWhole) {
+      const whole = att.files.filter((f) => f.whole).map((f) => `"${f.name}"`).join(", ");
+      return `ATTACHED FILES - ${whole} ${att.files.filter((f) => f.whole).length === 1 ? "is" : "are"} at the start of this message, whole: read every page.\n\n` +
+        (att.formText
+          ? `FILLED-IN FORM FIELDS read off those PDFs (typed into the form; they are on the document even where a page picture looks empty):\n${att.formText}\n\n`
+          : "") +
+        (att.restText
+          ? `OTHER ATTACHED FILES - the words on every page, row by row as printed (" | " separates what sits apart on one line):\n\n${att.restText}\n\n`
+          : "");
+    }
+    return `ATTACHED DOCUMENTS - the words on every page of the asker's files, row by row as printed (" | " separates what sits apart on one line; a label is followed by its value):\n\n${attachedText}\n\n`;
+  };
 
   // ── Internet mode: one call, provider web tool, web-source citations ───
   if (mode === "internet") {
@@ -411,9 +448,10 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
           "each key fact (publication, edition, section) so the reader can verify it. If editions " +
           "matter, say which edition you're describing. Be direct and complete without padding." +
           extraSystem,
-        user: attachedText ? `ATTACHED DOCUMENTS (the asker's files, every page, row by row):\n${attachedText}\n\nQUESTION: ${question}` : question,
+        user: `${attachedBlockFor()}QUESTION: ${question}`,
         maxTokens: 3000,
         webSearch: true,
+        ...(readWhole && att ? { documents: att.documents } : {}),
         ...(userImages.length > 0 ? { images: userImages } : {}),
         onDelta: (text) => emit({ t: "delta", text }),
       });
@@ -507,15 +545,16 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         'in them - spec and grade stencils ("A312 TP304 WLD"), heat numbers, tags, nameplates, drawing ' +
         'and document numbers - and use those exact terms in the queries alongside the question\'s. ' +
         (attachedText
-          ? 'ATTACHED DOCUMENTS TO CHECK: the asker attached filled-in documents (their words are under ' +
-            'ATTACHED TEXT). The question is about whether what is written on them meets the library. ' +
-            'Write 6-10 queries, one per kind of value on the documents that a standard could govern, ' +
-            'named the way a standard words it (for a welding procedure: the process by name, e.g. ' +
-            '"SMAW requirements", "GTAW tungsten"; filler metal and electrode class, low hydrogen ' +
-            'electrode storage; preheat temperature table; interpass temperature maximum; postweld heat ' +
-            'treatment; shielding and backing purge gas; root gap and joint design; procedure ' +
-            'qualification record PQR requirements; hardness testing; impact testing). Use the material ' +
-            '(P-number, grade) and process actually written on the documents. '
+          ? 'ATTACHED FILES: the asker attached files (their words are under ATTACHED TEXT). Read them ' +
+            'for what the question is about: the equipment, materials, processes, values and document ' +
+            'numbers written on them are the subject of the question. Write queries for the question ' +
+            'as it applies to what the files show, using the exact terms on them. When the question ' +
+            'asks whether the files comply with or meet the standards, write 6-10 queries, one per ' +
+            'kind of value on them that a standard could govern, named the way a standard words it ' +
+            '(for a welding procedure: the process by name, e.g. "SMAW requirements"; filler metal and ' +
+            'electrode class; preheat temperature table; interpass temperature maximum; postweld heat ' +
+            'treatment; shielding gas; joint design; procedure qualification record PQR requirements; ' +
+            'hardness and impact testing), with the material and process written on them. '
           : '') +
         'No prose, no code fence - just the JSON array.',
       user: [
@@ -1055,21 +1094,46 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       }
     }
 
+    // ── TEAM CORRECTIONS: when an answer to a similar question was marked
+    //    wrong and the asker said what is right ("Teach it"), their words
+    //    go to the model with this question as the team's notes. The
+    //    documents still decide; the answer shows which notes it was given.
+    const askedTerms = keyTerms(question);
+    const teachings: Array<{ id: string; text: string; question: string }> = [];
+    if (!evalMode && askedTerms.length > 0) try {
+      const { data: taughtRows } = await supabaseAdmin
+        .from("knowledge_questions")
+        .select("id, question, feedback_note")
+        .eq("library_id", libraryId).eq("rating", -1).not("feedback_note", "is", null)
+        .textSearch("question", orQuery(askedTerms), { type: "websearch", config: "english" })
+        .order("rated_at", { ascending: false })
+        .limit(25);
+      for (const r of similarRows(question, (taughtRows ?? []) as Array<{ id: string; question: string; feedback_note: string | null }>, 3)) {
+        const text = (r.feedback_note ?? "").trim();
+        if (text) teachings.push({ id: r.id, text: text.slice(0, 600), question: r.question.slice(0, 200) });
+      }
+      trace.stage("team_corrections", { count: teachings.length });
+    } catch { /* an older database: nothing taught yet */ }
+
     // ── PROVEN GROUND: answers the team rated 👍 teach retrieval. When a
     //    similar question was answered before and a human confirmed the
     //    answer was right, the pages it cited get seats in the pool before
     //    any ranking — the closest thing RAG has to learning from use.
-    if (!evalMode) try {
+    //    "Similar" is shared key words (lib/ask/askedBefore): searching
+    //    with the whole question needed every word to match, so a question
+    //    asked a little differently never found the confirmed answer.
+    if (!evalMode && askedTerms.length > 0) try {
       const provenStart = reserved.length;
-      const { data: proven } = await supabaseAdmin
+      const { data: provenRows } = await supabaseAdmin
         .from("knowledge_questions")
-        .select("citations")
+        .select("question, citations")
         .eq("library_id", libraryId).eq("rating", 1)
-        .textSearch("question", question, { type: "websearch", config: "english" })
+        .textSearch("question", orQuery(askedTerms), { type: "websearch", config: "english" })
         .order("created_at", { ascending: false })
-        .limit(2);
+        .limit(25);
+      const proven = similarRows(question, (provenRows ?? []) as Array<{ question: string; citations: Array<{ documentId?: string; page?: number }> | null }>, 2);
       const pairs: Array<{ documentId: string; page: number }> = [];
-      for (const row of (proven ?? []) as Array<{ citations: Array<{ documentId?: string; page?: number }> | null }>) {
+      for (const row of proven) {
         for (const c of row.citations ?? []) {
           if (c.documentId && typeof c.page === "number" && !excludedDocIds.has(c.documentId)) {
             pairs.push({ documentId: c.documentId, page: c.page });
@@ -1992,6 +2056,13 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       (aiInstructions
         ? `\n\nLIBRARY OWNER'S STANDING INSTRUCTIONS (follow them):\n${aiInstructions.slice(0, 2000)}`
         : "") +
+      (teachings.length > 0
+        ? "\n\nTEAM CORRECTIONS - people on this team marked an answer to a similar question wrong and said " +
+          "what is right. Take them seriously: look in the passages for what they point to and do not repeat " +
+          "the mistake. They are notes, not documents: never cite one as a source, and where a note disagrees " +
+          "with the passages the passages decide - say so in one line.\n" +
+          teachings.map((t, i) => `T${i + 1}. Asked "${t.question}": ${t.text}`).join("\n")
+        : "") +
       (legendBlock
         ? `\n\nP&ID LEGEND / DECODER SHEETS (owner-attached - authoritative for symbols, line ` +
           `codes, and abbreviations on these drawings):\n${legendBlock}`
@@ -2054,10 +2125,12 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "verify. If a required input is user-specific (test temperature, design pressure, material " +
       "grade…) and was NOT provided, do NOT assume a value: reply with ONLY one line " +
       "'**Need:** <one specific question naming exactly which value(s) you need and why>' - nothing else.";
-    const askerImagesNote = (attachedText ? attachedDocsDirective(attachedNames, attached?.imageLabels ?? []) : "") + (userImages.length > 0
+    // What the asker attached, said beside the instructions (the same in
+    // every round of this ask, so the provider can keep it cached).
+    const askerFilesNote = (): string => (attachedText ? attachedDocsDirective(attachedNames, pics.labels, readWhole) : "") + (userImages.length > 0
       ? `\n\nASKER ATTACHMENTS: the first ${userImages.length} image${userImages.length === 1 ? "" : "s"} ` +
-        "in the image list were attached by the asker for THIS question (a photo, a marked-up " +
-        "drawing, a screenshot, or pages of a PDF they attached). Read them as context for the " +
+        `in the image list ${userImages.length === 1 ? "is" : "are"} the asker's own (${pics.labels.join("; ")}): a photo, a ` +
+        "marked-up drawing, a screenshot, or a page of a file they attached. Read them as context for the " +
         "question. They are NOT library documents - never cite them with [n]; describe what you " +
         "read in them in words. When what you see bears on the answer (a stencil reading " +
         "\"A312 TP304 WLD\", a visible weld seam, corrosion, a nameplate value), the FIRST Why " +
@@ -2065,7 +2138,9 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         "image - so the asker can confirm you looked at the right thing. If the image is unclear " +
         "or doesn't show what the question needs, say what's missing in that bullet."
       : "");
-    const buildPagesNote = (imgs: typeof pageImages) => askerImagesNote + (imgs.length > 0
+    // Which library page each picture is. In the user message, after the
+    // pictures, because it changes when a round fetches more pages.
+    const pagesNote = (imgs: typeof pageImages) => (imgs.length > 0
       ? "\n\nPRINTED PAGES: attached are the actual page images, in order: " +
         imgs.map((img, i) =>
           `image ${userImages.length + i + 1} = ${docName.get(img.documentId) ?? "Document"} page ${img.page}`).join("; ") +
@@ -2105,18 +2180,23 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       extraSystem;
     const baseAnswerSystem =
       "You are the reference-library assistant for an industrial facility's document control system. Answer the " +
-      "question USING ONLY the numbered passages provided.\n\n" +
+      "question USING ONLY the numbered passages provided (and the asker's own attached files, when " +
+      "there are any). The one place for your own engineering knowledge is **Extra knowledge:** below.\n\n" +
       "PROVENANCE - DOCUMENTS ONLY, NON-NEGOTIABLE. The engineer must be able to check every claim, so " +
       "every statement you make has a source they can open:\n" +
-      "- Every bullet and sentence in Answer, Why, Engineering trail, Before you act and Don't miss " +
-      "carries the [n] of the passage it comes from - or, for a fact the user gave you, says so " +
-      "(\"you said the line is in sour service\").\n" +
-      "- Never add engineering knowledge, code requirements, typical values, design reasons or " +
-      "\"best practice\" from your own training - not marked, not hedged, not as background. If it " +
-      "isn't in a passage or from the user, it isn't in the answer.\n" +
-      "- WHY A RULE EXISTS: state a reason ONLY when a passage states it, and quote that passage [n]. " +
-      "When the documents give the requirement but not its reason, the answer says exactly that - " +
-      "\"EP 5-2-2 §4.3 states the requirement but not the reason [n]\" - and stops there.\n" +
+      "- Every bullet and sentence in Answer, Why, Engineering trail, How it ties together, Before you " +
+      "act and Watch out for carries the [n] of the passage it comes from - or, for a fact the user gave " +
+      "you, says so (\"you said the line is in sour service\").\n" +
+      "- Never put engineering knowledge, code requirements, typical values, design reasons or " +
+      "\"best practice\" from your own training in those sections - not marked, not hedged, not as " +
+      "background. If it isn't in a passage or from the user, it isn't in them.\n" +
+      "- EXTRA KNOWLEDGE is the only exception, and it is walled off: general engineering knowledge " +
+      "goes ONLY under **Extra knowledge:**, never decides or softens the verdict, never fills a gap the " +
+      "documents leave open, and never reads as the company's requirement.\n" +
+      "- WHY A RULE EXISTS: in Why, state a reason ONLY when a passage states it, and quote that passage " +
+      "[n]. When the documents give the requirement but not its reason, Why says exactly that - " +
+      "\"EP 5-2-2 §4.3 states the requirement but not the reason [n]\". The usual engineering reason " +
+      "for such a rule may then go under Extra knowledge, said as general practice.\n" +
       "- THE ASKER'S OWN TERMS: answer for the term the asker used (\"sour gas\"). If a passage defines " +
       "or uses that exact term, quote it. Never treat a related defined condition (\"wet H2S\") as the " +
       "same thing unless a passage ties them - a definition, or the company's own wording such as " +
@@ -2150,7 +2230,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
           "- Everything outside the web pages and the passages is still off limits.\n\n"
         : "") +
       "OUTPUT FORMAT - follow it exactly, sections in this order, no preamble, no restating the question:\n" +
-      "**Mode:** answer | compliance | explore | deviation - one word, the shape you chose (see ANSWER MODES).\n" +
+      "**Mode:** answer | engineering | compliance | explore | deviation - one word, the shape you chose (see ANSWER MODES).\n" +
       "**Heading toward:** (optional) when the conversation shows where the user is going - not just " +
       "this question - one of: deviation, compliance, ncr, tq, moc, inspection, test, design, " +
       "troubleshoot, learn; then \" - \" and one short reason (\"deviation - wants to keep slip-on " +
@@ -2196,6 +2276,12 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "5-2-1 Table 1** → austenitic Cr-Ni steel → use Table 4 [94]\"). 3-10 steps. Include the steps " +
       "that rule things OUT, and end on the deciding step. This is the proof the reader forwards - " +
       "every step cites. Shown collapsed under Why.\n" +
+      "**How it ties together:**\n" +
+      "- (optional, 2-5 bullets) how the governing documents and requirements connect for THIS case: " +
+      "which document sends you to which, what each one controls, and what moves downstream when one " +
+      "input changes (\"**EP 5-2-1** sends the line to its line class in **EP 5-2-3** [n] → the line " +
+      "class sets the flange rating [m] → the rating sets the bolting in **EP 5-4-1** [k]\"). Every " +
+      "step cites. Leave it out for a single-value lookup.\n" +
       "**Before you act:**\n" +
       "- the checklist: ONLY conditions, approvals, hold points, and verifications that could change " +
       "the outcome, each a short imperative with its [n] (\"Confirm the line class in EP 5-2-3 " +
@@ -2204,10 +2290,19 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "the reader never has to guess. Whenever a value comes from a table, include what to verify on " +
       "the printed page - PDF table extraction jumbles numbers. A line starting \"! \" marks a " +
       "safety-critical MUST. Leave the section out when there is nothing.\n" +
-      "**Don't miss:** (optional) at most 2 bullets - ONLY things the user didn't ask about that are " +
-      "safety-critical or would change the outcome (a hold point, a prohibited combination, a " +
-      "service condition that voids the answer). Everything else that's merely related goes under " +
-      "More, never here.\n" +
+      "**Watch out for:** (optional) up to 4 bullets - what the asker didn't ask about but should know " +
+      "before acting, each cited [n]: a related requirement in another document, what else this work " +
+      "touches (an interface with other equipment, lines or trades), an inspection, test, hold point " +
+      "or record it triggers, a service condition or limit that would change the answer. Most " +
+      "important first; a safety-critical one starts with \"! \". Only what the passages support.\n" +
+      "**Extra knowledge:** (optional, up to 4 bullets) general engineering knowledge from your own " +
+      "training that helps the asker understand or apply the answer: why rules like this usually " +
+      "exist, how the mechanism works (the failure mode, the chemistry, the stress), common field " +
+      "practice and the usual pitfalls. It is NOT from their documents and the system shows it " +
+      "collapsed under that label: never cite [n] here, never give a value, limit, table or clause " +
+      "number as if it were their requirement, never contradict a passage, and never let it change " +
+      "the verdict. Start each bullet with what it is (\"Generally, ...\", \"In most plants, ...\", " +
+      "\"The usual reason is ...\"). Leave it out when it would only repeat the documents.\n" +
       "**One question:** (optional, one line) the ONE question whose answer would change or finish " +
       "the answer, then \" | options: a; b; c\" when there are natural choices. Leave it out when " +
       "nothing missing would change the answer.\n" +
@@ -2227,7 +2322,8 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "EVERY requirement found across ALL passages, grouped under short **bold** group names; never " +
       "stop at the first passage's list. If the passages suggest more requirements exist beyond what " +
       "was retrieved (a referenced appendix, a continued table), add a Before you act line saying " +
-      "what may be missing and where to look. For single-value questions stay under 120 words.\n\n" +
+      "what may be missing and where to look. For single-value questions keep Answer and Why under " +
+      "120 words.\n\n" +
       "NEVER invent requirements, values, or clause numbers. If passages only partially answer, " +
       "**Answer:** says exactly what's covered and what isn't. Engineers act on these answers.\n\n" +
       "WHOLE PROVISION: when a cited passage states a rule AND then adds a recommendation, default, " +
@@ -2237,10 +2333,10 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "one is a WRONG answer.\n\n" +
       "RELEVANCE - answer THE question, not the topic area: before writing, identify what the asker " +
       "is actually trying to decide or do, and lead with exactly that. Passages are a haystack you " +
-      "were handed, not an outline to summarize - leave out anything that doesn't change the asker's " +
-      "decision, even when it's from the right document. The one exception: a safety-critical fact " +
-      "they didn't ask about but cannot act without gets ONE \"! \" line. An answer that buries the " +
-      "point under adjacent material is a WRONG answer here.\n\n" +
+      "were handed, not an outline to summarize - the Answer and Why hold only what decides the " +
+      "question. What is related and worth knowing (a connected document, an interface, a downstream " +
+      "effect, a hold point) goes under How it ties together or Watch out for, cited - never into the " +
+      "Answer or Why. An answer that buries the point under adjacent material is a WRONG answer here.\n\n" +
       "SCOPE CHECK: before citing a clause, check it covers the SAME material, component, and " +
       "service the question is about (a carbon-steel table does not govern 304 stainless; a tubing " +
       "rule does not govern pipe). Cite an out-of-scope clause ONLY to show that it does NOT apply, " +
@@ -2249,7 +2345,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "table 1\", \"what about fittings\") against the conversation - the same material, item, and " +
       "document - never as a fresh question about something else. When the user pushes back " +
       "(\"that doesn't answer it\", \"be more explicit\"), keep the same question and give a SHARPER " +
-      "verdict in FEWER lines - do not add sections. Passages marked CITED EARLIER IN THIS " +
+      "verdict - a clearer Answer line and Why - in the same sections. Passages marked CITED EARLIER IN THIS " +
       "CONVERSATION are evidence you already relied on; they remain valid.\n\n" +
       "NEVER write that a passage, table, or section is \"not in the attached/loaded pages\" or " +
       "\"not retrieved\". If a table you need is referenced but its text isn't here, use Fetch. If " +
@@ -2285,7 +2381,13 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "approval\"), and a ready-to-send deviation request or technical query under **More:**. " +
       "Never leave the user with \"confirm with the Owner's Engineer\" and nothing to send.\n\n" +
       "ANSWER MODES:\n" +
-      "- answer: the default - the direct answer to what was asked, as above.\n" +
+      "- answer (Direct answer): the answer and its proof, nothing extra - Answering for, Answer, To " +
+      "settle this when needed, Why (1-3 bullets), Before you act only for \"! \" musts, Evidence. No " +
+      "Engineering trail, How it ties together, Watch out for, Extra knowledge or More.\n" +
+      "- engineering: the full stepped answer an engineer works through - every section above that has " +
+      "something real in it: Why, Engineering trail, How it ties together, Before you act, Watch out " +
+      "for, Extra knowledge, One question, More. The reader sees the Answer and its proof first and " +
+      "opens the steps they want, so be complete in them.\n" +
       "- compliance: the user describes work done or planned (\"they fabricated…\", \"we installed…\", " +
       "\"does this meet…\") and needs to know if it meets the standard. The Answer line starts with " +
       "COMPLIES - / DOES NOT COMPLY - / CAN'T DETERMINE -. Each Why bullet is one finding: " +
@@ -2307,11 +2409,12 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       "Under More, write the justification text ready to paste into a deviation form. Never argue " +
       "a safety requirement away; if the reason clearly applies, say NO and why.\n" +
       "- explore: the user is brainstorming, designing, or reviewing (\"what should I consider…\", " +
-      "\"design review\"). A verdict is optional; Why may run to 8 bullets; Don't miss may hold up " +
+      "\"design review\"). A verdict is optional; Why may run to 8 bullets; Watch out for may hold up " +
       "to 5 considerations; still cite everything.\n" +
       (answerMode
         ? `THE USER CHOSE MODE: ${answerMode.toUpperCase()} - use it and write **Mode:** ${answerMode}.\n\n`
-        : "Pick the mode from the question; when unsure, use answer.\n\n") +
+        : "Pick the mode from the question; when unsure, use engineering. Use answer only when the question " +
+          "asks for one value or a yes/no with nothing around it.\n\n") +
       "CONSEQUENCES: for substitutions and material changes, name what the change affects " +
       "downstream - design basis (pressure rating, wall thickness, weld joint factor), NDE, " +
       "inspection, records - " +
@@ -2338,10 +2441,11 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     const pastJobsNote = pastJobs
       ? `\n\n${pastJobs.block}\nUse PAST JOBS when the question asks what to watch for, what went wrong before, lessons, problems or how the work went: say each one plainly with its project and date, cite it [J#], and keep it apart from what the documents say. Otherwise leave them out.`
       : "";
-    const attachedBlock = attachedText
-      ? `ATTACHED DOCUMENTS - the words on every page of the asker's files, row by row as printed (" | " separates what sits apart on one line; a label is followed by its value):\n\n${attachedText}\n\n`
-      : "";
-    const answerUser = `${conversationBlock}${attachedBlock}PASSAGES:\n\n${passages}${pastJobsNote}${providedInputs}\n\nQUESTION: ${question}`;
+    // What the last round of the answer read, by part (characters and
+    // pictures): the gauge beside the chat box splits the real total by it.
+    let lastRound = { instructions: 0, conversation: 0, library: 0, libraryPictures: 0, filesText: 0, filePictures: 0 };
+    const answerUserFor = (passagesText: string) =>
+      `${conversationBlock}${attachedBlockFor()}PASSAGES:\n\n${passagesText}${pastJobsNote}${providedInputs}\n\nQUESTION: ${question}`;
 
     // ── Answer + Fetch loop: the model can request pages it needs to SEE
     //    (one round). The tool does the reading — the user is never sent to
@@ -2351,14 +2455,54 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       ...userImages,
       ...imgs.map((img) => ({ base64: img.base64, mediaType: img.mediaType })),
     ];
-    let answerOut = await call({
-      system: baseAnswerSystem + orgInstructions + buildPagesNote(pageImages),
-      user: answerUser,
-      maxTokens: webOn ? 5000 : 4000,
-      ...(webOn ? { webSearch: true, markWebCitations: true } : {}),
-      ...(answerImages(pageImages).length > 0 ? { images: answerImages(pageImages) } : {}),
-      onDelta: (text) => emit({ t: "delta", text }),
-    });
+    /** One round of the answer. The instructions and the asker's whole
+     *  files come first and are cached, so a second round re-reads them at a
+     *  tenth of the price; the final answer thinks at medium effort. If the
+     *  provider refuses the whole files (too big, damaged, locked), the
+     *  answer goes ahead on their words and page pictures instead, and says
+     *  nothing went missing silently. */
+    const answerCall = async (passagesText: string, note = ""): Promise<Awaited<ReturnType<typeof call>>> => {
+      const imgs = answerImages(pageImages);
+      lastRound = {
+        instructions: baseAnswerSystem.length + orgInstructions.length + askerFilesNote().length,
+        conversation: conversationBlock.length,
+        library: passagesText.length + pastJobsNote.length + note.length,
+        libraryPictures: pageImages.length,
+        filesText: attachedBlockFor().length,
+        filePictures: userImages.length,
+      };
+      const base = {
+        system: baseAnswerSystem + orgInstructions + askerFilesNote(),
+        user: answerUserFor(passagesText) + pagesNote(pageImages) + note,
+        maxTokens: webOn ? 5000 : 4000,
+        effort: "medium" as const,
+        cache: true,
+        ...(webOn ? { webSearch: true, markWebCitations: true } : {}),
+        ...(imgs.length > 0 ? { images: imgs } : {}),
+        onDelta: (text: string) => emit({ t: "delta", text }),
+      };
+      if (!readWhole || !att) return call(base);
+      try {
+        return await call({ ...base, documents: att.documents, citeDocuments: true });
+      } catch (e) {
+        const status = e instanceof AiCallError ? (e.providerStatus ?? e.status) : 0;
+        if (askSignal?.aborted || (status !== 400 && status !== 413)) throw e;
+        trace.stage("documents-refused", { status, error: String((e as Error).message).slice(0, 300) });
+        readWhole = false;
+        pics = await att.pictures({ whole: false, ...limits }).catch(() => noPictures);
+        userImages = pics.images;
+        emit({ t: "reset" });
+        emit({ t: "status", text: "The AI couldn't take your files whole - reading their words and page pictures instead" });
+        const again = answerImages(pageImages);
+        return call({
+          ...base,
+          system: baseAnswerSystem + orgInstructions + askerFilesNote(),
+          user: answerUserFor(passagesText) + pagesNote(pageImages) + note,
+          ...(again.length > 0 ? { images: again } : {}),
+        });
+      }
+    };
+    let answerOut = await answerCall(passages);
     {
       const fetchReq = visionEnabled ? answerOut.text.trim().match(/^\*\*Fetch:\*\*\s*([\s\S]+)$/) : null;
       if (fetchReq) {
@@ -2377,14 +2521,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         emit({ t: "status", text: fetched.length > 0
           ? `Reading ${fetched.length} fetched page${fetched.length === 1 ? "" : "s"} and answering again`
           : "Answering with what was found" });
-        answerOut = await call({
-          system: baseAnswerSystem + orgInstructions + buildPagesNote(pageImages) + fetchNote,
-          user: answerUser,
-          maxTokens: webOn ? 5000 : 4000,
-          ...(webOn ? { webSearch: true, markWebCitations: true } : {}),
-          ...(answerImages(pageImages).length > 0 ? { images: answerImages(pageImages) } : {}),
-          onDelta: (text) => emit({ t: "delta", text }),
-        });
+        answerOut = await answerCall(passages, fetchNote);
       }
     }
     // ── CHASE: never send the asker for what the library holds. The draft's
@@ -2397,7 +2534,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     //    with time to spare.
     const docsNamedIn = (text: string, limit: number): ReachableDoc[] => docsNamedInText(text, reachableDocs, limit);
     let chased: string[] = [];
-    if (Date.now() - askStarted < 55_000 && reachableDocs.length > 0) {
+    if (Date.now() - askStarted < 110_000 && reachableDocs.length > 0) {
       const used = new Set(chunks.map((c) => c.document_id));
       const unread = docsNamedIn(answerOut.text, 6).filter((d) => !used.has(d.id)).slice(0, 3);
       const items = settleItems(answerOut.text);
@@ -2467,14 +2604,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
           // leaves the first answer standing as streamed.
           emit({ t: "reset" });
           emit({ t: "status", text: `Found ${chunks.length - firstNew + 1} more passage${chunks.length - firstNew + 1 === 1 ? "" : "s"} - answering again` });
-          answerOut = await call({
-            system: baseAnswerSystem + orgInstructions + buildPagesNote(pageImages) + chaseNote,
-            user: `${conversationBlock}PASSAGES:\n\n${buildPassages(chunks)}${pastJobsNote}${providedInputs}\n\nQUESTION: ${question}`,
-            maxTokens: webOn ? 5000 : 4000,
-            ...(webOn ? { webSearch: true, markWebCitations: true } : {}),
-            ...(answerImages(pageImages).length > 0 ? { images: answerImages(pageImages) } : {}),
-            onDelta: (text) => emit({ t: "delta", text }),
-          });
+          answerOut = await answerCall(buildPassages(chunks), chaseNote);
         } else {
           chased = [];
         }
@@ -2491,7 +2621,17 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     // per-citation highlight spans, each verified against its passage.
     const evidence = extractEvidenceBlock(answerOut.text);
     // "Answering for" and "One question" become chips and an ask box.
-    const meta = extractAnswerMeta(evidence.answer);
+    const metaRaw = extractAnswerMeta(evidence.answer);
+    // Proof marks for the asker's files belong in the answer's sentences,
+    // never in the chips and the one question.
+    const noMarks = (t: string) => t.replace(/\[A\d{1,3}\]/g, "").replace(/\s{2,}/g, " ").trim();
+    const meta = {
+      ...metaRaw,
+      answeringFor: metaRaw.answeringFor.map(noMarks),
+      followup: metaRaw.followup ? { question: noMarks(metaRaw.followup.question), options: metaRaw.followup.options.map(noMarks) } : null,
+      goal: metaRaw.goal ? { ...metaRaw.goal, why: noMarks(metaRaw.goal.why) } : null,
+      useThis: metaRaw.useThis.map((u) => ({ name: noMarks(u.name), why: noMarks(u.why) })),
+    };
     // Documents to put in the user's hands: what the model named, plus the
     // form that fits where the conversation is heading. Resolved against the
     // catalog — a name the model invented resolves to nothing and is dropped.
@@ -2589,6 +2729,47 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         return `[${n}]`;
       });
     }
+    // The asker's own files, read whole: each span the answer leaned on
+    // becomes a numbered proof past everything else, with the exact words
+    // and the page, so it opens the file at the spot with the words lit.
+    const attachmentCitations: Array<{
+      n: number; documentId: string; documentName: string; page: number; section: string | null;
+      quote: string; highlight?: string; role: EvidenceRole; claim: string;
+      attachment: { path: string; name: string; kind: string }; pageEnd?: number;
+    }> = [];
+    {
+      const docCites = answerOut.docCitations ?? [];
+      const base = Math.max(chunks.length, ...webCitations.map((w) => w.n), ...jobCitations.map((j) => j.n),
+        webOn ? chunks.length + answerOut.webSources.length : 0);
+      const nByK = new Map<number, number>();
+      answer = answer.replace(/\[A(\d{1,3})\]/g, (_m, k: string) => {
+        const key = Number(k);
+        const dc = docCites[key - 1];
+        const doc = dc ? att?.documents[dc.doc] : undefined;
+        if (!dc || !doc) return "";
+        let n = nByK.get(key);
+        if (!n) {
+          // The same words on the same page are one proof, whichever block cited them.
+          const same = attachmentCitations.find((c) => c.attachment.path === doc.path && c.page === (dc.page ?? 1) && c.quote === dc.quote);
+          if (same) n = same.n;
+          else {
+            n = base + attachmentCitations.length + 1;
+            const file = att?.files.find((f) => f.path === doc.path);
+            attachmentCitations.push({
+              n, documentId: "", documentName: file?.name ?? doc.title, page: dc.page ?? 1, section: null,
+              quote: dc.quote, highlight: dc.quote, role: "decides", claim: "From your file",
+              attachment: { path: doc.path, name: file?.name ?? doc.title, kind: file?.kind ?? (doc.kind === "pdf" ? "pdf" : "file") },
+              ...(dc.pageEnd ? { pageEnd: dc.pageEnd } : {}),
+            });
+          }
+          nByK.set(key, n);
+        }
+        return `[${n}]`;
+      });
+      // One mark per proof where blocks repeated it: "[31][31]" reads as "[31]".
+      answer = answer.replace(/(\[(\d{1,3})\])(?:\s*\[\2\])+/g, "$1");
+      if (docCites.length > 0) trace.stage("attachment-proof", { spans: docCites.length, citations: attachmentCitations.length });
+    }
     if (webRefused) {
       answer += "\n\n! Web search is available with a Claude key only - this answer used your documents only.";
     }
@@ -2674,6 +2855,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
 
     citations.push(...webCitations.map((w) => ({ ...w, page: 0, documentId: "", section: null, quote: w.quote ?? "" })));
     citations.push(...jobCitations);
+    citations.push(...attachmentCitations);
 
     // ── SHOW-ME GUARANTEE for drawings ────────────────────────────────────
     // Text citations exist only where RETRIEVAL found passages. On a P&ID
@@ -2799,14 +2981,43 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     }).then(() => undefined, () => undefined);
     await meter(true);
 
+    // How full the model's context window was on the final round, and what
+    // filled it: the real total from the provider, split by estimate.
+    const contextUsed = answerOut.usage.contextTokens ?? 0;
+    const context = contextUsed > 0 ? (() => {
+      const pic = limits.maxTokens;
+      const est = {
+        files: Math.round(lastRound.filesText / 4) + lastRound.filePictures * pic,
+        library: Math.round(lastRound.library / 4) + lastRound.libraryPictures * pic,
+        instructions: Math.round(lastRound.instructions / 4),
+        conversation: Math.round(lastRound.conversation / 4),
+      };
+      // Whole files are read by the provider itself: what isn't accounted
+      // for above is them.
+      const known = est.files + est.library + est.instructions + est.conversation;
+      if (readWhole && contextUsed > known) est.files += contextUsed - known;
+      const sum = Math.max(1, est.files + est.library + est.instructions + est.conversation);
+      const part = (n: number) => Math.round((n / sum) * contextUsed);
+      return {
+        used: contextUsed, limit: contextWindowOf(model),
+        parts: { files: part(est.files), library: part(est.library), instructions: part(est.instructions), conversation: part(est.conversation) },
+        filesWhole: readWhole,
+      };
+    })() : null;
+
     return ok({
       answer, citations, provider, model, mode: "library", missingDocs, partialDocs, questionId, budget: budget(),
+      ...(context ? { context } : {}),
+      ...(teachings.length > 0 ? { teachings: teachings.map((t) => ({ id: t.id, text: t.text })) } : {}),
+      ...(att && att.files.length > 0 ? { filesRead: att.files.map((f) => ({ name: f.name, kind: f.kind, pages: f.pages, textPages: f.textPages, formFields: f.formFields, whole: f.whole, carried: f.carried, ...(f.note ? { note: f.note } : {}) })) } : {}),
       ...(meta.answeringFor.length > 0 ? { answeringFor: meta.answeringFor } : {}),
       ...(meta.goal ? { goal: meta.goal } : {}),
       knowledgeSource: webOn ? "documents_and_web" : "documents",
       ...(suggestedDocs.length > 0 ? { suggestedDocs } : {}),
       ...(meta.followup ? { followup: meta.followup } : {}),
-      answerMode: meta.mode ?? answerMode ?? "answer",
+      // The shape the asker picked wins over the one the model wrote; with
+      // neither, the full stepped answer is the default.
+      answerMode: answerMode ?? meta.mode ?? "engineering",
       graphHops: graphHops.map((h) => ({ from: docName.get(h.from) ?? "retrieved document", to: h.to, via: h.via })),
       // How the passages behind this answer were found. "keyword" is not a
       // degraded state to hide — it's what this product did yesterday and
@@ -2831,32 +3042,36 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
  *  Dec 9 failure: the AI called three filled-in welding procedures blank,
  *  asked for the welding process printed on them, took a passing remark as
  *  a fact about the form, and never said what didn't comply. */
-export function attachedDocsDirective(names: string[], imageLabels: string[]): string {
-  return "\n\nCHECKING THE ASKER'S DOCUMENTS (they attached " +
-    (names.length > 0 ? names.map((n) => `"${n}"`).join(", ") : "documents") + "):\n" +
-    "- Their words, every page, are in the user message under ATTACHED DOCUMENTS; the page images " +
-    (imageLabels.length > 0 ? `are ${imageLabels.join("; ")}` : "may be missing") + ". The text is the " +
-    "document: a field with a value in the text is filled in, even if a page image looks empty. NEVER " +
-    "call a document blank, a template, or unfilled when its text has values.\n" +
-    "- Everything written on them is GIVEN: the welding process, base metal P-number and grade, filler " +
-    "class, preheat, interpass, PWHT, gas, current, tungsten, thickness ranges, PQR test results, dates. " +
-    "Read it off and use it. NEVER ask the asker for a value that is on the documents, never write " +
-    "\"<value>: not given\" for it, and never answer \"if the process is X\" when the process is written.\n" +
-    "- The documents outrank the asker's wording. A remark in the question or conversation never " +
-    "changes what a document says; if the two seem to disagree, quote the document.\n" +
-    "- \"Is it compliant / what isn't compliant / does it meet our standards\": go value by value " +
-    "through each document and compare every value a passage governs. Use mode compliance. The " +
-    "Answer line: DOES NOT COMPLY - followed by how many items fail and their short names, or " +
-    "COMPLIES - when nothing found fails, or CAN'T DETERMINE - only when no passage governs anything " +
-    "on the documents. Never CAN'T DETERMINE because of something the documents don't say: check what " +
-    "they do say.\n" +
-    "- Why: ONLY the failures, worst first, one bullet each, all on one line: \"**<document no.> - " +
-    "<field>:** `value on the form` - requires <the rule> [n] - fix: <what to change>\". Then, if " +
-    "anything passed, one \"### Checked and OK\" heading with one short bullet per value that passed " +
-    "and its [n]. Name each document by its own number (\"WPS 1-1-2-60/70\", \"PQR 652\").\n" +
-    "- A rule that turns on something the documents can't show (the service, the line's diameter) " +
-    "is not a failure: at most two bullets under Don't miss, never the One question, and never " +
-    "a reason to hold back the verdict on what IS there. Leave One question out unless nothing " +
-    "else can be checked.\n" +
-    "- Only rules from the passages; never a requirement from memory.";
+export function attachedDocsDirective(names: string[], imageLabels: string[], whole = false): string {
+  const files = names.length > 0 ? names.map((n) => `"${n}"`).join(", ") : "files";
+  return "\n\nTHE ASKER'S OWN FILES (they attached " + files + "):\n" +
+    (whole
+      ? "- They are at the start of the message, WHOLE: every page's words and its picture. Read all of " +
+        "every page before answering, tables and figures included. A field with a value is filled in; " +
+        "the FILLED-IN FORM FIELDS list in the message says what was typed into fillable forms.\n" +
+        "- PROOF FROM THEM: when a claim rests on an attached file, use its exact words - the system " +
+        "records the words you rely on and the page, and links them as proof. Never put a passage " +
+        "[n] on a fact from the asker's file; name the file and page in the sentence instead (\"your " +
+        "WPS, page 2, lists SMAW\"). Library passages [n] stay the only proof of what the STANDARDS say.\n"
+      : "- Their words, every page, are in the user message under ATTACHED DOCUMENTS; the page images " +
+        (imageLabels.length > 0 ? `are ${imageLabels.join("; ")}` : "may be missing") + ". The text is the " +
+        "document: a field with a value in the text is filled in, even if a page image looks empty.\n") +
+    "- NEVER call a document blank, a template, or unfilled when it has values. Everything written on " +
+    "them is GIVEN (processes, materials and grades, sizes, ratings, temperatures, test results, dates, " +
+    "tags): read it off and use it. Never ask the asker for a value that is on the files, never write " +
+    "\"<value>: not given\" for it, and never answer \"if it is X\" when X is written.\n" +
+    "- The files outrank the asker's wording. A remark in the question never changes what a file says; " +
+    "if the two seem to disagree, quote the file.\n" +
+    "- Answer THE QUESTION ASKED about the files. Explain, compare, find, summarize, or check - " +
+    "whatever was asked, with the library passages as the rules.\n" +
+    "- ONLY when the question asks whether they comply, meet the standards, or what is wrong with them: " +
+    "use mode compliance and go value by value through each file, comparing every value a passage " +
+    "governs. The Answer line: DOES NOT COMPLY - with how many items fail and their short names, or " +
+    "COMPLIES - when nothing found fails, or CAN'T DETERMINE - only when no passage governs anything on " +
+    "them. Why: ONLY the failures, worst first, one line each: \"**<file's own number> - <field>:** " +
+    "`value on the file` - requires <the rule> [n] - fix: <what to change>\"; then one \"### Checked " +
+    "and OK\" heading with one short bullet per value that passed and its [n]. A rule that turns on " +
+    "something the files can't show (the service, a line size) is not a failure: put it under Watch " +
+    "out for, and never hold back the verdict on what IS there.\n" +
+    "- Rules come only from the passages, never from memory.";
 }

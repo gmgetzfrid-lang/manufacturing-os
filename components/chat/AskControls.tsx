@@ -9,17 +9,21 @@
 //              Deviation, Explore) and the Reasoning Skills that ride on
 //              this question, each switchable, with what it does
 //   SkillHint  as you type, which skills will kick in for this question
+//   Context    after an answer: how full the AI's reading window was, and
+//              what filled it (your files, library pages, instructions,
+//              this conversation)
 //
 // Skills are the workspace's own (Skill Library); picking here changes only
 // this question. Leaving them alone keeps the workspace's defaults.
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ChevronDown, Globe, Sparkles, SlidersHorizontal, Check, BookOpen, Bot, Wand2 } from "lucide-react";
+import { ChevronDown, Globe, LayoutList, ListChecks, SlidersHorizontal, Check, BookOpen, Bot, Wand2 } from "lucide-react";
 import { ANSWER_MODES, AUTO_MODE_HINT, type AnswerMode } from "@/lib/answerModes";
 import { skillFits } from "@/lib/answerSkillsData";
 import type { AnswerSkill } from "@/lib/answerSkills";
-import type { KnowledgeLibrary } from "@/lib/knowledge";
+import type { KnowledgeLibrary, AnswerContext } from "@/lib/knowledge";
+import { ProgressRing } from "@/components/ui/Rings";
 import type { ChatScope } from "@/lib/chatClient";
 
 /** The workspace's skills this member can see (built-ins seeded on first use). */
@@ -88,8 +92,11 @@ export function SourcesMenu({ scope, libraryId, libraries, onScopeChange, scopeL
     // Shrinks first on a narrow phone (the name truncates) so Send stays in sight.
     <div ref={ref} className="relative min-w-0">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}
-        title="Where answers come from" className={`${pill} max-w-full min-[360px]:max-w-[136px] sm:max-w-[280px] ${tone}`}>
-        <Icon className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{label}</span>
+        title={`Where answers come from: ${label}`} aria-label={`Where answers come from: ${label}`}
+        className={`${pill} max-w-full min-[360px]:max-w-[min(100%,136px)] sm:max-w-[min(100%,280px)] @max-[22rem]/tools:px-2 @max-[22rem]/tools:gap-1 ${tone}`}>
+        {/* A narrow row (a 320 px phone) keeps the book and the arrow; the
+            name is in the menu and under the chat's title. */}
+        <Icon className="w-3.5 h-3.5 shrink-0" /> <span className="truncate @max-[22rem]/tools:hidden">{label}</span>
         {webOn && scope === "library" && <Globe className="w-3 h-3 shrink-0" />}
         <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
       </button>
@@ -156,9 +163,9 @@ export function AnswerMenu({ answerMode, onAnswerMode, skills, picked, onPick, q
     <div ref={ref} className="relative">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}
         title="How to answer: the answer's shape and the skills it uses"
-        className={`${pill} border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)] ${answerMode || picked ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
+        className={`${pill} @max-[22rem]/tools:px-2 @max-[22rem]/tools:gap-1 border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-2)] ${answerMode || picked ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
         {/* On a 320 px phone the word goes (the source's name needs the room). */}
-        <Sparkles className="w-3.5 h-3.5" /> <span className="max-[359px]:sr-only">{modeLabel}</span><span className="max-sm:hidden"> · {on.length} skill{on.length === 1 ? "" : "s"}</span> <ChevronDown className="w-3 h-3" />
+        <LayoutList aria-hidden className="w-3.5 h-3.5" /> <span className="max-[359px]:sr-only">{modeLabel}</span><span className="max-sm:hidden @max-[40rem]/tools:hidden"> · {on.length} skill{on.length === 1 ? "" : "s"}</span> <ChevronDown className="w-3 h-3" />
       </button>
       {open && (
         <div className={`absolute ${down ? "right-0 top-10" : "left-0 bottom-10"} z-50 w-[22rem] max-w-[90vw] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-1.5 max-h-[70vh] overflow-y-auto`}>
@@ -219,9 +226,86 @@ export function SkillHint({ skills, picked, question, answerMode }: { skills: An
   if (fit.length === 0 && off.length === 0 && !answerMode) return null;
   return (
     <div className="flex items-center gap-x-3 gap-y-0.5 flex-wrap text-caption text-[var(--color-text-muted)]">
-      {fit.length > 0 && <span className="inline-flex items-center gap-1"><Sparkles className="w-3 h-3" /> Will apply: {fit.map((s) => <b key={s.id} className="font-medium text-[var(--color-text)]">{s.name}</b>).reduce<React.ReactNode[]>((a, x, i) => (i ? [...a, ", ", x] : [x]), [])}</span>}
+      {fit.length > 0 && <span className="inline-flex items-center gap-1"><ListChecks aria-hidden className="w-3 h-3" /> Will apply: {fit.map((s) => <b key={s.id} className="font-medium text-[var(--color-text)]">{s.name}</b>).reduce<React.ReactNode[]>((a, x, i) => (i ? [...a, ", ", x] : [x]), [])}</span>}
       {off.length > 0 && <span className="text-[var(--color-text-faint)]">Fits but switched off: {off.map((s) => s.name).join(", ")}</span>}
       {answerMode && <span>Shape: <b className="font-medium text-[var(--color-text)]">{ANSWER_MODES.find((m) => m.id === answerMode)?.label}</b></span>}
+    </div>
+  );
+}
+
+// ─── Context window ──────────────────────────────────────────────────
+
+const kTokens = (n: number) => (n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M`
+  : n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+/** How much of what the AI can read at once the last answer used, as a
+ *  small ring; tapped, what filled it. Each question reads the library
+ *  afresh, so it doesn't fill up as a conversation goes on: only the
+ *  conversation part grows, and only the last few turns ride along. */
+export function ContextGauge({ context, down }: { context: AnswerContext; down?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ref = useOutside(open, () => setOpen(false));
+  const share = Math.min(1, context.used / Math.max(1, context.limit));
+  const pct = Math.max(1, Math.round(share * 100));
+  // The workspace's soft mark while there's room (as on the parts below);
+  // a warning color only when it matters: amber past 60 %, red past 80 %.
+  const tone = share >= 0.8 ? "var(--state-overdue)" : share >= 0.6 ? "var(--state-held)" : "var(--color-complement)";
+  const parts = ([
+    ["Your files", context.parts.files],
+    ["Library pages", context.parts.library],
+    ["Instructions and skills", context.parts.instructions],
+    ["This conversation", context.parts.conversation],
+  ] as const).filter(([, n]) => n > 0);
+  const biggest = Math.max(1, ...parts.map(([, n]) => n));
+  return (
+    <div ref={ref} className="relative">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-haspopup="dialog" aria-expanded={open}
+        title={`Context window: the last answer used ${pct}% of what the AI can read at once`}
+        aria-label={`Context window: ${pct}% used on the last answer`}
+        className="ui-hit h-8 pointer-coarse:h-11 pointer-coarse:min-w-11 inline-flex items-center justify-center gap-1.5 px-1.5 rounded-md text-body font-medium tabular-nums text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
+        <ProgressRing value={share} max={1} size={20} stroke={3} color={tone} label={`${pct}% of the context window used`}>{""}</ProgressRing>
+        <span className="max-sm:hidden @max-[30rem]/tools:hidden">{pct}%</span>
+      </button>
+      {open && (
+        <div role="dialog" aria-label="Context window"
+          className={`absolute right-0 ${down ? "top-10" : "bottom-10"} z-50 w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-3 space-y-2.5`}>
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-body font-semibold text-[var(--color-text)]">Context window</span>
+            <span className="text-body tabular-nums text-[var(--color-text-muted)]">{kTokens(context.used)} of {kTokens(context.limit)}</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-[var(--color-surface-2)] overflow-hidden" aria-hidden>
+            <div className="h-full rounded-full" style={{ width: `${Math.max(2, share * 100)}%`, background: tone }} />
+          </div>
+          <p className="text-body leading-relaxed text-[var(--color-text-muted)]">
+            The last answer used {pct}% of what the AI can read at once.
+          </p>
+          {parts.length > 0 && (
+            <ul className="space-y-1.5">
+              {parts.map(([label, n]) => (
+                <li key={label} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 items-center text-body">
+                  <span className="text-[var(--color-text)]">{label}</span>
+                  <span className="tabular-nums text-[var(--color-text-muted)]">{kTokens(n)}</span>
+                  <span aria-hidden className="col-span-2 h-1 rounded-full bg-[var(--color-surface-2)] overflow-hidden">
+                    <span className="block h-full rounded-full bg-[var(--color-complement)]" style={{ width: `${(n / biggest) * 100}%` }} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {context.parts.files > 0 && (
+            <p className="text-body leading-relaxed text-[var(--color-text-muted)]">
+              {context.filesWhole
+                ? "Your files went to the AI whole: every page, pictures and tables included."
+                : "Your files were too big to send whole: the AI read every page's words instead."}
+            </p>
+          )}
+          {share >= 0.6 && (
+            <p className="text-body leading-relaxed text-[var(--color-text)]">
+              Getting full. For a new topic, start a new chat so nothing old crowds out the pages.
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -232,7 +316,8 @@ function Head({ children }: { children: React.ReactNode }) {
 
 function Toggle({ on }: { on: boolean }) {
   return (
-    <span className={`mt-0.5 shrink-0 inline-flex w-7 h-4 rounded-full transition-colors ${on ? "bg-[var(--color-text)]" : "bg-[var(--color-border-strong)]"}`}>
+    // On in the brand's "you are here" color, never a black switch (Dec 10).
+    <span className={`mt-0.5 shrink-0 inline-flex w-7 h-4 rounded-full transition-colors ${on ? "bg-[var(--color-current)]" : "bg-[var(--color-border-strong)]"}`}>
       <span className={`m-0.5 w-3 h-3 rounded-full bg-[var(--color-surface)] transition-transform ${on ? "translate-x-3" : ""}`} />
     </span>
   );

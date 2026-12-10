@@ -12,7 +12,7 @@ describe("modelForJob", () => {
     expect(modelForJob({ ...conn, jobModels: { reading: "main" } }, "reading")).toBe("claude-opus-5-5");
   });
   it("no choice: the job's default, else the main model", () => {
-    expect(modelForJob(conn, "reading")).toBe("claude-haiku-4-5");
+    expect(modelForJob(conn, "reading")).toBe("claude-haiku-5-5");
     expect(modelForJob(conn, "knowledge")).toBe("claude-opus-5-5");
     expect(modelForJob(conn, null)).toBe("claude-opus-5-5");
   });

@@ -39,7 +39,7 @@ import { StatusTag, rowBtn, link, type StatusTone } from "@/components/cockpit/u
 
 const CitedPageViewer = dynamic(() => import("@/components/knowledge/CitedPageViewer"), { ssr: false });
 
-type Mode = "auto" | "answer" | "compliance" | "explore" | "deviation";
+type Mode = "auto" | "answer" | "engineering" | "compliance" | "explore" | "deviation";
 
 // The verdict as a status tag: green yes, amber with conditions, red no.
 const VERDICT: Record<Verdict, { label: string; tone: StatusTone }> = {

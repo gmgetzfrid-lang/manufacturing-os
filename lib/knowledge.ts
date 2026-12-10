@@ -4,6 +4,7 @@
 // PDF pipeline or a provider key goes through the /api routes with a bearer
 // token (same contract as lib/storage.ts).
 
+import type { AnswerMode } from "@/lib/answerModes";
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { uploadToPath, type UploadProgress } from "@/lib/storage";
@@ -118,6 +119,33 @@ export interface KnowledgeCitation {
   claim?: string;
   url?: string;
   title?: string;
+  /** Proof from a file the asker attached (read whole by the AI): where the
+   *  file is stored, so the viewer can open it at the cited words. */
+  attachment?: { path: string; name: string; kind: string };
+  /** The last page of a cited span that runs over more than one page. */
+  pageEnd?: number;
+}
+
+/** How full the AI's context window was on the final answer round, and what
+ *  filled it (provider total, split by estimate). */
+export interface AnswerContext {
+  used: number;
+  limit: number;
+  parts: { files: number; library: number; instructions: number; conversation: number };
+  /** The attached files went to the AI whole (it read them itself). */
+  filesWhole: boolean;
+}
+
+/** One attached file as the server read it for this answer. */
+export interface FileRead {
+  name: string;
+  kind: string;
+  pages?: number;
+  textPages?: number;
+  formFields?: number;
+  whole?: boolean;
+  carried?: boolean;
+  note?: string;
 }
 
 export type AskMode = "library" | "internet";
@@ -177,7 +205,7 @@ export interface KnowledgeAnswer {
   followup?: { question: string; options: string[] };
   /** The shape this answer took: direct answer, compliance check, or
    *  exploration — the model's pick unless the asker chose one. */
-  answerMode?: "answer" | "compliance" | "explore" | "deviation";
+  answerMode?: AnswerMode;
   /** Where the conversation is heading, when the model saw it. */
   goal?: { kind: string; why: string };
   /** What the answer was allowed to draw on — always this library's
@@ -198,6 +226,12 @@ export interface KnowledgeAnswer {
   candidateTable?: CandidateTable;
   /** Reasoning Skills this question fit, shown on the answer. */
   skillsApplied?: Array<{ id: string; name: string }>;
+  /** How full the AI's context window was, and with what. */
+  context?: AnswerContext;
+  /** The attached files and how each was read. */
+  filesRead?: FileRead[];
+  /** Team corrections that matched this question and were given to the AI. */
+  teachings?: Array<{ id: string; text: string }>;
 }
 
 export interface EquipmentTable {
@@ -659,8 +693,28 @@ async function ingestLoop(
 
 /** Thumbs-up/down on an answer. 1 = useful (its cited pages will seed
  *  retrieval for similar future questions), -1 = wrong/missed, 0 = clear. */
-export async function rateKnowledgeAnswer(questionId: string, rating: 1 | -1 | 0, why?: { reasons: string[]; note?: string }): Promise<void> {
-  await apiPost("/api/knowledge/feedback", { questionId, rating, ...(why ? { reasons: why.reasons, note: why.note } : {}) });
+export async function rateKnowledgeAnswer(questionId: string, rating: 1 | -1 | 0, why?: { reasons?: string[]; note?: string }): Promise<void> {
+  await apiPost("/api/knowledge/feedback", {
+    questionId, rating,
+    ...(why?.reasons !== undefined ? { reasons: why.reasons } : {}),
+    ...(why?.note !== undefined ? { note: why.note } : {}),
+  });
+}
+
+/** What the team has taught the AI so far: answers marked right (their
+ *  pages lead similar questions) and corrections (said back to the AI on
+ *  similar questions). Null when a count can't be read. */
+export async function learningCounts(orgId: string): Promise<{ right: number | null; taught: number | null }> {
+  const count = async (build: () => PromiseLike<{ count: number | null; error: unknown }>) => {
+    try { const { count: n, error } = await build(); return error ? null : n ?? 0; } catch { return null; }
+  };
+  const [right, taught] = await Promise.all([
+    count(() => supabase.from("knowledge_questions").select("id", { count: "exact", head: true })
+      .eq("org_id", orgId).eq("rating", 1)),
+    count(() => supabase.from("knowledge_questions").select("id", { count: "exact", head: true })
+      .eq("org_id", orgId).eq("rating", -1).not("feedback_note", "is", null)),
+  ]);
+  return { right, taught };
 }
 
 export async function deleteKnowledgeDocuments(orgId: string, libraryId: string, ids: string[],

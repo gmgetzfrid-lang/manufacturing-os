@@ -10,6 +10,7 @@
 // Everything the two old surfaces showed is here, assigned a layer: inline
 // for what needs a decision, collapsed for what's about one answer.
 
+import type { AnswerMode } from "@/lib/answerModes";
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
@@ -34,37 +35,46 @@ export function UserTurn({ m, mine, onOpenAttachment }: {
   const focus = (m.payload as { focus?: string[] } | null)?.focus;
   const inputs = (m.payload as { inputs?: string } | null)?.inputs;
   const bubbleRef = useRef<HTMLDivElement>(null);
-  // "Stuck" = the full bubble has scrolled out ABOVE the stream. Observed
-  // against the stream's own scroller so the app header doesn't count.
-  const [stuck, setStuck] = useState(false);
+  // The pinned copy shows while you read deep in this question's answer:
+  // the bubble is well above the top (past the answer's first rows, so the
+  // copy never covers its mode row), and the block of this question and
+  // its answer still runs under the copy (near its end the copy goes, so it
+  // never sits over the next question). Observed against the stream's own
+  // scroller so the app header doesn't count.
+  const [gone, setGone] = useState(false);
+  const [blockInView, setBlockInView] = useState(true);
+  const stuck = gone && blockInView;
   useEffect(() => {
     const el = bubbleRef.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
     const root = el.closest("[data-chat-scroller]");
     const io = new IntersectionObserver(([e]) => {
       const rootTop = e.rootBounds?.top ?? 0;
-      setStuck(!e.isIntersecting && e.boundingClientRect.bottom <= rootTop + 4);
-    }, { root, threshold: 0 });
+      setGone(!e.isIntersecting && e.boundingClientRect.bottom <= rootTop + 4);
+    }, { root, threshold: 0, rootMargin: "160px 0px 0px 0px" });
     io.observe(el);
-    return () => io.disconnect();
+    const block = el.parentElement;
+    const io2 = block ? new IntersectionObserver(([e]) => setBlockInView(e.isIntersecting), { root, threshold: 0, rootMargin: "-56px 0px 0px 0px" }) : null;
+    if (block && io2) io2.observe(block);
+    return () => { io.disconnect(); io2?.disconnect(); };
   }, []);
   const who = mine ? "You" : (m.userName ?? "Someone").split("@")[0];
   return (
     <>
     <div ref={bubbleRef} className="py-2">
       <div className="flex justify-end">
-        {/* Your own question is graphite; a teammate's sits on the light
-            fill, so a shared conversation shows who asked what. */}
-        <div className={`max-w-[85%] sm:max-w-[75%] rounded-[20px] rounded-br-md px-4 py-2.5 animate-pop origin-bottom-right ${mine
-          ? "bg-[var(--color-ink)]"
-          : "bg-[var(--color-surface-2)] border border-[var(--color-border)]"}`}>
-          <div className={`text-reading whitespace-pre-wrap leading-relaxed ${mine ? "text-[var(--color-ink-fg)]" : "text-[var(--color-text)]"}`}>{m.content}</div>
+        {/* Your own question is a soft bubble in the workspace's soft
+            color (never a dark slab on the sheet, C9); a teammate's sits
+            on the light fill, so a shared conversation shows who asked
+            what. */}
+        <div className={`max-w-[85%] sm:max-w-[75%] rounded-[20px] rounded-br-md border px-4 py-2.5 animate-pop origin-bottom-right ${mine
+          ? "chat-mine"
+          : "bg-[var(--color-surface-2)] border-[var(--color-border)]"}`}>
+          <div className="text-reading whitespace-pre-wrap leading-relaxed text-[var(--color-text)]">{m.content}</div>
           {(focus?.length || inputs) ? (
             <div className="mt-1.5 flex flex-wrap gap-1">
               {[...(focus ?? []), ...(inputs ? [inputs] : [])].map((f) => (
-                <span key={f} className={mine
-                  ? "text-caption font-medium px-1.5 py-0.5 rounded border border-[var(--color-ink-line)] bg-[var(--color-ink-2)] text-[var(--color-ink-fg)]"
-                  : "ui-tag !h-6 !text-caption"}>{f}</span>
+                <span key={f} className="ui-tag !h-6 !text-caption">{f}</span>
               ))}
             </div>
           ) : null}
@@ -73,23 +83,29 @@ export function UserTurn({ m, mine, onOpenAttachment }: {
               {m.attachments.map((a) => <AttachmentCard key={a.id || a.path} a={a} onOpen={() => onOpenAttachment(a)} />)}
             </div>
           )}
-          <div className={`mt-1 flex justify-end gap-2 text-caption ${mine ? "text-[color-mix(in_srgb,var(--color-ink-fg)_70%,transparent)]" : "text-[var(--color-text-muted)]"}`}>
+          <div className="mt-1 flex justify-end gap-2 text-caption text-[var(--color-text-muted)]">
             <span>{who}</span><span className="tabular-nums">{relativeTime(m.createdAt)}</span>
           </div>
         </div>
       </div>
     </div>
-    {/* Zero-height sticky anchor: when the bubble is gone, a one-line pill
-        of the question floats at the top of the stream over the answer.
-        Tap it to jump back to the full question. */}
+    {/* Zero-height sticky anchor: when the bubble is gone, a one-line copy
+        of it floats at the top of the stream over its answer (only its
+        own answer: each question and its answer are one block, so two
+        never pile up). Tap it to jump back to the full question. */}
     <div className="sticky top-0 z-10 h-0 overflow-visible">
+      {/* A soft bed of the sheet's own color under the pill, so what
+          scrolls by fades out instead of running into it. */}
+      {stuck && <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-14 ui-reveal bg-[linear-gradient(to_bottom,var(--color-surface)_2.25rem,transparent)]" />}
       {stuck && (
-        <div className="flex justify-end pt-1.5 pr-1">
+        <div className="relative flex justify-end pt-1.5 pr-1">
           <button
             onClick={() => bubbleRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
             title="Back to the question"
-            className="ui-hit max-w-[70%] inline-flex items-center gap-2 h-8 px-3 rounded-md bg-[var(--color-surface)] shadow-[var(--shadow-card)] ring-1 ring-[var(--color-border-strong)] text-body text-[var(--color-text)] hover:bg-[var(--color-surface-2)] animate-pop">
-            <span className="shrink-0 text-body font-medium text-[var(--color-text-faint)]">{who}</span>
+            className={`ui-hit max-w-[70%] inline-flex items-center gap-2 h-8 pointer-coarse:h-9 px-3 rounded-full rounded-br-md border ui-float text-body text-[var(--color-text)] animate-pop origin-top-right ${mine
+              ? "chat-mine"
+              : "bg-[var(--color-surface-2)] border-[var(--color-border)]"}`}>
+            <span className="shrink-0 text-body font-medium text-[var(--color-text-muted)]">{who}</span>
             <span className="truncate">{m.content}</span>
           </button>
         </div>
@@ -132,17 +148,19 @@ export interface ActionState {
 }
 
 export function AssistantTurn({
-  m, isLast, onCite, onOpenDoc, onOpenTag, onClarify, onNeed, onConfirm, actions, onRetry, onRated, onRethink, onAttach,
+  m, isLast, onCite, onOpenWhole, onOpenDoc, onOpenTag, onClarify, onNeed, onConfirm, actions, onRetry, onRated, onRethink, onAttach,
 }: {
   m: ChatMessage;
   isLast: boolean;
   onCite: (c: KnowledgeCitation) => void;
+  /** Open the whole document a citation is from, every proof marked. */
+  onOpenWhole?: (c: KnowledgeCitation) => void;
   onOpenDoc: (d: DocLink) => void;
   onOpenTag: (documentId: string, page: number, tag: string, documentName: string) => void;
   onClarify: (question: string, focus: string[]) => void;
   onNeed: (question: string, values: string, focus?: string[], priorInputs?: string) => void;
   /** Re-ask the same question, optionally reshaped as another answer mode. */
-  onRethink: (question: string, answerMode?: "answer" | "compliance" | "explore" | "deviation") => void;
+  onRethink: (question: string, answerMode?: AnswerMode) => void;
   /** Add files to the next question (the "settle this" drop zone). */
   onAttach: (files: File[]) => void;
   onConfirm: (m: ChatMessage, a: PendingAction) => void;
@@ -152,6 +170,20 @@ export function AssistantTurn({
 }) {
   const payload = (m.payload ?? null) as AssistantPayload | null;
   const question = payload?.question ?? "";
+
+  // Stopped by the asker (Stop, or Steer): said quietly, not as a failure.
+  if (m.status === "error" && /^Stopped\b/.test(m.error ?? "")) {
+    return (
+      <div className="flex items-center gap-x-3 gap-y-1 flex-wrap text-body text-[var(--color-text-muted)]">
+        <span className="inline-flex items-center gap-1.5"><span aria-hidden className="w-2 h-2 rounded-full bg-[var(--color-text-faint)]" />{m.error}</span>
+        {isLast && question && (
+          <button onClick={() => onRetry(question)} className={QUIET_BTN}>
+            <RotateCcw className="w-4 h-4" /> Ask again
+          </button>
+        )}
+      </div>
+    );
+  }
 
   if (m.status === "error") {
     return (
@@ -235,7 +267,7 @@ export function AssistantTurn({
       )}
       <AnswerExperience question={question} answer={answer} showQuestion={false}
         latest={isLast && !replayed}
-        onCite={onCite} onOpenDoc={onOpenDoc} onOpenTag={onOpenTag}
+        onCite={onCite} onOpenWhole={onOpenWhole} onOpenDoc={onOpenDoc} onOpenTag={onOpenTag}
         onFollowup={isLast && question && !replayed
           ? (value) => onNeed(question, value, undefined, (m.payload as { inputs?: string } | null)?.inputs)
           : undefined}

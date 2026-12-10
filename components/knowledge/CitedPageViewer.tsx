@@ -29,29 +29,13 @@ import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 import {
   X, ChevronLeft, ChevronRight, ExternalLink, Loader2, AlertTriangle, Crosshair, Search,
-  ZoomIn, ZoomOut, Maximize2,
+  ZoomIn, ZoomOut, Maximize2, BookOpen,
 } from "lucide-react";
 import { getSignedUrlForPath } from "@/lib/storage";
 import { locateTagsOnPage, type TagPosition, type TagElsewhere } from "@/lib/knowledge";
+import { escapeHtml, normalizeText as normalize, quotesByPage, proofLevel, PROOF_MARK, FIND_MARK } from "@/lib/proofMarks";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
-
-const escapeHtml = (s: string) =>
-  s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
-
-const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-
-/** A text-layer line that STRADDLES a short cited span — its tail opens the
- *  span, or its head closes it. Exact-phrase citations are often shorter
- *  than one printed line, or cross a line break, so plain containment marks
- *  nothing. 12+ shared chars keeps chance overlaps out. */
-const straddles = (item: string, quote: string): boolean => {
-  const max = Math.min(item.length, quote.length);
-  for (let k = max; k >= 12; k--) {
-    if (quote.startsWith(item.slice(item.length - k)) || quote.endsWith(item.slice(0, k))) return true;
-  }
-  return false;
-};
 
 /** One stop on the answer's evidence trail — everything needed to open a
  *  document at a cited page with its passage highlighted. */
@@ -70,10 +54,13 @@ export interface CitedSource {
 export default function CitedPageViewer({
   fileKey: fileKeyProp, page: pageProp, quote: quoteProp, title: titleProp,
   section: sectionProp, onClose, orgId, documentId: documentIdProp,
-  tags: tagsProp, sources, initialIndex, embedded = false, onExpand,
+  tags: tagsProp, sources, initialIndex, embedded = false, onExpand, onWhole,
 }: {
   /** Docked: a button to open the viewer large (over the page). */
   onExpand?: () => void;
+  /** Open the whole document (every page, searchable, every proof lit),
+   *  at the page on screen. */
+  onWhole?: (at: { fileKey: string; title: string; documentId?: string; page: number }) => void;
   /** Docked inside a panel instead of a centered modal: fills its container,
    *  no backdrop, Escape left to the host. */
   embedded?: boolean;
@@ -236,22 +223,10 @@ export default function CitedPageViewer({
   // not just the citation that was clicked. Paging through the document
   // lights up each cited section as you reach it.
   const viewKey = view.documentId ?? view.fileKey;
-  const pageQuotes = useMemo(() => {
-    // Word sets stay PER QUOTE — a union across four citations builds a
-    // vocabulary big enough to light up unrelated sentences on the page,
-    // and each highlight must match its own claim.
-    const m = new Map<number, Array<{ norm: string; words: Set<string> }>>();
-    for (const s of list) {
-      if ((s.documentId ?? s.fileKey) !== viewKey || !s.quote) continue;
-      const entries = m.get(s.page) ?? [];
-      const norm = normalize(s.quote);
-      const words = new Set<string>();
-      for (const w of norm.split(" ")) { if (w.length >= 4) words.add(w); }
-      entries.push({ norm, words });
-      m.set(s.page, entries);
-    }
-    return m;
-  }, [list, viewKey]);
+  const pageQuotes = useMemo(
+    () => quotesByPage(list.filter((s) => (s.documentId ?? s.fileKey) === viewKey)),
+    [list, viewKey],
+  );
 
   // ── Pointing at tags on a drawing ────────────────────────────────────
   const [marks, setMarks] = useState<TagPosition[]>([]);
@@ -340,25 +315,11 @@ export default function CitedPageViewer({
   const textRenderer = useCallback(
     ({ str }: { str: string }) => {
       const safe = escapeHtml(str);
-      const norm = normalize(str);
-      if (searchNorm && norm.includes(searchNorm)) {
-        return `<mark style="background: rgba(100, 116, 139, 0.45); color: transparent; border-radius: 2px;">${safe}</mark>`;
-      }
-      const pq = pageQuotes.get(pageNumber);
-      if (!pq) return safe;
-      if ((norm.length >= 10 && pq.some((q) => q.norm.includes(norm)))
-        || pq.some((q) => q.norm.length >= 12 && q.norm.length <= 400
-          && (norm.includes(q.norm) || straddles(norm, q.norm)))) {
-        return `<mark style="background: rgba(250, 204, 21, 0.55); color: transparent; border-radius: 2px;">${safe}</mark>`;
-      }
-      // Fragmented layer: mark items whose significant words ALL come from
-      // ONE cited quote (and at least one is ≥5 chars, to keep noise out).
-      const words = norm.split(" ").filter((w) => w.length >= 4);
-      if (words.length > 0 && words.some((w) => w.length >= 5)
-        && pq.some((q) => words.every((w) => q.words.has(w)))) {
-        return `<mark style="background: rgba(250, 204, 21, 0.45); color: transparent; border-radius: 2px;">${safe}</mark>`;
-      }
-      return safe;
+      if (searchNorm && normalize(str).includes(searchNorm)) return FIND_MARK(safe);
+      // Fragmented layers: an item whose significant words ALL come from
+      // ONE cited quote is marked a shade lighter (lib/proofMarks).
+      const level = proofLevel(str, pageQuotes.get(pageNumber));
+      return level ? PROOF_MARK(level, safe) : safe;
     },
     [pageQuotes, searchNorm, pageNumber],
   );
@@ -392,6 +353,12 @@ export default function CitedPageViewer({
             <div className="min-w-0 flex-1 truncate text-body font-medium text-[var(--color-text-muted)]">
               {list.length > 1 ? `Source ${idx + 1} of ${list.length}` : "Cited page"}{section ? ` · ${section}` : ""}
             </div>
+            {onWhole && (
+              <button type="button" onClick={() => onWhole({ fileKey: view.fileKey, title: view.title, documentId: view.documentId, page: pageNumber })}
+                className={tool} title="Every page, searchable, with every proof marked">
+                <BookOpen className="w-3.5 h-3.5" /> Whole document
+              </button>
+            )}
             {url && (
               <a href={`${url}#page=${pageNumber}`} target="_blank" rel="noopener noreferrer"
                 className={`${square} max-sm:hidden`} title="Open the full PDF in a new tab" aria-label="Open the full PDF in a new tab">
@@ -600,14 +567,16 @@ export default function CitedPageViewer({
               <ol className="flex items-center justify-center overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Sources">
                 {list.map((s, i) => (
                   <li key={`${s.fileKey}-${s.page}-${i}`} className="flex items-center shrink-0" aria-current={i === idx ? "step" : undefined}>
-                    {i > 0 && <span aria-hidden className={`w-3 sm:w-5 h-0.5 ${i <= idx ? "bg-[var(--color-text)]" : "bg-[var(--color-border-strong)]"}`} />}
+                    {i > 0 && <span aria-hidden className={`w-3 sm:w-5 h-0.5 ${i <= idx ? "bg-[var(--color-current)]" : "bg-[var(--color-border-strong)]"}`} />}
                     <button type="button" onClick={() => setIdx(i)}
                       title={`${s.title.replace(/\.pdf$/i, "")}${s.section ? ` · ${s.section}` : ""} · p.${s.page}`}
                       aria-label={`Source ${s.n ?? i + 1}: ${s.title.replace(/\.pdf$/i, "")}, page ${s.page}`}
                       className={`pointer-coarse:size-11 w-7 h-7 rounded-full grid place-items-center font-display text-body font-semibold tabular-nums transition-colors ${
                         i === idx
-                          ? "bg-[var(--color-text)] text-[var(--color-surface)]"
-                          : "border-2 border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-text)] hover:text-[var(--color-text)]"
+                          // The source you're on in the "you are here" color,
+                          // never a black dot (Dec 10).
+                          ? "bg-[var(--color-current)] text-[var(--color-surface)]"
+                          : "border-2 border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-current)] hover:text-[var(--color-text)]"
                       }`}>
                       {s.n ?? i + 1}
                     </button>

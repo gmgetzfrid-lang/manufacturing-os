@@ -18,12 +18,14 @@ import type { ChatThread, PastAnswer, ChatProfile, ChatAttachment } from "@/lib/
 import { attachmentUrl } from "@/lib/chatClient";
 import type { KnowledgeLibrary, KnowledgeCitation } from "@/lib/knowledge";
 import type { CitedSource } from "@/components/knowledge/CitedPageViewer";
+import type { WholeTarget } from "@/components/knowledge/WholeDocumentViewer";
 import { AnswerExperience, AnswerView, CitationChips } from "@/components/knowledge/answer/AnswerExperience";
 import AssistantAnswer from "@/components/assistant/AssistantAnswer";
 import { AttachmentCard } from "./Turns";
 import { fmtBytes } from "./shared";
 
 const CitedPageViewer = dynamic(() => import("@/components/knowledge/CitedPageViewer"), { ssr: false });
+const WholeDocumentViewer = dynamic(() => import("@/components/knowledge/WholeDocumentViewer"), { ssr: false });
 
 export interface ViewerTarget {
   fileKey: string;
@@ -39,6 +41,8 @@ export interface ViewerTarget {
 
 export type PanelState =
   | { kind: "viewer"; target: ViewerTarget }
+  /** The whole proof document: every page, searchable, every proof marked. */
+  | { kind: "document"; target: WholeTarget }
   | { kind: "review"; past: PastAnswer; changed: string[] | null }
   | { kind: "attachment"; att: ChatAttachment }
   | { kind: "instructions" };
@@ -46,7 +50,7 @@ export type PanelState =
 export default function RightPanel({
   state, onClose, orgId, thread, libraries, canPromote,
   instructions, onSaveInstructions, profile, onSaveProfile, standingCount,
-  onPromote, onReuse, onCite,
+  onPromote, onReuse, onCite, onOpenWhole,
 }: {
   state: PanelState;
   onClose: () => void;
@@ -62,6 +66,8 @@ export default function RightPanel({
   onPromote: (text: string) => Promise<void>;
   onReuse: (past: PastAnswer) => void;
   onCite: (c: KnowledgeCitation) => void;
+  /** Open the whole document the cited page belongs to, at that page. */
+  onOpenWhole?: (at: { fileKey: string; title: string; documentId?: string; page: number }) => void;
 }) {
   const [popped, setPopped] = useState(false);
 
@@ -86,6 +92,7 @@ export default function RightPanel({
           fileKey={t.fileKey} page={t.page} quote={t.quote} title={t.title} section={t.section}
           orgId={orgId} documentId={t.documentId} tags={t.tags} sources={t.sources} initialIndex={t.sourceIndex}
           onClose={() => setPopped(false)}
+          onWhole={onOpenWhole ? (at) => { setPopped(false); onOpenWhole(at); } : undefined}
         />
       );
     }
@@ -99,7 +106,18 @@ export default function RightPanel({
           fileKey={t.fileKey} page={t.page} quote={t.quote} title={t.title} section={t.section}
           orgId={orgId} documentId={t.documentId} tags={t.tags} sources={t.sources} initialIndex={t.sourceIndex}
           onClose={onClose} onExpand={() => setPopped(true)}
+          onWhole={onOpenWhole}
         />
+      </div>
+    );
+  }
+
+  if (state.kind === "document") {
+    const t = state.target;
+    if (popped) return <WholeDocumentViewer target={t} onClose={() => setPopped(false)} />;
+    return (
+      <div className="h-full">
+        <WholeDocumentViewer key={`${t.fileKey}:${t.page}`} embedded target={t} onClose={onClose} onExpand={() => setPopped(true)} />
       </div>
     );
   }
@@ -176,11 +194,15 @@ function AttachmentPane({ att, header }: {
   }, [att.path]);
   return (
     <div className="h-full flex flex-col">
-      {header(`Attachment · ${att.kind === "image" ? "Image" : "PDF"}`, att.name,
+      {header(`Attachment · ${att.kind === "image" ? "Image" : att.kind === "pdf" ? "PDF" : "File"}`, att.name,
         `${fmtBytes(att.size)} · for that question only. Not indexed, not a controlled document.`)}
       <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
         {att.kind === "image" ? (
           <AttachmentCard a={att} onOpen={() => { if (url) window.open(url, "_blank", "noopener"); }} large />
+        ) : att.kind === "file" ? (
+          // A Word, Excel, PowerPoint or text file: the AI read its words;
+          // the browser can't show it here, so it opens in its own app.
+          <p className="text-body text-[var(--color-text-muted)]">The AI read every word of this file. Open it to read it yourself.</p>
         ) : url ? (
           <iframe src={url} title={att.name} className="w-full h-[70vh] rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]" />
         ) : failed ? (

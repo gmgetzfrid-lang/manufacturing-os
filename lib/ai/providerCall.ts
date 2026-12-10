@@ -35,7 +35,13 @@ export const PROVIDER_MODEL_SUGGESTIONS: Record<AiProviderId, string[]> = {
 };
 
 export class AiCallError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(
+    message: string,
+    public readonly status: number,
+    /** The provider's own HTTP status, when it answered with one (a 400
+     *  here means the request itself was refused, e.g. a PDF it can't open). */
+    public readonly providerStatus?: number,
+  ) {
     super(message);
     this.name = "AiCallError";
   }
@@ -64,7 +70,7 @@ function friendly(provider: AiProviderId, status: number, detail: string): AiCal
       503,
     );
   }
-  return new AiCallError(`${who} call failed (${status}): ${detail.slice(0, 300)}`, 502);
+  return new AiCallError(`${who} call failed (${status}): ${detail.slice(0, 300)}`, 502, status);
 }
 
 /** POST with automatic backoff on provider-side transient failures (529
@@ -100,14 +106,43 @@ export interface AiCallResult {
   webSources: WebSource[];
   /** True only when a LIVE web tool actually ran (vs model knowledge). */
   liveWeb: boolean;
-  /** Exact token counts from the provider's response — feeds spend metering. */
-  usage: { inputTokens: number; outputTokens: number; webSearches?: number };
+  /** Exact token counts from the provider's response — feeds spend metering.
+   *  With prompt caching, inputTokens is the cost-equivalent count (a cache
+   *  write counts 1.25 tokens, a cache read 0.1), so a cap never
+   *  under-counts. contextTokens is everything the model read on the last
+   *  round, cached or not: how full its context window was. */
+  usage: { inputTokens: number; outputTokens: number; webSearches?: number; contextTokens?: number };
+  /** With documents + citeDocuments: each attached-document span the answer
+   *  cites, in the order of the "[A<k>]" marks written into the text
+   *  (k = index + 1). Anthropic only. */
+  docCitations?: DocCitation[];
 }
 
 export interface AiCallImage {
   /** Base64 (no data: prefix). */
   base64: string;
   mediaType: string;   // "image/png"
+}
+
+/** A whole file handed to a model that reads documents itself (Claude):
+ *  a PDF as it is (Claude gets every page's words AND its picture), or
+ *  another file's words (Word, Excel, text). Titled by its file name, so
+ *  the model's citations name it. */
+export type AiCallDocument =
+  | { kind: "pdf"; title: string; base64: string }
+  | { kind: "text"; title: string; text: string };
+
+/** One span of an attached document the answer leaned on, as the provider
+ *  reported it: the exact words, and where they are. */
+export interface DocCitation {
+  /** Index into the documents list the call was given. */
+  doc: number;
+  title: string;
+  /** 1-based page, PDFs only. */
+  page?: number;
+  /** Last page the span runs onto (inclusive), when more than one. */
+  pageEnd?: number;
+  quote: string;
 }
 
 export interface AiCallInput {
@@ -121,6 +156,14 @@ export interface AiCallInput {
   /** Page images attached to the user turn — lets the model read tables,
    *  formulas, and figures exactly as printed. */
   images?: AiCallImage[];
+  /** Whole attached files, read by the model itself. Anthropic only: other
+   *  providers ignore them, so the caller sends their words and pictures
+   *  instead. Placed before the images and the text, as Claude prefers. */
+  documents?: AiCallDocument[];
+  /** With documents: ask the provider for the exact words behind each claim
+   *  (Claude's citations). Each cited span is marked "[A<k>]" in the text
+   *  right after the words it backs, and listed in docCitations. */
+  citeDocuments?: boolean;
   /** Receive the answer as it is generated. When set (and no live web tool
    *  is in play) the Anthropic and OpenAI calls stream; the resolved result
    *  is identical either way. Gemini and web-search calls ignore it. */
@@ -134,11 +177,29 @@ export interface AiCallInput {
    *  commit — an unbounded call that outlives its function loses whatever
    *  the caller hadn't written yet. Surfaces as AiCallError status 408. */
   timeoutMs?: number;
+  /** The asker stopped: abort the call (and any retries) right away. */
+  signal?: AbortSignal;
+  /** How hard the newest Claude models think before answering. Unset =
+   *  "low" (fast). The final answer of a library question asks for
+   *  "medium": better reading of tables and conditions, a little slower. */
+  effort?: "low" | "medium" | "high";
+  /** Anthropic: keep the instructions and the attached files in the
+   *  provider's short-lived cache, so a second round in the same ask (a
+   *  fetched page, a chase) re-reads them at a tenth of the price and
+   *  starts sooner. */
+  cache?: boolean;
 }
 
 /** AbortSignal for a call's time budget (undefined = no limit). */
 const budgetSignal = (timeoutMs?: number): AbortSignal | undefined =>
   timeoutMs && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+
+/** One signal that fires when either does. */
+function joinSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return AbortSignal.any([a, b]);
+}
 
 /** Recognise "we ran out of time", whatever the runtime calls it. */
 export function isTimeoutError(e: unknown): boolean {
@@ -181,16 +242,28 @@ async function* sseData(body: ReadableStream<Uint8Array>): AsyncGenerator<string
  *  off — the API rejects "disabled" — so it runs at low effort with room
  *  added for the thinking on top of the answer budget. The newest Sonnet
  *  turns it off with "between_tools"; "disabled" is a 400 there too. */
-export function claudeThinking(model: string, maxTokens: number): Record<string, unknown> {
+export function claudeThinking(model: string, maxTokens: number, effort: "low" | "medium" | "high" = "low"): Record<string, unknown> {
   const id = model.trim().toLowerCase();
+  // Room for the thinking on top of the answer budget, by how hard it thinks.
+  const room = effort === "high" ? 24000 : effort === "medium" ? 14000 : 8000;
   if (/^claude-(opus-5-5|fable|mythos)/.test(id)) {
-    return { max_tokens: maxTokens + 8000, output_config: { effort: "low" } };
+    return { max_tokens: maxTokens + room, output_config: { effort } };
   }
   if (id.startsWith("claude-sonnet-5-5")) {
+    // Asked to think (a final answer): adaptive thinking at that effort.
+    if (effort !== "low") return { max_tokens: maxTokens + room, thinking: { type: "adaptive" }, output_config: { effort } };
     return { max_tokens: maxTokens, thinking: { type: "between_tools" } };
   }
   return { max_tokens: maxTokens, thinking: { type: "disabled" } };
 }
+
+/** Prompt tokens as the bill sees them: a cache write costs 1.25 of a
+ *  token, a cache read 0.1 (less on the newest models; this rounds up). */
+type ClaudeUsage = { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number };
+const billedInput = (u?: ClaudeUsage): number =>
+  Math.round((u?.input_tokens ?? 0) + 1.25 * (u?.cache_creation_input_tokens ?? 0) + 0.1 * (u?.cache_read_input_tokens ?? 0));
+const contextOf = (u?: ClaudeUsage): number =>
+  (u?.input_tokens ?? 0) + (u?.cache_creation_input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0);
 
 /** Server-side refusal fallback: a classifier decline is re-run on the model
  *  Anthropic recommends for that category, inside the same call. Only the
@@ -231,20 +304,41 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
   const { provider, model, apiKey, system, user, webSearch } = input;
   const maxTokens = input.maxTokens ?? 2048;
   const images = input.images ?? [];
-  const signal = budgetSignal(input.timeoutMs);
+  const signal = joinSignals(budgetSignal(input.timeoutMs), input.signal);
   const onDelta = input.onDelta;
 
   if (provider === "anthropic") {
-    type Block = {
-      type: string;
-      text?: string;
-      citations?: Array<{ url?: string; title?: string; cited_text?: string }>;
+    type Cite = {
+      type?: string; url?: string; title?: string; cited_text?: string;
+      document_index?: number; document_title?: string | null;
+      start_page_number?: number; end_page_number?: number;
     };
+    type Block = { type: string; text?: string; citations?: Cite[] };
+    // Whole files first (Claude reads each PDF page's words and picture),
+    // then pictures, then the question: the order Claude reads best.
+    const documents = input.documents ?? [];
+    const cite = !!input.citeDocuments && documents.length > 0;
+    const docBlocks = documents.map((d, i) => ({
+      type: "document",
+      source: d.kind === "pdf"
+        ? { type: "base64", media_type: "application/pdf", data: d.base64 }
+        : { type: "text", media_type: "text/plain", data: d.text },
+      title: d.title.slice(0, 400),
+      // All documents or none: the API refuses a mix.
+      ...(cite ? { citations: { enabled: true } } : {}),
+      // The files are the big, unchanging part of the ask: cached once.
+      ...(input.cache && i === documents.length - 1 ? { cache_control: { type: "ephemeral" } } : {}),
+    }));
+    const systemField: unknown = input.cache
+      ? [{ type: "text", text: system, cache_control: { type: "ephemeral" } }]
+      : system;
+    const effort = input.effort ?? "low";
     // Server-side web search can pause the turn mid-way (stop_reason
     // "pause_turn"); resume by echoing the assistant content back.
-    const userContent: unknown = images.length === 0
+    const userContent: unknown = images.length === 0 && docBlocks.length === 0
       ? user
       : [
+          ...docBlocks,
           ...images.map((img) => ({
             type: "image",
             source: { type: "base64", media_type: img.mediaType, data: img.base64 },
@@ -252,34 +346,84 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
           { type: "text", text: user },
         ];
     const messages: Array<{ role: string; content: unknown }> = [{ role: "user", content: userContent }];
+    // Each attached-document span the answer cites, listed once; the text
+    // gets "[A<k>]" right after the words it backs, so the caller can turn
+    // it into a numbered proof like any other source.
+    const docCitations: DocCitation[] = [];
+    const docMark = (c: Cite): number | null => {
+      if (typeof c.document_index !== "number" || !c.cited_text) return null;
+      const d = documents[c.document_index];
+      if (!d) return null;
+      const page = typeof c.start_page_number === "number" ? c.start_page_number : undefined;
+      // The API's end page is exclusive.
+      const last = typeof c.end_page_number === "number" ? c.end_page_number - 1 : undefined;
+      const quote = c.cited_text.replace(/\s+/g, " ").trim().slice(0, 1200);
+      if (!quote) return null;
+      let i = docCitations.findIndex((x) => x.doc === c.document_index && x.page === page && x.quote === quote);
+      if (i < 0) {
+        docCitations.push({
+          doc: c.document_index, title: c.document_title || d.title, quote,
+          ...(page ? { page } : {}), ...(page && last && last > page ? { pageEnd: last } : {}),
+        });
+        i = docCitations.length - 1;
+      }
+      return i + 1;
+    };
+    const docMarks = (cites: Cite[]): string => {
+      if (!cite) return "";
+      const ks: number[] = [];
+      for (const c of cites) {
+        const k = docMark(c);
+        if (k && !ks.includes(k)) ks.push(k);
+      }
+      return ks.map((k) => `[A${k}]`).join("");
+    };
+    /** A mark goes after the words it backs, before any trailing newline. */
+    const withMark = (body: string, mark: string): string => {
+      if (!mark) return body;
+      const tail = body.match(/\s*$/)?.[0] ?? "";
+      return body.slice(0, body.length - tail.length) + mark + tail;
+    };
 
     if (onDelta && !webSearch) {
       // Streamed variant: same request plus stream:true; text deltas go to
       // the caller as they arrive, usage comes from message_start/delta.
       const res = await claudeFetch(apiKey, {
-        model, ...claudeThinking(model, maxTokens), system, messages, stream: true,
+        model, ...claudeThinking(model, maxTokens, effort), system: systemField, messages, stream: true,
       }, signal);
       if (!res.ok) throw friendly(provider, res.status, await res.text().catch(() => ""));
       if (!res.body) throw new AiCallError("The provider returned no stream.", 502);
       let text = "";
       let stopReason: string | undefined;
-      const usage = { inputTokens: 0, outputTokens: 0 };
+      const usage = { inputTokens: 0, outputTokens: 0, contextTokens: 0 };
+      // Citations arrive one at a time inside the text block they back; the
+      // block's mark is written when the block ends. The live preview gets
+      // the words only: the final text, with its marks, replaces it.
+      let blockCites: Cite[] = [];
       for await (const payload of sseData(res.body)) {
         if (!payload || payload === "[DONE]") continue;
         let ev: {
           type?: string;
-          delta?: { type?: string; text?: string; stop_reason?: string };
-          message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+          delta?: { type?: string; text?: string; stop_reason?: string; citation?: Cite };
+          message?: { usage?: ClaudeUsage };
           usage?: { input_tokens?: number; output_tokens?: number };
           error?: { message?: string };
         };
         try { ev = JSON.parse(payload); } catch { continue; }
         if (ev.type === "message_start") {
-          usage.inputTokens += ev.message?.usage?.input_tokens ?? 0;
+          usage.inputTokens += billedInput(ev.message?.usage);
+          usage.contextTokens = contextOf(ev.message?.usage);
           usage.outputTokens += ev.message?.usage?.output_tokens ?? 0;
+        } else if (ev.type === "content_block_start") {
+          blockCites = [];
         } else if (ev.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {
           text += ev.delta.text;
           onDelta(ev.delta.text);
+        } else if (ev.type === "content_block_delta" && ev.delta?.type === "citations_delta" && ev.delta.citation) {
+          blockCites.push(ev.delta.citation);
+        } else if (ev.type === "content_block_stop") {
+          if (blockCites.length > 0) text = withMark(text, docMarks(blockCites));
+          blockCites = [];
         } else if (ev.type === "message_delta") {
           if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
           if (ev.usage?.output_tokens !== undefined) usage.outputTokens = ev.usage.output_tokens;
@@ -294,15 +438,15 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
           : `no text in the response (stop_reason: ${stopReason ?? "unknown"})`;
         throw new AiCallError(`The model returned an empty answer - ${why}. Try again.`, 502);
       }
-      return { text, webSources: [], liveWeb: false, usage };
+      return { text, webSources: [], liveWeb: false, usage, ...(cite ? { docCitations } : {}) };
     }
 
     let data: {
       stop_reason?: string;
       content?: Block[];
-      usage?: { input_tokens?: number; output_tokens?: number; server_tool_use?: { web_search_requests?: number } };
+      usage?: ClaudeUsage & { server_tool_use?: { web_search_requests?: number } };
     } = {};
-    const usage = { inputTokens: 0, outputTokens: 0, webSearches: 0 };
+    const usage = { inputTokens: 0, outputTokens: 0, webSearches: 0, contextTokens: 0 };
     for (let round = 0; round < 4; round++) {
       const res = await claudeFetch(apiKey, {
         model,
@@ -313,8 +457,8 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
         // invisible reasoning, returning zero text blocks ("empty answer").
         // This pipeline is single-turn Q&A over already-retrieved passages;
         // every token the user pays for should be answer text.
-        ...claudeThinking(model, maxTokens),
-        system,
+        ...claudeThinking(model, maxTokens, effort),
+        system: systemField,
         messages,
         ...(webSearch
           ? { tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 4 }] }
@@ -323,7 +467,8 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
       if (!res.ok) throw friendly(provider, res.status, await res.text().catch(() => ""));
       data = (await res.json()) as typeof data;
       // Each pause_turn round bills separately — sum across rounds.
-      usage.inputTokens += data.usage?.input_tokens ?? 0;
+      usage.inputTokens += billedInput(data.usage);
+      usage.contextTokens = contextOf(data.usage);
       usage.outputTokens += data.usage?.output_tokens ?? 0;
       usage.webSearches += data.usage?.server_tool_use?.web_search_requests ?? 0;
       if (data.stop_reason === "refusal") {
@@ -339,11 +484,12 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
     // block they support. Joining blocks used to throw that pairing away,
     // leaving a source list with no idea which sentence each one backed.
     const sourceOrder: WebSource[] = [];
-    if (webSearch && input.markWebCitations) {
+    const markWeb = !!webSearch && !!input.markWebCitations;
+    if (markWeb || cite) {
       const indexOf = (url: string) => sourceOrder.findIndex((s) => s.url === url);
       text = textBlocks.map((b) => {
         const marks: number[] = [];
-        for (const c of b.citations ?? []) {
+        for (const c of markWeb ? b.citations ?? [] : []) {
           if (!c.url) continue;
           let i = indexOf(c.url);
           if (i < 0) {
@@ -354,11 +500,9 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
           }
           if (!marks.includes(i + 1)) marks.push(i + 1);
         }
-        const body = b.text ?? "";
-        if (marks.length === 0) return body;
         // Marker after the cited text, before any trailing newline.
-        const tail = body.match(/\s*$/)?.[0] ?? "";
-        return body.slice(0, body.length - tail.length) + marks.map((k) => `[W${k}]`).join("") + tail;
+        const web = marks.map((k) => `[W${k}]`).join("");
+        return withMark(b.text ?? "", web + docMarks((b.citations ?? []).filter((c) => !c.url)));
       }).join("");
     }
     if (!text.trim()) {
@@ -373,7 +517,7 @@ async function callModel(input: AiCallInput): Promise<AiCallResult> {
       blocks.flatMap((b) => b.citations ?? [])
         .map((c) => ({ url: c.url ?? "", title: c.title ?? null })),
     );
-    return { text, webSources, liveWeb: !!webSearch, usage };
+    return { text, webSources, liveWeb: !!webSearch, usage, ...(cite ? { docCitations } : {}) };
   }
 
   if (provider === "openai") {

@@ -24,7 +24,9 @@ const raw = [
   "**Don't miss:**",
   "- Sour service: hardness limits still apply [2].",
   "- second item [2].",
-  "- third item that should overflow [2].",
+  "- third item [2].",
+  "- fourth item [2].",
+  "- fifth item that should overflow [2].",
 ].join("\n");
 
 describe("answer parts", () => {
@@ -37,8 +39,9 @@ describe("answer parts", () => {
     expect(parts.settle).toHaveLength(2);
     expect(parts.trail.filter((b) => b.type === "bullet")).toHaveLength(2);
     expect(parts.why).toHaveLength(1);
-    expect(parts.dontMiss).toHaveLength(2);
-    expect(parts.more.some((b) => b.text.includes("third item"))).toBe(true);
+    // Watch out for holds four (it loads folded); the rest goes under More.
+    expect(parts.dontMiss).toHaveLength(4);
+    expect(parts.more.some((b) => b.text.includes("fifth item"))).toBe(true);
   });
 
   it("knows the other compliance verdicts", () => {

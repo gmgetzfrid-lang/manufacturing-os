@@ -666,7 +666,8 @@ export const WIDGET_CATALOG: Record<WidgetType, WidgetMeta> = {
       { key: "libraryId", type: "knowledgeLibrary", label: "Library", help: "Which knowledge library this widget asks. You can also switch it inside the widget." },
       { key: "mode", type: "select", label: "Default answer style", default: "auto", options: [
         { value: "auto", label: "Auto - the AI picks" }, { value: "answer", label: "Direct answer" },
-        { value: "compliance", label: "Compliance check" }, { value: "explore", label: "Explore" },
+        { value: "engineering", label: "Engineering" },
+        { value: "compliance", label: "Compliance check" }, { value: "explore", label: "Design review" },
       ] },
     ],
     Body: AskKnowledgeBody,

@@ -38,6 +38,17 @@ function readsLine(scope: ChatScope): string {
   return "It answers from the web, not your controlled documents. Each statement links to where it came from.";
 }
 
+/** The conversation as blocks: each question with the answers after it
+ *  (anything before the first question is a block of its own). */
+export function turnGroups<T extends { role: string }>(messages: T[]): T[][] {
+  const groups: T[][] = [];
+  for (const m of messages) {
+    if (m.role === "user" || groups.length === 0) groups.push([m]);
+    else groups[groups.length - 1].push(m);
+  }
+  return groups;
+}
+
 export interface StreamingState {
   status: string;
   draft: string;
@@ -182,28 +193,36 @@ export default function MessageStream({
             </div>
           ) : (
             <div className="space-y-2">
-              {messages.map((m, i) => {
-                const isLast = i === messages.length - 1 && !streaming;
-                return m.role === "user" ? (
-                  <React.Fragment key={m.id}>{renderUser(m)}</React.Fragment>
-                ) : (
-                  <div key={m.id} data-turn={m.id} className="pb-6 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3 sm:content-start"
-                    style={isLast && room > 0 ? { minHeight: room } : undefined}>
-                    {/* The AI's face beside its answer (a phone keeps the width). */}
-                    <AiMark size={28} className="max-sm:hidden mt-0.5" />
-                    <div className="min-w-0">{renderAssistant(m, isLast)}</div>
-                  </div>
-                );
-              })}
-              {streaming && (
-                <div ref={streamRef} className="pb-6 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3 sm:content-start"
-                  style={room > 0 ? { minHeight: room } : undefined}>
-                  <AiMark size={28} thinking className="max-sm:hidden mt-0.5" />
-                  {/* Typing while it works; then the answer's words as they
-                      arrive, in the answer card's own shape. */}
-                  <div className="min-w-0"><StreamingAnswer status={streaming.status} draft={streaming.draft} /></div>
+              {/* Each question with its answers is one block, so the
+                  question's pinned copy stays only while its own answer is
+                  on the screen: two never pile up at the top. (No position
+                  on the block: answers are placed by their offsetTop.) */}
+              {turnGroups(messages).map((group, gi, groups) => (
+                <div key={group[0].id} className="space-y-2">
+                  {group.map((m) => {
+                    const isLast = m === messages[messages.length - 1] && !streaming;
+                    return m.role === "user" ? (
+                      <React.Fragment key={m.id}>{renderUser(m)}</React.Fragment>
+                    ) : (
+                      <div key={m.id} data-turn={m.id} className="pb-6 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3 sm:content-start"
+                        style={isLast && room > 0 ? { minHeight: room } : undefined}>
+                        {/* The AI's face beside its answer (a phone keeps the width). */}
+                        <AiMark size={28} className="max-sm:hidden mt-0.5" />
+                        <div className="min-w-0">{renderAssistant(m, isLast)}</div>
+                      </div>
+                    );
+                  })}
+                  {streaming && gi === groups.length - 1 && (
+                    <div ref={streamRef} className="pb-6 sm:grid sm:grid-cols-[2rem_minmax(0,1fr)] sm:gap-3 sm:content-start"
+                      style={room > 0 ? { minHeight: room } : undefined}>
+                      <AiMark size={28} thinking className="max-sm:hidden mt-0.5" />
+                      {/* Typing while it works; then the answer's words as they
+                          arrive, in the answer card's own shape. */}
+                      <div className="min-w-0"><StreamingAnswer status={streaming.status} draft={streaming.draft} /></div>
+                    </div>
+                  )}
                 </div>
-              )}
+              ))}
             </div>
           )}
         </div>

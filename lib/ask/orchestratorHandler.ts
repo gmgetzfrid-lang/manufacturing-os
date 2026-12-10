@@ -22,7 +22,8 @@ import { jobModel } from "@/lib/ai/jobModelsServer";
 import { loadOrgInstructionsBlock } from "@/lib/aiInstructionsServer";
 import { loadAnswerSkillsBlock } from "@/lib/answerSkillsServer";
 import { atlasForPrompt } from "@/lib/featureAtlas";
-import { callAiModel, AiCallError, type AiProviderId } from "@/lib/ai/providerCall";
+import { callAiModel, AiCallError, type AiProviderId, type AiCallImage } from "@/lib/ai/providerCall";
+import { pictureLimits } from "@/lib/attachmentRead";
 import { ALLOWED_PROVIDERS, estimateCostUsd, AGREEMENT_VERSION, buildAgreementText } from "@/lib/ai/pricing";
 import { getMonthUsage, getCapUsd, recordAskUsage } from "@/lib/ai/usageServer";
 import { runOrchestrator, type ModelCall } from "@/lib/orchestrator/loop";
@@ -38,7 +39,7 @@ const bad = fail;
 export async function handleOrchestrator(input: AskHandlerInput): Promise<AskHandlerResult> {
   const { user, emit } = input;
   const extraSystem = input.extraSystem ?? "";
-  const userImages = input.userImages ?? [];
+  const att = input.attachments;
   const priorTurns = (input.priorTurns ?? []).slice(-4);
   const body = input.body as { orgId?: string; question?: string; approved?: unknown };
   const orgId = String(body.orgId ?? "").trim();
@@ -113,6 +114,14 @@ export async function handleOrchestrator(input: AskHandlerInput): Promise<AskHan
     );
   }
 
+  // The asker's files: every page's words, and page pictures shared across
+  // the files (the tool loop runs several short rounds, so the files go as
+  // words and pictures, not whole).
+  const pics = att
+    ? await att.pictures({ whole: false, ...pictureLimits(provider, model) }).catch(() => ({ images: [] as AiCallImage[], labels: [] as string[] }))
+    : { images: [] as AiCallImage[], labels: [] as string[] };
+  const userImages = pics.images;
+
   const playbook =
     (await loadOrgInstructionsBlock(supabaseAdmin, orgId, "knowledge")) +
     (await loadAnswerSkillsBlock(supabaseAdmin, orgId, user.id)) +
@@ -120,13 +129,13 @@ export async function handleOrchestrator(input: AskHandlerInput): Promise<AskHan
     extraSystem +
     (userImages.length > 0
       ? `\n\nASKER ATTACHMENTS: ${userImages.length} image${userImages.length === 1 ? "" : "s"} attached ` +
-        "by the asker for this question (a photo, a marked-up drawing, a screenshot, or PDF pages). " +
+        `by the asker for this question (${pics.labels.join("; ")}). ` +
         "Read them as context - e.g. a tag on a nameplate photo is the tag to look up."
       : "") +
-    (input.attachmentRead?.text
+    (att?.text
       ? "\n\nATTACHED DOCUMENTS - the words on every page of the asker's files, row by row (\" | \" " +
         "separates a label from its value). Values written there are given: read them off, never " +
-        "ask for them, never call a filled-in form blank:\n" + input.attachmentRead.text.slice(0, 30_000)
+        "ask for them, never call a filled-in form blank:\n" + att.text.slice(0, 60_000)
       : "");
 
   // The conversation so far rides on the question, so "what about the other
@@ -160,6 +169,7 @@ export async function handleOrchestrator(input: AskHandlerInput): Promise<AskHan
       maxTokens: 2000,
       // Bound each turn so one slow call can't eat the whole loop budget.
       timeoutMs: 30_000,
+      signal: input.signal,
       ...(userImages.length > 0 ? { images: userImages } : {}),
       onDelta,
     });

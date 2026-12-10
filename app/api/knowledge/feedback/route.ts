@@ -2,8 +2,10 @@
 //
 // The rating lands on the answer's knowledge_questions row; the ask route's
 // proven-ground pass then pulls the cited pages of 👍 answers into future
-// similar questions. This is the entire "gets smarter with use" loop:
-// deterministic, inspectable, no model retraining involved.
+// similar questions, and a 👎 with "Teach it" words (the note) is said back
+// to the model on similar questions as a team correction. This is the whole
+// "gets smarter with use" loop: deterministic, inspectable, no model
+// retraining involved.
 //
 // Only the asker may rate their own answer — a rating is a personal
 // verdict, and it steers everyone's retrieval, so it must come from the
@@ -43,7 +45,10 @@ export async function POST(req: NextRequest) {
     ? body.reasons.filter((r): r is string => typeof r === "string" && /^[a-z_]{3,30}$/.test(r)).slice(0, 8) : null;
   const note = typeof body.note === "string" ? body.note.trim().slice(0, 1000) : null;
   const update: Record<string, unknown> = { rating: rating === 0 ? null : rating, rated_at: rating === 0 ? null : new Date().toISOString() };
-  if (reasons !== null || note !== null) { update.feedback_reasons = reasons; update.feedback_note = note || null; }
+  // Each part saves on its own: picking a reason must not wipe the words
+  // someone taught it, and the reverse. An empty note clears it.
+  if (reasons !== null) update.feedback_reasons = reasons;
+  if (note !== null) update.feedback_note = note || null;
   let { error: upErr } = await supabaseAdmin.from("knowledge_questions").update(update).eq("id", questionId);
   if (upErr && /feedback_/i.test(upErr.message)) {
     // Reasons need the newer migration; the rating itself still saves.

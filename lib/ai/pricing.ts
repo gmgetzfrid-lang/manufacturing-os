@@ -103,6 +103,21 @@ const MODEL_PRICES: Array<[prefix: string, inPerM: number, outPerM: number]> = [
   ["voyage-", 0.20, 0],
 ];
 
+/** How many tokens a model can read at once (its context window), for the
+ *  gauge beside the chat box. Conservative where a family varies. */
+export function contextWindowOf(model: string): number {
+  const id = model.trim().toLowerCase();
+  if (id.startsWith("claude-")) {
+    return /^claude-(opus-4-[678]|opus-5|sonnet-4-6|sonnet-5|haiku-5|fable|mythos)/.test(id) ? 1_000_000 : 200_000;
+  }
+  if (id.startsWith("gpt-4.1")) return 1_000_000;
+  if (id.startsWith("gpt-5")) return 400_000;
+  if (/^o\d/.test(id)) return 200_000;
+  if (id.startsWith("gpt-")) return 128_000;
+  if (id.startsWith("gemini-")) return 1_000_000;
+  return 128_000;
+}
+
 /** Fallback for unknown models — priced like a frontier model so an
  *  unrecognized id can never sneak under the cap. */
 const FALLBACK_PRICE: [number, number] = [5, 25];

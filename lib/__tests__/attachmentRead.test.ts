@@ -34,10 +34,10 @@ describe("sharePictures", () => {
 });
 
 describe("attachedDocsDirective", () => {
-  const d = attachedDocsDirective(["1-1-2-60,70 (Rev 4).pdf"], ["image 1 = 1-1-2-60,70 (Rev 4).pdf page 1"]);
+  const d = attachedDocsDirective(["WPS-101 (Rev 4).pdf"], ["image 1 = WPS-101 (Rev 4).pdf page 1"]);
   it("says the text is the document and values on it are given", () => {
     expect(d).toMatch(/NEVER\s+call a document blank/);
-    expect(d).toMatch(/NEVER ask the asker for a value that is on the documents/);
+    expect(d).toMatch(/never ask the asker for a value that is on the files/i);
     expect(d).toMatch(/outrank the asker's wording/);
   });
   it("asks for the failures, one line each, before what passed", () => {
@@ -49,7 +49,7 @@ describe("attachedDocsDirective", () => {
 
 describe("hasSource for what was read off the asker's form", () => {
   it("does not flag a reading of the form or a lead-in", () => {
-    expect(hasSource("Found: 1/8\" ± 1/16\" on WPS 1-1-2-60/70")).toBe(true);
+    expect(hasSource("Found: 1/8\" ± 1/16\" on WPS-101")).toBe(true);
     expect(hasSource("Root gap:")).toBe(true);
     expect(hasSource("E6010 is listed for layers 1-2 on the form")).toBe(true);
   });

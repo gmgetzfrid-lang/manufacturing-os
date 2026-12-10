@@ -13,32 +13,37 @@
 //             inside; the toolbar row stays where it is
 //   files     dropped, pasted or picked files upload inside the box, each
 //             with its own progress ring and an inline Try again
-//   answering Send turns into Stop in the same place, same size
+//   answering Send turns into Stop in the same place, same size; type a
+//             note and Stop turns into Steer: the answer starts again with
+//             the note added
+//   context   after an answer, a small ring says how full the AI's reading
+//             window was; tap it for what filled it
 
 import React, { useEffect, useRef } from "react";
 import {
-  Paperclip, Send, Square, SlidersHorizontal, X, Image as ImageIcon, FileText, Check,
+  Paperclip, Send, Square, SlidersHorizontal, X, Image as ImageIcon, FileText, Check, CornerDownRight, Camera,
 } from "lucide-react";
 import FileThumb from "@/components/ui/FileThumb";
 import DropZone from "@/components/ui/DropZone";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { SourcesMenu, AnswerMenu, SkillHint } from "./AskControls";
+import { SourcesMenu, AnswerMenu, SkillHint, ContextGauge } from "./AskControls";
 import type { AnswerSkill } from "@/lib/answerSkills";
-import { ATTACHMENT_LIMITS, type ChatScope, type ChatAttachment } from "@/lib/chatClient";
+import { ATTACHMENT_LIMITS, ATTACHMENT_ACCEPT, type ChatScope, type ChatAttachment } from "@/lib/chatClient";
 import TakePhotosButton from "@/components/camera/TakePhotosButton";
-import type { KnowledgeLibrary } from "@/lib/knowledge";
+import type { KnowledgeLibrary, AnswerContext } from "@/lib/knowledge";
 import { SCOPE_META, fmtBytes } from "./shared";
 import type { AnswerMode } from "@/lib/answerModes";
 
-/** What the chat takes: the same kinds the paperclip always picked. */
-const COMPOSER_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,application/pdf";
+/** What the chat takes: PDFs, images, and Word, Excel, PowerPoint or text
+ *  files (one list, in lib/chatClient). */
+const COMPOSER_ACCEPT = ATTACHMENT_ACCEPT;
 
 export interface PendingAttachment {
   localId: string;
   att: ChatAttachment | null;      // null while uploading
   name: string;
   size: number;
-  kind: "image" | "pdf";
+  kind: "image" | "pdf" | "file";
   percent: number;
   error?: string;
   previewUrl?: string;             // object URL for images
@@ -49,7 +54,7 @@ export interface PendingAttachment {
 }
 
 export default function Composer({
-  value, onChange, onSend, onStop, busy,
+  value, onChange, onSend, onStop, onSteer, busy, context = null,
   scope, libraryId, libraries, onScopeChange, scopeLocked,
   attachments, onAddFiles, onRemoveAttachment, onRetryAttachment,
   instructionsActive, instructionCount, onToggleInstructions,
@@ -60,7 +65,11 @@ export default function Composer({
   onChange: (v: string) => void;
   onSend: () => void;
   onStop: () => void;
+  /** While it answers: stop, and ask again with the typed note added. */
+  onSteer?: () => void;
   busy: boolean;
+  /** How full the AI's reading window was on the last answer. */
+  context?: AnswerContext | null;
   scope: ChatScope;
   libraryId: string | null;
   libraries: KnowledgeLibrary[];
@@ -91,7 +100,9 @@ export default function Composer({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const isMobile = useIsMobile();
-  const placeholder = disabledReason ?? (isMobile ? SCOPE_META[scope].short : SCOPE_META[scope].placeholder);
+  const placeholder = disabledReason
+    ?? (busy && onSteer ? (isMobile ? "Type a note to steer it" : "Type a note to steer this answer: it starts again with your note")
+    : isMobile ? SCOPE_META[scope].short : SCOPE_META[scope].placeholder);
 
   // Auto-grow: measure, cap at ~8 lines, then scroll inside. Measured again
   // when the box changes width (a first measure taken before the layout
@@ -123,11 +134,13 @@ export default function Composer({
 
 
   const canSend = !busy && value.trim().length > 0 && !disabledReason && attachments.every((a) => a.att !== null || a.error);
+  const canSteer = busy && !!onSteer && value.trim().length > 0 && !disabledReason;
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (canSend) onSend();
+      else if (canSteer) onSteer!();
     }
   };
 
@@ -139,7 +152,7 @@ export default function Composer({
   return (
     // The whole box takes files: dropped, pasted, or from the paperclip
     // (this zone's picker) and Photo.
-    <DropZone variant="wrap" multiple accept={COMPOSER_ACCEPT} kinds="images or PDFs" what="images or PDFs"
+    <DropZone variant="wrap" multiple accept={COMPOSER_ACCEPT} kinds="PDFs, images, Word, Excel or text" what="files"
       disabled={busy} inputRef={fileRef}
       letGo={(n) => `Let go to attach ${n === 1 ? "it" : `${n} files`} to this question`}
       onFiles={onAddFiles}
@@ -199,11 +212,17 @@ export default function Composer({
         className="ui-field-bare block w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-reading leading-6 text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] disabled:opacity-60"
       />
 
-      {scope === "library" && (
+      {canSteer ? (
+        <div className="px-4 pb-1 text-body text-[var(--color-text-muted)]" aria-live="polite">
+          Steer stops this answer and asks again with your note added.
+        </div>
+      ) : scope === "library" && !busy && (
         <div className="px-4 pb-1"><SkillHint skills={skills ?? null} picked={pickedSkills ?? null} question={value} answerMode={answerMode} /></div>
       )}
 
-      <div className="flex items-center gap-1 px-2 pb-2">
+      {/* A container, so the row drops its extras by its own width (the chat
+          column narrows when a document opens beside it), not the screen's. */}
+      <div className="@container/tools flex items-center gap-1 px-2 pb-2 max-[359px]:gap-0.5 max-[359px]:px-1">
         <button type="button" onClick={() => fileRef.current?.click()} disabled={busy} title="Attach an image or PDF (for this question only)" aria-label="Attach a file"
           className="h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">
           <Paperclip className="w-4 h-4" />
@@ -213,8 +232,13 @@ export default function Composer({
         <TakePhotosButton title="Photos for your question" label="Photo" disabled={busy || attachments.length >= ATTACHMENT_LIMITS.maxFiles}
           max={Math.max(1, ATTACHMENT_LIMITS.maxFiles - attachments.length)}
           doneLabel={(n) => `Attach ${n} photo${n === 1 ? "" : "s"}`}
-          className="h-11 shrink-0 inline-flex items-center gap-1.5 px-2.5 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"
-          onFiles={onAddFiles} />
+          className="h-11 min-w-11 shrink-0 inline-flex items-center justify-center gap-1.5 px-2.5 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"
+          onFiles={onAddFiles}>
+          {/* A narrow row drops this word first, so where answers come
+              from keeps its name while it fits (a 320 px phone shows
+              icons only, every one a full 44 px to tap). */}
+          <Camera aria-hidden className="w-4 h-4" /><span className="@max-[26rem]/tools:sr-only">Photo</span>
+        </TakePhotosButton>
 
         <SourcesMenu scope={scope} libraryId={libraryId} libraries={libraries} onScopeChange={onScopeChange}
           scopeLocked={scopeLocked} webOn={webOn} onToggleWeb={onToggleWeb ?? (() => undefined)} />
@@ -227,6 +251,8 @@ export default function Composer({
 
         <span className="flex-1" />
 
+        {context && context.limit > 0 && <ContextGauge context={context} />}
+
         {instructionsActive && (
           <button type="button" onClick={onToggleInstructions} title="Instructions apply to this conversation" aria-label={`${instructionCount} instructions apply`}
             className="h-8 pointer-coarse:h-11 inline-flex items-center gap-1 px-2 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
@@ -235,9 +261,14 @@ export default function Composer({
         )}
 
         {/* One button, one place: Send (quiet until there's something to
-            send, then the chat's one filled button), and Stop while it
-            answers, at the same size. */}
-        {busy ? (
+            send, then the chat's one filled button), Stop while it answers,
+            and Steer when a note is typed while it answers, at one size. */}
+        {canSteer ? (
+          <button type="button" onClick={onSteer} title="Stop this answer and ask again with your note (Enter)" aria-label="Steer: stop and ask again with your note"
+            className="shrink-0 h-9 pointer-coarse:h-11 max-sm:w-9 max-sm:pointer-coarse:w-11 sm:min-w-[5.5rem] inline-flex items-center justify-center gap-2 sm:px-3.5 rounded-lg border border-transparent bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-body font-semibold transition-colors">
+            <CornerDownRight className="w-4 h-4" /><span className="max-sm:sr-only">Steer</span>
+          </button>
+        ) : busy ? (
           <button type="button" onClick={onStop} title="Stop answering" aria-label="Stop answering"
             className="shrink-0 h-9 pointer-coarse:h-11 max-sm:w-9 max-sm:pointer-coarse:w-11 sm:min-w-[5.5rem] inline-flex items-center justify-center gap-2 sm:px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
             <span aria-hidden className="relative grid place-items-center w-5 h-5">

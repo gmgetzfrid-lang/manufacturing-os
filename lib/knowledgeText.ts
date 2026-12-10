@@ -565,7 +565,8 @@ export function extractEvidenceBlock(answer: string): { answer: string; spans: E
  *  to be about ("Answering for") and the one question that would finish it —
  *  pulled out of the prose into fields the UI renders as chips and an ask
  *  box. Removed from the text either way. */
-export type AnswerMode = "answer" | "compliance" | "explore" | "deviation";
+import type { AnswerMode } from "@/lib/answerModes";
+export type { AnswerMode };
 
 export const GOAL_KINDS = [
   "deviation", "compliance", "ncr", "tq", "moc", "inspection", "test", "design", "troubleshoot", "learn",
@@ -589,7 +590,7 @@ export function extractAnswerMeta(answer: string): {
   const useThis: Array<{ name: string; why: string }> = [];
   const kept: string[] = [];
   for (const raw of answer.split("\n")) {
-    const md = raw.trim().match(/^\*{0,2}Mode:?\*{0,2}:?\s*\**\s*(answer|compliance|explore|deviation)\b/i);
+    const md = raw.trim().match(/^\*{0,2}Mode:?\*{0,2}:?\s*\**\s*(answer|engineering|compliance|explore|deviation)\b/i);
     if (md && !mode) { mode = md[1].toLowerCase() as AnswerMode; continue; }
     const ht = raw.trim().match(/^\*{0,2}Heading toward:?\*{0,2}:?\s*\**\s*([a-z]+)\**\s*(?:[—–:-]+\s*(.*))?$/i);
     if (ht) {
@@ -668,11 +669,13 @@ export function hasSource(text: string): boolean {
   if (/\b(you said|you told|you mentioned|you stated|per your|from your (?:question|photo|attachment|form|forms|documents?|files?)|from your attachment)\b/i.test(text)) return true;
   const t = text.replace(/\*\*/g, "").trim();
   // What was read off the asker's own documents is sourced by them, not by
-  // the library ("Found: 1/8 in on WPS 1-1-2-60/70").
+  // the library ("Found: 1/8 in on WPS-101").
   if (/^(found|on the form|on your|your (?:form|wps|pqr|procedure|document))\b/i.test(t)) return true;
   if (/\b(on|in) (?:the|your) (?:attached )?(?:form|forms|wps|pqr|procedure|attachment|document)s?\b/i.test(t)) return true;
-  // A short lead-in or heading ("Root gap:", "Checked and OK") states no fact.
-  if (t.length <= 80 && (/:$/.test(t) || !/\s/.test(t) || t.split(/\s+/).length <= 4)) return true;
+  // A short lead-in or heading ("Root gap:", "Checked and OK") states no
+  // fact. A short line WITH a number ("Max 450 psi") does: it needs its
+  // source like any other.
+  if (t.length <= 80 && (/:$/.test(t) || !/\s/.test(t) || (t.split(/\s+/).length <= 4 && !/\d/.test(t)))) return true;
   return false;
 }
 
@@ -683,7 +686,16 @@ export function hasSource(text: string): boolean {
  *  prompt forbids it, and this catches every case it confesses to.) */
 export function enforceDocumentsOnly(answer: string): { answer: string; removed: number } {
   let removed = 0;
+  // The Extra knowledge section is general knowledge by design, shown under
+  // its own "not from your documents" label: its lines stay.
+  let inExtra = false;
   const kept = answer.split("\n").filter((line) => {
+    // A section label ("**Extra knowledge:**") opens or closes the section;
+    // a bullet that starts with bold ("- **Note:** ...") does not. Only a
+    // dash or star FOLLOWED BY A SPACE is a bullet: "**" is bold.
+    const label = line.trim().match(/^#{0,3}\s*\*\*([^*]+?):?\*\*:?/);
+    if (label && !/^[-*•]\s/.test(line.trim())) inExtra = EXTRA_LABEL.test(label[1].trim());
+    if (inExtra) return true;
     const outside = /\(not from (?:your|the) library[^)]*\)/i.test(line);
     if (outside) removed++;
     return !outside;
@@ -708,8 +720,14 @@ export interface StructuredAnswer {
   settle: AnswerBlock[];
   /** The full provision-by-provision chain — the forwardable proof. */
   trail: AnswerBlock[];
-  /** Safety-critical or outcome-changing items the user didn't ask about. */
+  /** What to watch out for: what the user didn't ask about but should
+   *  know before acting (shown as "Watch out for"; "Don't miss" before). */
   dontMiss: AnswerBlock[];
+  /** How the governing documents and requirements connect for this case. */
+  ties: AnswerBlock[];
+  /** General engineering knowledge, NOT from the documents: shown
+   *  collapsed under its own label, never part of the proof. */
+  extra: AnswerBlock[];
   /** The chain to the answer: numbered steps, with group headings. */
   why: AnswerBlock[];
   /** Conditions, approvals, hold points, verifications — the checklist. */
@@ -719,11 +737,15 @@ export interface StructuredAnswer {
 }
 
 const MAX_WHY = 4;
-const MAX_BEFORE = 5;
-const MAX_DONT_MISS = 2;
+const MAX_BEFORE = 6;
+const MAX_DONT_MISS = 4;
+const MAX_TIES = 6;
+const MAX_EXTRA = 6;
 const SETTLE_LABEL = /^(to settle this|i can settle this|what would settle)/i;
 const TRAIL_LABEL = /^(engineering trail|full trail|proof chain|engineering logic)/i;
-const DONT_MISS_LABEL = /^(don'?t miss|do not miss)/i;
+const DONT_MISS_LABEL = /^(don'?t miss|do not miss|watch out(?: for)?|watch for|look out for)/i;
+const TIES_LABEL = /^(how (?:it|this|these|they|the (?:documents|requirements)) (?:all )?(?:ties?|fits?|connects?|link)(?: together| up)?|ties together|how the documents connect)/i;
+export const EXTRA_LABEL = /^(extra knowledge|general (?:engineering )?knowledge|from general (?:engineering )?practice|beyond your (?:documents|library))/i;
 const BEFORE_LABEL = /^(before you (act|install|use|proceed|start)|check|checks|verify|verification|hold points?|conditions?|what to check)\b/i;
 const MORE_LABEL = /^(more|further|to go further|related|background|also|technical query|tq|draft|notes?|reference)\b/i;
 const WHY_LABEL = /^(why|basis|key points|reasoning|how this was decided)\b/i;
@@ -733,9 +755,17 @@ const WHY_LABEL = /^(why|basis|key points|reasoning|how this was decided)\b/i;
  *  "### Preheat" groups stay under Why). "!" imperatives always land in the
  *  checklist, and Check: lines too — the reader acts on them. Older answers
  *  ("Basis", "Check", "To go further I need") map onto the same parts. */
-export function structureAnswer(blocks: AnswerBlock[], mode: AnswerMode | null = null): StructuredAnswer {
-  const out: StructuredAnswer = { hero: null, settle: [], why: [], trail: [], before: [], dontMiss: [], more: [] };
-  let part: "settle" | "why" | "trail" | "before" | "dontMiss" | "more" = "why";
+export function structureAnswer(input: AnswerBlock[], mode: AnswerMode | null = null): StructuredAnswer {
+  let blocks = input;
+  const out: StructuredAnswer = { hero: null, settle: [], why: [], trail: [], ties: [], before: [], dontMiss: [], extra: [], more: [] };
+  let part: "settle" | "why" | "trail" | "ties" | "before" | "dontMiss" | "extra" | "more" = "why";
+  // No "Answer:" line, but the answer is laid out in the stepped sections:
+  // its opening paragraph is the answer. Without this, a model that skipped
+  // the label lost the whole stepped view.
+  const sectioned = blocks.some((b) => b.type === "label" && [WHY_LABEL, BEFORE_LABEL, DONT_MISS_LABEL, TIES_LABEL, EXTRA_LABEL, TRAIL_LABEL].some((re) => re.test(b.text)));
+  if (!blocks.some((b) => b.type === "hero") && sectioned && blocks[0]?.type === "text") {
+    blocks = [{ type: "hero", text: blocks[0].text }, ...blocks.slice(1)];
+  }
   for (const b of blocks) {
     if (b.type === "hero" && out.hero === null) { out.hero = b.text; continue; }
     if (b.type === "label") {
@@ -743,14 +773,22 @@ export function structureAnswer(blocks: AnswerBlock[], mode: AnswerMode | null =
       if (SETTLE_LABEL.test(b.text)) { part = "settle"; continue; }
       if (TRAIL_LABEL.test(b.text)) { part = "trail"; continue; }
       if (DONT_MISS_LABEL.test(b.text)) { part = "dontMiss"; continue; }
+      if (TIES_LABEL.test(b.text)) { part = "ties"; continue; }
+      if (EXTRA_LABEL.test(b.text)) { part = "extra"; continue; }
       if (BEFORE_LABEL.test(b.text)) { part = "before"; continue; }
       if (MORE_LABEL.test(b.text)) { part = "more"; out.more.push(b); continue; }
       out[part].push(b);
       continue;
     }
+    // General knowledge stays in its own walled-off part, whatever its form.
+    if (part === "extra") { out.extra.push(b); continue; }
     if (b.type === "important") { (part === "dontMiss" ? out.dontMiss : out.before).push(b); continue; }
-    if (/^\*{0,2}Check:?\*{0,2}/i.test(b.text)) {
-      out.before.push({ type: "bullet", text: b.text.replace(/^\*{0,2}Check:?\*{0,2}\s*/i, "") });
+    // Only the "Check:" LABEL (older answers: "**Check:** verify the table").
+    // A line that just starts with the word ("Check the flange faces",
+    // "Checked and OK") keeps its words: stripping it lost the verb.
+    const CHECK_LABEL = /^(?:\*\*Check:\*\*:?|\*\*Check\*\*:|Check:)\s*/i;
+    if (CHECK_LABEL.test(b.text)) {
+      out.before.push({ type: "bullet", text: b.text.replace(CHECK_LABEL, "") });
       continue;
     }
     // Filler the model sometimes leaves behind.
@@ -770,7 +808,7 @@ export function structureAnswer(blocks: AnswerBlock[], mode: AnswerMode | null =
   // answer — Why grouped under headings — is exempt: there, completeness
   // is the point. "!" MUSTs are never moved.
   const maxWhy = mode === "explore" ? 8 : MAX_WHY;
-  const maxDontMiss = mode === "explore" ? 5 : MAX_DONT_MISS;
+  const maxDontMiss = mode === "explore" ? 6 : MAX_DONT_MISS;
   if (!out.why.some((b) => b.type === "label")) {
     const steps = out.why.filter((b) => b.type === "bullet");
     if (steps.length > maxWhy) {
@@ -793,6 +831,8 @@ export function structureAnswer(blocks: AnswerBlock[], mode: AnswerMode | null =
   out.before = dropEmptyLabels(out.before);
   out.more = dropEmptyLabels(out.more);
   out.trail = dropEmptyLabels(out.trail).slice(0, 14);
+  out.ties = dropEmptyLabels(out.ties).slice(0, MAX_TIES);
+  out.extra = dropEmptyLabels(out.extra).slice(0, MAX_EXTRA);
   out.settle = dropEmptyLabels(out.settle);
   return out;
 }
@@ -893,16 +933,28 @@ export function parseAnswerBlocks(answer: string): AnswerBlock[] {
   // parsed as junk (a one-char "*" hero) and the real answer fell through
   // as plain text.
   let heroPending = false;
+  // The answer line is the hero wherever it lands. A model that opens with a
+  // line of its own ("I read your file in full.") used to push "**Answer:**"
+  // off the top, and then no hero was found and the whole stepped answer
+  // (Why, Before you act, Watch out for) fell back to one flat block. Short
+  // chatter before the answer line goes; anything longer stays, after it.
+  const setHero = (text: string) => {
+    const before = blocks.splice(0, blocks.length);
+    const chatter = before.every((b) => b.type === "text") && before.reduce((n, b) => n + b.text.length, 0) <= 400;
+    blocks.push({ type: "hero", text });
+    if (!chatter) blocks.push(...before);
+  };
+  const hasHero = () => blocks.some((b) => b.type === "hero");
   for (const raw of answer.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
-    if (blocks.length === 0 && /^\*{0,2}Answer:?\*{0,2}:?\s*$/i.test(line)) { heroPending = true; continue; }
+    if (!hasHero() && /^\*{0,2}Answer:?\*{0,2}:?\s*$/i.test(line)) { heroPending = true; continue; }
     if (heroPending) {
       heroPending = false;
-      if (!/^[-*•#!]/.test(line)) { blocks.push({ type: "hero", text: line }); continue; }
+      if (!/^[-*•#!]/.test(line)) { setHero(line); continue; }
     }
     const hero = line.match(/^\*{0,2}Answer:?\*{0,2}:?\s*(.+)$/i);
-    if (hero && blocks.length === 0) { blocks.push({ type: "hero", text: hero[1].trim() }); continue; }
+    if (hero && !hasHero()) { setHero(hero[1].trim()); continue; }
     const important = line.match(/^(?:!\s+|[-*•]\s+!\s+|\*{0,2}(?:IMPORTANT|WARNING|MUST|CRITICAL):?\*{0,2}:?\s+|\*{0,2}(?:Note|NOTE|Caution|CAUTION|Gap|GAP)s?:\*{0,2}\s*)(.+)$/);
     if (important) { blocks.push({ type: "important", text: important[1].trim() }); continue; }
     const label = line.match(/^\*{0,2}([A-Z][A-Za-z0-9 /&()'.’-]{2,58}?):\*{0,2}\s*(.*)$/);

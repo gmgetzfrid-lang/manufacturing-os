@@ -7,7 +7,8 @@
 // The Overview answers the two questions that cost the most time when they
 // have no answer: "is the machine on?" (keys, migrations, index) and "what
 // is it waiting on from me?" (pending link proposals, unembedded passages).
-// Every ✗ links directly to its fix.
+// Every ✗ links directly to its fix. Then "how do I teach it?": every way
+// it learns, with how much each has been used (Dec 10).
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
@@ -24,6 +25,7 @@ import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, Card, heroPrimary } from "@/components/ui/PageHero";
 import ViewTabs, { INTELLIGENCE_VIEWS } from "@/components/navigation/ViewTabs";
 import { Tile, type ListTone } from "@/components/cockpit/ListBits";
+import { HowItLearnsList } from "@/components/knowledge/answer/HowItLearns";
 import { rowBtn } from "@/components/cockpit/ui";
 
 interface Status {
@@ -330,6 +332,11 @@ export default function IntelligencePage() {
                 }))} />
               </div>
             )}
+          </Card>
+
+          {/* ── How do I teach it? Every way it learns, with how much. ── */}
+          <Card label="How it learns" className="@container">
+            <HowItLearnsList compact />
           </Card>
 
           {/* Ask, Knowledge, Graph and Setup live in the tabs above: one home each. */}

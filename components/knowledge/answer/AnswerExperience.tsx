@@ -12,9 +12,10 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  Sparkles, Send, AlertTriangle, ExternalLink, History, Globe,
+  ListChecks, Send, AlertTriangle, ExternalLink, History, Globe,
   ChevronRight, ChevronDown, Copy, Check, PenLine, Eye,
   ThumbsUp, ThumbsDown, FlaskConical, X, Waypoints, Loader2, Printer, RefreshCw, ShieldCheck, Plus, CircleHelp,
+  BookOpen, FileText, GraduationCap,
 } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import StepPath from "@/components/ui/StepPath";
@@ -27,13 +28,16 @@ import {
 import type { KnowledgeAnswer, KnowledgeCitation } from "@/lib/knowledge";
 import GraphShapeWizard from "@/components/graph/GraphShapeWizard";
 import { buildAnswerExport, printableDocument } from "@/lib/answerExport";
-import { ANSWER_MODES } from "@/lib/answerModes";
+import { ANSWER_MODES, type AnswerMode } from "@/lib/answerModes";
 import FormFillModal from "@/components/knowledge/answer/FormFillModal";
 import { copyText } from "@/lib/clipboard";
 import EquipmentTablePanel from "@/components/knowledge/EquipmentTablePanel";
 import AnswerTestEditor from "@/components/knowledge/AnswerTestEditor";
 import CandidateTablePanel from "@/components/knowledge/answer/CandidateTablePanel";
 import { Modal, ModalHeader } from "@/components/ui/Modal";
+import { Button } from "@/components/ui/Button";
+import { HowItLearnsButton } from "@/components/knowledge/answer/HowItLearns";
+import { Segmented } from "@/components/ui/Segmented";
 import DropZone from "@/components/ui/DropZone";
 import { useDraft } from "@/hooks/useDraft";
 
@@ -58,8 +62,16 @@ const QUIET_LG = `${QUIET_CORE} h-9 px-3.5 rounded-md text-body`;
 /** A dialog's one main action (the floating proof card). */
 const ORANGE = "inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-4 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] text-body font-medium hover:bg-[var(--color-accent-hover)] disabled:opacity-40 transition-colors";
 /** The step that moves the latest answer forward: still a secondary button
- *  (Send is the chat's one filled button), with a graphite edge. */
-const NEXT = `${QUIET_LG} !border-[var(--color-text)]`;
+ *  (Send is the chat's one filled button), its edge and words in the
+ *  brand's "you can act" color, never a black edge (Dec 10). */
+const NEXT = `${QUIET_LG} !border-[color-mix(in_oklab,var(--color-main)_60%,var(--color-border-strong))] !text-[var(--color-accent-text)]`;
+/** The answer's lead as the app's focal card: Home's "need you" card, the
+ *  sheet with the workspace's soft wash in its corner and a light that
+ *  follows the pointer. Never a dark slab on the white page (C9). */
+const HERO_CARD = "hero-soft ui-spot rounded-panel border p-4 sm:p-5 shadow-[var(--shadow-card)]";
+/** A source's number on a card: a small tab in the brand's tint (a cite
+ *  that opens), the same in the answer and the proof. */
+const NUM_TAB = "inline-grid place-items-center shrink-0 min-w-5 h-5 px-1 rounded-md bg-[var(--color-accent-soft)] text-caption font-semibold tabular-nums leading-none text-[var(--color-accent-text)]";
 const act = (primary: boolean) => (primary ? NEXT : QUIET_LG);
 /** A link: signal-colored text, underlined on hover. */
 const LINK = "inline-flex items-center gap-1 text-body text-[var(--color-accent-text)] hover:underline";
@@ -263,7 +275,7 @@ function ProofCard({ proof, onClose, onOpenPage }: {
             <div className="mt-0.5 text-body text-[var(--color-text-muted)]">{c.claim}</div>
           )}
           <ProofQuote c={c} context={context}
-            className="mt-2.5 border-l-2 border-[var(--color-border-strong)] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-52 overflow-y-auto" />
+            className="mt-2.5 border-l-2 border-[color-mix(in_oklab,var(--color-complement)_70%,var(--color-border-strong))] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-52 overflow-y-auto" />
           <div className="mt-3 flex items-center gap-3 flex-wrap">
             {pastJob ? (
               <a href={c.url} className={ORANGE}>
@@ -323,9 +335,32 @@ export function InlineAnswer({ text, citations, onCite }: {
       {label}
     </button>
   );
+  // A citation travels with the word before it and the punctuation after
+  // it ("…on the flange¹, with"): the browser may break a line on either
+  // side of a button, even after a no-break space, and a line then
+  // started with "¹," (seen on screen, Dec 10).
+  const plainPart = (s: string) => !!s && !CITE_RE.test(s) && !s.startsWith("**") && !s.startsWith("`")
+    && !/^\(not from your library/i.test(s) && !linkFor(s);
+  const heads: Record<number, string> = {};
+  const tails: Record<number, string> = {};
+  const texts = parts.slice();
+  for (let i = 0; i < parts.length; i++) {
+    if (!CITE_RE.test(parts[i])) continue;
+    // The word before (with its no-break space), when it is plain words.
+    if (i > 0 && plainPart(texts[i - 1])) {
+      const word = texts[i - 1].match(/\S+ ?$/);
+      if (word) { heads[i] = word[0]; texts[i - 1] = texts[i - 1].slice(0, -word[0].length); }
+    }
+    // The punctuation after.
+    const next = texts[i + 1];
+    if (next && plainPart(next)) {
+      const punct = next.match(/^[,.;:!?)\]]+/);
+      if (punct) { tails[i] = punct[0]; texts[i + 1] = next.slice(punct[0].length); }
+    }
+  }
   return (
     <>
-      {parts.map((part, i) => {
+      {texts.map((part, i) => {
         const cite = part.match(CITE_RE);
         if (part === "") return null;
         const sep = cite && followsCite(i);
@@ -388,9 +423,12 @@ export function InlineAnswer({ text, citations, onCite }: {
         if (dl) return docChip(dl, part, i);
         return <React.Fragment key={i}>{part}</React.Fragment>;
         })();
-        return sep
+        const marked = sep
           ? <React.Fragment key={i}><span className="align-super text-caption text-[var(--color-text-muted)]">,</span>{node}</React.Fragment>
           : node;
+        return heads[i] || tails[i]
+          ? <span key={i} className="whitespace-nowrap">{heads[i]}{marked}{tails[i]}</span>
+          : marked;
       })}
     </>
   );
@@ -732,7 +770,7 @@ export function NeedCard({ prompt, onProvide }: {
   );
 }
 
-export function CopyButton({ text, label, onDark, link }: { text: string; label: string; onDark?: boolean; /** Drawn as a link (in a source row). */ link?: boolean }) {
+export function CopyButton({ text, label, link }: { text: string; label: string; /** Drawn as a link (in a source row). */ link?: boolean }) {
   const [copied, setCopied] = useState<boolean | "failed">(false);
   return (
     <button
@@ -744,9 +782,7 @@ export function CopyButton({ text, label, onDark, link }: { text: string; label:
         });
       }}
       title={label}
-      className={onDark
-        ? "inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-[var(--color-ink-line)] bg-[var(--color-ink-2)] text-body font-medium text-[var(--color-ink-fg)] hover:bg-[var(--color-ink-line)] transition-colors"
-        : link ? LINK : QUIET}>
+      className={link ? LINK : QUIET}>
       {copied === true ? <Check className="w-3.5 h-3.5 text-[var(--state-released)]" /> : <Copy className="w-3.5 h-3.5" />} {copied === true ? "Copied" : copied === "failed" ? "Copy blocked" : label}
     </button>
   );
@@ -785,7 +821,7 @@ export function SourceCard({ citation, onOpen, delay }: {
         <div className="pb-3 pl-9 space-y-2 animate-rise">
           {c.section && <div className="text-body text-[var(--color-text-muted)]">{c.section}</div>}
           <ProofQuote c={c}
-            className="border-l-2 border-[var(--color-border-strong)] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-64 overflow-y-auto" />
+            className="border-l-2 border-[color-mix(in_oklab,var(--color-complement)_70%,var(--color-border-strong))] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-64 overflow-y-auto" />
           <div className="flex items-center gap-4 flex-wrap">
             <button onClick={() => onOpen(c)} className={LINK}>
               <ExternalLink className="w-3.5 h-3.5" /> View highlighted page
@@ -814,7 +850,9 @@ function PageTile({ n, page }: { n: number; page: number | null | undefined }) {
       <span className="absolute inset-x-0 bottom-0 h-5 grid place-items-center bg-[var(--color-surface-2)] border-t border-[var(--color-border)] text-caption font-semibold tabular-nums leading-none text-[var(--color-text)]">
         {typeof page === "number" ? `p. ${page}` : "PDF"}
       </span>
-      <span className="absolute -top-px -left-px grid place-items-center min-w-5 h-5 px-1 rounded-br-md rounded-tl-md bg-[var(--color-ink)] text-caption font-semibold tabular-nums leading-none text-[var(--color-ink-fg)]">{n}</span>
+      {/* The number on the corner in the brand's tint, never a black tab
+          on the white page (Dec 10). */}
+      <span className="absolute -top-px -left-px grid place-items-center min-w-5 h-5 px-1 rounded-br-md rounded-tl-md bg-[var(--color-accent-soft)] border-r border-b border-[color-mix(in_oklab,var(--color-main)_25%,var(--color-border))] text-caption font-semibold tabular-nums leading-none text-[var(--color-accent-text)]">{n}</span>
     </span>
   );
 }
@@ -824,9 +862,11 @@ function PageTile({ n, page }: { n: number; page: number | null | undefined }) {
  *  proves. The card opens the page in the viewer; "Show the words" opens
  *  the exact words marked, here. A cite tap in the answer opens the card
  *  and lights it up. */
-function ProofItem({ c, onOpen, open, onToggle, flash, domId, rev }: {
+function ProofItem({ c, onOpen, onWhole, open, onToggle, flash, domId, rev }: {
   c: KnowledgeCitation;
   onOpen: (c: KnowledgeCitation) => void;
+  /** Open the whole document (or file), every proof in it marked. */
+  onWhole?: (c: KnowledgeCitation) => void;
   open: boolean;
   onToggle: () => void;
   flash: boolean;
@@ -838,7 +878,8 @@ function ProofItem({ c, onOpen, open, onToggle, flash, domId, rev }: {
   const where = [rev ? `Rev ${rev}` : null, typeof c.page === "number" ? `Page ${c.page}` : null, c.section || null].filter(Boolean) as string[];
   return (
     <li id={domId} className="scroll-mt-24">
-      <div className={`ui-spot rounded-xl border bg-[var(--color-surface)] transition-[border-color,box-shadow] duration-500 ${flash
+      {/* A card you can open: the pointer's light on it and a small lift. */}
+      <div className={`ui-spot ui-lift rounded-xl border bg-[var(--color-surface)] transition-[border-color,box-shadow,transform] duration-300 ${flash
         ? "border-[var(--color-main)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-main)_22%,transparent)]"
         : "border-[var(--color-border)] hover:border-[var(--color-border-strong)]"}`}>
         <div className="relative flex items-start gap-3 p-3">
@@ -854,17 +895,26 @@ function ProofItem({ c, onOpen, open, onToggle, flash, domId, rev }: {
               <p className="mt-0.5 text-body text-[var(--color-text-muted)] truncate">{where.join(" · ")}</p>
             )}
             {c.claim && <p className="mt-1 text-body leading-snug text-[var(--color-text)]">{c.claim}</p>}
-            <button type="button" onClick={onToggle} aria-expanded={open}
-              className="relative z-[1] mt-1 -ml-1 px-1 inline-flex items-center gap-1 min-h-8 pointer-coarse:min-h-11 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
-              {open ? "Hide the words" : "Show the words"}
-              <ChevronDown aria-hidden className={`ui-chevron w-3.5 h-3.5 ${open ? "rotate-180" : ""}`} />
-            </button>
+            <div className="relative z-[1] mt-1 -ml-1 flex items-center gap-x-2 flex-wrap">
+              <button type="button" onClick={onToggle} aria-expanded={open}
+                className="px-1 inline-flex items-center gap-1 min-h-8 pointer-coarse:min-h-11 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+                {open ? "Hide the words" : "Show the words"}
+                <ChevronDown aria-hidden className={`ui-chevron w-3.5 h-3.5 ${open ? "rotate-180" : ""}`} />
+              </button>
+              {onWhole && (
+                <button type="button" onClick={() => onWhole(c)}
+                  title={c.attachment ? "Your whole file, searchable, every proof in it marked" : "Every page of it, searchable, every proof in it marked"}
+                  className="px-1 inline-flex items-center gap-1 min-h-8 pointer-coarse:min-h-11 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+                  <BookOpen aria-hidden className="w-3.5 h-3.5" /> {c.attachment ? "Whole file" : "Whole document"}
+                </button>
+              )}
+            </div>
           </div>
         </div>
         {open && (
           <div className="px-3 pb-3 space-y-2 animate-rise">
             <ProofQuote c={c}
-              className="border-l-2 border-[var(--color-border-strong)] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-56 overflow-y-auto" />
+              className="border-l-2 border-[color-mix(in_oklab,var(--color-complement)_70%,var(--color-border-strong))] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-56 overflow-y-auto" />
             <div className="flex items-center gap-x-4 gap-y-1 flex-wrap">
               <button onClick={() => onOpen(c)} className={LINK}>
                 <Eye className="w-3.5 h-3.5" /> Open page {c.page}{c.highlight ? " at these words" : ""}
@@ -885,8 +935,9 @@ function ProofItem({ c, onOpen, open, onToggle, flash, domId, rev }: {
  *  what decides it, what rules a restriction out or limits it, and the rest
  *  collapsed. Answers saved before evidence roles existed show one plain
  *  "Sources" group in the order the answer used them. */
-function ProofTrail({ citations, onOpen, openSet, onToggle, onShowRelated, showRelated, flashN, idPrefix, revs }: {
+function ProofTrail({ citations: all, onOpen, onWhole, openSet, onToggle, onShowRelated, showRelated, flashN, idPrefix, revs }: {
   citations: KnowledgeCitation[];
+  onWhole?: (c: KnowledgeCitation) => void;
   /** The revision of each cited document the answer read (by its id). */
   revs?: Record<string, string> | null;
   onOpen: (c: KnowledgeCitation) => void;
@@ -897,18 +948,22 @@ function ProofTrail({ citations, onOpen, openSet, onToggle, onShowRelated, showR
   flashN: number | null;
   idPrefix: string;
 }) {
+  // What the asker attached is its own group: their file, read whole.
+  const files = all.filter((c) => c.attachment);
+  const citations = all.filter((c) => !c.attachment);
   const hasRoles = citations.some((c) => c.role);
   const decides = hasRoles ? citations.filter((c) => c.role === "decides") : [];
   const limits = hasRoles ? citations.filter((c) => c.role === "limits") : [];
   const related = hasRoles ? citations.filter((c) => c.role !== "decides" && c.role !== "limits") : [];
   const item = (c: KnowledgeCitation) => (
-    <ProofItem key={c.n} c={c} onOpen={onOpen} open={openSet.has(c.n)} onToggle={() => onToggle(c.n)}
+    <ProofItem key={c.n} c={c} onOpen={onOpen} onWhole={onWhole} open={openSet.has(c.n)} onToggle={() => onToggle(c.n)}
       flash={flashN === c.n} domId={`${idPrefix}-${c.n}`} rev={c.documentId ? revs?.[c.documentId] || null : null} />
   );
   const rows = (list: KnowledgeCitation[]) => (
     // A short list of sources: cards with space between them (B3). One
     // column the list's width, so a long line truncates, never widens it.
-    <ol className="grid grid-cols-1 gap-2">{list.map(item)}</ol>
+    // They arrive one after another when the answer lands.
+    <ol className="ui-stagger grid grid-cols-1 gap-2">{list.map(item)}</ol>
   );
   const groupHead = (label: string, dot: string, count: number) => (
     <div className="flex items-center gap-2 pb-1.5">
@@ -917,16 +972,21 @@ function ProofTrail({ citations, onOpen, openSet, onToggle, onShowRelated, showR
       <span className={COUNT}>{count}</span>
     </div>
   );
-  if (citations.length === 0) {
+  if (all.length === 0) {
     return <p className="text-body text-[var(--color-text-muted)]">No library passages were cited for this answer.</p>;
   }
   return (
     <div className="space-y-5">
-      {!hasRoles && (
+      {/* The groups that carry the answer wear the brand's color (C8),
+          never a black dot. */}
+      {files.length > 0 && (
+        <div>{groupHead("From your files", "bg-[var(--color-main)]", files.length)}{rows(files)}</div>
+      )}
+      {!hasRoles && citations.length > 0 && (
         <div>{groupHead("Sources", DOT_PLAIN, citations.length)}{rows(citations)}</div>
       )}
       {decides.length > 0 && (
-        <div>{groupHead("Decides the answer", "bg-[var(--color-text)]", decides.length)}{rows(decides)}</div>
+        <div>{groupHead("Decides the answer", "bg-[var(--color-main)]", decides.length)}{rows(decides)}</div>
       )}
       {limits.length > 0 && (
         <div>{groupHead("Conditions and limits", DOT_WARN, limits.length)}{rows(limits)}</div>
@@ -1207,7 +1267,7 @@ function helperStep(answer: KnowledgeAnswer, mode: string) {
 function HelperBand({ answer, mode, onRethink, onOpenDoc, onFill, primary }: {
   answer: KnowledgeAnswer;
   mode: string;
-  onRethink?: (m: "answer" | "compliance" | "explore" | "deviation") => void;
+  onRethink?: (m: AnswerMode) => void;
   onOpenDoc?: (d: DocLink) => void;
   onFill: (doc: NonNullable<KnowledgeAnswer["suggestedDocs"]>[number]) => void;
   /** Which of its actions is the answer's one orange, if any. */
@@ -1262,19 +1322,117 @@ function HelperBand({ answer, mode, onRethink, onOpenDoc, onFill, primary }: {
   );
 }
 
-/** Under every answer: reshape it if it isn't what was needed. */
-function RethinkBar({ mode, onRethink }: { mode: string; onRethink: (m: "answer" | "compliance" | "explore" | "deviation") => void }) {
+/** The answer's shape, in view above it: the shape it took is picked; any
+ *  other asks the same question again in that shape (the new answer comes
+ *  in below and this one stays). Picking here never changes the shape of
+ *  the next question: that is the composer's Answer menu. */
+function ModeRow({ mode, onRethink }: { mode: AnswerMode; onRethink?: (m: AnswerMode) => void }) {
+  const label = MODES.find((m) => m.id === mode)?.label ?? "Engineering";
+  if (!onRethink) return <span className={LABEL}>{label}</span>;
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-body text-[var(--color-text-muted)] mr-1">Not what you needed? Ask again as</span>
-      {MODES.map((m) => (
-        <button key={m.id} type="button" onClick={() => onRethink(m.id)} title={m.hint} aria-pressed={mode === m.id}
-          className={`inline-flex items-center gap-1 ${CHOICE(mode === m.id)}`}>
-          {mode === m.id && <Check className="w-3.5 h-3.5" />}{m.label}
-        </button>
-      ))}
+    // Five shapes don't fit 320 px: the row scrolls, the next one showing.
+    <div className="min-w-0 -mx-1 px-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <Segmented fit="scroll" manual label="Answer as" value={mode}
+        onChange={(m) => { if (m !== mode) onRethink(m); }}
+        options={MODES.map((m) => ({ value: m.id, label: m.short, title: m.id === mode ? `${m.label}: ${m.hint}` : `Ask again as ${m.label.toLowerCase()}: ${m.hint}` }))} />
     </div>
   );
+}
+
+/** One step of the answer, folded: its name, how many points it holds and
+ *  any MUST or warning count on the row, so what's inside is known before
+ *  it opens. */
+function StepFold({ id, title, count, badge, note, open, onToggle, children }: {
+  id: StepId; title: string; count: number;
+  badge?: React.ReactNode; note?: React.ReactNode;
+  open: boolean; onToggle: (id: StepId, open: boolean) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <details open={open} onToggle={(e) => onToggle(id, (e.currentTarget as HTMLDetailsElement).open)}
+      className="group border-t border-[var(--color-border)]">
+      <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden flex items-center gap-2 min-h-11 -mx-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] transition-colors">
+        <ChevronRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)] transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+        <span className="min-w-0 truncate text-reading font-medium text-[var(--color-text)]">{title}</span>
+        {note}
+        <span className="ml-auto shrink-0 inline-flex items-center gap-2">
+          {badge}
+          <span className={COUNT} aria-label={`${count} point${count === 1 ? "" : "s"}`}>{count}</span>
+        </span>
+      </summary>
+      {/* What's inside slides down into view as the step opens. */}
+      {open && <div className="pt-1 pb-4 ui-reveal">{children}</div>}
+    </details>
+  );
+}
+
+type StepId = "why" | "trail" | "ties" | "before" | "watch" | "extra" | "more";
+const STEPS_OPEN_KEY = "answer.stepsOpen";
+
+/** On a narrow screen the sources come after the whole answer: the proof
+ *  that decides it comes up here, right under the answer line, so answer
+ *  and proof read together. Wide, the sources column beside it does this. */
+function ProofStrip({ citations, onOpen, onWhole, onAll }: {
+  citations: KnowledgeCitation[];
+  onOpen: (c: KnowledgeCitation) => void;
+  onWhole?: (c: KnowledgeCitation) => void;
+  onAll: () => void;
+}) {
+  const ranked = citations.some((c) => c.role)
+    ? [...citations.filter((c) => c.role === "decides"), ...citations.filter((c) => c.role === "limits")]
+    : citations;
+  const lead = ranked.slice(0, 2);
+  if (lead.length === 0) return null;
+  const btn = "inline-flex items-center gap-1 min-h-8 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2";
+  return (
+    <section aria-label="The proof" className="@min-[760px]:hidden space-y-2">
+      <div className="flex items-center gap-2">
+        <span className={LABEL}>Proof</span>
+        <span className={COUNT}>{citations.length}</span>
+        {citations.length > lead.length && (
+          <button type="button" onClick={onAll} className={`ml-auto ${btn}`}>All {citations.length} sources</button>
+        )}
+      </div>
+      <ol className="ui-stagger grid grid-cols-1 gap-2">
+        {lead.map((c) => (
+          // The whole card opens the page (the name's box covers it); the
+          // pointer's light and a small lift say so.
+          <li key={c.n} className="ui-spot ui-lift rounded-xl border border-[var(--color-border)] hover:border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 pt-2.5 pb-1 space-y-1.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={NUM_TAB}>{c.n}</span>
+              <button type="button" onClick={() => onOpen(c)} title={c.attachment ? "Open it" : `Open page ${c.page}`}
+                className="min-w-0 flex-1 truncate text-left text-reading font-semibold text-[var(--color-text)] hover:text-[var(--color-accent-text)] after:absolute after:inset-0 after:content-[''] after:rounded-xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-[var(--color-main)]">
+                {(c.documentName ?? "Document").replace(/\.pdf$/i, "")}
+              </button>
+              {typeof c.page === "number" && <span className="shrink-0 text-body text-[var(--color-text-muted)] tabular-nums">p. {c.page}</span>}
+            </div>
+            <ProofQuote c={c} className="border-l-2 border-[color-mix(in_oklab,var(--color-complement)_70%,var(--color-border-strong))] pl-3 text-body leading-relaxed text-[var(--color-text)] line-clamp-4" />
+            <div className="relative z-[1] flex items-center gap-x-4 flex-wrap">
+              <button type="button" onClick={() => onOpen(c)} className={btn}>
+                <Eye aria-hidden className="w-3.5 h-3.5" /> {c.attachment ? "Open it" : `Open page ${c.page}`}
+              </button>
+              {onWhole && (
+                <button type="button" onClick={() => onWhole(c)} className={btn}>
+                  <BookOpen aria-hidden className="w-3.5 h-3.5" /> {c.attachment ? "Whole file" : "Whole document"}
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** How a file was read, in a few words. */
+function readWords(f: NonNullable<KnowledgeAnswer["filesRead"]>[number]): string {
+  const parts = [
+    f.pages ? `${f.pages} page${f.pages === 1 ? "" : "s"}` : null,
+    f.formFields ? `${f.formFields} filled-in field${f.formFields === 1 ? "" : "s"}` : null,
+    f.whole ? "read whole" : "words read",
+    f.carried ? "from earlier in this conversation" : null,
+  ].filter(Boolean);
+  return `${f.name}: ${parts.join(", ")}${f.note ? `. ${f.note}` : ""}`;
 }
 
 /** The full answer, laid out like a document: what kind of answer it is,
@@ -1283,7 +1441,7 @@ function RethinkBar({ mode, onRethink }: { mode: string; onRethink: (m: "answer"
  *  question that would finish it, and everything else folded — with the
  *  ranked sources beside it (below it on narrow screens). A cite tap jumps
  *  to its source row instead of opening a floating popup. */
-export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDoc, onFollowup, onRethink, onAttach, showQuestion = true, latest = false }: {
+export function AnswerExperience({ question, answer, onCite, onOpenWhole, onOpenTag, onOpenDoc, onFollowup, onRethink, onAttach, showQuestion = true, latest = false }: {
   question: string;
   answer: KnowledgeAnswer;
   /** The chat shell shows the question as its own bubble — no echo there. */
@@ -1292,6 +1450,9 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
    *  orange step forward. Older answers keep every action, all quiet. */
   latest?: boolean;
   onCite: (c: KnowledgeCitation) => void;
+  /** Open the whole document a citation is from: every page, searchable,
+   *  every proof in it marked. */
+  onOpenWhole?: (c: KnowledgeCitation) => void;
   /** Open a sheet in the viewer with a tag ringed (equipment table rows). */
   onOpenTag?: (documentId: string, page: number, tag: string, documentName: string) => void;
   /** Open a document the answer names (show-me chips). */
@@ -1300,11 +1461,12 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
    *  (a corrected chip or the answer to the one question). */
   onFollowup?: (value: string) => void;
   /** Re-ask this question, optionally reshaped as another answer mode. */
-  onRethink?: (mode?: "answer" | "compliance" | "explore" | "deviation") => void;
+  onRethink?: (mode?: AnswerMode) => void;
   /** Add files to the next question (the "settle this" drop zone). */
   onAttach?: (files: File[]) => void;
 }) {
-  const mode = answer.answerMode ?? "answer";
+  // An answer saved before shapes existed was the full stepped answer.
+  const mode: AnswerMode = answer.answerMode ?? "engineering";
   const [filling, setFilling] = useState<NonNullable<KnowledgeAnswer["suggestedDocs"]>[number] | null>(null);
   const parts = useMemo(() => structureAnswer(parseAnswerBlocks(answer.answer), answer.answerMode ?? null), [answer.answer, answer.answerMode]);
   const heroV = parts.hero !== null ? splitVerdict(parts.hero) : null;
@@ -1347,6 +1509,22 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
     const t = setTimeout(() => setFlashN(null), 1600);
     return () => clearTimeout(t);
   }, [flashN]);
+
+  const [showTaught, setShowTaught] = useState(false);
+
+  // ── The steps load folded; "Open all" is remembered on this device ──
+  const [openSteps, setOpenSteps] = useState<Set<StepId>>(() => new Set());
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      try { if (window.localStorage.getItem(STEPS_OPEN_KEY) === "1") setOpenSteps(new Set<StepId>(["why", "trail", "ties", "before", "watch", "extra", "more"])); } catch { /* folded */ }
+    });
+  }, []);
+  const toggleStep = (id: StepId, open: boolean) => setOpenSteps((prev) => {
+    if (prev.has(id) === open) return prev;
+    const next = new Set(prev);
+    if (open) next.add(id); else next.delete(id);
+    return next;
+  });
 
   const proofCtx = {
     show: (c: KnowledgeCitation, context: string, anchor: DOMRect) => {
@@ -1442,6 +1620,59 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
     });
   };
 
+  // The steps, in reading order: the chain to the answer, the full trail,
+  // how the documents tie together, what to do before acting, what to
+  // watch out for, general knowledge (walled off), and the rest.
+  const points = (list: AnswerBlock[]) => list.filter((b) => b.type !== "label").length;
+  const musts = parts.before.filter((b) => b.type === "important").length;
+  const steps: Array<{ id: StepId; title: string; count: number; badge?: React.ReactNode; note?: React.ReactNode; body: React.ReactNode }> = [
+    ...(parts.why.length > 0 ? [{ id: "why" as const, title: mode === "compliance" ? "Findings" : "Why", count: points(parts.why), body: renderWhy(parts.why) }] : []),
+    ...(parts.trail.length > 0 ? [{ id: "trail" as const, title: "Engineering trail", count: points(parts.trail), body: renderWhy(parts.trail) }] : []),
+    ...(parts.ties.length > 0 ? [{ id: "ties" as const, title: "How it ties together", count: points(parts.ties), body: renderWhy(parts.ties) }] : []),
+    ...(parts.before.length > 0 ? [{
+      id: "before" as const, title: mode === "compliance" ? "Required corrections" : "Before you act", count: points(parts.before),
+      badge: musts > 0 ? <span className="ui-pill is-warn !h-6">{musts} must{musts === 1 ? "" : "s"}</span> : undefined,
+      body: <div className="space-y-2">{renderBefore(parts.before)}</div>,
+    }] : []),
+    ...(parts.dontMiss.length > 0 ? [{
+      id: "watch" as const, title: "Watch out for", count: points(parts.dontMiss),
+      badge: <span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-overdue)]" />,
+      body: (
+        <div className="space-y-2">
+          {parts.dontMiss.filter((b) => b.type !== "label").map((b, i) => (
+            <EdgeRow key={i} tone="overdue" className="flex items-start gap-2">
+              <AlertTriangle className="mt-1 w-4 h-4 shrink-0 text-[var(--state-overdue)]" />
+              <div className={`${BODY} font-medium`}>{sourced(b.text)}</div>
+            </EdgeRow>
+          ))}
+        </div>
+      ),
+    }] : []),
+    ...(parts.extra.length > 0 ? [{
+      id: "extra" as const, title: "Extra knowledge", count: points(parts.extra),
+      note: <span className="max-sm:hidden shrink-0 ui-pill is-muted !h-6">Not from your documents</span>,
+      body: (
+        <div className="space-y-2">
+          <p className="text-body text-[var(--color-text-muted)]">General engineering knowledge, not from your documents. It never changes the answer above; check it before you rely on it.</p>
+          <PathList items={parts.extra.map((b, i) => b.type === "label"
+            ? { key: i, marker: null, body: <div className="pt-1 text-body font-medium text-[var(--color-text-muted)]">{b.text}</div> }
+            : { key: i, marker: <span aria-hidden className="mt-2.5 block w-1.5 h-1.5 rounded-full bg-[var(--color-text-faint)]" />, body: <div className={BODY}>{inline(b.text)}</div> })} />
+        </div>
+      ),
+    }] : []),
+    ...(parts.more.length > 0 ? [{
+      id: "more" as const, title: "More", count: points(parts.more),
+      note: <span className="max-sm:hidden min-w-0 truncate text-body text-[var(--color-text-muted)]">related rules, drafts, what would go further</span>,
+      body: <SectionedBlocks key={answer.answer} blocks={parts.more} citations={answer.citations} onCite={onCite} />,
+    }] : []),
+  ];
+  const allOpen = steps.length > 0 && steps.every((st) => openSteps.has(st.id));
+  const toggleAll = () => {
+    const open = !allOpen;
+    setOpenSteps(open ? new Set(steps.map((st) => st.id)) : new Set());
+    try { window.localStorage.setItem(STEPS_OPEN_KEY, open ? "1" : "0"); } catch { /* this answer only */ }
+  };
+
   // The one orange: the step that moves this answer forward, and only on
   // the latest answer. Everything else stays quiet.
   const settle = heroV ? settleParts(parts.settle) : { best: [], needs: [] };
@@ -1498,17 +1729,22 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
         </p>
       )}
 
-      <article className="grid @min-[760px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] animate-rise">
+      {/* No fade on the whole answer: it lands where it was written, and
+          only what is new (the proof cards) arrives one after another. */}
+      <article className="grid @min-[760px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
         {/* ── The answer column ── */}
-        <div className="min-w-0 space-y-6 @min-[760px]:pr-8">
-          {/* What kind of answer this is and what it drew on, and the
-              quiet ways to take it with you. */}
+        <div className="min-w-0 space-y-5 @min-[760px]:pr-8">
+          {/* The shape this answer took, in view: tap another to have the
+              same question answered again in that shape. */}
+          {answer.mode !== "internet" && <ModeRow mode={mode} onRethink={onRethink} />}
+
+          {/* What it drew on and what it read, and the quiet ways to take
+              it with you. */}
           <div className="flex items-center justify-between gap-x-3 gap-y-2 flex-wrap">
             <span className="inline-flex items-center gap-x-2 gap-y-1.5 flex-wrap min-w-0">
-              <span className={`${LABEL} mr-1`}>{MODES.find((m) => m.id === mode)?.label ?? "Direct answer"}</span>
               {/* What this answer was allowed to draw on — visible, not assumed. */}
               {answer.knowledgeSource === "documents" && (
-                <span title="Every statement is cited to a page in this library, or is something you said - no AI training knowledge, no web"
+                <span title="Every statement is cited to a page in this library or in your files, or is something you said. Extra knowledge, when shown, is labelled as not from your documents."
                   className="ui-pill is-good">
                   <ShieldCheck className="w-3.5 h-3.5" /> Documents only
                 </span>
@@ -1519,27 +1755,64 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
                   <Globe className="w-3.5 h-3.5" /> Documents and web{webCitations.length > 0 ? `, ${webCitations.length} web source${webCitations.length === 1 ? "" : "s"}` : ", web not needed"}
                 </span>
               )}
+              {/* The files it was given, and how each was read. */}
+              {(answer.filesRead ?? []).length > 0 && (
+                <span className="ui-tag" title={answer.filesRead!.map(readWords).join("\n")}>
+                  <FileText className="w-3.5 h-3.5" />
+                  {answer.filesRead!.length === 1 ? "Read your file" : `Read your ${answer.filesRead!.length} files`}{answer.filesRead!.every((f) => f.whole) ? " whole" : ""}
+                </span>
+              )}
+              {/* What the team taught it on similar questions, when this
+                  answer was given some: training you can see at work. */}
+              {(answer.teachings ?? []).length > 0 && (
+                <button type="button" onClick={() => setShowTaught((v) => !v)} aria-expanded={showTaught}
+                  title="Your team marked an answer to a similar question wrong and said what is right. This answer was given their words."
+                  className="ui-tag">
+                  <GraduationCap className="w-3.5 h-3.5" /> Used {answer.teachings!.length} team correction{answer.teachings!.length === 1 ? "" : "s"}
+                </button>
+              )}
               {/* The Reasoning Skills this question fit — so their help is
                   seen, and the Skill Library is one tap away. */}
               {(answer.skillsApplied ?? []).map((sk) => (
                 <a key={sk.id || sk.name} href="/intelligence/skills" title="A Reasoning Skill shaped this answer - open the Skill Library to see or change it"
                   className="ui-tag">
-                  <Sparkles className="w-3.5 h-3.5" /> {sk.name}
+                  <ListChecks aria-hidden className="w-3.5 h-3.5" /> {sk.name}
                 </a>
               ))}
             </span>
             <ExportButtons question={question} answer={answer} />
           </div>
 
-          {/* The answer first, in the biggest type on the page. */}
-          {heroV ? (
-            <DirectAnswer verdict={heroV.verdict} length={plainLength(heroV.text)}>{inline(heroV.verdict ? capFirst(heroV.text) : heroV.text)}</DirectAnswer>
-          ) : (
-            <AnswerView answer={answer.answer} citations={answer.citations} onCite={onCite} />
+          {showTaught && (answer.teachings ?? []).length > 0 && (
+            <EdgeRow tone="released" className="space-y-1.5">
+              <p className="text-body text-[var(--color-text-muted)]">
+                Taught by your team on similar questions. Notes, not documents: where one disagrees with the documents, the documents decide.
+              </p>
+              <ul className="space-y-1">
+                {answer.teachings!.map((t) => (
+                  <li key={t.id} className="text-body leading-relaxed text-[var(--color-text)]">&ldquo;{t.text}&rdquo;</li>
+                ))}
+              </ul>
+            </EdgeRow>
           )}
 
-          {(answer.answeringFor ?? []).length > 0 && (
-            <AnsweringFor chips={answer.answeringFor!} onCorrect={onFollowup} />
+          {/* The answer first, in the biggest type on the page, on the
+              app's focal card (the same card it was written in, so it
+              lands without a jump); what it read the question as under it. */}
+          {heroV ? (
+            <div className={`${HERO_CARD} space-y-4`}>
+              <DirectAnswer verdict={heroV.verdict} length={plainLength(heroV.text)}>{inline(heroV.verdict ? capFirst(heroV.text) : heroV.text)}</DirectAnswer>
+              {(answer.answeringFor ?? []).length > 0 && (
+                <AnsweringFor chips={answer.answeringFor!} onCorrect={onFollowup} />
+              )}
+            </div>
+          ) : (
+            <>
+              <AnswerView answer={answer.answer} citations={answer.citations} onCite={onCite} />
+              {(answer.answeringFor ?? []).length > 0 && (
+                <AnsweringFor chips={answer.answeringFor!} onCorrect={onFollowup} />
+              )}
+            </>
           )}
 
           {heroV && parts.settle.length > 0 && (
@@ -1547,40 +1820,28 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
               onRethink={onRethink ? () => onRethink(mode) : undefined} primary={primary === "settle"} />
           )}
 
-          {heroV && parts.why.length > 0 && (
-            <section>
-              <PartHead>{mode === "compliance" ? "Findings" : "Why"}</PartHead>
-              {renderWhy(parts.why)}
-            </section>
-          )}
+          {/* The proof, right under the answer on a narrow screen. */}
+          <ProofStrip citations={libraryCitations} onOpen={onCite} onWhole={onOpenWhole}
+            onAll={() => document.getElementById(`${idPrefix}-sources`)?.scrollIntoView({
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start",
+            })} />
 
-          {heroV && parts.trail.length > 0 && (
-            <details className="group border-y border-[var(--color-border)] py-3">
-              <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden flex items-center gap-2 text-reading font-medium text-[var(--color-text)] hover:underline">
-                <ChevronRight className="w-4 h-4 text-[var(--color-text-muted)] transition-transform group-open:rotate-90" />
-                Engineering trail, step by step
-                <span className="ml-auto inline-flex items-center gap-1 text-body font-normal text-[var(--color-text-muted)]"><span className={COUNT}>{parts.trail.filter((b) => b.type !== "label").length}</span> steps</span>
-              </summary>
-              <div className="mt-3">{renderWhy(parts.trail)}</div>
-            </details>
-          )}
-
-          {heroV && parts.before.length > 0 && (
-            <section>
-              <PartHead>{mode === "compliance" ? "Required corrections" : "Before you act"}</PartHead>
-              <div className="space-y-2">{renderBefore(parts.before)}</div>
-            </section>
-          )}
-
-          {heroV && parts.dontMiss.length > 0 && (
-            <section>
-              <PartHead>Don&apos;t miss</PartHead>
-              <div className="space-y-2">
-                {parts.dontMiss.filter((b) => b.type !== "label").map((b, i) => (
-                  <EdgeRow key={i} tone="overdue" className="flex items-start gap-2">
-                    <AlertTriangle className="mt-1 w-4 h-4 shrink-0 text-[var(--state-overdue)]" />
-                    <div className={`${BODY} font-medium`}>{sourced(b.text)}</div>
-                  </EdgeRow>
+          {/* The steps behind the answer, folded: each says what it holds. */}
+          {heroV && steps.length > 0 && (
+            <section aria-label="The steps">
+              <div className="flex items-center gap-2 pb-1">
+                <span className={LABEL}>The steps</span>
+                <button type="button" onClick={toggleAll}
+                  className="ml-auto inline-flex items-center min-h-8 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+                  {allOpen ? "Close all" : "Open all"}
+                </button>
+              </div>
+              <div className="border-b border-[var(--color-border)]">
+                {steps.map((st) => (
+                  <StepFold key={st.id} id={st.id} title={st.title} count={st.count} badge={st.badge} note={st.note}
+                    open={openSteps.has(st.id)} onToggle={toggleStep}>
+                    {st.body}
+                  </StepFold>
                 ))}
               </div>
             </section>
@@ -1593,20 +1854,9 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
           <HelperBand answer={answer} mode={mode} onRethink={onRethink} onOpenDoc={onOpenDoc} onFill={setFilling}
             primary={primary === "step" || primary === "fill" ? primary : null} />
 
-          {heroV && parts.more.length > 0 && (
-            <details className="group border-t border-[var(--color-border)] pt-3">
-              <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden flex items-center gap-2 text-reading font-medium text-[var(--color-text)] hover:underline">
-                <ChevronRight className="w-4 h-4 text-[var(--color-text-muted)] transition-transform group-open:rotate-90" />
-                More: related rules, drafts, what would go further
-              </summary>
-              <div className="mt-2">
-                <SectionedBlocks key={answer.answer} blocks={parts.more} citations={answer.citations} onCite={onCite} />
-              </div>
-            </details>
-          )}
-
-          <div className="pt-4 border-t border-[var(--color-border)] space-y-3">
-            {onRethink && answer.mode !== "internet" && <RethinkBar mode={mode} onRethink={onRethink} />}
+          {/* Which renderer drew this card, for support: kept on the
+              element, not printed on the screen. */}
+          <div className="pt-4 border-t border-[var(--color-border)]" data-fmt="17">
             <div className="flex items-center gap-x-4 gap-y-2 flex-wrap text-body text-[var(--color-text-muted)]">
               {canShape && shapeOrgId && shapeUid && (
                 <button onClick={() => setShaping(true)}
@@ -1617,22 +1867,20 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
               )}
               <span className="ml-auto inline-flex items-center gap-1"><span className={COUNT}>{libraryCitations.length}</span> source{libraryCitations.length === 1 ? "" : "s"}</span>
               {answer.model && <span title={answer.provider}>Model {answer.model}</span>}
-              {/* Version beacon: which renderer produced this card. */}
-              <span className="text-[var(--color-text-faint)]" title="Answer renderer version">fmt16</span>
             </div>
           </div>
         </div>
 
         {/* ── The sources: quiet rows, beside the answer (below on a phone) ── */}
-        <aside aria-label="Sources"
-          className="min-w-0 mt-8 pt-6 border-t border-[var(--color-border)] @min-[760px]:mt-0 @min-[760px]:pt-0 @min-[760px]:border-t-0 @min-[760px]:pl-8 @min-[760px]:border-l">
+        <aside aria-label="Sources" id={`${idPrefix}-sources`}
+          className="min-w-0 mt-8 pt-6 border-t border-[var(--color-border)] scroll-mt-24 @min-[760px]:mt-0 @min-[760px]:pt-0 @min-[760px]:border-t-0 @min-[760px]:pl-8 @min-[760px]:border-l">
           <div className="flex items-center justify-between gap-3 mb-3">
             <h3 className="font-display text-section font-semibold text-[var(--color-text)]">
               Sources
             </h3>
             <span className="text-body text-[var(--color-text-muted)] text-right">Tap a number in the answer to jump here</span>
           </div>
-          <ProofTrail citations={libraryCitations} onOpen={onCite} openSet={openSet} onToggle={toggle}
+          <ProofTrail citations={libraryCitations} onOpen={onCite} onWhole={onOpenWhole} openSet={openSet} onToggle={toggle}
             showRelated={showRelated} onShowRelated={setShowRelated} flashN={flashN} idPrefix={idPrefix}
             revs={(answer as { citedRevs?: Record<string, string> }).citedRevs} />
           {webCitations.length > 0 && (
@@ -1659,7 +1907,7 @@ export function AnswerExperience({ question, answer, onCite, onOpenTag, onOpenDo
                         </span>
                       </div>
                       {c.quote && (
-                        <blockquote className="ml-9 border-l-2 border-[var(--color-border-strong)] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)]">
+                        <blockquote className="ml-9 border-l-2 border-[color-mix(in_oklab,var(--color-complement)_70%,var(--color-border-strong))] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)]">
                           &ldquo;{c.quote}&rdquo;
                         </blockquote>
                       )}
@@ -1764,6 +2012,11 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
   const [state, setState] = useState<1 | -1 | 0>(0);
   const [reasons, setReasons] = useState<string[]>([]);
   const [reasonsSent, setReasonsSent] = useState(false);
+  // "Teach it": what's right, in the asker's words. Said back to the AI on
+  // similar questions from now on (TEAM CORRECTIONS in the ask handler).
+  const [teach, setTeach] = useState("");
+  const [taught, setTaught] = useState<string | null>(null);
+  const [teaching, setTeaching] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testSaved, setTestSaved] = useState(false);
   // A rating shows at once; if it doesn't save, it's put back and said so.
@@ -1772,10 +2025,11 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
     const prev = state;
     const next = state === r ? 0 : r;    // clicking again clears the rating
     setState(next);
-    setReasons([]); setReasonsSent(false); setRateError(null);
+    setReasons([]); setReasonsSent(false); setRateError(null); setTeach(""); setTaught(null);
     try {
       const { rateKnowledgeAnswer } = await import("@/lib/knowledge");
-      await rateKnowledgeAnswer(questionId, next);
+      // Anything but a thumbs-down takes back what was taught on it.
+      await rateKnowledgeAnswer(questionId, next, next === -1 ? undefined : { reasons: [], note: "" });
       onRated?.(next);
     } catch (e) {
       setState(prev);
@@ -1794,6 +2048,20 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
       setRateError(`That wasn't saved: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+  const sendTeach = async () => {
+    const note = teach.trim();
+    if (!note || teaching) return;
+    setTeaching(true); setRateError(null);
+    try {
+      const { rateKnowledgeAnswer } = await import("@/lib/knowledge");
+      await rateKnowledgeAnswer(questionId, -1, { note });
+      setTaught(note);
+    } catch (e) {
+      setRateError(`What you taught wasn't saved: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setTeaching(false);
+    }
+  };
   const btn = (active: boolean) =>
     `w-9 h-9 pointer-coarse:size-11 grid place-items-center rounded-md border transition-colors ${active
       ? "border-[var(--color-text)] text-[var(--color-text)] bg-[var(--color-surface-2)]"
@@ -1801,15 +2069,18 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
   return (
     <div className="mt-4">
       <div className="flex items-center justify-end gap-2 text-body text-[var(--color-text-muted)] flex-wrap">
-        {canTest && !testSaved && (
-          <button onClick={() => setTesting(true)} className={`mr-auto ${LINK}`} title="Mark what a right answer must do - every future version is checked against it">
-            <FlaskConical className="w-3.5 h-3.5" /> Make this a test case
-          </button>
-        )}
-        {testSaved && <span className="mr-auto text-[var(--color-text)]">Saved as a test case. See Answer tests on the library page.</span>}
+        <span className="mr-auto inline-flex items-center gap-x-4 gap-y-1 flex-wrap">
+          <HowItLearnsButton />
+          {canTest && !testSaved && (
+            <button onClick={() => setTesting(true)} className={LINK} title="Mark what a right answer must do - every future version is checked against it">
+              <FlaskConical className="w-3.5 h-3.5" /> Make this a test case
+            </button>
+          )}
+          {testSaved && <span className="text-[var(--color-text)]">Saved as a test case. See Answer tests on the library page.</span>}
+        </span>
         {rateError && <FieldError>{rateError}</FieldError>}
         {!rateError && state === 1 && <StatusTag dot={DOT_GOOD}>Saved. Similar questions will start from these pages.</StatusTag>}
-        {!rateError && state === -1 && <span className="text-[var(--color-text)]">{reasonsSent ? "Thanks. That tells us where to look." : "What went wrong?"}</span>}
+        {!rateError && state === -1 && <span className="text-[var(--color-text)]">{taught ? "Taught. Similar questions will get your words." : reasonsSent ? "Thanks. Now teach it what's right." : "What went wrong?"}</span>}
         {!rateError && state === 0 && <span>Did this answer it?</span>}
         <button onClick={() => void rate(1)} className={btn(state === 1)} aria-pressed={state === 1} aria-label="Right answer" title="Right answer: teach retrieval these pages">
           <ThumbsUp className="w-4 h-4" />
@@ -1830,6 +2101,35 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
               </button>
             );
           })}
+        </div>
+      )}
+      {state === -1 && (
+        // Teach it: the words that make the next similar answer right.
+        <div className="mt-3 ml-auto max-w-xl space-y-2">
+          <label htmlFor={`teach-${questionId}`} className="block text-body font-medium text-[var(--color-text)]">
+            Teach it what&apos;s right
+          </label>
+          {taught ? (
+            <EdgeRow tone="released" className="space-y-1">
+              <p className="text-body leading-relaxed text-[var(--color-text)]">&ldquo;{taught}&rdquo;</p>
+              <p className="text-body text-[var(--color-text-muted)]">
+                From now on this goes to the AI with similar questions in this library, and the answer says when it used it. Tap the thumbs down again to take it back.
+              </p>
+              <button type="button" onClick={() => { setTeach(taught); setTaught(null); }} className={LINK}>Change it</button>
+            </EdgeRow>
+          ) : (
+            <>
+              <textarea id={`teach-${questionId}`} value={teach} onChange={(e) => setTeach(e.target.value)} rows={2} maxLength={1000}
+                placeholder="e.g. For Class 600 flanges it's a spiral-wound gasket (the gasket table in the flange standard), not a sheet gasket"
+                className="ui-field block w-full rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 py-2 text-reading leading-6 text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] min-h-11 resize-y" />
+              <div className="flex items-center justify-end gap-3 flex-wrap">
+                <span className="mr-auto text-body text-[var(--color-text-muted)]">Your words go to the AI with similar questions. The documents still decide.</span>
+                <Button variant="secondary" size="sm" disabled={!teach.trim() || teaching} onClick={() => void sendTeach()}>
+                  {teaching ? "Saving…" : "Teach it"}
+                </Button>
+              </div>
+            </>
+          )}
         </div>
       )}
       {testing && activeOrgId && question && (
@@ -1905,7 +2205,7 @@ export function CitationChips({ citations, onOpen }: {
               </summary>
               <div className="pb-3 pl-9 space-y-2">
                 {c.quote ? (
-                  <blockquote className="border-l-2 border-[var(--color-border-strong)] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-40 overflow-y-auto">
+                  <blockquote className="border-l-2 border-[color-mix(in_oklab,var(--color-complement)_70%,var(--color-border-strong))] pl-3 py-0.5 text-body leading-relaxed text-[var(--color-text)] whitespace-pre-wrap max-h-40 overflow-y-auto">
                     {c.quote}
                   </blockquote>
                 ) : (
@@ -1926,21 +2226,23 @@ export function CitationChips({ citations, onOpen }: {
 
 // ── While the answer is being written ────────────────────────────────────────
 //
-// The way a messaging app shows someone writing: the AI's face breathing,
-// three dots and what it is doing in words ("Reading the pages"), with a
-// thin bar of the real pipeline's stages filling in. Then the answer's
-// words as they arrive, in the answer card's own shape: the line being
-// written shows its words (markup left out) with a caret at the end; each
-// line, once complete, settles into its place (the direct answer, Why, the
-// checklist). The sources column waits for the evidence and says so.
+// The app's own way of showing the work: the AI's mark (the spectacle
+// blind) swinging, what it is doing in words ("Reading the pages") and the
+// real pipeline as a process line, each stage a node on a pipe: done
+// stages fill, and the pipe into the stage at work carries a flow, like
+// flow on the site map. Then the answer in the final card's own shape: the
+// answer line as it arrives, and the steps as the same folded rows the
+// finished answer has, each counting its points as they are written, the
+// row being written showing its words under it. Nothing jumps when the
+// answer lands: the rows are already where they will be.
 
 const STAGES = [
-  { label: "Reading the question", match: /starting|attachment|search queries/i },
-  { label: "Searching the library", match: /searching the library|nothing matched|rewriting the search/i },
-  { label: "Following references", match: /reviewing|chasing/i },
-  { label: "Reading the pages", match: /printed page|fetched page|reading \d/i },
-  { label: "Writing the answer", match: /composing|answering/i },
-  { label: "Attaching proof", match: /$^/ },
+  { label: "Reading the question", short: "Question", match: /starting|attachment|search queries|reading all|attached earlier/i },
+  { label: "Searching the library", short: "Search", match: /searching the library|nothing matched|rewriting the search/i },
+  { label: "Following references", short: "References", match: /reviewing|chasing/i },
+  { label: "Reading the pages", short: "Pages", match: /printed page|fetched page|reading \d/i },
+  { label: "Writing the answer", short: "Answer", match: /composing|answering/i },
+  { label: "Attaching proof", short: "Proof", match: /$^/ },
 ];
 
 const EVIDENCE_SPLIT = /\n\s*(?:#{1,4}\s*)?\*{0,2}Evidence:?\*{0,2}:?\s*(?:\n|$)/i;
@@ -1950,18 +2252,6 @@ function Shimmer({ className }: { className: string }) {
   return (
     <div aria-hidden
       className={`${round} bg-[linear-gradient(90deg,var(--color-surface-2)_0%,var(--color-border)_50%,var(--color-surface-2)_100%)] bg-[length:200%_100%] motion-safe:animate-[shimmer_1.8s_linear_infinite] ${className}`} />
-  );
-}
-
-/** Three dots, one after another: someone is writing. Still with reduced motion. */
-function TypingDots() {
-  return (
-    <span aria-hidden className="inline-flex items-center gap-[3px] h-4">
-      {[0, 1, 2].map((i) => (
-        <span key={i} className="w-1.5 h-1.5 rounded-full bg-[var(--color-text-muted)] motion-safe:animate-bounce"
-          style={{ animationDelay: `${i * 0.16}s`, animationDuration: "0.9s" }} />
-      ))}
-    </span>
   );
 }
 
@@ -1984,9 +2274,31 @@ function liveWords(line: string): string | null {
     .replace(/^#{1,4}\s*/, "").replace(/^[-*•!]\s+/, "")
     .replace(/^\**\s*answer:?\**:?\s*/i, "")
     .replace(/\*\*/g, "").replace(/`/g, "")
-    .replace(/\[\d+(?:\]\[\d+)*\]?/g, "").replace(/\s{2,}/g, " ")
+    .replace(/\[(?:\d+|A\d+)(?:\]\[(?:\d+|A\d+))*\]?/g, "").replace(/\s{2,}/g, " ")
     .trim();
   return words || null;
+}
+
+/** The pipeline as a process line: one node per stage on a pipe. */
+function AnswerFlow({ stage }: { stage: number }) {
+  return (
+    <ol aria-hidden className="grid grid-cols-6 max-w-xl">
+      {STAGES.map((s, i) => (
+        <li key={s.label} className="relative min-w-0 flex flex-col items-center">
+          {i > 0 && (
+            <span className={`answer-pipe absolute top-[5px] right-1/2 w-full h-[2px] ${i < stage ? "is-done" : i === stage ? "is-flowing" : ""}`} />
+          )}
+          <span className={`relative z-[1] w-3 h-3 rounded-full border-2 transition-colors duration-300 motion-reduce:transition-none ${i < stage
+            ? "border-[var(--color-main)] bg-[var(--color-main)]"
+            : i === stage ? "border-[var(--color-main)] bg-[var(--color-surface)]"
+            : "border-[var(--color-border-strong)] bg-[var(--color-surface)]"}`} />
+          <span className={`mt-1.5 max-w-full truncate text-caption leading-tight max-[459px]:hidden ${i <= stage ? "text-[var(--color-text)]" : "text-[var(--color-text-faint)]"} ${i === stage ? "font-semibold" : ""}`}>
+            {s.short}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
 }
 
 function StageStatus({ stage, status }: { stage: number; status: string }) {
@@ -1998,23 +2310,15 @@ function StageStatus({ stage, status }: { stage: number; status: string }) {
   }, []);
   const extra = status && !STAGES[stage].label.toLowerCase().startsWith(status.toLowerCase().slice(0, 12)) ? status : null;
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <div className="flex items-center gap-2.5 min-w-0 text-body" role="status" aria-live="polite">
-        {/* On a phone the face is here; wider, it sits beside the answer. */}
+        {/* On a phone the mark is here; wider, it sits beside the answer. */}
         <AiMark size={24} thinking className="sm:hidden" />
-        <TypingDots />
         <span className="font-medium text-[var(--color-text)] shrink-0">{STAGES[stage].label}</span>
         {extra && <span className="min-w-0 truncate text-[var(--color-text-muted)] max-sm:hidden">{extra}</span>}
         <span className="ml-auto shrink-0 tabular-nums text-[var(--color-text-muted)]">{elapsed}s</span>
       </div>
-      {/* The stages as one thin bar: each part fills as the work gets there. */}
-      <div aria-hidden className="grid grid-cols-6 gap-1 max-w-sm">
-        {STAGES.map((s, i) => (
-          <span key={s.label} className="h-1 rounded-full overflow-hidden bg-[var(--color-surface-2)]">
-            <span className={`block h-full rounded-full bg-[var(--color-main)] origin-left transition-transform duration-300 ease-[var(--ease-fluid)] motion-reduce:transition-none ${i < stage ? "scale-x-100" : i === stage ? "scale-x-50" : "scale-x-0"}`} />
-          </span>
-        ))}
-      </div>
+      <AnswerFlow stage={stage} />
     </div>
   );
 }
@@ -2029,68 +2333,81 @@ export function StreamingAnswer({ status, draft }: { status: string; draft: stri
   const complete = inEvidence ? body : body.slice(0, cut);
   const live = inEvidence ? null : liveWords(body.slice(cut));
   const meta = extractAnswerMeta(complete);
-  const parts = structureAnswer(parseAnswerBlocks(meta.answer));
+  const mode = meta.mode;
+  const parts = structureAnswer(parseAnswerBlocks(meta.answer), mode);
   const heroV = parts.hero !== null ? splitVerdict(parts.hero) : null;
 
   const statusStage = STAGES.findIndex((s) => s.match.test(status));
   const stage = inEvidence ? 5 : heroV || live ? 4 : Math.max(0, statusStage);
   const inline = (text: string) => <InlineAnswer text={text} citations={[]} onCite={() => undefined} />;
   const reveal = { animation: "rise 0.25s var(--ease-fluid) backwards" } as React.CSSProperties;
-  const why = parts.why.filter((b) => b.type !== "label");
-  const before = parts.before.filter((b) => b.type !== "label");
-  const liveLine = (cls: string) => <p className={cls}>{live}<Caret /></p>;
+  const points = (list: AnswerBlock[]) => list.filter((b) => b.type !== "label").length;
+
+  // The same rows, in the same order and words, as the finished answer.
+  const steps: Array<{ id: StepId; title: string; count: number; must?: number }> = [
+    { id: "why" as const, title: mode === "compliance" ? "Findings" : "Why", count: points(parts.why) },
+    { id: "trail" as const, title: "Engineering trail", count: points(parts.trail) },
+    { id: "ties" as const, title: "How it ties together", count: points(parts.ties) },
+    { id: "before" as const, title: mode === "compliance" ? "Required corrections" : "Before you act", count: points(parts.before), must: parts.before.filter((b) => b.type === "important").length },
+    { id: "watch" as const, title: "Watch out for", count: points(parts.dontMiss) },
+    { id: "extra" as const, title: "Extra knowledge", count: points(parts.extra) },
+    { id: "more" as const, title: "More", count: points(parts.more) },
+  ].filter((st) => st.count > 0);
+  // The model writes the steps in order: the last one with points is the
+  // one being written.
+  const writing = heroV && live ? steps[steps.length - 1]?.id ?? null : null;
+  const modeLabel = mode ? MODES.find((m) => m.id === mode)?.label ?? null : null;
 
   return (
     <article className="@container space-y-5" aria-busy="true" aria-label="The answer is being written">
       <StageStatus stage={stage} status={status} />
 
-      {!heroV && !live ? (
-        // Nothing written yet: a faint outline of where the answer goes.
-        <div className="space-y-2.5 max-w-xl" aria-hidden>
-          <Shimmer className="h-5 w-11/12" />
-          <Shimmer className="h-5 w-2/3" />
-        </div>
-      ) : (
-        <div className="grid @min-[760px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
-          <div className="min-w-0 space-y-6 @min-[760px]:pr-8">
-            {heroV
-              ? <div style={reveal}><DirectAnswer verdict={heroV.verdict} length={plainLength(heroV.text)}>{inline(heroV.verdict ? capFirst(heroV.text) : heroV.text)}</DirectAnswer></div>
-              : liveLine(HERO_LONG)}
+      {/* The finished answer's columns from the first moment, so nothing
+          moves sideways when the answer lands. */}
+      <div className="grid @min-[760px]:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-5 @min-[760px]:pr-8">
+            {modeLabel && <span className={LABEL} style={reveal}>{modeLabel}</span>}
 
-            {meta.answeringFor.length > 0 && <div style={reveal}><AnsweringFor chips={meta.answeringFor} /></div>}
+            {/* The answer's card from the start: a faint outline of the
+                answer, then its words as they come, then the answer; the
+                finished answer lands on this same card. */}
+            <div className={`${HERO_CARD} space-y-4`}>
+              {heroV
+                ? <div style={reveal}><DirectAnswer verdict={heroV.verdict} length={plainLength(heroV.text)}>{inline(heroV.verdict ? capFirst(heroV.text) : heroV.text)}</DirectAnswer></div>
+                : live ? <p className={HERO_LONG}>{live}<Caret /></p>
+                : (
+                  <div className="space-y-2.5" aria-hidden>
+                    <Shimmer className="h-5 w-11/12" />
+                    <Shimmer className="h-5 w-2/3" />
+                  </div>
+                )}
+              {meta.answeringFor.length > 0 && <div style={reveal}><AnsweringFor chips={meta.answeringFor} /></div>}
+            </div>
 
-            {heroV && (why.length > 0 || (live && before.length === 0)) && (
-              <section>
-                <PartHead>Why</PartHead>
-                <PathList items={[
-                  ...why.map((b, i) => ({ key: i, style: reveal, marker: <StepDot n={i + 1} />, body: <div className={BODY}>{inline(b.text)}</div> })),
-                  ...(live && before.length === 0
-                    ? [{ key: "live", marker: <StepDot n={why.length + 1} />, body: liveLine(BODY) }]
-                    : []),
-                ]} />
-              </section>
-            )}
-
-            {heroV && before.length > 0 && (
-              <section style={reveal}>
-                <PartHead>Before you act</PartHead>
-                <div className="space-y-2">
-                  {before.map((b, i) => b.type === "important" ? (
-                    <EdgeRow key={i} tone="held" style={reveal} className="flex items-start gap-2">
-                      <AlertTriangle className="mt-1 w-4 h-4 shrink-0 text-[var(--state-held)]" />
-                      <div className={`${BODY} font-medium`}>{inline(b.text)}</div>
-                    </EdgeRow>
-                  ) : (
-                    <div key={i} style={reveal} className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-start">
-                      <StepDot n={i + 1} />
-                      <div className={BODY}>{inline(b.text)}</div>
+            {heroV && (steps.length > 0 || live) && (
+              <section aria-label="The steps">
+                <div className="pb-1"><span className={LABEL}>The steps</span></div>
+                <div className="border-b border-[var(--color-border)]">
+                  {steps.map((st) => (
+                    <div key={st.id} style={reveal} className="border-t border-[var(--color-border)] py-1.5">
+                      <div className="flex items-center gap-2 min-h-11">
+                        <ChevronRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)]" />
+                        <span className="min-w-0 truncate text-reading font-medium text-[var(--color-text)]">{st.title}</span>
+                        <span className="ml-auto shrink-0 inline-flex items-center gap-2">
+                          {!!st.must && <span className="ui-pill is-warn !h-6">{st.must} must{st.must === 1 ? "" : "s"}</span>}
+                          {st.id === "watch" && <span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-overdue)]" />}
+                          <span className={COUNT}>{st.count}</span>
+                        </span>
+                      </div>
+                      {writing === st.id && (
+                        <p className="pl-6 pb-1.5 text-body leading-relaxed text-[var(--color-text-muted)] line-clamp-2">{live}<Caret /></p>
+                      )}
                     </div>
                   ))}
-                  {live && (
-                    <div className="grid grid-cols-[1.75rem_minmax(0,1fr)] items-start">
-                      <StepDot n={before.length + 1} />
-                      {liveLine(BODY)}
-                    </div>
+                  {/* Words before the first step lands (or between the answer
+                      and the steps) show here, so nothing is written unseen. */}
+                  {live && !writing && (
+                    <p className="border-t border-[var(--color-border)] py-3 pl-6 text-body leading-relaxed text-[var(--color-text-muted)] line-clamp-2">{live}<Caret /></p>
                   )}
                 </div>
               </section>
@@ -2116,8 +2433,7 @@ export function StreamingAnswer({ status, draft }: { status: string; draft: stri
               </ol>
             </aside>
           )}
-        </div>
-      )}
+      </div>
     </article>
   );
 }

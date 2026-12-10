@@ -40,7 +40,7 @@ export const AI_JOBS: AiJobInfo[] = [
 
 /** The cheap tier documents are read on unless someone picks otherwise. */
 export const READING_DEFAULT: Record<AiProviderId, string> = {
-  anthropic: "claude-haiku-4-5",
+  anthropic: "claude-haiku-5-5",
   openai: "gpt-4o-mini",
   gemini: "gemini-2.5-flash",
 };

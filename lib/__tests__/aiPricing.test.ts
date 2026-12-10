@@ -4,7 +4,7 @@
 import { describe, it, expect } from "vitest";
 import {
   modelPricePerMTok, estimateCostUsd, addUsage, ZERO_USAGE,
-  ALLOWED_PROVIDERS, buildAgreementText,
+  ALLOWED_PROVIDERS, buildAgreementText, contextWindowOf,
 } from "../ai/pricing";
 
 describe("modelPricePerMTok", () => {
@@ -104,5 +104,26 @@ describe("buildAgreementText", () => {
   it("stays general for unknown/no provider", () => {
     expect(buildAgreementText(undefined)).not.toContain("Anthropic");
     expect(buildAgreementText("gemini")).not.toContain("Anthropic");
+  });
+});
+
+// The context gauge's limit: how much one request to each model can hold.
+describe("contextWindowOf", () => {
+  it("the 1M Claude models", () => {
+    for (const m of ["claude-opus-5-5", "claude-opus-4-6", "claude-sonnet-5-5", "claude-sonnet-4-6", "claude-haiku-5-5", "claude-fable-5-2"]) {
+      expect(contextWindowOf(m)).toBe(1_000_000);
+    }
+  });
+  it("older Claude models hold 200K", () => {
+    expect(contextWindowOf("claude-haiku-4-5")).toBe(200_000);
+    expect(contextWindowOf(" Claude-Sonnet-4-5 ")).toBe(200_000);
+  });
+  it("other providers, and a safe guess for an unknown id", () => {
+    expect(contextWindowOf("gpt-4.1-mini")).toBe(1_000_000);
+    expect(contextWindowOf("gpt-5")).toBe(400_000);
+    expect(contextWindowOf("o3")).toBe(200_000);
+    expect(contextWindowOf("gpt-4o")).toBe(128_000);
+    expect(contextWindowOf("gemini-2.5-pro")).toBe(1_000_000);
+    expect(contextWindowOf("some-new-model")).toBe(128_000);
   });
 });

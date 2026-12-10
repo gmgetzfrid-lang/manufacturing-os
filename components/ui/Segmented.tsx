@@ -5,13 +5,15 @@
 // white thumb slides to the one picked, the way a phone's own switches
 // do; with reduced motion it simply moves. On a phone the count sits under
 // its word, so four fit at 320 px with nothing cut off; a count not known
-// yet is left out rather than shown as 0.
+// yet is left out rather than shown as 0. A row with more choices than fit
+// (the answer's five shapes) keeps each at its size and scrolls sideways,
+// showing part of the next one (T6).
 
 import React from "react";
 
-export interface SegOption<T extends string> { value: T; label: string; count?: number | null }
+export interface SegOption<T extends string> { value: T; label: string; count?: number | null; /** Said on hover and to screen readers. */ title?: string }
 
-export function Segmented<T extends string>({ options, value, onChange, label, className = "" }: {
+export function Segmented<T extends string>({ options, value, onChange, label, className = "", fit = "fill", manual = false }: {
   options: Array<SegOption<T>>;
   /** The one picked; a value not among the options leaves none picked. */
   value: T;
@@ -19,6 +21,12 @@ export function Segmented<T extends string>({ options, value, onChange, label, c
   /** What it picks, for screen readers ("Show"). */
   label: string;
   className?: string;
+  /** "fill": on a phone the choices share the width. "scroll": each keeps
+   *  its size and the host scrolls the row sideways. */
+  fit?: "fill" | "scroll";
+  /** Choosing starts something (asking again): arrow keys only move along,
+   *  and a tap, Enter or Space chooses. */
+  manual?: boolean;
 }) {
   const box = React.useRef<HTMLDivElement>(null);
   const thumb = React.useRef<HTMLSpanElement>(null);
@@ -46,19 +54,19 @@ export function Segmented<T extends string>({ options, value, onChange, label, c
     if (!d) return;
     e.preventDefault();
     const j = (i + d + options.length) % options.length;
-    onChange(options[j].value);
+    if (!manual) onChange(options[j].value);
     box.current?.querySelectorAll<HTMLButtonElement>("button")[j]?.focus();
   };
   return (
     <div ref={box} role="group" aria-label={label}
-      className={`relative inline-flex max-sm:flex p-1 rounded-xl bg-[color-mix(in_srgb,var(--color-text)_7%,transparent)] max-w-full ${className}`}>
+      className={`relative inline-flex ${fit === "fill" ? "max-sm:flex max-w-full" : ""} p-1 rounded-xl bg-[color-mix(in_srgb,var(--color-text)_7%,transparent)] ${className}`}>
       <span ref={thumb} aria-hidden
         className="absolute top-1 bottom-1 left-1 rounded-lg bg-[var(--color-surface)] shadow-[var(--shadow-control)] opacity-0 pointer-events-none [&.is-ready]:transition-[transform,width] [&.is-ready]:duration-300 [&.is-ready]:[transition-timing-function:var(--ease-fluid)] motion-reduce:[&.is-ready]:transition-none" />
       {options.map((o, i) => {
         const on = o.value === value;
         return (
-          <button key={o.value} type="button" aria-pressed={on} onClick={() => onChange(o.value)} onKeyDown={(e) => onKey(e, i)}
-            className={`ui-press relative z-[1] max-sm:flex-1 sm:flex-none min-w-0 min-h-9 pointer-coarse:min-h-11 px-3 max-sm:px-1 rounded-lg inline-flex max-sm:flex-col items-center justify-center sm:gap-1.5 text-body font-semibold leading-tight whitespace-nowrap transition-colors ${on ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
+          <button key={o.value} type="button" aria-pressed={on} title={o.title} onClick={() => onChange(o.value)} onKeyDown={(e) => onKey(e, i)}
+            className={`ui-press relative z-[1] ${fit === "fill" ? "max-sm:flex-1 sm:flex-none min-w-0 max-sm:px-1 max-sm:flex-col sm:gap-1.5" : "flex-none gap-1.5"} min-h-9 pointer-coarse:min-h-11 px-3 rounded-lg inline-flex items-center justify-center text-body font-semibold leading-tight whitespace-nowrap transition-colors ${on ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
             {o.label}
             {o.count != null && <span className={`max-sm:text-caption tabular-nums ${on ? "text-[var(--color-text-muted)]" : "text-[var(--color-text-faint)]"} font-medium`}>{o.count}</span>}
           </button>

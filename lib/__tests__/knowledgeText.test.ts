@@ -778,14 +778,14 @@ describe("verdict answers from real use", () => {
     expect(splitVerdict("Not settled - the line class decides.").verdict).toBe("unsettled");
   });
 
-  it("caps Why at 4 steps and the checklist at 5, moving the rest under More", () => {
+  it("caps Why at 4 steps and the checklist at 6, moving the rest under More", () => {
     const lines = ["**Answer:** YES - listed [1].", "**Why:**"];
     for (let i = 1; i <= 7; i++) lines.push(`- reason ${i} [1].`);
     lines.push("**Before you act:**", "! Never skip the hold point [1].");
-    for (let i = 1; i <= 7; i++) lines.push(`- check ${i} [1].`);
+    for (let i = 1; i <= 8; i++) lines.push(`- check ${i} [1].`);
     const s = structureAnswer(parseAnswerBlocks(lines.join("\n")));
     expect(s.why.filter((b) => b.type === "bullet")).toHaveLength(4);
-    expect(s.before.filter((b) => b.type === "bullet")).toHaveLength(5);
+    expect(s.before.filter((b) => b.type === "bullet")).toHaveLength(6);
     expect(s.before.some((b) => b.type === "important")).toBe(true);
     expect(s.more.filter((b) => b.type === "label").map((b) => b.text)).toEqual(["More of the reasoning", "More checks"]);
     expect(s.more.filter((b) => b.type === "bullet")).toHaveLength(5);
@@ -872,5 +872,122 @@ describe("clauseFor", () => {
   it("doesn't mistake a value for a clause number", () => {
     const quote = "6.4.5 SAW pipe may be used. 4) X42 PSL2 shall have a maximum CE of 0.43 per SR18 and a yield of 50,000 psi.";
     expect(clauseFor(quote, "maximum CE of 0.43 per SR18", "6.4 Special Requirements")).toBe("6.4.5");
+  });
+});
+
+// Dec 10: why the stepped answer (Why, Before you act, Watch out for, How it
+// ties together, Extra knowledge) stopped showing, pinned so it can't return.
+describe("the stepped answer survives how the model opens", () => {
+  it("short chatter before the answer line goes; the answer leads", () => {
+    const blocks = parseAnswerBlocks([
+      "I read your file in full.",
+      "**Answer:** Use a spiral wound gasket with inner rings [1].",
+      "**Why:**",
+      "- The spec calls for it on Class 600 [1].",
+    ].join("\n"));
+    expect(blocks[0]).toEqual({ type: "hero", text: "Use a spiral wound gasket with inner rings [1]." });
+    expect(blocks.some((b) => /read your file/.test(b.text))).toBe(false);
+  });
+
+  it("a long opening is kept, after the answer", () => {
+    const para = "The attached procedure covers bolting for flanged joints in hydrocarbon service, and the library adds the gasket table. ".repeat(2).trim();
+    const blocks = parseAnswerBlocks([para, para, "**Answer:** YES [1]."].join("\n"));
+    expect(blocks[0]).toEqual({ type: "hero", text: "YES [1]." });
+    // Nothing dropped (the second paragraph of a run reads as a bullet, as anywhere).
+    expect(blocks.slice(1).map((b) => b.text)).toEqual([para, para]);
+  });
+
+  it("no Answer label but sectioned: the opening paragraph is the answer", () => {
+    const s = structureAnswer(parseAnswerBlocks([
+      "Use a spiral wound gasket with inner rings [1].",
+      "**Why:**",
+      "- The spec calls for it on Class 600 [1].",
+    ].join("\n")));
+    expect(s.hero).toBe("Use a spiral wound gasket with inner rings [1].");
+    expect(s.why).toEqual([{ type: "bullet", text: "The spec calls for it on Class 600 [1]." }]);
+  });
+
+  it("a plain reply with no sections is not promoted", () => {
+    expect(structureAnswer(parseAnswerBlocks("Just a plain reply with no sections.")).hero).toBeNull();
+  });
+
+  it("sorts ties, watch-outs and extra knowledge into their own parts", () => {
+    const s = structureAnswer(parseAnswerBlocks([
+      "**Answer:** Use a spiral wound gasket [1].",
+      "**How it ties together:**",
+      "- The piping class sets the gasket; the bolting spec sets the torque [1][2].",
+      "**Watch out for:**",
+      "! Hold point before the hydrotest [2].",
+      "- The flange faces need inspecting [2].",
+      "**Extra knowledge:**",
+      "- Generally, spiral wound gaskets need flat, smooth faces.",
+      "! In most plants, a reused gasket is a common cause of leaks.",
+    ].join("\n")));
+    expect(s.ties).toEqual([{ type: "bullet", text: "The piping class sets the gasket; the bolting spec sets the torque [1][2]." }]);
+    expect(s.dontMiss.map((b) => b.type)).toEqual(["important", "bullet"]);
+    expect(s.before).toEqual([]);
+    // General knowledge stays walled off, even a "!" line.
+    expect(s.extra.map((b) => b.type)).toEqual(["bullet", "important"]);
+  });
+});
+
+describe("hasSource: a short line with a number still needs its source", () => {
+  it("a short value line is a fact", () => {
+    expect(hasSource("Max 450 psi")).toBe(false);
+    expect(hasSource("Max 450 psi [2]")).toBe(true);
+  });
+  it("headings and lead-ins state no fact", () => {
+    expect(hasSource("Root gap:")).toBe(true);
+    expect(hasSource("Checked and OK")).toBe(true);
+  });
+  it("what was read off the asker's own file is sourced by it", () => {
+    expect(hasSource("Found: 1/8 in on WPS-101")).toBe(true);
+    expect(hasSource("Preheat 200 F on the attached WPS")).toBe(true);
+  });
+});
+
+describe("enforceDocumentsOnly keeps the Extra knowledge section", () => {
+  it("removes a marked outside claim in the answer, keeps Extra knowledge lines", () => {
+    const out = enforceDocumentsOnly([
+      "**Answer:** Use a spiral wound gasket [1].",
+      "- Gaskets wear out every five years (not from your library).",
+      "**Extra knowledge:**",
+      "- Generally, spiral wound gaskets need flat, smooth faces (not from your library).",
+      "**More:**",
+      "- Another outside claim (not from your library).",
+    ].join("\n"));
+    expect(out.removed).toBe(2);
+    expect(out.answer).toMatch(/flat, smooth faces/);
+    expect(out.answer).not.toMatch(/five years|Another outside claim/);
+  });
+
+  it("a bold bullet is not a section label", () => {
+    const out = enforceDocumentsOnly([
+      "**Extra knowledge:**",
+      "- Generally, faces must be clean.",
+      "- **Note:** a claim (not from your library).",
+    ].join("\n"));
+    // The bullet stays inside Extra knowledge: nothing removed.
+    expect(out.removed).toBe(0);
+  });
+});
+
+describe("a line that starts with the word Check keeps it", () => {
+  it("only the Check: label moves to the checklist and loses its label", () => {
+    const s = structureAnswer(parseAnswerBlocks([
+      "**Answer:** YES [1].",
+      "**Before you act:**",
+      "- Check the flange faces for scratches [2].",
+      "**Why:**",
+      "- Checked and OK against the class sheet [1].",
+      "**Check:** verify the torque table [2].",
+      "Check: the gauge is calibrated.",
+    ].join("\n")));
+    expect(s.before.map((b) => b.text)).toEqual([
+      "Check the flange faces for scratches [2].",
+      "verify the torque table [2].",
+      "the gauge is calibrated.",
+    ]);
+    expect(s.why.map((b) => b.text)).toEqual(["Checked and OK against the class sheet [1]."]);
   });
 });

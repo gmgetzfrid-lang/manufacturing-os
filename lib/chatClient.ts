@@ -5,6 +5,7 @@
 // Supabase. The turn itself — the only thing that spends money — goes
 // through /api/chat/ask as a stream, and that route writes the turns.
 
+import type { AnswerMode } from "@/lib/answerModes";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath, makeChatAttachmentPath, getSignedUrlForPath, type UploadProgress } from "@/lib/storage";
 import type { KnowledgeAnswer, KnowledgeCitation } from "@/lib/knowledge";
@@ -29,7 +30,8 @@ export interface ChatThread {
 
 export interface ChatAttachment {
   id: string;
-  kind: "image" | "pdf";
+  /** "file": a Word, Excel, PowerPoint or text file, read for its words. */
+  kind: "image" | "pdf" | "file";
   name: string;
   path: string;
   size: number;
@@ -328,24 +330,41 @@ export const ATTACHMENT_LIMITS = {
   maxFiles: 4,
   imageBytes: 6 * 1024 * 1024,
   pdfBytes: 20 * 1024 * 1024,
+  fileBytes: 15 * 1024 * 1024,
   imageTypes: ["image/png", "image/jpeg", "image/webp", "image/gif"],
 };
 
-export function classifyAttachment(file: File): { kind: "image" | "pdf" } | { error: string } {
+/** Word, PowerPoint, Excel and plain-text files: the server reads their
+ *  words (lib/officeText), every part of them. Same list as officeKind. */
+export const FILE_EXTENSIONS = ["docx", "pptx", "xlsx", "xlsm", "txt", "csv", "tsv", "md", "json", "xml", "log", "yaml", "yml"];
+
+/** What the chat's file picker offers. */
+export const ATTACHMENT_ACCEPT = [
+  "image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf",
+  ...FILE_EXTENSIONS.map((e) => `.${e}`),
+].join(",");
+
+export function classifyAttachment(file: File): { kind: "image" | "pdf" | "file" } | { error: string } {
   if (ATTACHMENT_LIMITS.imageTypes.includes(file.type)) {
     if (file.size > ATTACHMENT_LIMITS.imageBytes) return { error: `${file.name}: images up to 6 MB.` };
     return { kind: "image" };
   }
   if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
-    if (file.size > ATTACHMENT_LIMITS.pdfBytes) return { error: `${file.name}: PDFs up to 20 MB (the first 3 pages are read).` };
+    if (file.size > ATTACHMENT_LIMITS.pdfBytes) return { error: `${file.name}: PDFs up to 20 MB.` };
     return { kind: "pdf" };
   }
-  return { error: `${file.name}: attach an image (PNG, JPG, WebP) or a PDF.` };
+  const ext = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? "";
+  if (FILE_EXTENSIONS.includes(ext) || /^text\//.test(file.type)) {
+    if (file.size > ATTACHMENT_LIMITS.fileBytes) return { error: `${file.name}: files up to 15 MB.` };
+    return { kind: "file" };
+  }
+  if (/^(doc|xls|ppt)$/.test(ext)) return { error: `${file.name}: save it as .${ext}x (the newer Word, Excel or PowerPoint format), or as a PDF, and attach that.` };
+  return { error: `${file.name}: attach a PDF, an image, or a Word, Excel, PowerPoint or text file.` };
 }
 
 export async function uploadChatAttachment(input: {
   orgId: string; threadId: string | null; uid: string; file: File;
-  kind: "image" | "pdf";
+  kind: "image" | "pdf" | "file";
   onProgress?: (p: UploadProgress) => void;
   signal?: AbortSignal;
 }): Promise<ChatAttachment> {
@@ -391,7 +410,7 @@ export interface AskTurnInput {
   attachments?: ChatAttachment[];
   /** How the library answer is shaped: a direct answer, a compliance check
    *  against the standard, or a broader exploration. Unset = the AI picks. */
-  answerMode?: "answer" | "compliance" | "explore" | "deviation";
+  answerMode?: AnswerMode;
   /** Library scope: this question may also search the internet. */
   useWeb?: boolean;
   /** Skills picked for this question (ids); unset = the workspace's defaults. */
