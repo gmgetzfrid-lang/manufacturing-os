@@ -111,12 +111,13 @@ const SIZE: Record<MapRole, number> = {
 const readPx = (role: MapRole) => (role === "document" ? 8 : role === "asset" ? 9 : 10);
 /** The least a point is drawn, folded or far off: never dust. */
 const minPxOf = (role: MapRole) => (role === "document" ? 4 : role === "asset" ? 5 : 6);
+/** The least a floor's points are drawn at the middle of the view, where
+ *  a symbol (a pump, an exchanger, a sheet) still reads: nearer ones are
+ *  drawn bigger than this, farther ones smaller. */
+const midReadPx = (role: MapRole, coarse: boolean) => (role === "document" || role === "docgroup" ? 10 : 13) + (coarse ? 2 : 0);
 /** What always stands on the map, however little room there is (the rest
  *  folds into these until you come close). */
 const ANCHOR = new Set<MapRole>(["site", "areaGroup", "projects", "status"]);
-/** How deep a floor's flat directions read from the usual view, against
- *  their width (the room test takes them at this, whatever the angle). */
-const FLAT_SEEN = 0.5;
 /** How far a symbol reaches from its middle, against its round size: a
  *  solid symbol is drawn square, so its corners reach a little further. */
 const reachOf = (role: MapRole) => (ICON_MODE[role] === "solid" ? 1.15 : 1);
@@ -1013,7 +1014,7 @@ export default function SiteMap3D(props: SiteMapProps) {
        *  Dec 9: "thats not even close to all the equipment"). */
       let islandArr = new Uint8Array(0);
       /** The island is a unit laid out by its process flow (Beta): a trace
-       *  runs on it from the first pump down the line, splitting where the
+       *  runs on it from where the flow comes in down the line, splitting where the
        *  flow splits and joining where it joins, and each piece lights as
        *  the trace reaches it (owner, Dec 9: "i want it on my graph and i
        *  want to see the animation of where it travels from the first
@@ -1022,11 +1023,17 @@ export default function SiteMap3D(props: SiteMapProps) {
       /** `via`: its corners, each from where its piece `a` stands (the
        *  island moves as it opens and the floors pull apart, so the corners
        *  go where the piece goes). */
-      let fLines: Array<{ key: string; ia: number; ib: number; via: ReadonlyArray<readonly number[]>; c: [number, number, number] | null; checked: boolean; joined: boolean; gap?: number }> = [];
+      let fLines: Array<{ key: string; ia: number; ib: number; via: ReadonlyArray<readonly number[]>; c: [number, number, number] | null; checked: boolean; joined: boolean; gap?: number; shut?: boolean }> = [];
+      /** On the flow with no open line (only a closed one, or none read):
+       *  never reached by a trace, drawn at a steady half tone. */
+      let fStill = new Uint8Array(0);
       /** A carried line's two tips, each named for the other end ("to E-101",
        *  "from P-101"), the way a flow sheet carries a line it can't run
        *  across without crossing another. */
       let fTips: Array<{ key: string; at: readonly number[]; text: string; of: number }> = [];
+      /** Words over part of the island (FlowIsland.notes), by the piece
+       *  they're set off from. */
+      let fNotes: Array<{ at: readonly number[]; text: string; of: number }> = [];
       /** Lines with one the other way between the same two pieces. */
       let fBoth = new Set<string>();  // `at`: from where piece `of` stands
       /** On the flow (1), and when the trace reaches each point, in steps. */
@@ -1140,7 +1147,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           }
           if (island) ids.forEach((id, i) => { if (island.has(id)) islandArr[i] = 1; });
           flowIsle = island ? (g as { flowIsland?: FlowIsland }).flowIsland ?? null : null;
-          fLines = []; fTips = []; fBoth = new Set(); fOn = new Uint8Array(ids.length); fDeg = new Uint8Array(ids.length); fLit = new Float32Array(ids.length).fill(Infinity); fArrC = []; fTimes = null; fFromKey = "";
+          fLines = []; fTips = []; fNotes = []; fBoth = new Set(); fOn = new Uint8Array(ids.length); fStill = new Uint8Array(ids.length); fDeg = new Uint8Array(ids.length); fLit = new Float32Array(ids.length).fill(Infinity); fArrC = []; fTimes = null; fFromKey = "";
           if (flowIsle) {
             const from = (id: string, p: readonly number[]) => { const o = g.pos[id] ?? [0, 0, 0]; return [p[0] - o[0], p[1] - o[1], p[2] - o[2]]; };
             for (const l of flowIsle.lines) {
@@ -1148,8 +1155,8 @@ export default function SiteMap3D(props: SiteMapProps) {
               if (ia === undefined || ib === undefined || ia === ib) continue;
               // Black on the drawing is the page's ink here.
               const c = l.color && !/^#0{6}$/i.test(l.color) ? hexLin(l.color) : null;
-              fLines.push({ key: l.key, ia, ib, via: l.via.map((p) => from(l.a, p)), c, checked: l.checked, joined: l.undirected, gap: l.gap });
-              fDeg[ia] = Math.min(255, fDeg[ia] + 1); fDeg[ib] = Math.min(255, fDeg[ib] + 1);
+              fLines.push({ key: l.key, ia, ib, via: l.via.map((p) => from(l.a, p)), c, checked: l.checked, joined: l.undirected, gap: l.gap, ...(l.shut ? { shut: true } : {}) });
+              if (!l.shut) { fDeg[ia] = Math.min(255, fDeg[ia] + 1); fDeg[ib] = Math.min(255, fDeg[ib] + 1); }
             }
             const keys = new Set(fLines.map((l) => l.key));
             for (const l of flowIsle.lines) if (keys.has(`${l.b}>${l.a}`)) fBoth.add(l.key);
@@ -1163,28 +1170,38 @@ export default function SiteMap3D(props: SiteMapProps) {
               if (l.gap === undefined) continue;
               const ta = l.via[l.gap - 1], tb = l.via[l.gap], ia = idx.get(l.a), ib = idx.get(l.b);
               if (!ta || !tb || ia === undefined || ib === undefined) continue;
-              for (const [p, text, of, id] of [[ta, `to ${nameOf(l.b)}`, ia, l.a], [tb, `from ${nameOf(l.a)}`, ib, l.b]] as const) {
+              // Where the line goes outside the unit: a note says the way
+              // itself ("PRODUCT TO STORAGE"); a piece elsewhere by its tag.
+              const way = (id: string, w: "to" | "from") => {
+                if (!id.startsWith("end:")) return `${w} ${nameOf(id)}`;
+                const t = tagOf(id);
+                return /\b(TO|FROM|FM)\b/i.test(t) ? t : `${w} ${t.split(" · ")[0]}`;
+              };
+              for (const [p, text, of, id] of [[ta, way(l.b, "to"), ia, l.a], [tb, way(l.a, "from"), ib, l.b]] as const) {
                 const k = `${text}|${Math.round(p[0])}|${Math.round(p[1])}|${Math.round(p[2])}`;
                 if (tipSeen.has(k)) continue;
                 tipSeen.add(k);
                 fTips.push({ key: k, at: from(id, p), text, of });
               }
             }
-            for (const id of flowIsle.layout.at.keys()) { const i = idx.get(id); if (i !== undefined) fOn[i] = 1; }
+            for (const id of flowIsle.layout.at.keys()) { const i = idx.get(id); if (i !== undefined) { fOn[i] = 1; fStill[i] = 1; } }
+            for (const nt of flowIsle.notes ?? []) { const i = idx.get(nt.of); if (i !== undefined) fNotes.push({ at: nt.at, text: nt.text, of: i }); }
+            for (const l of fLines) if (!l.shut) { fStill[l.ia] = 0; fStill[l.ib] = 0; }
             if (!fLines.length) flowIsle = null;
           }
-          // A ball has no floors to read flat, and its near and far sides
-          // share the same disc on screen: it takes its room whole, and more
-          // of it.
+          // A ball's near and far sides share the same disc on screen: it
+          // takes its room whole, and more of it.
           const ball = !!(g.orb || g.shell);
-          const flat = ball ? 1 : FLAT_SEEN;
           roomK = ball ? 1.5 : 1;
-          // A picked group's island is looked at from above: its floor reads
-          // nearly as deep as it is wide.
+          // A floor's room is measured on the floor as it's laid out, not
+          // halved for the usual tilt: halved, every piece was drawn a few
+          // pixels across (owner, Dec 9, again: the icons are "too ...
+          // small"). Seen at a tilt, a neighbour behind sits partly behind
+          // the nearer one, as real things do: the nearer is drawn in front
+          // and the one behind steps back (Seen behind another).
           ids.forEach((id, i) => {
             const q = g.pos[id] ?? [0, 0, 0];
-            const f = island?.has(id) ? Math.max(flat, 0.8) : flat;
-            place3[i * 3] = q[0] * f; place3[i * 3 + 1] = q[1]; place3[i * 3 + 2] = q[2] * f;
+            place3[i * 3] = q[0]; place3[i * 3 + 1] = q[1]; place3[i * 3 + 2] = q[2];
           });
           // Expanded: how close each floor's points sit to each other, laid
           // out (so the size never changes as the map turns, only as you
@@ -2811,8 +2828,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         const camR = Math.max(1, sph.radius);
         const zoomK = Math.max(0.62, Math.min(3.2, Math.pow(refDist / camR, 0.6)));
         // ── The process flow's trace: where it is now ──────────────────
-        // From a piece you picked on the flow, else the unit's tour: its
-        // first pump's trace, then each feed's, one after another. It sets
+        // From a piece you picked on the flow, else the unit's tour: the
+        // trace from where the flow comes in, then each feed's, one after
+        // another (never along a closed line). It sets
         // off once every piece has landed, runs, holds a moment with all of
         // it lit, fades, and runs again; Pause holds it where it is.
         fT = -1; fShow = 1;
@@ -2845,7 +2863,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           fTimes.tour.forEach((tr, k) => { if (fT >= tr.t0 - 1e-6) ti = k; });
           const tr = fTimes.tour[ti], done = fT >= end - 1e-6;
           const nk = `${tr?.from.join(",")}|${ti}|${fTimes.tour.length}|${pick ?? ""}|${done}`;
-          if (nk !== fNowKey) { fNowKey = nk; P.onFlow?.(tr ? { from: tr.from, i: ti, n: fTimes.tour.length, picked: !!pick, done } : null); }
+          // A picked piece no open line runs (closed, out of service, not
+          // read): the bar says so rather than going away.
+          if (nk !== fNowKey) { fNowKey = nk; P.onFlow?.(tr ? { from: tr.from, i: ti, n: fTimes.tour.length, picked: !!pick, ...(fTimes.to ? { to: fTimes.to } : {}), done } : pick ? { from: [pick], i: 0, n: 0, picked: true, none: true, done: true } : null); }
         } else if (fNowKey) { fNowKey = ""; P.onFlow?.(null); }
         const expanded = P.nest !== "collapsed";
         for (const i of order) {
@@ -2868,10 +2888,8 @@ export default function SiteMap3D(props: SiteMapProps) {
           // turning never folds anything away (lesson 82). No count or
           // status makes one bigger than its neighbours: what needs you is
           // lit, not swollen.
-          const dist = Math.max(1, depthOf[i]);
           let px = basePx[i] * zoomK * phoneK;
           if (sCap.length === n) sRest[i] = Math.max(minPxOf(role), Math.min(150, px)) / 2;
-          px *= Math.max(0.5, Math.min(2, camR / dist));
           // Emphasis, after the size: only while you point at it or pick it.
           let emT = 1;
           if (isHover) emT *= 1.18;
@@ -2880,14 +2898,25 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (press && press.i === i) emT *= 0.92;
           s.em += (emT - s.em) * kScale;
           px *= s.em;
+          // Expanded: its floor's size, so the whole floor fits (the pick,
+          // its trace and its island keep their own room). Like the size
+          // above, it is the size at the middle of the view, and never
+          // under what its symbol reads at there: pulled far back over a
+          // crowded floor, neighbours may touch rather than turn to specks
+          // (owner, Dec 9, again: the icons are "too ... small").
+          const floorSized = (expanded || (askArr.length === n && askArr[i] === 1)) && floorOf.length === n && floorPx[floorOf[i]] >= 0 && !isSel && !inChain && !ANCHOR.has(role) && !(islandArr.length === n && islandArr[i]);
+          if (floorSized) px = Math.min(px, Math.max((!expanded && askPx.length === floorN ? askPx[floorOf[i]] : floorPx[floorOf[i]]) / reachOf(role), midReadPx(role, coarse)));
+          // Then seen from where you stand, last, so nothing undoes it: as
+          // much bigger in front of the middle, and smaller behind it, as
+          // the gaps between things are (owner, Dec 9: "the ones farther
+          // away on the same level are bigger"; a floor's fitted size used
+          // to come after this and drew the whole floor one size, front to
+          // back). The gaps grow the same way, so this never crowds.
+          px *= Math.max(0.4, Math.min(3, camR / Math.max(1, depthOf[i])));
           // And never wider than its room on screen, where depth can bring
           // two neighbours close (a ring's side seen edge on).
           if (sCap.length === n) { sWant[i] = px / 2; if (sCap[i] < 1e5) px = Math.min(px, 2 * sCap[i]); }
-          // Expanded: its floor's size from here, so the whole floor fits
-          // (the pick, its trace and its island keep their own room).
-          const floorSized = (expanded || (askArr.length === n && askArr[i] === 1)) && floorOf.length === n && floorPx[floorOf[i]] >= 0 && !isSel && !inChain && !ANCHOR.has(role) && !(islandArr.length === n && islandArr[i]);
-          if (floorSized) px = Math.min(px, (!expanded && askPx.length === floorN ? askPx[floorOf[i]] : floorPx[floorOf[i]]) / reachOf(role));
-          px = Math.max(floorSized ? (coarse ? 4 : 3) : minPxOf(role), Math.min(150, px));
+          px = Math.max(minPxOf(role), Math.min(150, px));
           // What stands is drawn big enough to read its symbol and hit it.
           if (foldTo.length === n && sOn[i] && !foldTo[i] && !ANCHOR.has(role) && !floorSized) px = Math.max(px, readPx(role));
           // Folded for want of room: it shrinks to a small dot in its own
@@ -2925,11 +2954,12 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (preview && role !== preview) kT = Math.min(kT, dk ? 0.3 : 0.25);
           if (behind[i] && !ANCHOR.has(role)) kT = Math.min(kT, dk ? 0.5 : 0.45);
           // A unit's flow: a piece lights the moment the trace reaches it;
-          // till then it waits a step back, and what isn't on the flow (the
-          // unit, its types, equipment on no line) stays a step back.
+          // till then it waits a step back, and what no trace runs (the
+          // unit, its types, equipment on no open line) stays a step back.
           let fUp = false;
           if (fT >= 0 && islandArr.length === n && islandArr[i]) {
-            if (fOn[i]) { fUp = fT >= fLit[i] && fShow > 0.5; kT = Math.min(kT, fUp ? 1 : dk ? 0.36 : 0.32); }
+            if (fOn[i] && fStill[i]) kT = Math.min(kT, dk ? 0.6 : 0.55);
+            else if (fOn[i]) { fUp = fT >= fLit[i] && fShow > 0.5; kT = Math.min(kT, fUp ? 1 : dk ? 0.36 : 0.32); }
             else kT = Math.min(kT, dk ? 0.55 : 0.5);
           }
           if (isSel || isHover) kT = 1;
@@ -2989,7 +3019,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           sx[i] = ((vTmp.x + 1) / 2) * W; sy[i] = ((1 - vTmp.y) / 2) * H;
           sOn[i] = on && s.fade > 0.5 && s.mode !== "exit" && !isoOut ? 1 : 0;
           sr[i] = sOn[i] && s.fold < 0.5 ? px / 2 : 0;
-          sd[i] = dist; sk[i] = kOut;
+          sd[i] = Math.max(1, depthOf[i]); sk[i] = kOut;
         }
         for (const s of exits) {
           const grow = 1 - 0.4 * Math.min(1, Math.max(0, (now - s.t0) / s.dur));
@@ -3286,7 +3316,9 @@ export default function SiteMap3D(props: SiteMapProps) {
         }
         // ── The process flow (Beta) ──────────────────────────────────────
         // Each line straight from piece to piece, none crossing another,
-        // faint in its stream's color and dashed until a person checks it.
+        // faint in its stream's color and dashed until a person checks it;
+        // one through a closed valve or out of service dotted in the page's
+        // ink, with no arrowhead, and never run.
         // A line that can't run across without crossing is carried: a stub
         // out of each end, its tip naming the other end, and the trace
         // jumps from one tip to the other. As the trace runs a line it
@@ -3297,7 +3329,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         const ribAtFlow = ribN;
         if (fT >= 0 && flowIsle && fTimes) {
           const S = flowIsle.step, up = flowIsle.up;
-          const dash = 0.2 * S, gapL = 0.09 * S, per = dash + gapL;
+          const dash = 0.2 * S, gapL = 0.09 * S, per = dash + gapL, dot = 0.05 * S, perDot = 0.16 * S;
           for (const l of fLines) {
             const sa = st.get(ids[l.ia]), sb = st.get(ids[l.ib]);
             if (!sa || !sb) continue;
@@ -3313,9 +3345,10 @@ export default function SiteMap3D(props: SiteMapProps) {
             const go = fTimes.go.get(l.key);
             const p = go ? Math.max(0, Math.min(1, (fT - go.t0) / Math.max(1e-6, go.dur))) : 0;
             const run = p * tot;
-            let c: readonly number[] = l.c ?? inkRgb;
-            if (dk && l.c) c = mixLin(l.c, [1, 1, 1], 0.22);
-            const baseA = fade * (dk ? 0.3 : 0.26), trailA = fade * fShow * (dk ? 0.95 : 0.9);
+            const dotted = !!l.shut;
+            let c: readonly number[] = dotted ? inkRgb : l.c ?? inkRgb;
+            if (dk && l.c && !dotted) c = mixLin(l.c, [1, 1, 1], 0.22);
+            const baseA = fade * (dotted ? (dk ? 0.42 : 0.36) : dk ? 0.3 : 0.26), trailA = fade * fShow * (dk ? 0.95 : 0.9);
             /** The spot `at` along the line, the way it runs there, and
              *  whether that's in a carried line's jump (not drawn). */
             const spot = (at: number): { q: number[]; t: number[]; jump: boolean } => {
@@ -3336,8 +3369,9 @@ export default function SiteMap3D(props: SiteMapProps) {
               const A = way[k - 1], B = way[k], d = segL[k - 1];
               if (d > 1e-6 && k - 1 !== l.gap) {
                 const pieces: Array<[number, number]> = [];
-                if (l.checked) pieces.push([0, d]);
-                else for (let s0 = Math.floor(acc / per) * per - acc; s0 < d; s0 += per) { const a0 = Math.max(0, s0), a1 = Math.min(d, s0 + dash); if (a1 > a0 + 1e-6) pieces.push([a0, a1]); }
+                const [dl, pl] = dotted ? [dot, perDot] : [dash, per];
+                if (l.checked && !dotted) pieces.push([0, d]);
+                else for (let s0 = Math.floor(acc / pl) * pl - acc; s0 < d; s0 += pl) { const a0 = Math.max(0, s0), a1 = Math.min(d, s0 + dl); if (a1 > a0 + 1e-6) pieces.push([a0, a1]); }
                 for (const [a0, a1] of pieces) {
                   const x0 = A[0] + ((B[0] - A[0]) * a0) / d, y0 = A[1] + ((B[1] - A[1]) * a0) / d, z0 = A[2] + ((B[2] - A[2]) * a0) / d;
                   const x1 = A[0] + ((B[0] - A[0]) * a1) / d, y1 = A[1] + ((B[1] - A[1]) * a1) / d, z1 = A[2] + ((B[2] - A[2]) * a1) / d;
@@ -3351,7 +3385,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             // Which way it runs (none where the drawing shows no arrow): half
             // way along; on a carried line, near the tip of the stub out and
             // half way down the stub in.
-            if (!l.joined) {
+            if (!l.joined && !dotted) {
               // Sharing its line with one the other way: each arrowhead short
               // of the middle, so the two read apart.
               let marks = [tot * (fBoth.has(l.key) ? 0.38 : 0.5)];
@@ -3609,11 +3643,14 @@ export default function SiteMap3D(props: SiteMapProps) {
             if (litSev[i]) pri += 120;
             if (placed.has(ids[i])) pri += 60;
             if (onFlow) pri += 350 + Math.min(60, (fDeg[i] ?? 0) * 8);
-            const tier: Tier = role === "site" || role === "area" || isRoot ? "land" : subj.includes(role) || role === "type" || role === "project" ? "mid" : "base";
+            // Where the flow goes outside the unit ("PRODUCT TO STORAGE"): named
+            // as the drawing names it, the size of the pieces' names.
+            const isEnd = onFlow && ids[i].startsWith("end:");
+            const tier: Tier = isEnd ? "base" : role === "site" || role === "area" || isRoot ? "land" : subj.includes(role) || role === "type" || role === "project" ? "mid" : "base";
             const held = shutView && isRoot && !isSel && !inChain ? heldName(i) : null;
             // On the flow: the tag alone, no mark or document count (the
             // symbol is right under it), so the names fit a column apart.
-            const text = held ? held.join("") : onFlow ? nodeArr[i].label.replace(/ · [\d,]+ docs?$/, "").slice(0, 24) : nodeArr[i].label.slice(0, 44);
+            const text = held ? held.join("") : onFlow ? nodeArr[i].label.replace(/ · [\d,]+ docs?$/, "").slice(0, isEnd ? 40 : 24) : nodeArr[i].label.slice(0, 44);
             cands.push({ i, pri, x: sx[i], y: sy[i], d: sd[i], tier, text, nodePx: sr[i], key: `${text}|${tier}|${mode}`, held: held ?? undefined, bare: onFlow });
           }
           // Floor names, at the left end of each floor ring, carry the
@@ -3640,6 +3677,17 @@ export default function SiteMap3D(props: SiteMapProps) {
             const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
             const dx = x - sx[tp.of], dy = y - sy[tp.of], dl = Math.hypot(dx, dy) || 1;
             cands.push({ i: -1, pri: 850, x, y, d: sd[tp.of], tier: "base", text: tp.text, nodePx: 0, key: `${tp.text}|tip|${mode}`, muted: true, tip: wat, tipKey: tp.key, dir: [dx / dl, dy / dl] });
+          }
+          // Words over part of the island ("Not on the drawing · 15"),
+          // over the pieces they name.
+          if (fT >= 0 && flowIsle && fOn.length === n) for (const nt of fNotes) {
+            const s = st.get(ids[nt.of]);
+            if (!s || s.fade < 0.5 || sr[nt.of] <= 0) continue;
+            const wat = [s.x + nt.at[0], s.y + nt.at[1], s.z + nt.at[2]];
+            vTmp.set(wat[0], wat[1], wat[2]).project(camera);
+            if (vTmp.z > 1) continue;
+            const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
+            cands.push({ i: -1, pri: 840, x, y, d: sd[nt.of], tier: "base", text: nt.text, nodePx: 0, key: `${nt.text}|note|${mode}`, muted: true, tip: wat, tipKey: `note:${nt.text}` });
           }
           cands.sort((a, b) => b.pri - a.pri);
           const max = W < 480 ? 40 : 110;
@@ -3972,8 +4020,8 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       // Every point drawn as itself: where, how big, what (screen tests).
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
-        const out: Array<[string, string, number, number, number, number, number, number, number, number, number]> = [];
-        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1, +sk[i].toFixed(2), st.get(ids[i])?.icon ?? -1]);
+        const out: Array<[string, string, number, number, number, number, number, number, number, number, number, number]> = [];
+        for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1, +sk[i].toFixed(2), st.get(ids[i])?.icon ?? -1, Math.round(sd[i] ?? 0)]);
         return out;
       };
       // What folded and why: [name, role, fold, what crowded it out (or
@@ -4019,7 +4067,25 @@ export default function SiteMap3D(props: SiteMapProps) {
         for (let i = 0; i < ids.length; i++) if (sOn[i] && sr[i] > 0) { const r = infoArr[i]?.role ?? "?"; px[r] = Math.max(px[r] ?? 0, Math.round(sr[i] * 2)); }
         const floors: Record<string, [number, number]> = {};
         for (let i = 0; i < ids.length; i++) { const f = floorOf[i]; const k = `${infoArr[i]?.role ?? "?"}${infoArr[i]?.level ?? 0}`; if (!(k in floors)) floors[k] = [Math.round(floorRoom[f]), Math.round(floorPx[f])]; }
-        return { nest: live.current.nest ?? "expanded", stand, closed, dots, partial: partial.slice(0, 12), nPartial: partial.length, px, floors, r: Math.round(sph.radius) };
+        return { nest: live.current.nest ?? "expanded", stand, closed, dots, partial: partial.slice(0, 12), nPartial: partial.length, px, floors, r: Math.round(sph.radius), phi: Math.round((sph.phi * 180) / Math.PI) };
+      };
+      // A floor's tightest pairs, laid out: [a, b, distance, a's group, b's group].
+      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapTight = (role: string, k = 12) => {
+        const list: number[] = [];
+        for (let i = 0; i < ids.length; i++) if ((infoArr[i]?.role ?? "") === role) list.push(i);
+        const pairs: Array<[string, string, number, string, string]> = [];
+        for (const i of list) {
+          let best = Infinity, bj = -1;
+          for (const j of list) {
+            if (j === i || floorOf[j] !== floorOf[i]) continue;
+            const d = Math.hypot(place3[j * 3] - place3[i * 3], place3[j * 3 + 1] - place3[i * 3 + 1], place3[j * 3 + 2] - place3[i * 3 + 2]);
+            if (d < best) { best = d; bj = j; }
+          }
+          if (bj >= 0) pairs.push([nodeArr[i]?.label ?? "", nodeArr[bj]?.label ?? "", Math.round(best), nodeArr[parentIdx[i]]?.label ?? "", nodeArr[parentIdx[bj]]?.label ?? ""]);
+        }
+        pairs.sort((a, b) => a[2] - b[2]);
+        const all = pairs.map((p) => p[2]);
+        return { n: pairs.length, p5: all[Math.floor(all.length * 0.05)], p50: all[Math.floor(all.length * 0.5)], tight: pairs.slice(0, k) };
       };
       if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapAt = (q: string) => {
         const r = el.getBoundingClientRect();

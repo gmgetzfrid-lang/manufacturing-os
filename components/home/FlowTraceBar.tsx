@@ -23,9 +23,18 @@ export function nameList(names: string[]): string {
 /** What the trace is doing, in a few words. */
 export function traceWords(now: FlowNow, label: (id: string) => string): { head: string; sub: string } {
   const from = nameList(now.from.map(label));
+  // A pick no open line runs: say so, and why it can be.
+  if (now.none) return { head: `Nothing runs from ${from}`, sub: "No open line: closed, out of service, or not read" };
+  // A pick nothing flows out of (an end out to storage): what feeds it.
+  if (now.to?.length) {
+    const to = nameList(now.to.map(label));
+    return now.done ? { head: "Every line traced", sub: `Upstream of ${to}` } : { head: `Tracing what feeds ${to}`, sub: "Where it comes from, upstream" };
+  }
+  // A drawing's note says the way itself ("FEED FROM STORAGE").
+  const head = /\b(FROM|FM)\b/i.test(from) ? `Tracing ${from}` : `Tracing from ${from}`;
   if (now.done) return { head: "Every line traced", sub: now.picked ? `Downstream of ${from}` : "Runs again in a moment" };
-  if (now.picked) return { head: `Tracing from ${from}`, sub: "What it feeds, downstream" };
-  return { head: `Tracing from ${from}`, sub: now.n > 1 ? `${now.i + 1} of ${now.n}${now.i === 0 ? ": the main line" : ": a feed in"}` : "The main line" };
+  if (now.picked) return { head, sub: "What it feeds, downstream" };
+  return { head, sub: now.n > 1 ? `${now.i + 1} of ${now.n}${now.i === 0 ? ": the main line" : ": a feed in"}` : "The main line" };
 }
 
 export function FlowTraceBar({ now, label, checked, playing, reduced, onPlay, onReplay, className = "" }: {

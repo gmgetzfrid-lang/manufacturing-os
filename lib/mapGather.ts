@@ -26,6 +26,8 @@
 import { roomOf, spreadRing, type GlobeInfo } from "@/lib/estate3d";
 import type { MapShapeName } from "@/lib/mapShapes";
 import { layTrace, type FlowHint, type TraceInput, type TraceLayout } from "@/lib/flowLayout";
+import { ROLE } from "@/components/graph/graphTheme";
+import type { MapIcon } from "@/components/graph/mapSymbols";
 
 type V3 = [number, number, number];
 
@@ -255,7 +257,15 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
  *  a drum); and whether the view is taller than wide (a phone: the flow
  *  then runs down it). */
 export interface IslandFlows {
-  edges: ReadonlyArray<{ a: string; b: string; stream?: string | null; color?: string; checked?: boolean; undirected?: boolean }>;
+  edges: ReadonlyArray<{ a: string; b: string; stream?: string | null; color?: string; checked?: boolean; undirected?: boolean; shut?: boolean }>;
+  /** The unit's pieces on its drawing with no line read to them (and a
+   *  drawn pump's spare): laid out where the drawing has them (`hint`),
+   *  inside the picture, not off on their own. */
+  alone?: ReadonlyArray<string>;
+  /** What the flow comes from or goes to outside the unit's equipment
+   *  (storage, other units, equipment not in the registry): each a point of
+   *  its own at the end of its line, so the flow is whole. */
+  ends?: ReadonlyArray<IslandEnd>;
   hint?: FlowHint;
   mixes?: (id: string) => boolean;
   portrait?: boolean;
@@ -263,6 +273,25 @@ export interface IslandFlows {
    *  isn't ready (the island stays as it is till then). Without this it is
    *  worked out on the spot. */
   layout?: (input: TraceInput) => TraceLayout | null;
+}
+
+/** Something a unit's flow comes from or goes to outside its own equipment
+ *  (lib/pfdMaps FlowEnd), as the island draws it: a point of its own, under
+ *  the unit, named as the drawing names it ("PRODUCT TO STORAGE", "V-201 ·
+ *  Water"). A place (storage, another unit) wears a unit's color; another
+ *  unit's equipment, or equipment not in the registry, its own type's. */
+export interface IslandEnd {
+  id: string;
+  label: string;
+  /** What it is, in a word or two ("Storage", "Not in the registry"). */
+  kindLabel: string;
+  role: "area" | "asset";
+  icon: MapIcon;
+  /** Outside the unit (storage, another unit or its equipment): where the
+   *  flow comes in from, the trace starts at it. */
+  outside?: boolean;
+  /** The page its card opens (a unit with no point on the map yet). */
+  href?: string | null;
 }
 
 /** One line of the flow on the island: its corners on the map (its ends
@@ -280,6 +309,8 @@ export interface IslandLine {
   /** Carried across: the stretch from way[gap] to way[gap + 1] of its way
    *  (a, ...via, b) is not drawn (see TraceLine.gap). */
   gap?: number;
+  /** Through a closed valve or out of service: drawn dotted, never run. */
+  shut?: boolean;
 }
 
 /** A unit's island laid out the way a trace runs its flow
@@ -294,6 +325,9 @@ export interface FlowIsland {
   up: V3;
   /** One unit of the layout, in map units. */
   step: number;
+  /** Words over part of the island ("Not on the drawing · 15"): set off
+   *  from one of its pieces (`of`) by `at`, so they move with it. */
+  notes?: Array<{ of: string; at: V3; text: string }>;
 }
 
 /** One unit of the layout (a pump to its spare), in steps: room for a name
@@ -310,14 +344,21 @@ export function flowInput(g: Shaped, pickId: string, flows: IslandFlows): TraceI
   if (!pi || !g.pos[pickId] || pi.role !== "area") return null;
   const { assets } = branchOf(g, pickId);
   if (assets.length < 2) return null;
-  const mine = new Set(assets);
+  const mine = new Set([...assets, ...(flows.ends ?? []).map((e) => e.id)]);
   const at0 = (id: string) => g.place?.get(id) ?? id;
-  const edges = flows.edges.map((e) => ({ a: at0(e.a), b: at0(e.b), stream: e.stream ?? null })).filter((e) => e.a !== e.b && mine.has(e.a) && mine.has(e.b));
-  if (edges.length < 2) return null;
-  const ids = [...new Set(edges.flatMap((e) => [e.a, e.b]))];
+  const edges = flows.edges.map((e) => ({ a: at0(e.a), b: at0(e.b), stream: e.stream ?? null, ...(e.shut ? { shut: true } : {}) })).filter((e) => e.a !== e.b && mine.has(e.a) && mine.has(e.b));
+  if (edges.filter((e) => !e.shut).length < 2) return null;
+  // With the pieces on the drawing that no line reaches, where it has them.
+  const ids = [...new Set([...edges.flatMap((e) => [e.a, e.b]), ...(flows.alone ?? []).map(at0).filter((id) => mine.has(id) && !!flows.hint?.(id))])];
   const hint: TraceInput["hint"] = [];
   for (const id of ids) { const h = flows.hint?.(id); if (h) hint.push([id, [h[0], h[1], h[2]]]); }
-  return { ids, edges, hint, mixes: ids.filter((id) => flows.mixes?.(id)) };
+  // A pump and its spare share the tag's letters; an end never pairs.
+  const name = new Map((g.nodes ?? []).map((n) => [n.id, n.label]));
+  const ends = new Map((flows.ends ?? []).map((e) => [e.id, e]));
+  const kinds: Array<[string, string]> = [];
+  for (const id of ids) { const k = ends.has(id) ? "" : /^[A-Za-z]+/.exec(name.get(id) ?? "")?.[0]?.toUpperCase() ?? ""; if (k) kinds.push([id, k]); }
+  const inlets = ids.filter((id) => ends.get(id)?.outside);
+  return { ids, edges, hint, mixes: ids.filter((id) => flows.mixes?.(id)), kinds, inlets };
 }
 
 /** An operating area's island laid out by its process flow: the trace's
@@ -331,7 +372,7 @@ export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: 
   const L = flows.layout ? flows.layout(input) : layTrace(input);
   if (!L) return null;
   const { branch, assets, byHolder, holders, byName } = branchOf(g, pickId);
-  const mine = new Set(assets);
+  const mine = new Set([...assets, ...(flows.ends ?? []).map((e) => e.id)]);
   const at0 = (id: string) => g.place?.get(id) ?? id;
   const edges = flows.edges.map((e) => ({ ...e, a: at0(e.a), b: at0(e.b) })).filter((e) => e.a !== e.b && mine.has(e.a) && mine.has(e.b));
   const P = !!flows.portrait;
@@ -343,13 +384,16 @@ export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: 
   const flat = new Map<string, [number, number, number]>();
   for (const [id, p] of L.at) { const [x, z] = spot(p.col, p.row); flat.set(id, [x, z, 0]); }
   const span = P ? Hh : W, deep = P ? Math.max(0, L.cols - 1) * COL : Hh;
-  // Equipment on no flow: rows after it, each type's pieces together.
+  // Equipment not on the drawing: rows after it, each type's pieces
+  // together, under words that say so. As far apart as the flow's own
+  // pieces, so they're drawn the same size (owner, Dec 8: "its dumb that
+  // some are smaller than others").
   const rest = holders.flatMap((h) => byHolder.get(h)!.filter((id) => !L.at.has(id)));
-  const across = 1.6 * pitch, per = Math.max(4, Math.floor(span / across) + 1);
-  const restTop = deep + 2 * pitch;
+  const across = COL, per = Math.max(4, Math.floor(span / across) + 1);
+  const restTop = deep + 1.5 * COL;
   rest.forEach((id, j) => {
     const r = Math.floor(j / per), inRow = Math.min(per, rest.length - r * per), k = j - r * per;
-    flat.set(id, [(k - (inRow - 1) / 2) * across, restTop + r * 1.4 * pitch, 0]);
+    flat.set(id, [(k - (inRow - 1) / 2) * across, restTop + r * COL, 0]);
   });
   // The area and its types (and anything between) in a row before the
   // flow, the area in the middle.
@@ -379,9 +423,15 @@ export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: 
       via: l.via.map((p) => { const [x, z] = spot(p.col, p.row); return at(x, z - mid, 0); }),
       color: e?.color && /^#[0-9a-f]{6}$/i.test(e.color) ? e.color : null, checked: !!e?.checked, undirected: !!e?.undirected,
       ...(l.gap === undefined ? {} : { gap: l.gap }),
+      ...(l.shut ? { shut: true } : {}),
     });
   }
-  return { plan, flow: { layout: L, lines, axis: P ? v : u, down: P ? u : v, up, step: COL } };
+  const notes: NonNullable<FlowIsland["notes"]> = [];
+  if (rest.length) {
+    const o = plan.get(rest[0])!, w = at(0, restTop - 0.75 * COL - mid, 0);
+    notes.push({ of: rest[0], at: [w[0] - o[0], w[1] - o[1], w[2] - o[2]], text: `Not on the drawing · ${rest.length}` });
+  }
+  return { plan, flow: { layout: L, lines, axis: P ? v : u, down: P ? u : v, up, step: COL, ...(notes.length ? { notes } : {}) } };
 }
 
 /** The map with the pick's island in place: what it gathers moves there,
@@ -401,6 +451,24 @@ export function gather<G extends Shaped>(g: G, pickId: string | null | undefined
     moved.set(id, [p[0] - o[0], p[1] - o[1], p[2] - o[2]]);
     pos[id] = p;
   }
+  // The flow's outside ends: points of their own, on the island under the
+  // unit, on its equipment's floor (no line from the unit: the flow's own
+  // line is theirs).
+  const endInfo = new Map<string, GlobeInfo>();
+  const endNodes: Array<{ id: string; type: "unit" | "asset"; label: string; sub: string; href: string; degree: number }> = [];
+  if (fp && flows?.ends?.length) {
+    const lvl = fp.flow.layout.at.size ? Math.max(0, ...[...fp.flow.layout.at.keys()].map((id) => g.info.get(id)?.level ?? 0)) : 0;
+    for (const e of flows.ends) {
+      const p = plan.get(e.id);
+      if (!p || g.pos[e.id]) continue;
+      pos[e.id] = p;
+      endInfo.set(e.id, {
+        kind: e.role === "area" ? "area" : "asset", kindLabel: e.kindLabel, docs: 0, equipment: 0, openable: false, open: false,
+        parentId: pickId, role: e.role, family: ROLE[e.role].family, shape: ROLE[e.role].shape, level: lvl, icon: e.icon,
+      });
+      endNodes.push({ id: e.id, type: e.role === "area" ? "unit" : "asset", label: e.label, sub: e.kindLabel, href: e.href ?? "#", degree: 1 });
+    }
+  }
   // Documents go with what they hang off.
   for (const [id, i] of g.info) {
     if (!isDoc(i) || !g.pos[id]) continue;
@@ -412,7 +480,16 @@ export function gather<G extends Shaped>(g: G, pickId: string | null | undefined
   const room = roomOf(pos, Object.keys(pos));
   const info = new Map<string, GlobeInfo>();
   for (const [id, i] of g.info) info.set(id, room.has(id) ? { ...i, room: room.get(id) } : i);
-  return { ...g, pos, info, island: new Set(plan.keys()), ...(fp ? { flowIsland: fp.flow } : {}) };
+  for (const [id, i] of endInfo) info.set(id, room.has(id) ? { ...i, room: room.get(id) } : i);
+  const out = { ...g, pos, info, island: new Set(plan.keys()), ...(fp ? { flowIsland: fp.flow } : {}) };
+  if (endNodes.length) {
+    const nodes = (g as { nodes?: unknown[] }).nodes;
+    if (Array.isArray(nodes)) (out as { nodes?: unknown[] }).nodes = [...nodes, ...endNodes];
+    const place = new Map(g.place ?? []);
+    for (const e of endNodes) place.set(e.id, e.id);
+    out.place = place;
+  }
+  return out;
 }
 
 function norm(a: V3): V3 { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }

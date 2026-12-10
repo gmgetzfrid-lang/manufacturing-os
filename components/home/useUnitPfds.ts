@@ -7,15 +7,25 @@
 import React from "react";
 import type { OrgGraph } from "@/lib/orgGraph";
 import { buildEstateTree } from "@/lib/estateTree";
-import { normalizeTag, parseDrawingNumber, type Codebook } from "@/lib/codebook";
-import { flowArcs, isPfdDoc, loadPfdMaps, matchThings, type UnitPfd } from "@/lib/pfdMaps";
-import type { MapFlow } from "@/components/graph/siteMapTypes";
+import { parseDrawingNumber, type Codebook } from "@/lib/codebook";
+import { flowTally, isPfdDoc, loadPfdMaps, numberUnits, placeThings, unitFlow, type FlowAlone, type FlowCtx, type FlowEnd, type FlowLine, type FlowTally, type RegistryPiece, type UnitPfd } from "@/lib/pfdMaps";
 import { pfdHoverLine, type PfdDocRef } from "./PfdFlow";
 
 const SHOWN_KEY = "site-map:pfd-shown";
 
 function readShown(): Set<string> {
   try { const v = JSON.parse(localStorage.getItem(SHOWN_KEY) ?? "[]"); return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []); } catch { return new Set(); }
+}
+
+/** A unit's pieces with no line on any of its drawings: on one with none
+ *  read to them (`alone`), or on none (`off`). One with a line on another
+ *  of its drawings is neither. */
+function lineless(fs: ReadonlyArray<{ lines: FlowLine[]; alone: FlowAlone[]; off: string[] }>): { alone: FlowAlone[]; off: string[] } {
+  const used = new Set(fs.flatMap((f) => f.lines.flatMap((l) => [l.a, l.b])));
+  const alone = new Map<string, FlowAlone>();
+  for (const f of fs) for (const a of f.alone) if (!used.has(a.id) && (!alone.get(a.id)?.at || (!a.spare && a.at))) alone.set(a.id, a);
+  const off = [...new Set(fs.flatMap((f) => f.off))].filter((id) => !used.has(id) && !alone.has(id));
+  return { alone: [...alone.values()], off };
 }
 
 export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, codebook: Codebook | undefined) {
@@ -87,17 +97,26 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
     return out;
   }, [graph]);
 
-  // Tag -> asset across the site, for things another unit holds (only when
-  // one piece of equipment has that tag).
-  const siteTags = React.useMemo(() => {
-    const m = new Map<string, string | null>();
+  // The registry as a drawing is matched to it: each piece's tag, number
+  // and unit; and the site's units, to place a note ("TO STORAGE").
+  const site = React.useMemo(() => {
+    const unitOf = new Map<string, string>();
+    for (const e of graph?.edges ?? []) if (e.type === "unit" && e.a.startsWith("asset:") && e.b.startsWith("cbunit:")) unitOf.set(e.a, e.b.slice(7));
+    const pieces: RegistryPiece[] = [];
+    const byId = new Map<string, RegistryPiece>();
     for (const n of graph?.nodes ?? []) {
       if (n.type !== "asset") continue;
-      const k = normalizeTag(n.label);
-      m.set(k, m.has(k) ? null : n.id.slice(6));
+      const p: RegistryPiece = { id: n.id.slice(6), tag: n.label, code: n.code ?? null, unit: unitOf.get(n.id) ?? null };
+      pieces.push(p); byId.set(p.id, p);
     }
-    return m;
-  }, [graph]);
+    // Every unit in the codebook, so a note names one with nothing filed
+    // under it yet ("TO STORAGE") too: those have no point on the map.
+    const onMap = new Set((graph?.nodes ?? []).filter((n) => n.id.startsWith("cbunit:")).map((n) => n.id.slice(7)));
+    const unitList = codebook?.units?.length
+      ? codebook.units.map((u) => ({ code: u.code, label: u.label || `Unit ${u.code}`, onMap: onMap.has(u.code) }))
+      : [...onMap].map((code) => ({ code, label: (graph?.nodes ?? []).find((n) => n.id === `cbunit:${code}`)?.label ?? `Unit ${code}`, onMap: true }));
+    return { pieces, byId, units: unitList, numberUnit: numberUnits(pieces) };
+  }, [graph, codebook]);
 
   const docsFor = React.useCallback((code: string): { pfd: PfdDocRef[]; other: PfdDocRef[] } => {
     const u = units.get(code);
@@ -115,54 +134,88 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
     return { pfd: pfd.sort(by), other: other.sort(by) };
   }, [units, graph, codebook]);
 
-  const assetOf = React.useCallback((pfd: UnitPfd): Map<string, string> => {
-    const mine = matchThings(pfd.map.book.things, units.get(pfd.map.unit_code)?.assets ?? []);
-    for (const t of pfd.map.book.things) {
-      if (mine.has(t.key) || !t.tag) continue;
-      const id = siteTags.get(normalizeTag(t.tag));
-      if (id) mine.set(t.key, id);
-    }
-    return mine;
-  }, [units, siteTags]);
+  // Each drawing's pieces in the registry: by tag in the unit, by the
+  // equipment number on the drawing, then another unit's (lib/pfdMaps
+  // placeThings). Worked out once per read.
+  const placed = React.useMemo(() => new Map((maps ?? []).map((m) => [m, placeThings(m.map.book.things, m.map.unit_code, site.pieces, site.numberUnit)])), [maps, site]);
+  const assetOf = React.useCallback((pfd: UnitPfd): Map<string, string> =>
+    placed.get(pfd) ?? placeThings(pfd.map.book.things, pfd.map.unit_code, site.pieces, site.numberUnit), [placed, site]);
 
   const pfdsFor = React.useCallback((code: string) => (maps ?? []).filter((m) => m.map.unit_code === code), [maps]);
-  /** The unit's own equipment (registry ids): a flow is drawn on its
-   *  island only when both ends are among them. */
-  const ownOf = React.useCallback((code: string) => new Set((units.get(code)?.assets ?? []).map((a) => a.id)), [units]);
+  /** The unit's own equipment (registry ids): its flow's pieces; a line
+   *  to anything else ends at an outside end. */
+  const owns = React.useMemo(() => new Map([...units].map(([code, u]) => [code, new Set(u.assets.map((a) => a.id))])), [units]);
+  const ownOf = React.useCallback((code: string): ReadonlySet<string> => owns.get(code) ?? new Set<string>(), [owns]);
 
-  /** A unit's flows, for its 3D view. */
-  const flowsFor = React.useCallback((code: string): MapFlow[] => (maps ?? []).filter((m) => m.map.unit_code === code).flatMap((m) => flowArcs(m, assetOf(m))), [maps, assetOf]);
+  /** What a read's flow is drawn with: its pieces in the registry, the
+   *  unit's own equipment, and the site's units. */
+  const flowCtx = React.useCallback((pfd: UnitPfd): FlowCtx => ({
+    assetOf: assetOf(pfd), own: ownOf(pfd.map.unit_code),
+    piece: (id) => { const p = site.byId.get(id); return p ? { tag: p.tag, unit: p.unit ?? null } : null; },
+    units: site.units, numberUnit: site.numberUnit,
+  }), [assetOf, ownOf, site]);
 
-  const flows: MapFlow[] = React.useMemo(() => {
-    if (!maps?.length) return [];
-    return maps.filter((m) => shown.has(m.map.unit_code)).flatMap((m) => flowArcs(m, assetOf(m)));
-  }, [maps, shown, assetOf]);
+  /** A unit's flow, whole: its lines (between its pieces, and out to
+   *  storage, other units and equipment not in the registry), those
+   *  outside ends, where each line of its drawings ended up, and its
+   *  pieces with no line (on a drawing, or not on any). */
+  const unitFlowFor = React.useCallback((code: string): { lines: FlowLine[]; ends: FlowEnd[]; tally: FlowTally; alone: FlowAlone[]; off: string[] } => {
+    const lines: FlowLine[] = [], ends: FlowEnd[] = [];
+    const mine = (maps ?? []).filter((m) => m.map.unit_code === code);
+    const flowsOf = mine.map((m) => unitFlow(m, flowCtx(m)));
+    for (const f of flowsOf) { lines.push(...f.lines); ends.push(...f.ends); }
+    return { lines, ends, tally: flowTally(mine, flowCtx), ...lineless(flowsOf) };
+  }, [maps, flowCtx]);
 
-  /** The hover card's line, by record id: a unit says whether it has a
-   *  PFD and how far its map is checked; equipment on a shown flow says
-   *  what flows in and out of it. */
+  /** The flows of the units whose switch is on, whole. */
+  const flows = React.useMemo(() => {
+    const lines: FlowLine[] = [], ends: FlowEnd[] = [], alone: FlowAlone[] = [], off: string[] = [];
+    const byUnit = new Map<string, Array<ReturnType<typeof unitFlow>>>();
+    for (const m of maps ?? []) if (shown.has(m.map.unit_code)) {
+      const f = unitFlow(m, flowCtx(m));
+      lines.push(...f.lines); ends.push(...f.ends);
+      byUnit.set(m.map.unit_code, [...(byUnit.get(m.map.unit_code) ?? []), f]);
+    }
+    for (const fs of byUnit.values()) { const x = lineless(fs); alone.push(...x.alone); off.push(...x.off); }
+    return { lines, ends, alone, off };
+  }, [maps, shown, flowCtx]);
+
+  /** The hover card's lines, by record id: a unit says whether it has a
+   *  PFD and how far its map is checked; a piece on a shown flow says what
+   *  flows in and out of it; an outside end says what it is. */
   const hoverLines = React.useMemo(() => {
-    const m = new Map<string, string>();
+    const m = new Map<string, string[]>();
     if (maps === null || maps === undefined) return m;
     for (const code of units.keys()) {
       const line = pfdHoverLine(pfdsFor(code), docsFor(code).pfd);
-      if (line) m.set(`cbunit:${code}`, line);
+      if (line) m.set(`cbunit:${code}`, [line]);
     }
-    if (flows.length && graph) {
-      const tag = new Map(graph.nodes.filter((n) => n.type === "asset").map((n) => [n.id, n.label]));
-      const ends = new Map<string, { in: Set<string>; out: Set<string>; joined: Set<string>; open: number }>();
-      const at = (id: string) => { let e = ends.get(id); if (!e) { e = { in: new Set(), out: new Set(), joined: new Set(), open: 0 }; ends.set(id, e); } return e; };
-      for (const f of flows) {
-        const a = tag.get(f.a) ?? "?", b = tag.get(f.b) ?? "?";
+    if (flows.lines.length && graph) {
+      const name = new Map(graph.nodes.filter((n) => n.type === "asset").map((n) => [n.id, n.label]));
+      for (const e of flows.ends) name.set(e.id, e.label);
+      const ends = new Map<string, { in: Set<string>; out: Set<string>; joined: Set<string>; shut: Set<string>; open: number }>();
+      const at = (id: string) => { let e = ends.get(id); if (!e) { e = { in: new Set(), out: new Set(), joined: new Set(), shut: new Set(), open: 0 }; ends.set(id, e); } return e; };
+      for (const f of flows.lines) {
+        const a = name.get(f.a) ?? "?", b = name.get(f.b) ?? "?";
         if (!f.checked) { at(f.a).open++; at(f.b).open++; }
-        if (f.undirected) { at(f.a).joined.add(b); at(f.b).joined.add(a); }
+        if (f.shut) { at(f.a).shut.add(b); at(f.b).shut.add(a); }
+        else if (f.undirected) { at(f.a).joined.add(b); at(f.b).joined.add(a); }
         else { at(f.a).out.add(b); at(f.b).in.add(a); }
       }
       const few = (s: Set<string>) => { const l = [...s].sort((x, y) => x.localeCompare(y, "en", { numeric: true })); return l.length > 4 ? `${l.slice(0, 4).join(", ")} and ${l.length - 4} more` : l.join(", "); };
       for (const [id, e] of ends) {
-        const parts = [e.in.size ? `in from ${few(e.in)}` : "", e.out.size ? `out to ${few(e.out)}` : "", e.joined.size ? `joined to ${few(e.joined)}` : ""].filter(Boolean);
-        m.set(id, `Process flow (Beta${e.open ? ", unverified" : ", checked"}): ${parts.join("; ")}`);
+        const parts = [e.in.size ? `in from ${few(e.in)}` : "", e.out.size ? `out to ${few(e.out)}` : "", e.joined.size ? `joined to ${few(e.joined)}` : "", e.shut.size ? `closed or out of service to ${few(e.shut)} (dotted)` : ""].filter(Boolean);
+        m.set(id, [`Process flow (Beta${e.open ? ", unverified" : ", checked"}): ${parts.join("; ")}`]);
       }
+      for (const e of flows.ends) m.set(e.id, [e.line, ...(m.get(e.id) ?? [])]);
+      // What has no line says why it stands where it does.
+      for (const a of flows.alone) {
+        const base = a.spare ? name.get(a.spare) ?? "its pump" : null;
+        m.set(a.id, [base
+          ? `Process flow (Beta, unverified): the spare of ${base}. The drawing shows ${base} only, so it stands by it.`
+          : "Process flow (Beta, unverified): on the drawing, but no line to it was read. It stands where the drawing has it."]);
+      }
+      for (const id of flows.off) m.set(id, ["Process flow (Beta): not on the unit's drawing, so it stands under the flow with the rest that aren't."]);
     }
     return m;
   }, [maps, units, pfdsFor, docsFor, flows, graph]);
@@ -170,5 +223,5 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
   const onSaved = React.useCallback((p: UnitPfd) => setMaps((ms) => [p, ...(ms ?? []).filter((m) => m.map.id !== p.map.id)]), []);
   const onRemoved = React.useCallback((id: string) => setMaps((ms) => (ms ?? []).filter((m) => m.map.id !== id)), []);
 
-  return { ready: maps !== null && maps !== undefined, pfdsFor, docsFor, assetOf, ownOf, flows, flowsFor, hoverLines, shown, setShown, onSaved, onRemoved };
+  return { ready: maps !== null && maps !== undefined, pfdsFor, docsFor, assetOf, ownOf, flowCtx, flows, unitFlowFor, hoverLines, shown, setShown, onSaved, onRemoved };
 }

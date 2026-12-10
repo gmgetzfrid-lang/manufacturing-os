@@ -49,6 +49,8 @@ export interface GraphNode {
   sub?: string;          // secondary line for the info card
   /** Equipment: its type as a person or the codebook set it ("Heaters"). */
   category?: string;
+  /** Equipment: its number in the registry ("1030.01"). */
+  code?: string;
   href: string;          // where clicking through lands
   degree: number;        // filled during assembly
   /** A document's record facts, for hover cards and the Home map. */
@@ -316,6 +318,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     nodes.set(`asset:${a.id}`, {
       id: `asset:${a.id}`, type: "asset", label: a.tag, sub: a.description ?? undefined,
       category: a.type_id && a.type_set === "person" ? typeNames.get(a.type_id) : undefined,
+      ...(a.code ? { code: a.code } : {}),
       href: assetHref(a), degree: 0,
     });
   }

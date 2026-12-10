@@ -20,7 +20,7 @@ import { StatusTag } from "@/components/cockpit/ui";
 import type { PfdBookLink, PfdBookBypass, PfdSeen } from "@/lib/pfd/book";
 import type { Box, Pt } from "@/lib/pfd/vectors";
 import {
-  PFD_CHECKERS, checkOrder, checkPfdItem, claimDoubt, claimWords, flowTally, flowTallyWords, pfdProgress, progressWords, removeUnitPfd, saveUnitPfd, thingName,
+  PFD_CHECKERS, checkOrder, checkPfdItem, claimDoubt, claimWords, flowTally, flowTallyWords, pfdProgress, progressWords, removeUnitPfd, saveUnitPfd, thingName, type FlowCtx,
   type PfdItemRow, type PfdVerdict, type UnitPfd,
 } from "@/lib/pfdMaps";
 
@@ -72,7 +72,7 @@ function Switch({ on, onToggle, label, hint }: { on: boolean; onToggle: () => vo
 type Reading = { docId: string; share: number; words: string; ctl: AbortController };
 
 /** The section on a unit's card. */
-export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, onShown, canVerify, uid, userName, assetOf, own, onSaved, onRemoved }: {
+export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, onShown, canVerify, uid, userName, assetOf, flowCtx, onSaved, onRemoved }: {
   orgId: string; unitCode: string;
   /** The unit's documents that read as PFDs. */
   docs: PfdDocRef[];
@@ -83,8 +83,8 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
   canVerify: boolean; uid: string | null; userName: string | null;
   /** Drawing thing key ("tag:E-101") to registry asset id. */
   assetOf: (pfd: UnitPfd) => Map<string, string>;
-  /** The unit's own equipment (registry ids). */
-  own: ReadonlySet<string>;
+  /** What a read's flow is drawn with (lib/pfdMaps unitFlow). */
+  flowCtx: (pfd: UnitPfd) => FlowCtx;
   onSaved: (pfd: UnitPfd) => void;
   onRemoved: (mapId: string) => void;
 }) {
@@ -133,7 +133,7 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
   const prog = pfdProgress(all);
   const mapped = new Set(pfds.map((p) => p.map.document_id));
   const unmapped = docs.filter((d) => !mapped.has(d.id));
-  const tally = flowTally(pfds, assetOf, own);
+  const tally = flowTally(pfds, flowCtx);
 
   // No drawing reads as a PFD: one quiet way to map one anyway.
   if (!pfds.length && !unmapped.length && !reading) {
@@ -192,7 +192,7 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
       ) : (
         <div className="mt-1">
           <Switch on={shown} onToggle={() => onShown(!shown)} label="Show the flow on the map"
-            hint={`${flowTallyWords(tally)} ${shown ? "Its equipment is laid out the way it runs; a trace runs from the first pump." : "Lays its equipment out the way it runs, with a trace from the first pump."}`} />
+            hint={`${flowTallyWords(tally)} ${shown ? "Its equipment is laid out the way it runs, as one picture; a trace runs from where the flow comes in." : "Lays its equipment out the way it runs, as one picture, with a trace from where the flow comes in."}`} />
           <div className="mt-1 flex items-center gap-3">
             <ProgressRing value={prog.checked} max={prog.total} size={40} stroke={4} label={`${progressWords(prog)}`} />
             <p className="min-w-0 text-body text-[var(--color-text)]">

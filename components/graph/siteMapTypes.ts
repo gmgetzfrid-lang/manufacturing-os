@@ -164,8 +164,14 @@ export interface FlowNow {
   n: number;
   /** It runs from a piece you picked, not the unit's whole tour. */
   picked: boolean;
+  /** A pick with nothing downstream (an end out to storage): the trace
+   *  runs what feeds these, from where that comes in. */
+  to?: string[];
   /** Every line it runs has been run (holding before it starts again). */
   done: boolean;
+  /** A picked piece no open line runs (only closed or out of service
+   *  lines, or none read): nothing to trace from it. */
+  none?: boolean;
 }
 
 /** One flow drawn on the map (lib/pfdMaps flowArcs). */

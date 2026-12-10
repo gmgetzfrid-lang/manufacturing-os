@@ -135,6 +135,10 @@ const EMPTY_FIX: Partial<Record<Focus, { key: AspectKey; on: boolean; label: str
  *  pad beside it: this much of the width, from the right. A flight keeps
  *  the pick clear of both. */
 const CARD_ROOM = 410;
+/** The flow's trace bar shows while this much of the map is left above
+ *  the phone sheet (room for it under the map's own buttons); a sheet
+ *  opened all the way covers the map, and the bar steps out of its way. */
+const FLOW_ROOM = 200;
 /** Find lists this many before "Show all". */
 const FIND_ROWS = 8;
 /** Enter opens folded matches to show them, up to this many. */
@@ -355,6 +359,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     let next: string | null = null;
     const id = selected?.id ?? null;
     if (shaped && id && shaped.info.has(id)) next = islandFor(shaped, id, was);
+    // An end of the open unit's flow (storage, another unit) keeps it open.
+    else if (id?.startsWith("end:") && was) next = was;
     else if (shaped && !id && hits.length >= 2) {
       // A Find whose matches all sit in one group (an area, a type) opens
       // that group, as a tap on it would: all of it, the matches lit, so
@@ -396,11 +402,14 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     const r = n ? (n as { ref?: string }).ref ?? n.id : null;
     return r?.startsWith("cbunit:") ? r.slice(7) : null;
   }, [shaped, islandId]);
-  const { flowsFor, ownOf } = pfd;
+  const { unitFlowFor } = pfd;
+  // The unit's flow, whole: its lines between its own pieces, and out to
+  // storage, other units and equipment not in the registry, each of those
+  // a point of its own at the end of its line (lib/pfdMaps unitFlow).
+  const islandWhole = React.useMemo(() => (islandUnit && pfd.shown.has(islandUnit) ? unitFlowFor(islandUnit) : null), [islandUnit, pfd.shown, unitFlowFor]);
   const islandFlows = React.useMemo<IslandFlows | undefined>(() => {
-    if (!shaped || !islandUnit || !pfd.shown.has(islandUnit)) return undefined;
-    const own = ownOf(islandUnit), id = (k: string) => k.replace(/^asset:/, "");
-    const lines = flowsFor(islandUnit).filter((l) => own.has(id(l.a)) && own.has(id(l.b)));
+    if (!shaped || !islandWhole) return undefined;
+    const { lines } = islandWhole;
     if (lines.length < 2) return undefined;
     const at = (x: string) => shaped.place.get(x) ?? x;
     const where = new Map<string, readonly [number, number, number]>();
@@ -408,14 +417,31 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
       if (l.at?.a && !where.has(at(l.a))) where.set(at(l.a), l.at.a);
       if (l.at?.b && !where.has(at(l.b))) where.set(at(l.b), l.at.b);
     }
+    // A piece with no line read stands where the drawing has it (a spare,
+    // by its pump).
+    for (const a of islandWhole.alone) if (a.at && !where.has(at(a.id))) where.set(at(a.id), a.at);
     const MIX = new Set(["column", "vessel", "tank", "reactor", "mixer"]);
+    const ends = islandWhole.ends.map((e) => ({
+      id: e.id, label: e.label,
+      kindLabel: e.kind === "place" ? (e.storage ? "Storage" : e.goto ? "Another unit" : "Named on the drawing") : e.kind === "away" ? "Another unit's equipment" : "Not in the registry",
+      role: e.kind === "place" ? "area" as const : "asset" as const,
+      outside: e.kind !== "unknown" || !!e.href,
+      href: e.href,
+      icon: e.kind === "place" ? (e.storage ? "tank" as const : "unit" as const) : iconForCategory(categoryOf(e.tag ?? "", e.name ?? undefined, undefined)),
+    }));
+    const endIcon = new Map(ends.map((e) => [e.id, e.icon]));
     return {
-      edges: lines.map((l) => ({ a: l.a, b: l.b, stream: l.stream, color: l.color, checked: l.checked, undirected: l.undirected })),
+      edges: lines.map((l) => ({ a: l.a, b: l.b, stream: l.stream, color: l.color, checked: l.checked, undirected: l.undirected, ...(l.shut ? { shut: true } : {}) })),
+      alone: islandWhole.alone.map((a) => a.id),
+      ends,
       hint: (x) => where.get(x),
-      mixes: (x) => MIX.has(shaped.info.get(x)?.icon ?? ""),
+      mixes: (x) => MIX.has(shaped.info.get(x)?.icon ?? endIcon.get(x) ?? ""),
       portrait: narrow,
     };
-  }, [shaped, islandUnit, pfd.shown, flowsFor, ownOf, narrow]);
+  }, [shaped, islandWhole, narrow]);
+  /** Where a tap on one of the flow's outside ends goes: the unit or the
+   *  piece of equipment it stands for. */
+  const endGoto = React.useMemo(() => new Map((islandWhole?.ends ?? []).filter((e) => e.goto).map((e) => [e.id, e.goto!])), [islandWhole]);
   // Placing the flow's pieces so no two lines cross takes a moment: it is
   // worked out off the page's thread and kept, and the island stays as it
   // is until it's ready.
@@ -597,7 +623,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     for (const [k, l] of lit) m.set(k, [...l, ...(records.get(k) ?? [])]);
     // A unit with a PFD says so first: mapped and how far it's checked, or
     // that there's one to map.
-    for (const [k, line] of pfd.hoverLines) m.set(k, [line, ...(m.get(k) ?? [])]);
+    for (const [k, lines] of pfd.hoverLines) m.set(k, [...lines, ...(m.get(k) ?? [])]);
     return m;
   }, [globe, records, items, roll, drawn, pfd.hoverLines]);
 
@@ -685,6 +711,10 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
 
   const onSelect = React.useCallback((n: GraphNode | null) => {
     if (!n) { clearPick(); return; }
+    // An end of a unit's flow (storage, another unit, another unit's
+    // equipment) is a way there: a tap goes to it, and Back comes back.
+    const to = endGoto.get(n.id);
+    if (to) { goTo(to); return; }
     // Picking something with documents shows them around it; picking it
     // again folds them back.
     if (globe?.info.get(n.id)?.openable) {
@@ -694,7 +724,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     remember(selected?.id, n.id);
     setSelected(drawn.get(n.id) ?? n);
     setFlyFor({ id: n.id, nonce: Date.now() });
-  }, [globe, selected, drawn, clearPick, remember]);
+  }, [globe, selected, drawn, clearPick, remember, endGoto, goTo]);
   const onOpen = React.useCallback((n: GraphNode) => { if (n.href && n.href !== "#") router.push(n.href); }, [router]);
 
   // Back: the last place on the trail that's still on the map.
@@ -974,6 +1004,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
 
   // ── The phone sheet, and what lies over the map ──────────────────────
   const sheetOn = narrow && !full && !!selected && !!globe;
+  const mapRoom = mapBox.h - (sheetOn ? sheetH : 0);
+  const flowBar = !!flowNow && !!globe?.flowIsland && !present && mapRoom > FLOW_ROOM;
   React.useEffect(() => { if (!sheetOn && mapBox.h) setMapBaseH(mapBox.h); }, [sheetOn, mapBox.h]);
   /** On a desk the pick's card floats on the map's edge (the map keeps its
    *  width); in between it sits under the map; a phone has the sheet. */
@@ -1107,14 +1139,18 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     : selRoll ? { text: rollWords(selRoll), color: colors[worstSev(selRoll)] } : null;
   // A document's card says what it covers and what it governs (its status
   // and changes are in its facts); equipment lists the standards for its type.
-  const selLines = !selected ? [] : selected.type !== "document" ? records.get(recId!) ?? [] : selRec ? reachLines(selRec, byId, reachFacts) : [];
+  // An outside end of a flow isn't a record: its card says what the note
+  // names and where Open goes, then what flows in and out of it.
+  const isEnd = !!recId?.startsWith("end:");
+  const selLines = !selected ? [] : isEnd ? pfd.hoverLines.get(recId!) ?? [] : selected.type !== "document" ? records.get(recId!) ?? [] : selRec ? reachLines(selRec, byId, reachFacts) : [];
   const selStandards = selected && selRec?.type === "asset" ? standardsFor(selRec, byId, reachFacts) : [];
+  const selFlow = selected && !isEnd && selRec?.type === "asset" ? pfd.hoverLines.get(recId!) ?? [] : [];
   const chain: Crumb[] | null = selected ? chainIds.filter((id) => id !== HUB).map((id) => ({ id, label: clean(drawn.get(id)?.label ?? id) })) : null;
   const parentId = selInfo?.parentId ?? null;
   const up = parentId && parentId !== HUB ? { id: parentId, label: clean(drawn.get(parentId)?.label ?? "Up") } : { id: null, label: "Site" };
   const kindLine = selected ? [
     `${selInfo?.kindLabel ?? kindWord(selected)}${selRec?.category ? ` · ${selRec.category}` : ""}`,
-    selWords?.text ?? ([selRec?.meta?.status, selRec?.meta?.rev ? `Rev ${selRec.meta.rev}` : ""].filter(Boolean).join(" · ") || selLines[0] || (selInfo?.docs ? `${selInfo.docs.toLocaleString("en-US")} document${selInfo.docs === 1 ? "" : "s"}` : "")),
+    selWords?.text ?? ([selRec?.meta?.status, selRec?.meta?.rev ? `Rev ${selRec.meta.rev}` : ""].filter(Boolean).join(" · ") || (isEnd ? "" : selLines[0]) || (selInfo?.docs ? `${selInfo.docs.toLocaleString("en-US")} document${selInfo.docs === 1 ? "" : "s"}` : "")),
   ].filter(Boolean).join(" · ") : "";
   const unitCode = recId?.startsWith("cbunit:") ? recId.slice(7) : null;
   const unitDocs = unitCode ? pfd.docsFor(unitCode) : null;
@@ -1135,8 +1171,12 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
         <PfdFlowSection orgId={activeOrgId} unitCode={unitCode} docs={unitDocs?.pfd ?? []} otherDocs={unitDocs?.other ?? []}
           pfds={pfd.pfdsFor(unitCode)} shown={pfd.shown.has(unitCode)} onShown={(on) => pfd.setShown(unitCode, on)}
           canVerify={canVerifyPfd(roles)} uid={uid} userName={(uid && cachedProfile(uid)?.displayName) || userEmail}
-          assetOf={pfd.assetOf} own={pfd.ownOf(unitCode)}
+          assetOf={pfd.assetOf} flowCtx={pfd.flowCtx}
           onSaved={pfd.onSaved} onRemoved={pfd.onRemoved} />
+      ) : selFlow.length ? (
+        // A piece on a shown flow: what flows in and out of it, or why it
+        // stands where it does (no hover on a phone, so the card says it).
+        <p className="mt-2 text-body text-[var(--color-text-muted)] break-words">{selFlow.join(" ")}</p>
       ) : null} />
   );
 
@@ -1265,7 +1305,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
               frameFound={findFrame} sideRoom={findOpen && wide && findRect ? { right: mapBox.w - findRect.x, bottom: findRect.y + findRect.h } : floatCard ? { right: CARD_ROOM, bottom: mapBox.h } : null}
               meta={meta} labels={names} motion={play} play={play} spin={spin} entrance={assemble}
               subject={SUBJECT[focus]} ties={graph.edges} badges={badges} avoid={avoid} nest={nest}
-              preview={preview} viewInset={(sheetOn ? sheetH : 0) + (flowNow && globe?.flowIsland && !present ? 72 : 0)} showcase
+              preview={preview} viewInset={(sheetOn ? sheetH : 0) + (flowBar ? 72 : 0)} showcase
               onSelect={onSelect} onBadge={(n) => { onSelect(n); setSheetAll((x) => ({ id: n.id, n: (x?.n ?? 0) + 1 })); }} onOpen={onOpen} onHoverChange={setHoverAt} onAway={setAway}
               flowPlay={flowPlay} flowReplay={flowReplay} onFlow={setFlowNow}
             />
@@ -1276,14 +1316,14 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
             onCrumb={(id) => select(id)} onSite={goSite} whole={!selected && away} onWhole={() => setRefit((r) => r + 1)} narrow={narrow} clear={crumbAt.clear} top={crumbAt.top} />
           {/* A unit's process flow on its island: where the trace runs from
               now, Pause, Run again; Beta and Unverified beside it. */}
-          {flowNow && globe?.flowIsland && !present && (
+          {flowBar && flowNow && (
             <div className="absolute left-0 z-20 flex justify-center pointer-events-none" style={{ right: floatCard ? CARD_ROOM : 0, bottom: (sheetOn ? sheetH : 0) + 12 }}>
               <FlowTraceBar now={flowNow} label={(id) => clean(drawn.get(id)?.label ?? id)} checked={!!islandFlows?.edges.every((e) => e.checked)}
                 playing={flowPlay} reduced={reduced} onPlay={setFlowPlay} onReplay={() => { setFlowPlay(true); setFlowReplay((n) => n + 1); }} />
             </div>
           )}
           {/* The flow's layout being worked out (a moment, once per unit). */}
-          {flowPending && !present && (
+          {flowPending && !present && mapRoom > FLOW_ROOM && (
             <div className="absolute left-0 z-20 flex justify-center pointer-events-none" style={{ right: floatCard ? CARD_ROOM : 0, bottom: (sheetOn ? sheetH : 0) + 12 }}>
               <p role="status" className="inline-flex items-center gap-2 max-w-[calc(100%-24px)] h-10 px-3 rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_92%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] text-body text-[var(--color-text-muted)]">
                 <Loader2 aria-hidden className="w-4 h-4 shrink-0 animate-spin motion-reduce:animate-none" />
@@ -1894,7 +1934,7 @@ function MapGuide({ onClose, team, pfd = false }: { onClose: () => void; team: b
     ["Explain", "Beside the title: what this view shows, in a few lines."],
     ["Only this", "On a picked thing's card: only its branch, the rest set aside. Show everything brings it back."],
     ["Watch", "On the card: a dashed ring marks it on the map. Your starred documents are ringed too."],
-    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. With it on, the area's equipment on the map is laid out the way the process runs, joined by straight lines in the drawing's stream colors, no two crossing. Where a line could only cross another, it is drawn as two short ends that say where it goes and where it comes from (to E-101, from P-101), as on a flow sheet. A trace runs from the first pump and splits where the flow splits; on a phone the camera follows it close enough to read the tags. Pick a piece to trace what it feeds. Pause stops the trace; Run again starts it over."] as [string, string]] : []),
+    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. With it on, the area's equipment on the map is laid out the way the process runs, as one picture, joined by straight lines in the drawing's stream colors, no two crossing. Where a line could only cross another, it is drawn as two short ends that say where it goes and where it comes from (to E-101, from P-101), as on a flow sheet. Lines to and from storage, other units and equipment not in the registry end in points of their own: tap one to go there. A closed or out-of-service line is drawn dotted and never traced. Equipment on the drawing with no line read stands where the drawing has it; the area's equipment not on the drawing stands in a row under the flow. A trace runs from where the flow comes in and splits where the flow splits; on a phone the camera follows it close enough to read the tags. Pick a piece to trace what it feeds, or a line's end out to storage to trace what feeds it. Pause stops the trace; Run again starts it over."] as [string, string]] : []),
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
     ["Key", "What each color and symbol is, for this view. Each equipment type has its own color."],
@@ -2322,7 +2362,9 @@ function PickedCard({ node, full, info, lines, words, items, ties, standards, in
         </div>
       )}
       {rec.sub && rec.sub !== info?.kindLabel && <p className="text-body text-[var(--color-text-muted)] break-words">{rec.type === "project" ? rec.sub.charAt(0).toUpperCase() + rec.sub.slice(1) : rec.sub}</p>}
-      {lines.length > 0 && <p className="mt-1 text-body text-[var(--color-text-muted)] break-words">{lines.join(" · ")}</p>}
+      {lines.length > 0 && (recId.startsWith("end:")
+        ? lines.map((l) => <p key={l} className="mt-1 text-body text-[var(--color-text-muted)] break-words">{l}</p>)
+        : <p className="mt-1 text-body text-[var(--color-text-muted)] break-words">{lines.join(" · ")}</p>)}
       {/* A group says what's lit inside it, in words. */}
       {words && (
         <p className="mt-2 flex items-start gap-2 text-body font-medium text-[var(--color-text)]">

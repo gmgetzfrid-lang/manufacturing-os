@@ -11,20 +11,36 @@
 // exactly one column, so the trace crosses the unit as one even wave,
 // and a split fans out right where it happens.
 //
-// - The first pump: of the pieces nothing feeds, the one the most of the
-//   unit is downstream of (on a tie, the first on the drawing), with the
-//   pieces fed from nowhere that feed the same places (its spare).
+// - The start: where the flow comes in from outside the unit (from
+//   storage, from another unit), the one the most of the unit is
+//   downstream of; with none, the first pump: of the pieces nothing feeds,
+//   the one the most of the unit is downstream of (on a tie, the first on
+//   the drawing), with the pieces fed from nowhere that feed the same
+//   places (its spare).
 // - A piece fed from somewhere else (a feed of its own) stands as many
 //   columns ahead of where it joins as it is steps away, so it sets off
 //   as the wave gets there and joins in step.
 // - The trunk (the first pump's stream, followed through what it passes:
 //   the crude through an exchanger, not into its other side) is one
 //   straight row; each group of pieces off it keeps to one side of it.
-// - A run not joined to the rest stands under it with its own trace.
+// - A run not joined to the rest (pieces tied only by a closed line, a
+//   piece with no line read) stands inside the picture, in the first clear
+//   spot by the piece it is drawn nearest on the drawing (owner, Dec 10:
+//   "it all needs to be a whole").
+// - A closed or out-of-service line is laid out like any other, drawn
+//   dotted, and never run by a trace.
 // - Then every run is placed again so each line is straight and no two
 //   lines cross (see "Straight, and no two lines crossing" below).
 
-export interface FlowEdge { a: string; b: string; /** The stream it carries (as the drawing's legend names it). */ stream?: string | null }
+export interface FlowEdge {
+  a: string;
+  b: string;
+  /** The stream it carries (as the drawing's legend names it). */
+  stream?: string | null;
+  /** Through a closed valve or out of service: laid out like any line,
+   *  drawn dotted, and never run by a trace. */
+  shut?: boolean;
+}
 /** Where a piece is on the drawing: sheet, then across, then down. */
 export type FlowHint = (id: string) => readonly [number, number, number] | null | undefined;
 export interface Pt { col: number; row: number }
@@ -41,6 +57,8 @@ export interface TraceLine {
    *  stretch of its way (a, ...via, b) from way[gap] to way[gap + 1] is not
    *  drawn; the two tips stand for each other. */
   gap?: number;
+  /** Through a closed valve or out of service (FlowEdge.shut). */
+  shut?: boolean;
 }
 export interface TraceLayout {
   at: Map<string, Pt>;
@@ -64,6 +82,14 @@ export interface TraceOptions {
   hint?: FlowHint;
   /** A tower, a drum, a tank: what comes in leaves on every line out. */
   mixes?: (id: string) => boolean;
+  /** What kind of piece it is ("P" for a pump): only two of one kind can
+   *  be a pump and its spare. An empty kind never pairs. Without it, the
+   *  letters the id starts with. */
+  kindOf?: (id: string) => string;
+  /** Where the flow comes in from outside the unit (from storage, from
+   *  another unit): the trace starts at the one the most of the unit is
+   *  downstream of. */
+  inlet?: (id: string) => boolean;
 }
 
 const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
@@ -80,9 +106,12 @@ export function traceLayout(ids: ReadonlyArray<string>, edges: ReadonlyArray<Flo
   const has = new Set(nodes);
   const outs = new Map<string, Map<string, string>>(), ins = new Map<string, Set<string>>();
   for (const id of nodes) { outs.set(id, new Map()); ins.set(id, new Set()); }
-  for (const e of edges) {
+  // An open line first, where a shut one runs the same way.
+  const shutKeys = new Set<string>();
+  for (const e of [...edges.filter((x) => !x.shut), ...edges.filter((x) => x.shut)]) {
     if (e.a === e.b || !has.has(e.a) || !has.has(e.b) || outs.get(e.a)!.has(e.b)) continue;
     outs.get(e.a)!.set(e.b, (e.stream ?? "").trim().toUpperCase()); ins.get(e.b)!.add(e.a);
+    if (e.shut) shutKeys.add(`${e.a}>${e.b}`);
   }
   const H = new Map(nodes.map((id) => [id, opts.hint?.(id) ?? null]));
   const byDrawing = (a: string, b: string) => {
@@ -100,27 +129,98 @@ export function traceLayout(ids: ReadonlyArray<string>, edges: ReadonlyArray<Flo
   const runs = new Map<string, string[]>();
   for (const id of [...nodes].sort(byDrawing)) { const r = find(id); const l = runs.get(r); if (l) l.push(id); else runs.set(r, [id]); }
 
-  const boxes = [...runs.values()].map((run) => straightRun(layRun(run, outs, ins, byDrawing, H, mixes), mixes));
-  // The biggest run on top, the others on shelves under it, side by side
-  // while they fit in its width.
+  const kindOf = opts.kindOf ?? ((id: string) => /^[A-Za-z]+/.exec(id)?.[0]?.toUpperCase() ?? "");
+  const inlet = new Set(nodes.filter((id) => opts.inlet?.(id)));
+  const boxes = [...runs.values()].map((run) => straightRun(layRun(run, outs, ins, byDrawing, H, mixes, inlet), mixes, kindOf));
   boxes.sort((x, y) => y.n - x.n || y.cols - x.cols || byDrawing(x.start[0], y.start[0]));
+  const L = joinRuns(boxes, H, mixes);
+  for (const [k, l] of L.lines) if (shutKeys.has(k)) L.lines.set(k, { ...l, shut: true });
+  return L;
+}
+
+/** The runs as one picture: the biggest where it is, and each other run
+ *  inside it, in the first clear spot nearest the piece it is drawn
+ *  nearest on the drawing (owner, Dec 9: "i still cant have certain
+ *  things on its own linear plan ... it all needs to be a whole"). Only a
+ *  run with nowhere clear stands under the rest. */
+function joinRuns(boxes: Run[], H: Map<string, readonly [number, number, number] | null>, mixes: Set<string>): TraceLayout {
   const at = new Map<string, Pt>();
   const lines = new Map<string, TraceLine>();
-  const W = Math.max(1, ...boxes.map((b) => b.cols));
-  let shelfY = 0, shelfH = 0, x = 0, cols = 0, bottom = 0;
   const start: string[] = [], pairs: string[][] = [];
-  for (const b of boxes) {
+  /** What's placed: pieces, and the drawn stretches of the lines. */
+  const pts: Pt[] = [], segs: Array<[Pt, Pt]> = [];
+  const put = (b: Run, x: number, y: number) => {
     pairs.push(...(b.pairs ?? []));
-    if (x > 0 && x + b.cols > W) { shelfY += shelfH + 1.6; shelfH = 0; x = 0; }
-    // Each shelf clear of the lanes over and under the runs on it.
-    const y0 = shelfY - b.top;
-    for (const [id, p] of b.at) at.set(id, { col: p.col + x, row: r2(p.row + y0) });
-    for (const [k, l] of b.lines) lines.set(k, { ...l, via: l.via.map((p) => ({ col: r2(p.col + x), row: r2(p.row + y0) })) });
+    for (const [id, p] of b.at) { const q = { col: r2(p.col + x), row: r2(p.row + y) }; at.set(id, q); pts.push(q); }
+    for (const [k, l] of b.lines) {
+      const via = l.via.map((p) => ({ col: r2(p.col + x), row: r2(p.row + y) }));
+      lines.set(k, { ...l, via });
+      const way = [at.get(l.a)!, ...via, at.get(l.b)!];
+      for (let i = 1; i < way.length; i++) if (i - 1 !== l.gap) segs.push([way[i - 1], way[i]]);
+    }
     start.push(...b.start);
-    x += b.cols + 1; cols = Math.max(cols, x - 1); shelfH = Math.max(shelfH, b.bottom - b.top);
-    bottom = Math.max(bottom, y0 + b.bottom);
+  };
+  const bounds = () => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const p of pts) { x0 = Math.min(x0, p.col); x1 = Math.max(x1, p.col); y0 = Math.min(y0, p.row); y1 = Math.max(y1, p.row); }
+    for (const [a, b] of segs) for (const p of [a, b]) { y0 = Math.min(y0, p.row); y1 = Math.max(y1, p.row); }
+    return { x0, x1, y0, y1 };
+  };
+  if (!boxes.length) return { at, cols: 0, top: 0, bottom: 0, start, lines, mixes, pairs };
+  put(boxes[0], 0, -boxes[0].top);
+  /** Clear of everything placed: its pieces stand apart from the rest,
+   *  and no line of it crosses or runs through anything placed. */
+  const clear = (b: Run, x: number, y: number) => {
+    const mine: Pt[] = [...b.at.values()].map((p) => ({ col: p.col + x, row: p.row + y }));
+    for (const p of mine) for (const q of pts) if (Math.abs(p.col - q.col) < 1.4 && Math.abs(p.row - q.row) < 1.2) return false;
+    const own: Array<[Pt, Pt]> = [];
+    for (const l of b.lines.values()) {
+      const way = [b.at.get(l.a)!, ...l.via, b.at.get(l.b)!].map((p) => ({ col: p.col + x, row: p.row + y }));
+      for (let i = 1; i < way.length; i++) if (i - 1 !== l.gap) own.push([way[i - 1], way[i]]);
+    }
+    for (const [a, c] of own) {
+      for (const [d, e] of segs) if (crosses(a.col, a.row, c.col, c.row, d.col, d.row, e.col, e.row)) return false;
+      for (const q of pts) if (ptSeg(q.col, q.row, a.col, a.row, c.col, c.row) < NEAR + 0.2) return false;
+    }
+    for (const p of mine) for (const [d, e] of segs) if (ptSeg(p.col, p.row, d.col, d.row, e.col, e.row) < NEAR + 0.2) return false;
+    return true;
+  };
+  for (const b of boxes.slice(1)) {
+    // The pair on the drawing nearest each other: one of its pieces, one
+    // placed (the same sheet first).
+    let best: { mine: Pt; there: Pt; d: number } | null = null;
+    for (const [id, p] of b.at) {
+      const h = H.get(id);
+      if (!h) continue;
+      for (const [o, q] of at) {
+        const g = H.get(o);
+        if (!g) continue;
+        const d = (g[0] === h[0] ? 0 : 1e6) + Math.hypot(g[1] - h[1], g[2] - h[2]);
+        if (!best || d < best.d) best = { mine: p, there: q, d };
+      }
+    }
+    const { x0, x1, y0, y1 } = bounds();
+    let spot: [number, number] | null = null;
+    if (best) {
+      const cand: Array<[number, number, number]> = [];
+      const w = b.cols - 1, h = b.bottom - b.top;
+      for (let x = Math.floor(x0 - w - 2); x <= x1 + 2; x += GRID) for (let y = Math.floor(y0 - h - 2); y <= y1 + 2; y += GRID) {
+        const d = Math.hypot(best.mine.col + x - best.there.col, best.mine.row + y - best.there.row);
+        if (d >= 1.2) cand.push([x, y, d]);
+      }
+      cand.sort((p, q) => p[2] - q[2] || p[1] - q[1] || p[0] - q[0]);
+      for (const [x, y] of cand) if (clear(b, x, y)) { spot = [x, y]; break; }
+    }
+    // Nowhere clear inside: under the rest.
+    put(b, spot ? spot[0] : 0, spot ? spot[1] : y1 + 1.6 - b.top);
   }
-  return { at, cols: Math.max(cols, 0), top: 0, bottom: r2(bottom), start, lines, mixes, pairs };
+  // Columns from 0.
+  const { x0, x1, y0, y1 } = bounds();
+  if (x0 !== 0) {
+    for (const [id, p] of at) at.set(id, { col: r2(p.col - x0), row: p.row });
+    for (const [k, l] of lines) lines.set(k, { ...l, via: l.via.map((p) => ({ col: r2(p.col - x0), row: p.row })) });
+  }
+  return { at, cols: r2(x1 - x0) + 1, top: r2(Math.min(0, y0)), bottom: r2(y1), start, lines, mixes, pairs };
 }
 
 // ── Off the page's thread ───────────────────────────────────────────────
@@ -134,12 +234,17 @@ export interface TraceInput {
   edges: FlowEdge[];
   hint: Array<[string, readonly [number, number, number]]>;
   mixes: string[];
+  /** Each piece's kind (TraceOptions.kindOf); a piece not listed never
+   *  pairs. */
+  kinds?: Array<[string, string]>;
+  /** Where the flow comes in from outside (TraceOptions.inlet). */
+  inlets?: string[];
 }
 /** Bumped whenever the layout itself changes, so a kept one is not reused. */
-export const TRACE_VERSION = 4;
+export const TRACE_VERSION = 6;
 /** The same input, the same key (a short hash of it). */
 export function traceKey(x: TraceInput): string {
-  const s = JSON.stringify([TRACE_VERSION, x.ids, x.edges.map((e) => [e.a, e.b, e.stream ?? ""]), x.hint, x.mixes]);
+  const s = JSON.stringify([TRACE_VERSION, x.ids, x.edges.map((e) => [e.a, e.b, e.stream ?? "", e.shut ? 1 : 0]), x.hint, x.mixes, x.kinds ?? null, x.inlets ?? null]);
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
@@ -147,8 +252,8 @@ export function traceKey(x: TraceInput): string {
   return `${TRACE_VERSION}.${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
 }
 export function layTrace(x: TraceInput): TraceLayout {
-  const H = new Map(x.hint), M = new Set(x.mixes);
-  return traceLayout(x.ids, x.edges, { hint: (id) => H.get(id), mixes: (id) => M.has(id) });
+  const H = new Map(x.hint), M = new Set(x.mixes), K = x.kinds ? new Map(x.kinds) : null, I = new Set(x.inlets ?? []);
+  return traceLayout(x.ids, x.edges, { hint: (id) => H.get(id), mixes: (id) => M.has(id), ...(K ? { kindOf: (id: string) => K.get(id) ?? "" } : {}), inlet: (id) => I.has(id) });
 }
 /** A layout as text, to keep in the browser. */
 export function packTrace(L: TraceLayout): string {
@@ -173,7 +278,7 @@ function onward(outs: Out[], came: Set<string> | "all", mix: boolean): Out[] {
 
 type Run = { at: Map<string, Pt>; lines: Map<string, TraceLine>; cols: number; top: number; bottom: number; n: number; start: string[]; pairs?: string[][] };
 
-function layRun(run: string[], outs: Map<string, Map<string, string>>, ins: Map<string, Set<string>>, byDrawing: (a: string, b: string) => number, H: Map<string, readonly [number, number, number] | null>, mixes: Set<string>): Run {
+function layRun(run: string[], outs: Map<string, Map<string, string>>, ins: Map<string, Set<string>>, byDrawing: (a: string, b: string) => number, H: Map<string, readonly [number, number, number] | null>, mixes: Set<string>, inlet: Set<string> = new Set()): Run {
   const inRun = new Set(run);
   const outOf = (id: string): Out[] => [...outs.get(id)!].filter(([b]) => inRun.has(b)).sort((p, q) => byDrawing(p[0], q[0])).map(([b, s]) => ({ b, s }));
   const inOf = (id: string) => [...ins.get(id)!].filter((a) => inRun.has(a)).sort(byDrawing);
@@ -184,9 +289,11 @@ function layRun(run: string[], outs: Map<string, Map<string, string>>, ins: Map<
   };
 
   // Where the trace starts: the feed the most of the run is downstream of
-  // (the first on the drawing on a tie), with the feeds beside it.
+  // (the first on the drawing on a tie), with the feeds beside it. Where
+  // the flow comes in from outside (feed from storage), from there.
   const feeds = run.filter((id) => inOf(id).length === 0);
-  const pool = feeds.length ? feeds : [run[0]];
+  const inlets = feeds.filter((id) => inlet.has(id));
+  const pool = inlets.length ? inlets : feeds.length ? feeds : [run[0]];
   const size = new Map(pool.map((id) => [id, reach([id]).size]));
   const first = [...pool].sort((a, b) => size.get(b)! - size.get(a)! || byDrawing(a, b))[0];
   const same = (a: string, b: string) => { const x = outOf(a).map((o) => o.b), y = outOf(b).map((o) => o.b); return x.length === y.length && x.every((v, i) => v === y[i]); };
@@ -447,6 +554,9 @@ export interface TraceTimes {
   tour: Array<{ from: string[]; t0: number; t1: number }>;
   /** The last moment anything is still on the way. */
   end: number;
+  /** Picked pieces with nothing downstream (a line out to storage): the
+   *  trace ran what feeds them instead, from where that comes in. */
+  to?: string[];
 }
 
 /** How much faster a trace runs a line back than one forward. */
@@ -458,16 +568,58 @@ const PAUSE = 1;
  *  stream through what it passes (onward), and runs each line once; a
  *  line forward takes a step a column, a line back runs faster.
  *
- *  From picked pieces (`from`): one trace, what's downstream of them.
- *  Otherwise a tour: the trace from the start; then, one after another,
+ *  From picked pieces (`from`): one trace, what's downstream of them; for
+ *  picks with nothing downstream (an end out to storage, another unit),
+ *  what feeds them: back along their stream to the column or drum they're
+ *  drawn off (or to where it comes in), run from there. Otherwise a tour: the trace from the start; then, one after another,
  *  the trace from each feed of its own it didn't reach (the one that
  *  reaches the most next, with its spare); then from anything still not
  *  reached. Only one trace moves at a time. */
 export function traceTimes(L: TraceLayout, from?: ReadonlyArray<string>, rowK = 0.9): TraceTimes {
+  const picked = (from ?? []).filter((id) => L.at.has(id));
+  // A closed or out-of-service line is drawn, never run.
+  const lines = [...L.lines].filter(([, l]) => !l.shut);
+  /** The pieces a trace can reach: those on an open line. */
+  const runs = new Set(lines.flatMap(([, l]) => [l.a, l.b]));
+  // A pick nothing flows out of, with something flowing in: what feeds it.
+  // Back along its own stream (through an exchanger, the product's side,
+  // not the feed's; where the stream's name changes, every line in), to where
+  // it's made (the column or drum it's drawn off: what feeds that is the
+  // column's own story) or as far back as it goes. Each piece with how many
+  // lines back it is, and the lines walked.
+  let up: Map<string, number> | null = null;
+  const walked = new Set<string>();
+  if (picked.length) {
+    const into = new Map<string, Array<[string, TraceLine]>>();
+    let outs = false;
+    for (const [k, l] of lines) { (into.get(l.b) ?? into.set(l.b, []).get(l.b)!).push([k, l]); if (picked.includes(l.a)) outs = true; }
+    if (!outs && picked.some((id) => into.has(id))) {
+      up = new Map(picked.map((id) => [id, 0]));
+      const need = new Map<string, Set<string> | "all">(picked.map((id) => [id, "all"]));
+      const q = [...picked];
+      while (q.length) {
+        const b = q.shift()!, n = need.get(b)!;
+        if (!picked.includes(b) && L.mixes.has(b)) continue;
+        const ins = into.get(b) ?? [];
+        const same = n === "all" ? ins : ins.filter(([, l]) => n.has(l.stream));
+        for (const [k, l] of same.length ? same : ins) {
+          walked.add(k);
+          if (!up.has(l.a)) up.set(l.a, up.get(b)! + 1);
+          const had = need.get(l.a);
+          if (had === "all" || had?.has(l.stream)) continue;
+          need.set(l.a, new Set([...(had ?? []), l.stream]));
+          q.push(l.a);
+        }
+      }
+    }
+  }
   const lit = new Map<string, number>();
   const out = new Map<string, Array<[string, TraceLine]>>();
   const fed = new Set<string>();
-  for (const [k, l] of L.lines) { (out.get(l.a) ?? out.set(l.a, []).get(l.a)!).push([k, l]); fed.add(l.b); }
+  for (const [k, l] of lines) {
+    if (up && !walked.has(k)) continue;
+    (out.get(l.a) ?? out.set(l.a, []).get(l.a)!).push([k, l]); fed.add(l.b);
+  }
   // A line forward to a piece still to reach: a step for the next column
   // (faster past more); a line back, or to a piece already reached, runs
   // faster too.
@@ -487,7 +639,8 @@ export function traceTimes(L: TraceLayout, from?: ReadonlyArray<string>, rowK = 
       if (!lit.has(id) || t < lit.get(id)!) lit.set(id, t);
       end = Math.max(end, t);
       // Which way the stream goes on, then only the lines not yet run.
-      const way = onward((out.get(id) ?? []).map(([, l]) => ({ b: l.b, s: l.stream })), came, L.mixes.has(id));
+      // (What feeds a pick runs every line that leads to it.)
+      const way = onward((out.get(id) ?? []).map(([, l]) => ({ b: l.b, s: l.stream })), came, L.mixes.has(id) || !!up);
       for (const o of way) {
         const k = `${id}>${o.b}`, l = L.lines.get(k)!;
         if (go.has(k)) continue;
@@ -504,15 +657,24 @@ export function traceTimes(L: TraceLayout, from?: ReadonlyArray<string>, rowK = 
     run();
     tour.push({ from: ids, t0, t1: end });
   };
-  if (from?.length) { trace(from.filter((id) => L.at.has(id)), 0); return { lit, go, tour, end }; }
+  if (up) {
+    // From where it comes in: what nothing in it feeds (in a loop, the
+    // farthest back).
+    const ins = [...up.keys()].filter((id) => !fed.has(id));
+    const far = Math.max(...up.values());
+    trace(ins.length ? ins : [...up.keys()].filter((id) => up!.get(id) === far), 0);
+    return { lit, go, tour, end, to: picked };
+  }
+  if (from?.length) { if (picked.some((id) => runs.has(id))) trace(picked, 0); return { lit, go, tour, end }; }
   // The main run's start first (the biggest run's); a run not joined to
-  // it gets a trace of its own after, as a feed in does.
-  const joined = new Set<string>(L.start.slice(0, 1));
+  // it gets a trace of its own after, as a feed in does. A piece on no
+  // open line (out of service, or no line read to it) is never a trace's.
+  const joined = new Set<string>(L.start.filter((id) => runs.has(id)).slice(0, 1));
   for (let grew = true; grew;) {
     grew = false;
-    for (const l of L.lines.values()) if (joined.has(l.a) !== joined.has(l.b)) { joined.add(l.a); joined.add(l.b); grew = true; }
+    for (const [, l] of lines) if (joined.has(l.a) !== joined.has(l.b)) { joined.add(l.a); joined.add(l.b); grew = true; }
   }
-  trace(L.start.filter((id) => joined.has(id)), 0);
+  if (joined.size) trace(L.start.filter((id) => joined.has(id)), 0);
   const outsOf = (id: string) => (out.get(id) ?? []).map(([, l]) => l.b).sort().join("|");
   // How many lines a trace from here would run that none has yet: tried,
   // then put back.
@@ -526,8 +688,8 @@ export function traceTimes(L: TraceLayout, from?: ReadonlyArray<string>, rowK = 
     end = keepEnd;
     return n;
   };
-  for (let guard = 0; lit.size < L.at.size && guard <= L.at.size; guard++) {
-    const left = [...L.at.keys()].filter((id) => !lit.has(id));
+  for (let guard = 0; lit.size < runs.size && guard <= runs.size; guard++) {
+    const left = [...runs].filter((id) => !lit.has(id));
     const feeds = left.filter((id) => !fed.has(id));
     const pool = feeds.length ? feeds : left;
     const partners = (id: string) => pool.filter((o) => o === id || (!fed.has(o) && !fed.has(id) && outsOf(o) === outsOf(id)));
@@ -563,6 +725,8 @@ const GRID = 0.5;
 const STUB = 0.6;
 /** How near a piece a straight line may pass. */
 const NEAR = 0.4;
+/** How far a line out of a pair steeply runs level first. */
+const HEAD = 0.45;
 const W_CROSS = 1000, W_NEAR = 700, W_ROOM = 900, W_DIR = 30, W_LEN = 4, W_MAIN = 10, W_ANG = 40, W_BOX = 6;
 
 type SNode = { ids: string[]; x: number; y: number; ext: number };
@@ -597,7 +761,7 @@ function nearPiece(ax: number, ay: number, bx: number, by: number, x: number, y:
 }
 
 /** One run, its lines straight and none crossing. */
-function straightRun(run: Run, mixes: Set<string>): Run {
+function straightRun(run: Run, mixes: Set<string>, kindOf: (id: string) => string): Run {
   const lines = [...run.lines.entries()];
   if (!lines.length) return run;
   // The trunk's stream: what the start sends on.
@@ -610,10 +774,9 @@ function straightRun(run: Run, mixes: Set<string>): Run {
   const ins = new Map<string, Set<string>>(), outs = new Map<string, Set<string>>(), nbr = new Map<string, Set<string>>();
   for (const id of run.at.keys()) { ins.set(id, new Set()); outs.set(id, new Set()); nbr.set(id, new Set()); }
   for (const [, l] of lines) { outs.get(l.a)!.add(l.stream); ins.get(l.b)!.add(l.stream); nbr.get(l.a)!.add(l.b); nbr.get(l.b)!.add(l.a); }
-  const kindOf = (id: string) => /^[A-Za-z]+/.exec(id)?.[0]?.toUpperCase() ?? "";
   const sameSet = (x: Set<string>, y: Set<string>) => x.size === y.size && [...x].every((v) => y.has(v));
   const twins = (a: string, b: string) => {
-    if (mixes.has(a) || mixes.has(b) || kindOf(a) !== kindOf(b) || nbr.get(a)!.has(b)) return false;
+    if (mixes.has(a) || mixes.has(b) || !kindOf(a) || kindOf(a) !== kindOf(b) || nbr.get(a)!.has(b)) return false;
     if (!sameSet(ins.get(a)!, ins.get(b)!) || !sameSet(outs.get(a)!, outs.get(b)!)) return false;
     const na = nbr.get(a)!, nb = nbr.get(b)!;
     const both = [...na].filter((v) => nb.has(v)).length;
@@ -1139,29 +1302,59 @@ function straightRun(run: Run, mixes: Set<string>): Run {
   for (let i = 0; i < N; i++) { x0 = Math.min(x0, X[i]); x1 = Math.max(x1, X[i]); y0 = Math.min(y0, Y[i] - nodes[i].ext / 2); y1 = Math.max(y1, Y[i] + nodes[i].ext / 2); }
   const C = (i: number): Pt => ({ col: r2(X[i] - x0), row: r2(Y[i] - y0) });
   nodes.forEach((nd, i) => nd.ids.forEach((id, k) => at.set(id, { col: r2(X[i] - x0), row: r2(Y[i] - y0 - nd.ext / 2 + k * TWIN) })));
-  /** A stub's tip out of piece i toward piece o, turned clear of the rest. */
+  /** A stub's tip out of piece i toward piece o, turned clear of the rest;
+   *  out of a pair steeply, from a short way level (`from`), clear of the
+   *  pump over and under. */
   const drawn = () => edges.filter((e) => !e.cut);
-  const stubs: Array<[number, number, number, number]> = [];
-  const tipOf = (i: number, o: number): Pt => {
+  const stubs: Array<[number, number, number, number, number]> = [];
+  const turn = (a: number, b: number) => { const d = Math.abs(a - b) % (2 * Math.PI); return Math.min(d, 2 * Math.PI - d); };
+  const tipOf = (i: number, o: number): { at: Pt; from: Pt | null } => {
     const base = Math.atan2(Y[o] - Y[i], X[o] - X[i]);
-    for (let s = 0; s <= 9; s++) {
-      for (const sg of s ? [1, -1] : [1]) {
-        const t = base + sg * s * (Math.PI / 9);
-        const tx = X[i] + Math.cos(t) * STUB, ty = Y[i] + Math.sin(t) * STUB;
-        if (drawn().some((e) => e.u !== i && e.v !== i && crosses(X[i], Y[i], tx, ty, X[e.u], Y[e.u], X[e.v], Y[e.v]))) continue;
-        if (drawn().some((e) => (e.u === i || e.v === i) && Math.abs(Math.atan2(Y[e.u === i ? e.v : e.u] - Y[i], X[e.u === i ? e.v : e.u] - X[i]) - t) % (2 * Math.PI) < 0.35)) continue;
-        if (nodes.some((nd, k) => k !== i && Math.hypot(X[k] - tx, Y[k] - ty) < 0.6)) continue;
-        if (nodes[i].ext > 0 && Math.abs(Math.cos(t)) < 0.77) continue;
-        if (stubs.some(([sx, sy, ex, ey]) => crosses(X[i], Y[i], tx, ty, sx, sy, ex, ey))) continue;
-        stubs.push([X[i], Y[i], tx, ty]);
-        return { col: r2(tx - x0), row: r2(ty - y0) };
+    const pair = nodes[i].ext > 0;
+    const members = pair ? nodes[i].ids.map((_, k) => [X[i], Y[i] - nodes[i].ext / 2 + k * TWIN] as const) : [];
+    const mine = drawn().filter((e) => e.u === i || e.v === i).map((e) => Math.atan2(Y[e.u === i ? e.v : e.u] - Y[i], X[e.u === i ? e.v : e.u] - X[i]));
+    const others = drawn().filter((e) => e.u !== i && e.v !== i);
+    const side = Math.cos(base) < -0.05 ? -1 : 1;
+    // Every way out, scored: never across a line or a stub, nor on one,
+    // nor through the pumps of a pair; then the nearest the way it goes.
+    let best: { at: Pt; from: Pt | null; seg: [number, number, number, number]; bad: number } | null = null;
+    const starts: Array<[number, number, boolean]> = [[X[i], Y[i], false]];
+    if (pair) starts.push([X[i] + side * HEAD, Y[i], true], [X[i] - side * HEAD, Y[i], true]);
+    for (const [sx, sy, steep] of starts) {
+      for (let s = -18; s < 18; s++) {
+        const t = base + s * (Math.PI / 18);
+        if (pair && !steep && Math.abs(Math.cos(t)) < 0.76) continue;
+        const tx = sx + Math.cos(t) * STUB, ty = sy + Math.sin(t) * STUB;
+        let bad = turn(t, base) * 3 + (steep ? 1 : 0) + (steep && Math.sign(sx - X[i]) !== side ? 1 : 0);
+        if (others.some((e) => crosses(sx, sy, tx, ty, X[e.u], Y[e.u], X[e.v], Y[e.v]))) bad += 100;
+        if (steep && drawn().some((e) => (e.u === i || e.v === i) && crosses(sx, sy, tx, ty, X[e.u], Y[e.u], X[e.v], Y[e.v]))) bad += 100;
+        if (stubs.some(([, ax, ay, ex, ey]) => crosses(sx, sy, tx, ty, ax, ay, ex, ey))) bad += 100;
+        if (steep && members.some(([mx, my]) => ptSeg(mx, my, sx, sy, tx, ty) < 0.4)) bad += 80;
+        if (nodes.some((nd, k) => k !== i && Math.hypot(X[k] - tx, Y[k] - ty) < 0.6)) bad += 50;
+        // On a line out of here, or on another stub out of here.
+        for (const m of mine) { const d = turn(m, t); if (d < 0.33) bad += (0.33 - d) * 150; }
+        for (const [k, , , ex, ey] of stubs) if (k === i) { const d = turn(Math.atan2(ey - Y[i], ex - X[i]), t); if (d < 0.33) bad += (0.33 - d) * 150; }
+        // Touching another stub (from the same start they part).
+        for (const [, ax, ay, ex, ey] of stubs) {
+          const one = Math.hypot(ax - sx, ay - sy) < 0.05;
+          const d = Math.min(ptSeg(tx, ty, ax, ay, ex, ey), ptSeg(ex, ey, sx, sy, tx, ty), one ? Infinity : Math.min(ptSeg(sx, sy, ax, ay, ex, ey), ptSeg(ax, ay, sx, sy, tx, ty)));
+          if (d < 0.15) bad += 40;
+        }
+        if (!best || bad < best.bad - 1e-9) best = { at: { col: r2(tx - x0), row: r2(ty - y0) }, from: steep ? { col: r2(sx - x0), row: r2(sy - y0) } : null, seg: [sx, sy, tx, ty], bad };
       }
     }
-    const tx = X[i] + Math.cos(base) * STUB, ty = Y[i] + Math.sin(base) * STUB;
-    return { col: r2(tx - x0), row: r2(ty - y0) };
+    stubs.push([i, ...best!.seg]);
+    return { at: best!.at, from: best!.from };
   };
-  const tips = new Map<number, [Pt, Pt]>();
+  const tips = new Map<number, [{ at: Pt; from: Pt | null }, { at: Pt; from: Pt | null }]>();
   edges.forEach((e, i) => { if (e.cut) tips.set(i, [tipOf(e.u, e.v), tipOf(e.v, e.u)]); });
+  /** Where a line steep out of pair i toward `to` first runs level to,
+   *  or null when it leaves level enough to clear the pair's pieces. */
+  const level = (i: number, to: Pt): Pt | null => {
+    const c = C(i), dx = to.col - c.col, dy = to.row - c.row;
+    if (Math.abs(dx) >= 1.2 * Math.abs(dy)) return null;
+    return { col: r2(c.col + (dx < -0.05 ? -HEAD : HEAD)), row: c.row };
+  };
   // Two lines between the same two pieces (in through the tubes, back
   // through the shell) share one straight line, an arrowhead each way: the
   // owner won't have a flow split onto two paths side by side.
@@ -1176,11 +1369,24 @@ function straightRun(run: Run, mixes: Set<string>): Run {
       const t = tips.get(ei);
       if (t) {
         const [tu, tv] = edges[ei].u === u ? t : [t[1], t[0]];
-        via.push(tu);
+        if (tu.from) via.push(tu.from);
+        via.push(tu.at);
         gap = via.length;
-        via.push(tv);
+        via.push(tv.at);
+        if (tv.from) via.push(tv.from);
       }
       if (nodes[v].ext > 0) via.push(C(v));
+      // Out of a pair (a pump over its spare) steeply: a short way level
+      // first, so the line clears the pump over or under (owner, Dec 9:
+      // a line through a piece reads as going into it).
+      if (!t && nodes[u].ext > 0) {
+        const p = level(u, via[1] ?? at.get(l.b)!);
+        if (p) via.splice(1, 0, p);
+      }
+      if (!t && nodes[v].ext > 0) {
+        const n = via.length - 1, p = level(v, via[n - 1] ?? at.get(l.a)!);
+        if (p) via.splice(n, 0, p);
+      }
     }
     out.set(k, gap === undefined ? { ...l, via } : { ...l, via, gap });
   }
