@@ -259,6 +259,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const needCode = !!view?.crewCode;
   const ready = who.name.trim().length >= 2 && who.company.trim().length >= 2 && (!needCode || /^\d{6}$/.test(who.crew.trim()));
 
+  const toChoices = useRef(false);
+  const choicesTop = useRef<HTMLDivElement>(null);
   // The first step, checked by the server (wrong codes count there).
   const unlock = useCallback(async (v: { name: string; company: string; crew: string }, quiet = false) => {
     setGate("checking"); setGateErr(null);
@@ -273,12 +275,20 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         if (!quiet || b?.field === "crew") setGateErr({ field: b?.field, text: b?.error ?? `That didn't go through (HTTP ${res.status}). Try again.` });
         return;
       }
+      // Pressed Continue: the choices come into view (on a phone the button sat far below them).
+      if (!quiet) toChoices.current = true;
       setCanView(!!b.view); setGate("open");
     } catch {
       setGate("ask");
       setGateErr({ text: "That couldn't be checked: no connection. Check the signal and press Continue again." });
     }
   }, [code, token, open, trap]);
+  useEffect(() => {
+    if (gate !== "open" || !toChoices.current) return;
+    toChoices.current = false;
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    requestAnimationFrame(() => choicesTop.current?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" }));
+  }, [gate]);
   // Kept on this phone from last time: straight through (the server checks the code again).
   const tried = useRef(false);
   useEffect(() => {
@@ -711,7 +721,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     work = gateCard;
   } else if (step.at === "home") {
     work = (
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+      <div ref={choicesTop} className="grid grid-cols-[minmax(0,1fr)] gap-3 scroll-mt-4">
         {needCode || (who.name && who.company) ? (
           <p className="flex flex-wrap items-center gap-x-2 text-body text-[var(--color-ink-fg)]/90 text-left">
             <span>{who.name && who.company ? `You're ${who.name}, ${who.company}.` : ""}</span>
