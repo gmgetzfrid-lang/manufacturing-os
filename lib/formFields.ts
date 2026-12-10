@@ -22,6 +22,28 @@ import {
 
 export type FieldKind = "text" | "check" | "choice" | "radio" | "signature";
 export type FillValue = string | boolean;
+/** Answers in the order they read on the form: page by page, top to
+ *  bottom, and boxes on one row (tops within 6 pt) left to right. An answer
+ *  shown in more than one place goes by its first place. */
+export function readingOrder<G extends { boxes: Array<Pick<FormBox, "page" | "x" | "y" | "h">> }>(groups: G[]): G[] {
+  type B = G["boxes"][number];
+  const top = (b: B) => b.y + b.h;
+  const first = (g: G) => g.boxes.reduce<B | undefined>((a, b) => (!a || b.page < a.page || (b.page === a.page && top(b) > top(a)) ? b : a), undefined);
+  const placed = groups.map((g) => ({ g, b: first(g) }));
+  const items = placed.filter((x): x is { g: G; b: B } => !!x.b)
+    .sort((p, q) => p.b.page - q.b.page || top(q.b) - top(p.b));
+  const out: G[] = [];
+  let row: typeof items = [];
+  const flush = () => { out.push(...row.sort((p, q) => p.b.x - q.b.x).map((x) => x.g)); row = []; };
+  for (const it of items) {
+    if (row.length && (it.b.page !== row[0].b.page || Math.abs(top(row[0].b) - top(it.b)) > 6)) flush();
+    row.push(it);
+  }
+  flush();
+  // Nowhere on the form (shouldn't happen): last, as they came.
+  return [...out, ...placed.filter((x) => !x.b).map((x) => x.g)];
+}
+
 /** Values by a field's full name. */
 export type FillValues = Record<string, FillValue>;
 

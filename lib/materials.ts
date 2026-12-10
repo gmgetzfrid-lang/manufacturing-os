@@ -357,7 +357,44 @@ const t = (s: string) => noEmDash(s.trim()) || null;
 export type HeldBack = Array<"crewOwner" | "used" | "verifyBy" | "size" | "lineNo" | "corrections">;
 export interface SavedMaterial extends Material { heldBack: HeldBack }
 
-export async function saveMaterial(input: { id?: string; orgId: string; projectId: string; fields: MaterialFields; was?: MaterialFields | null; actor: { id: string | null; name: string | null } }): Promise<SavedMaterial> {
+/** Told when a project's materials register changes: on this page (the
+ *  Materials tab and a package's bill of materials show the same lines) and
+ *  in this browser's other tabs. Every save and removal says it, so neither
+ *  side waits for a reload to show the other's change. */
+export const MATERIALS_CHANGED = "materials:changed";
+let tabs: BroadcastChannel | null | undefined;
+function otherTabs(): BroadcastChannel | null {
+  if (tabs !== undefined) return tabs;
+  try {
+    tabs = typeof window !== "undefined" && typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("mfgos:materials") : null;
+    // (A test's Node runtime: the channel mustn't hold the process open.)
+    (tabs as unknown as { unref?: () => void } | null)?.unref?.();
+  } catch { tabs = null; }
+  return tabs;
+}
+export function sayMaterialsChanged(projectId: string) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(MATERIALS_CHANGED, { detail: { projectId } }));
+  try { otherTabs()?.postMessage({ projectId }); } catch { /* another tab reads it again when it's looked at */ }
+}
+/** Hear about a change to any project's register, here or in another tab. Returns the way to stop. */
+export function onMaterialsChanged(fn: (projectId: string) => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const here = (e: Event) => { const id = (e as CustomEvent<{ projectId?: string }>).detail?.projectId; if (id) fn(id); };
+  const there = (e: MessageEvent<{ projectId?: string }>) => { if (e.data?.projectId) fn(e.data.projectId); };
+  window.addEventListener(MATERIALS_CHANGED, here);
+  const c = otherTabs();
+  c?.addEventListener("message", there);
+  return () => { window.removeEventListener(MATERIALS_CHANGED, here); c?.removeEventListener("message", there); };
+}
+
+export async function saveMaterial(input: Parameters<typeof saveLine>[0]): Promise<SavedMaterial> {
+  const out = await saveLine(input);
+  sayMaterialsChanged(input.projectId);
+  return out;
+}
+
+async function saveLine(input: { id?: string; orgId: string; projectId: string; fields: MaterialFields; was?: MaterialFields | null; actor: { id: string | null; name: string | null } }): Promise<SavedMaterial> {
   const f = settle(input.fields);
   if (f.status === "used" && !f.crewOwner.trim()) throw new Error("Name the crew owner before marking it used on the job.");
   const now = new Date().toISOString();
@@ -428,6 +465,11 @@ async function saveInSettings(projectId: string, id: string | null, row: Record<
 }
 
 export async function deleteMaterial(id: string, projectId: string): Promise<void> {
+  await deleteLine(id, projectId);
+  sayMaterialsChanged(projectId);
+}
+
+async function deleteLine(id: string, projectId: string): Promise<void> {
   if (inSettings(id)) {
     const { st, rows } = await readSettings(projectId);
     await writeSettings(projectId, st, rows.filter((r) => r.id !== id));

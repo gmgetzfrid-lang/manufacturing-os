@@ -18,7 +18,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Camera, Check, ClipboardList, ClipboardCopy, Clock, FileImage, FileStack, FileText, FolderOpen, GripVertical, Library, Link2,
-  ChevronUp, ListChecks, ListPlus, MoveDown, MoveUp, Pencil, Plus, Printer, Upload, X, Eye, History, Undo2,
+  ChevronUp, ListChecks, ListPlus, Lock, LockOpen, MoveDown, MoveUp, Pencil, Plus, Printer, Upload, X, Eye, History, Undo2,
 } from "lucide-react";
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
 import PackageNavBar from "@/components/projects/packages/PackageNavBar";
@@ -41,7 +41,7 @@ import CoverRow from "@/components/projects/packages/CoverRow";
 import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
 import type { FormFills } from "@/components/viewers/FullScreenViewer";
 import { useLetterheadFor } from "@/lib/letterheadStore";
-import { listMaterials, type Material } from "@/lib/materials";
+import { listMaterials, onMaterialsChanged, type Material } from "@/lib/materials";
 import type { ProjectPhase } from "@/lib/projectPhases";
 import dynamic from "next/dynamic";
 import { bomLinesFor, changedSince } from "@/lib/bom";
@@ -80,8 +80,10 @@ const when = (iso: string, tz?: string) => new Date(iso).toLocaleString("en-US",
 
 /** The materials register for the bill of materials: one read shared by
  *  every package opened (it was read whole on each one), again after half a
- *  minute or when asked. */
+ *  minute, when asked, or as soon as a line is saved anywhere (the Materials
+ *  tab, another browser tab): the two are one list, both ways. */
 const registers = new Map<string, { at: number; rows: Promise<Material[]> }>();
+if (typeof window !== "undefined") onMaterialsChanged((projectId) => registers.delete(projectId));
 function registerOf(projectId: string, fresh: boolean | "now" = false): Promise<Material[]> {
   if (fresh === "now") registers.delete(projectId);
   const hit = registers.get(projectId);
@@ -210,12 +212,31 @@ export default function PackageBuilder({
     // Back on the tab after changing the register elsewhere: read it again.
     const again = () => { if (document.visibilityState === "visible") read(true); };
     document.addEventListener("visibilitychange", again);
-    return () => { on = false; rereadRegister.current = () => {}; document.removeEventListener("visibilitychange", again); };
+    // A line saved anywhere (the Materials tab, another browser tab): the list here follows.
+    let soon = 0;
+    const stop = onMaterialsChanged((id) => { if (id !== projectId) return; window.clearTimeout(soon); soon = window.setTimeout(() => read(true), 250); });
+    return () => { on = false; rereadRegister.current = () => {}; document.removeEventListener("visibilitychange", again); stop(); window.clearTimeout(soon); };
   }, [hasBom, projectId]);
   // A line added or changed on the package's bill of materials: read it again at once.
   const rereadRegister = useRef<() => void>(() => {});
   // The bill of materials item whose lines are open to change.
   const [bomOpen, setBomOpen] = useState<string | null>(null);
+  // Opened from the Materials tab ("In its package", &bom=1): its bill of materials open and in view.
+  const askedBom = useRef(typeof window !== "undefined" && new URLSearchParams(window.location.search).has("bom"));
+  useEffect(() => {
+    if (!askedBom.current || !pkg) return;
+    const bomIds = new Set(kit.forms.filter((f) => f.bom).map((f) => f.id));
+    const it = pkg.items.find((x) => x.formId && bomIds.has(x.formId));
+    askedBom.current = false;
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.delete("bom");
+      window.history.replaceState(window.history.state, "", u.href);
+    } catch { /* a convenience */ }
+    if (!it) return;
+    if (canManage && pkg.status !== "filed") setBomOpen(it.id);
+    window.setTimeout(() => document.querySelector(`[data-pkg-item="${CSS.escape(it.id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }), 300);
+  }, [pkg, kit, canManage]);
   const signedFor = useRef<string | null>(null);
 
   // A package that isn't there yet is drafted from the kit as it opens:
@@ -705,7 +726,7 @@ export default function PackageBuilder({
         pkg.wos.length ? pkg.equipment : null,
         <span key="st" className="inline-flex items-center gap-1.5"><span aria-hidden className={`w-2 h-2 rounded-full ${STATUS[pkg.status].dot}`} />{STATUS[pkg.status].word}</span>,
         canManage && (pkg.status === "approved" || pkg.status === "issued")
-          ? <button key="back" type="button" onClick={() => void backToDraft()} disabled={!!busy} className="pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2 disabled:opacity-50">Back to draft</button>
+          ? <button key="back" type="button" onClick={() => void backToDraft()} disabled={!!busy} className="pointer-coarse:min-h-11 pointer-coarse:-my-3 font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2 disabled:opacity-50">Back to draft</button>
           : null,
         st.forms ? <span key="forms" className="tabular-nums">{st.signed} of {st.forms} forms signed back</span> : null,
       ]} />}
@@ -865,13 +886,14 @@ export default function PackageBuilder({
           <Link2 aria-hidden className="w-4 h-4 text-[var(--color-text-muted)]" />
           <span className="text-[var(--color-text-muted)]">{pkg.status === "issued" ? "Crews send signed forms back from the QR on the cover, or this page:" : "Once printed, crews send signed forms back from the QR on the cover, or this page:"}</span>
           <a href={packageUrl(code)} target="_blank" rel="noreferrer" className="font-medium text-[var(--color-accent-text)] hover:underline" title={packageUrl(code)}>Open the package page</a>
-          <span className="basis-full text-caption text-[var(--color-text-muted)]">The QR opens {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r/… : no account needed. It shows this package only: where it stands, whether the copy is out of date, and whether each drawing is still current. Anyone signed in who can see this project also gets Open the latest in the app. Scans sent from it wait here for your review; the sender gives a name and company{(all.returns?.crew ? " and the crew code" : "")}. Once the package is filed it takes nothing more.{(pkg.qrVersion ?? 1) > 1 ? " Copies printed before the QR was last stopped are view-only." : ""}</span>
+          <span className="basis-full text-caption text-[var(--color-text-muted)]">No account needed. The QR shows where this package stands and whether a printed copy is out of date. Anything sent from it waits here until you accept it.{(pkg.qrVersion ?? 1) > 1 ? " Copies printed before the QR was last stopped can only look." : ""}</span>
           <button type="button" onClick={() => void navigator.clipboard?.writeText(packageUrl(code))} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">Copy the link</button>
           {desk && <span className="basis-full text-caption text-[var(--color-text-muted)]">On a computer: {packageUrl(code).replace(/^https?:\/\//, "").split("/")[0]}/r and the code <b className="font-semibold text-[var(--color-text)] whitespace-nowrap">{desk}</b>, printed under the QR. Filled-in PDFs dropped there sort themselves to their forms.</span>}
           {canManage && (
             <span className="inline-flex items-center gap-1.5">
-              <span className="text-[var(--color-text-muted)]">Crew code: {all.returns?.crew ? "on" : "off"}</span>
-              <button type="button" aria-expanded={security} onClick={() => setSecurity((v) => !v)} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">{all.returns?.crew ? "Change" : "Turn it on"}</button>
+              {all.returns?.crew ? <Lock aria-hidden className="w-4 h-4 text-[var(--state-released-text)]" /> : <LockOpen aria-hidden className="w-4 h-4 text-[var(--state-held-text)]" />}
+              <span className="text-[var(--color-text)]">{all.returns?.crew ? "Locked with a crew code" : "Open: no crew code"}</span>
+              <button type="button" aria-expanded={security} onClick={() => setSecurity((v) => !v)} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">QR security</button>
             </span>
           )}
           {canManage && pkg.status === "issued" && <button type="button" onClick={() => void stopQr()} className="min-h-9 pointer-coarse:min-h-11 font-medium text-[var(--state-overdue-text)] hover:underline">Stop the QR on printed copies</button>}
@@ -952,15 +974,26 @@ export default function PackageBuilder({
             </span>
           );
           // Its bill of materials: changed right here (beside its name; on a phone, on a line of its own under the row).
-          const bomToggle = it.formId && bomForm.has(it.formId) && bomLines && canManage && !filed ? (
-            <button type="button" onClick={() => setBomOpen((o) => (o === it.id ? null : it.id))} aria-expanded={bomOpen === it.id}
-              className="ui-press mt-0.5 -mx-2 px-2 inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)] whitespace-nowrap">
-              {bomOpen === it.id ? <ChevronUp aria-hidden className="w-4 h-4" /> : <ListPlus aria-hidden className="w-4 h-4" />}
-              {bomOpen === it.id ? "Done changing the list" : bomLines.length ? "Add or change items" : "Add items"}
-            </button>
+          // And the same lines on the Materials tab, one tap away (the two are one list).
+          const bomToggle = it.formId && bomForm.has(it.formId) && bomLines ? (
+            <span className="flex flex-wrap items-center gap-x-3">
+              {canManage && !filed && (
+                <button type="button" onClick={() => setBomOpen((o) => (o === it.id ? null : it.id))} aria-expanded={bomOpen === it.id}
+                  className="ui-press mt-0.5 -mx-2 px-2 inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)] whitespace-nowrap">
+                  {bomOpen === it.id ? <ChevronUp aria-hidden className="w-4 h-4" /> : <ListPlus aria-hidden className="w-4 h-4" />}
+                  {bomOpen === it.id ? "Done changing the list" : bomLines.length ? "Add or change items" : "Add items"}
+                </button>
+              )}
+              {pkg.wos.length > 0 && (
+                <a href={`/projects/${projectId}?tab=materials&wo=${encodeURIComponent(pkg.wos[0])}`}
+                  className="mt-0.5 inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline whitespace-nowrap">
+                  <ClipboardList aria-hidden className="w-4 h-4" />On the Materials tab
+                </a>
+              )}
+            </span>
           ) : null;
           const row = (
-            <li key={it.id}
+            <li key={it.id} data-pkg-item={it.id}
               draggable={canManage && !filed}
               onDragStart={() => setDrag(i)} onDragEnd={() => { setDrag(null); setOver(null); }}
               onDragOver={(e) => { if (drag === null) return; e.preventDefault(); setOver(i); }}
@@ -1137,7 +1170,7 @@ function Sheet({ title, sub, nav, footer, onClose, dismissable = true, onFiles, 
       <div className="px-5 sm:px-6 pt-4 pb-3 border-b border-[var(--color-border)] grid gap-2 shrink-0">
         <div className="flex items-start gap-3">
           <div className="flex-1 min-w-0">
-            <div className="text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Work package</div>
+            <div className="max-sm:hidden text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Work package</div>
             <h2 id="pb-title" className="font-display text-section font-semibold text-[var(--color-text)] truncate">{title}</h2>
             {sub && <p className="mt-0.5 text-body text-[var(--color-text-muted)]">{sub}</p>}
           </div>

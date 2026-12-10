@@ -14,12 +14,12 @@
 // Values go on the PDF with lib/formFields (fillFields / drawFields).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, PenLine, Trash2, X, Keyboard } from "lucide-react";
+import { Check, CheckCircle2, ChevronLeft, ChevronRight, LocateFixed, PenLine, Trash2, X, Keyboard } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input, Select, Textarea } from "@/components/ui/Field";
 import SignaturePad from "@/components/signatures/SignaturePad";
-import { isBlankValue, isSignature, isTruthy, sameValue, SIGNATURE_MAX, type FieldKind, type FillValue, type FormBox } from "@/lib/formFields";
+import { isBlankValue, isSignature, isTruthy, readingOrder, sameValue, SIGNATURE_MAX, type FieldKind, type FillValue, type FormBox } from "@/lib/formFields";
 
 /** A box on screen: a form's box with the key its value goes by (the field's
  *  name, or the package page's item and name). `placed`: put on the page
@@ -268,6 +268,115 @@ export function BoxLayer({ boxes, view, fill, active, onPick, onMove }: {
 
 const iconBtn = "w-11 h-11 shrink-0 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:opacity-40 disabled:pointer-events-none transition-colors";
 
+/** A box typed in: text, or a signature typed rather than drawn. */
+const typedIn = (g: FillGroup, v: FillValue | undefined, typing: string | null) =>
+  g.kind === "text" || (g.kind === "signature" && (typing === g.key || (typeof v === "string" && !!v && !isSignature(v))));
+
+/** One answer's control: a field to type in (with Today or the signer's
+ *  name to tap), a tick, its choices, or Sign. */
+function FieldControl({ g, fill, signer, id, typing, setTyping, input, onEnter, last, keep }: {
+  g: FillGroup;
+  fill: FormFill;
+  signer?: string;
+  /** The field's id (its label points at it; `${id}-l` is the label's). */
+  id: string;
+  typing: string | null;
+  setTyping: (key: string | null) => void;
+  input?: React.Ref<HTMLInputElement & HTMLTextAreaElement>;
+  /** Enter (Ctrl+Enter in a box of lines): on to the next one. */
+  onEnter: () => void;
+  /** The last one to type in: a phone's key says Done, not Next. */
+  last: boolean;
+  /** A press that keeps the field focused (the keyboard stays up). */
+  keep?: (e: React.PointerEvent) => void;
+}) {
+  const b = g.boxes[0];
+  const v = valueIn(fill.vals, b);
+  const str = typeof v === "string" && !isSignature(v) ? v : "";
+  const asText = typedIn(g, v, typing);
+  const max = b.maxLen && b.maxLen > 0 ? b.maxLen : 4000;
+  const chips: Array<{ label: string; value: string }> = [];
+  if (asText && b.date) chips.push({ label: "Today", value: today() });
+  if (asText && signer && NAME.test(g.label) && !b.date) chips.push({ label: signer, value: signer });
+
+  if (asText) {
+    return (
+      <div className="grid gap-1.5">
+        {b.multiline ? (
+          <Textarea ref={input} id={id} value={str} rows={3} className="max-h-40"
+            onChange={(e) => fill.set(g.key, e.target.value.slice(0, max))}
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); onEnter(); } }} />
+        ) : (
+          <Input ref={input} id={id} value={str} maxLength={max} autoComplete="off" enterKeyHint={last ? "done" : "next"}
+            inputMode={b.date ? "text" : undefined}
+            onChange={(e) => fill.set(g.key, e.target.value.slice(0, max))}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onEnter(); } }} />
+        )}
+        {(chips.length > 0 || g.kind === "signature") && (
+          <div className="flex flex-wrap gap-1.5">
+            {chips.map((c) => (
+              <button key={c.label} type="button" className="ui-chip" aria-pressed={str === c.value} onPointerDown={keep}
+                onClick={() => fill.set(g.key, c.value)}>{c.label}</button>
+            ))}
+            {g.kind === "signature" && (
+              <button type="button" className="ui-chip" onClick={() => { setTyping(null); fill.set(g.key, ""); fill.sign(g.key); }}>
+                <PenLine aria-hidden className="w-4 h-4" />Sign instead
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (g.kind === "check") {
+    const on = isTruthy(v);
+    return (
+      <button type="button" role="checkbox" aria-checked={on} aria-labelledby={`${id}-l`} onClick={() => fill.set(g.key, !on)}
+        className="w-full min-h-11 px-3 flex items-center gap-3 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] text-left hover:bg-[var(--color-surface-2)]">
+        <span aria-hidden className={`w-6 h-6 shrink-0 rounded-md border-2 grid place-items-center ${on ? "bg-[var(--color-main)] border-[var(--color-main)] text-white" : "border-[var(--color-border-control)]"}`}>
+          {on && <Check className="w-4 h-4" strokeWidth={3} />}
+        </span>
+        <span className="text-reading text-[var(--color-text)]">{on ? "Checked" : "Not checked"}</span>
+        <span className="ml-auto text-body text-[var(--color-text-muted)]">Tap to {on ? "clear" : "check"}</span>
+      </button>
+    );
+  }
+  if (g.kind === "radio") {
+    const opts = b.options?.length ? b.options : g.boxes.map((x) => x.option ?? "").filter(Boolean);
+    return (
+      <div role="radiogroup" aria-labelledby={`${id}-l`} className="flex flex-wrap gap-1.5">
+        {opts.map((o) => (
+          <button key={o} type="button" role="radio" aria-checked={v === o} className="ui-chip max-w-full"
+            onClick={() => fill.set(g.key, v === o ? "" : o)}>
+            {v === o && <Check aria-hidden className="w-4 h-4 shrink-0" />}<span className="truncate">{o}</span>
+          </button>
+        ))}
+      </div>
+    );
+  }
+  if (g.kind === "choice") {
+    return (
+      <Select id={id} value={typeof v === "string" ? v : ""} onChange={(e) => fill.set(g.key, e.target.value)}>
+        <option value="">Choose one</option>
+        {(b.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
+        {typeof v === "string" && v && !(b.options ?? []).includes(v) && <option value={v}>{v}</option>}
+      </Select>
+    );
+  }
+  // A signature: drawn with a finger, or typed.
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {/* eslint-disable-next-line @next/next/no-img-element -- a signature is a data URL the image optimizer can't take */}
+      {isSignature(v) && <img src={v} alt="Your signature" className="h-12 max-w-[55%] object-contain rounded-md border border-[var(--color-border)] bg-[#fff] px-2" />}
+      {v === true && <span className="w-full text-body text-[var(--color-text-muted)]">Signed on the form already. Sign again to put a new one in its place.</span>}
+      <Button variant="secondary" onClick={() => fill.sign(g.key)}><PenLine className="w-4 h-4" /> {isSignature(v) || v === true ? "Sign again" : "Sign"}</Button>
+      {isSignature(v)
+        ? <Button variant="ghost" onClick={() => fill.set(g.key, "")}>Clear</Button>
+        : <Button variant="ghost" onClick={() => setTyping(g.key)}><Keyboard className="w-4 h-4" /> Type it</Button>}
+    </div>
+  );
+}
+
 /** The open box: its name, where it is in the list, its control, Back and
  *  Next. Enter goes to the next box. Signing opens the pad. */
 export function FillBar({ fill, signer, onRemove, className = "" }: {
@@ -291,92 +400,15 @@ export function FillBar({ fill, signer, onRemove, className = "" }: {
   if (!g) return null;
   const b = g.boxes[0];
   const v = valueIn(fill.vals, b);
-  const str = typeof v === "string" && !isSignature(v) ? v : "";
   const last = fill.at === fill.groups.length - 1;
   const id = `fill-${fill.at}`;
-  const asText = g.kind === "text" || (g.kind === "signature" && (typing === g.key || (!!str && !isSignature(v))));
+  const asText = typedIn(g, v, typing);
   // Pressing Back or Next keeps the field focused (the keyboard stays up).
   const keep = (e: React.PointerEvent) => e.preventDefault();
-  const max = b.maxLen && b.maxLen > 0 ? b.maxLen : 4000;
-  const chips: Array<{ label: string; value: string }> = [];
-  if (asText && b.date) chips.push({ label: "Today", value: today() });
-  if (asText && signer && NAME.test(g.label) && !b.date) chips.push({ label: signer, value: signer });
-
-  let control: React.ReactNode;
-  if (asText) {
-    control = (
-      <div className="grid gap-1.5">
-        {b.multiline ? (
-          <Textarea ref={input} id={id} value={str} rows={3} className="max-h-40"
-            onChange={(e) => fill.set(g.key, e.target.value.slice(0, max))}
-            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); fill.next(); } }} />
-        ) : (
-          <Input ref={input} id={id} value={str} maxLength={max} autoComplete="off" enterKeyHint={last ? "done" : "next"}
-            inputMode={b.date ? "text" : undefined}
-            onChange={(e) => fill.set(g.key, e.target.value.slice(0, max))}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); fill.next(); } }} />
-        )}
-        {(chips.length > 0 || g.kind === "signature") && (
-          <div className="flex flex-wrap gap-1.5">
-            {chips.map((c) => (
-              <button key={c.label} type="button" className="ui-chip" aria-pressed={str === c.value} onPointerDown={keep}
-                onClick={() => fill.set(g.key, c.value)}>{c.label}</button>
-            ))}
-            {g.kind === "signature" && (
-              <button type="button" className="ui-chip" onClick={() => { setTyping(null); fill.set(g.key, ""); fill.sign(g.key); }}>
-                <PenLine aria-hidden className="w-4 h-4" />Sign instead
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  } else if (g.kind === "check") {
-    const on = isTruthy(v);
-    control = (
-      <button type="button" role="checkbox" aria-checked={on} aria-labelledby={`${id}-l`} onClick={() => fill.set(g.key, !on)}
-        className="w-full min-h-11 px-3 flex items-center gap-3 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] text-left hover:bg-[var(--color-surface-2)]">
-        <span aria-hidden className={`w-6 h-6 shrink-0 rounded-md border-2 grid place-items-center ${on ? "bg-[var(--color-main)] border-[var(--color-main)] text-white" : "border-[var(--color-border-control)]"}`}>
-          {on && <Check className="w-4 h-4" strokeWidth={3} />}
-        </span>
-        <span className="text-reading text-[var(--color-text)]">{on ? "Checked" : "Not checked"}</span>
-        <span className="ml-auto text-body text-[var(--color-text-muted)]">Tap to {on ? "clear" : "check"}</span>
-      </button>
-    );
-  } else if (g.kind === "radio") {
-    const opts = b.options?.length ? b.options : g.boxes.map((x) => x.option ?? "").filter(Boolean);
-    control = (
-      <div role="radiogroup" aria-labelledby={`${id}-l`} className="flex flex-wrap gap-1.5">
-        {opts.map((o) => (
-          <button key={o} type="button" role="radio" aria-checked={v === o} className="ui-chip max-w-full"
-            onClick={() => fill.set(g.key, v === o ? "" : o)}>
-            {v === o && <Check aria-hidden className="w-4 h-4 shrink-0" />}<span className="truncate">{o}</span>
-          </button>
-        ))}
-      </div>
-    );
-  } else if (g.kind === "choice") {
-    control = (
-      <Select id={id} value={typeof v === "string" ? v : ""} onChange={(e) => fill.set(g.key, e.target.value)}>
-        <option value="">Choose one</option>
-        {(b.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
-        {typeof v === "string" && v && !(b.options ?? []).includes(v) && <option value={v}>{v}</option>}
-      </Select>
-    );
-  } else {
-    // A signature: drawn with a finger, or typed.
-    control = (
-      <div className="flex flex-wrap items-center gap-2">
-        {/* eslint-disable-next-line @next/next/no-img-element -- a signature is a data URL the image optimizer can't take */}
-        {isSignature(v) && <img src={v} alt="Your signature" className="h-12 max-w-[55%] object-contain rounded-md border border-[var(--color-border)] bg-[#fff] px-2" />}
-        {v === true && <span className="w-full text-body text-[var(--color-text-muted)]">Signed on the form already. Sign again to put a new one in its place.</span>}
-        <Button variant="secondary" onClick={() => fill.sign(g.key)}><PenLine className="w-4 h-4" /> {isSignature(v) || v === true ? "Sign again" : "Sign"}</Button>
-        {isSignature(v)
-          ? <Button variant="ghost" onClick={() => fill.set(g.key, "")}>Clear</Button>
-          : <Button variant="ghost" onClick={() => setTyping(g.key)}><Keyboard className="w-4 h-4" /> Type it</Button>}
-      </div>
-    );
-  }
+  const control = (
+    <FieldControl g={g} fill={fill} signer={signer} id={id} typing={typing} setTyping={setTyping}
+      input={input} onEnter={fill.next} last={last} keep={keep} />
+  );
 
   return (
     <div role="region" aria-label="Fill in this box"
@@ -407,6 +439,94 @@ export function FillBar({ fill, signer, onRemove, className = "" }: {
           </button>
         )}
       </div>
+      {fill.signing && (
+        <SignDialog label={fill.groups.find((x) => x.key === fill.signing)?.label ?? "Signature"}
+          onClose={() => fill.sign(null)}
+          onDone={(png) => { const k = fill.signing!; fill.sign(null); setTyping(null); fill.set(k, png); }} />
+      )}
+    </div>
+  );
+}
+
+// ─── Every box as a list (a phone) ────────────────────────────────────────
+
+/** Every box on the form as a field with its name over it, in the order
+ *  they read on the form: big enough to fill in on a phone. */
+export function FillList({ fill, signer, onRemove, onShow }: {
+  fill: FormFill;
+  signer?: string;
+  onRemove?: (key: string) => void;
+  /** See this box where it sits on the form. */
+  onShow?: (key: string) => void;
+}) {
+  const [typing, setTyping] = useState<string | null>(null);
+  const list = useMemo(() => readingOrder(fill.groups), [fill.groups]);
+  const pages = useMemo(() => {
+    const by: Array<{ page: number; items: Array<{ g: FillGroup; i: number }> }> = [];
+    list.forEach((g, i) => {
+      const page = Math.min(...g.boxes.map((b) => b.page));
+      const last = by[by.length - 1];
+      if (last && last.page === page) last.items.push({ g, i }); else by.push({ page, items: [{ g, i }] });
+    });
+    return by;
+  }, [list]);
+  const typesAt = (i: number) => { const g = list[i]; return typedIn(g, valueIn(fill.vals, g.boxes[0]), typing) || g.kind === "choice"; };
+  let lastTyped = -1;
+  list.forEach((_, i) => { if (typesAt(i)) lastTyped = i; });
+  // Enter: on to the next box to type in (a tick or a choice is a tap), else the keyboard goes down.
+  const onEnter = (i: number) => {
+    for (let j = i + 1; j < list.length; j += 1) {
+      const el = document.getElementById(`fl-${j}`);
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: "center" });
+        return;
+      }
+    }
+    (document.activeElement as HTMLElement | null)?.blur();
+  };
+  return (
+    <div className="grid gap-4">
+      {pages.map(({ page, items }) => (
+        <section key={page} aria-label={pages.length > 1 ? `Page ${page + 1}` : undefined} className="grid gap-2.5">
+          {pages.length > 1 && <h3 className="text-body font-semibold text-[var(--color-text-muted)]">Page {page + 1}</h3>}
+          <ol className="grid gap-2.5">
+            {items.map(({ g, i }) => {
+              const b = g.boxes[0];
+              const v = valueIn(fill.vals, b);
+              const id = `fl-${i}`;
+              const asText = typedIn(g, v, typing);
+              const filled = g.kind !== "check" && !isBlankValue(v);
+              const hint = asText && b.date ? "A date" : asText && b.maxLen ? `Up to ${b.maxLen} letters` : null;
+              return (
+                <li key={g.key} data-field={g.key}
+                  className={`grid gap-2 rounded-xl border bg-[var(--color-surface)] px-3 py-2.5 ${filled ? "border-[var(--color-border)]" : "border-[var(--color-border-strong)]"}`}>
+                  <div className="flex items-start gap-1">
+                    <label htmlFor={asText || g.kind === "choice" ? id : undefined} id={`${id}-l`} className="min-w-0 flex-1 pt-2">
+                      <span className="block text-reading font-semibold text-[var(--color-text)] break-words">{g.label}</span>
+                      {hint && <span className="block text-caption text-[var(--color-text-muted)]">{hint}</span>}
+                    </label>
+                    {filled && <CheckCircle2 role="img" aria-label="Filled in" className="mt-2.5 w-5 h-5 shrink-0 text-[var(--state-released)]" />}
+                    {onShow && (
+                      <button type="button" className={iconBtn} aria-label={`See ${g.label} on the form`} title="See it on the form" onClick={() => onShow(g.key)}>
+                        <LocateFixed aria-hidden className="w-5 h-5" />
+                      </button>
+                    )}
+                  </div>
+                  <FieldControl g={g} fill={fill} signer={signer} id={id} typing={typing} setTyping={setTyping}
+                    onEnter={() => onEnter(i)} last={i >= lastTyped} />
+                  {b.placed && onRemove && (
+                    <button type="button" onClick={() => onRemove(g.key)}
+                      className="justify-self-start inline-flex items-center gap-1.5 min-h-11 px-1 text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
+                      <Trash2 aria-hidden className="w-4 h-4" />Take this box off the page
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </section>
+      ))}
       {fill.signing && (
         <SignDialog label={fill.groups.find((x) => x.key === fill.signing)?.label ?? "Signature"}
           onClose={() => fill.sign(null)}

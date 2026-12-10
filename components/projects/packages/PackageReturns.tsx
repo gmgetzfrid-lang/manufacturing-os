@@ -32,7 +32,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   ArrowLeft, BookOpen, Camera, CheckCircle2, ChevronRight, CircleAlert, Clock, ExternalLink, FileDown, FilePlus2, FileUp,
-  ImagePlus, LogIn, Monitor, PenLine, Search, Send, ShieldCheck, X,
+  ImagePlus, LogIn, Monitor, PenLine, Search, Send, ShieldCheck, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
@@ -111,7 +111,7 @@ type Step =
   | { at: "home" }
   | { at: "pick"; held?: { file: File; pages: number } | null; said?: string | null }
   | { at: "capture"; target: Target }
-  | { at: "check"; target: Target; files: File[]; pages?: number; said?: string | null; from?: "fill" }
+  | { at: "check"; target: Target; files: File[]; pages?: number; said?: string | null; from?: "fill"; pictures?: string[] }
   | { at: "sent"; items: Array<{ title: string; what: string }>; time: string }
   | { at: "computer" }
   | { at: "fill"; itemId?: string };
@@ -211,6 +211,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const [progress, setProgress] = useState<{ n: number; of: number; f: number; saving: boolean } | null>(null);
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [addName, setAddName] = useState("");
+  // The filled-in form's picture, bigger (to read it before it's sent).
+  const [bigPic, setBigPic] = useState(false);
   // Sent from this phone this visit (the home screen says so).
   const [sentHere, setSentHere] = useState<Array<{ title: string; time: string }>>([]);
   // A computer's drop-all: each file waits with its form until Send.
@@ -261,6 +263,15 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
 
   const toChoices = useRef(false);
   const choicesTop = useRef<HTMLDivElement>(null);
+  // Sent: the word is on screen (scrolled to, read out), and a phone gives a buzz.
+  const sentHead = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (step.at !== "sent") return;
+    try { navigator.vibrate?.(40); } catch { /* not every phone */ }
+    const el = sentHead.current;
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "center" });
+  }, [step]);
   // The first step, checked by the server (wrong codes count there).
   const unlock = useCallback(async (v: { name: string; company: string; crew: string }, quiet = false) => {
     setGate("checking"); setGateErr(null);
@@ -564,7 +575,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         <div>
           <label htmlFor="pr-crew" className={kitLabel}>Crew code</label>
           <input id="pr-crew" value={who.crew} onChange={(e) => saveWho({ ...who, crew: e.target.value.replace(/\D/g, "").slice(0, 6) })} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" className={`${kitField} tabular-nums tracking-widest`} aria-invalid={errField === "crew" || undefined} aria-describedby="pr-crew-hint" />
-          <p id="pr-crew-hint" className="mt-1 text-caption text-[var(--color-text-muted)]">From your project contact. It&apos;s the same for every package on this project.</p>
+          <p id="pr-crew-hint" className="mt-1 text-caption text-[var(--color-text-muted)]">No code? Ask your project contact. It&apos;s the same for every package on this project.</p>
         </div>
       )}
       {honeypot}
@@ -588,8 +599,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       <div className="flex items-start gap-2.5">
         <ShieldCheck aria-hidden className="w-6 h-6 mt-0.5 shrink-0 text-[var(--color-accent-text)]" />
         <div className="min-w-0">
-          <h2 className="text-section font-semibold text-[var(--color-text)]">Start here</h2>
-          <p className="text-body text-[var(--color-text-muted)]">Put in the crew code to see the latest package, send back forms, or fill them in here.</p>
+          <h2 className="text-section font-semibold text-[var(--color-text)]">Start here: the crew code</h2>
+          <p className="text-body text-[var(--color-text-muted)]">This project keeps its packages to the crew working them. Put in your name and the 6-digit crew code once; then you can see the latest package, send back forms, or fill them in here.</p>
         </div>
       </div>
       <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); if (ready) void unlock(who); else setGateErr({ text: who.name.trim().length < 2 ? "Put your name." : who.company.trim().length < 2 ? "Put your company." : "The crew code is 6 digits." , field: who.name.trim().length < 2 ? "name" : who.company.trim().length < 2 ? "company" : "crew" }); }}>
@@ -752,7 +763,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         {message && <Card>{message}</Card>}
         {/* No crew code on this project: say what that means, to the team and to the field. */}
         {!needCode && (view.inApp
-          ? <p className="text-body text-left text-[var(--color-ink-fg)]/90">Only your team sees this: there&apos;s no crew code on this project, so anyone with this QR can send scans, and nobody can see the package here. Set a crew code in the app (Work order packages, QR security).</p>
+          ? <p className="text-body text-left text-[var(--color-ink-fg)]/90">Only your team sees this: this project has no crew code. Anyone holding a printed copy can send scans (you check each one before it goes in), and nobody can open the package from this QR. To change that, turn on a crew code in the app: Work order packages, QR security.</p>
           : <p className="text-body text-left text-[var(--color-ink-fg)]/90">To see the latest package here, ask your project contact to set a crew code.</p>)}
         {sendOpen && forms.length > 0 && (
           <>
@@ -832,6 +843,25 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <button type="button" onClick={() => setStep({ ...step, said: null })} className="min-h-11 text-left text-body font-medium text-[var(--color-accent-text)] hover:underline">No, it&apos;s the {t.title}</button>
           </div>
         )}
+        {step.pictures && step.pictures.length > 0 ? (
+          // Filled in here: the form as it will go, to look over before it's sent.
+          <figure className="grid gap-1.5">
+            <figcaption className="flex flex-wrap items-center justify-between gap-x-3 text-body text-[var(--color-text)]">
+              <span>This is the filled-in form that goes. Look it over.</span>
+              <button type="button" onClick={() => setBigPic((b) => !b)} aria-pressed={bigPic}
+                className="inline-flex items-center gap-1.5 min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">
+                {bigPic ? <ZoomOut aria-hidden className="w-4 h-4" /> : <ZoomIn aria-hidden className="w-4 h-4" />}{bigPic ? "Fit it" : "See it bigger"}
+              </button>
+            </figcaption>
+            <div className="grid gap-2 max-h-[60vh] overflow-auto overscroll-contain rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2">
+              {step.pictures.map((src, i) => (
+                // eslint-disable-next-line @next/next/no-img-element -- a picture drawn on this phone (a data URL)
+                <img key={i} src={src} alt={`${t.title}, page ${i + 1}, filled in`} className={`h-auto bg-[#fff] shadow-sm ${bigPic ? "w-[240%] max-w-none" : "w-full"}`} />
+              ))}
+            </div>
+            {(step.pages ?? 0) > step.pictures.length && <p className="text-caption text-[var(--color-text-muted)]">The first {step.pictures.length} pages are shown; all of them go.</p>}
+          </figure>
+        ) : (
         <ul className="grid gap-1.5" aria-label="What you're sending">
           {step.files.map((f, i) => (
             <li key={`${f.name}-${i}`} className="flex items-center gap-3 min-w-0">
@@ -845,6 +875,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             </li>
           ))}
         </ul>
+        )}
         {add ? (
           <div>
             <label htmlFor="pr-add" className={kitLabel}>What are they?</label>
@@ -854,7 +885,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <input id="pr-add" value={addName} onChange={(e) => setAddName(e.target.value.slice(0, 120))} placeholder="e.g. Hydro test chart" className={kitField} />
           </div>
         ) : (
-          <p className="rounded-lg bg-[var(--color-surface-2)] px-3 py-2 text-reading text-[var(--color-text)]">It goes in as <b className="font-semibold">{words.what}</b>, {words.place}.</p>
+          <p className="rounded-lg bg-[var(--color-surface-2)] px-3 py-2 text-reading text-[var(--color-text)]">It goes in as <b className="font-semibold">{words.what}</b>, {words.place}, once the project team accepts it.</p>
         )}
         {ready && !editWho ? (
           <p className="text-body text-[var(--color-text-muted)]">From {who.name}, {who.company}. <button type="button" onClick={() => setEditWho(true)} className="min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">Change</button></p>
@@ -872,11 +903,14 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           </div>
         ) : null}
         {message}
-        <Button className="w-full" loading={busy} disabled={busy || !step.files.length || (add && !addName.trim()) || !!coded && step.said !== null}
-          onClick={() => { setEditWho(false); void sendFiles(t, step.files, add ? addName : undefined); }}>
-          <Send className="w-4 h-4" /> {busy ? "Sending" : step.files.length > 1 ? `Send all ${step.files.length}` : "Send it"}
-        </Button>
-        <p className="text-caption text-[var(--color-text-muted)]">Nothing goes in the package until the project team accepts it. They&apos;re told the moment it arrives.</p>
+        {/* The one button that sends: pinned to the foot of the screen while this step is open, so it's never hunted for. */}
+        <div className="sticky bottom-0 z-10 -mx-5 -mb-5 px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] rounded-b-xl bg-[var(--color-surface)] border-t border-[var(--color-border)] grid gap-1.5">
+          <Button className="w-full" loading={busy} disabled={busy || !step.files.length || (add && !addName.trim()) || !!coded && step.said !== null}
+            onClick={() => { setEditWho(false); void sendFiles(t, step.files, add ? addName : undefined); }}>
+            <Send className="w-4 h-4" /> {busy ? "Sending" : step.files.length > 1 ? `Send all ${step.files.length} to the project team` : "Send to the project team"}
+          </Button>
+          <p className="text-caption text-[var(--color-text-muted)]">Nothing has gone yet. It goes when you press Send, and the next screen says Sent.</p>
+        </div>
       </StepCard>
     );
   } else if (step.at === "sent") {
@@ -884,8 +918,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       <Card>
         <div className="text-center grid justify-items-center gap-2 py-2">
           <CheckCircle2 aria-hidden className="w-16 h-16 text-[var(--state-released)] animate-in zoom-in duration-300" strokeWidth={2.25} />
-          <h2 tabIndex={-1} ref={(el) => el?.focus({ preventScroll: true })} className="text-[28px] leading-tight font-bold text-[var(--color-text)] outline-none">Sent</h2>
+          <h2 tabIndex={-1} ref={sentHead} className="text-[28px] leading-tight font-bold text-[var(--color-text)] outline-none">Sent</h2>
           <p className="text-reading text-[var(--color-text)]">The project team has it. They were told at {step.time}.</p>
+          {who.name && who.company && <p className="text-body text-[var(--color-text-muted)]">From {who.name}, {who.company}.</p>}
         </div>
         <ul className="grid gap-1.5">
           {step.items.map((x, i) => (
@@ -897,8 +932,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         </ul>
         <p className="text-body text-[var(--color-text-muted)]">What happens next: someone on the project team checks it and accepts it into the package. Until then it shows here as &quot;Sent, waiting for the project team&quot;. You don&apos;t need to send it again.</p>
         <div className="grid gap-2">
-          <Button className="w-full" onClick={() => { setMsg(null); setStep({ at: "pick" }); }}><Camera className="w-4 h-4" /> Send another page</Button>
-          <Button variant="secondary" className="w-full" onClick={() => { setMsg(null); setStep({ at: "home" }); }}>Done</Button>
+          <Button className="w-full" onClick={() => { setMsg(null); setStep({ at: "home" }); }}>Done, back to the package</Button>
+          <Button variant="secondary" className="w-full" onClick={() => { setMsg(null); setStep({ at: "pick" }); }}><Camera className="w-4 h-4" /> Send another page</Button>
         </div>
       </Card>
     );
@@ -968,7 +1003,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     const form = step.itemId ? forms.find((f) => f.id === step.itemId) : undefined;
     work = (
       <StepCard n={1} of={3} title="Which form?" onBack={() => { setMsg(null); setStep({ at: "home" }); }}>
-        <p className="text-body text-[var(--color-text-muted)]">It opens on this phone. Type in its boxes and sign with your finger; you check it before it&apos;s sent.</p>
+        <p className="text-body text-[var(--color-text-muted)]">It opens as a list of its boxes to fill in, and you sign with your finger. You see the finished form before anything is sent.</p>
         <ul className="grid gap-1.5">
           {forms.map((f) => (
             <li key={f.id}>
@@ -995,7 +1030,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           draft={draftOf(form.id)}
           onDraft={(d) => setDraft(form.id, d)}
           onBack={() => { setMsg(null); setStep(forms.length > 1 ? { at: "fill" } : { at: "home" }); }}
-          onDone={(pdf) => { setMsg(null); setStep({ at: "check", target: targetOf(form), files: [pdfFile(pdf, form.title)], said: "Filled in on this phone. Look it over, then send it.", from: "fill" }); }} />
+          onDone={(pdf, pictures) => { setMsg(null); setStep({ at: "check", target: targetOf(form), files: [pdfFile(pdf, form.title)], said: null, from: "fill", pictures }); }} />
       );
     }
   }

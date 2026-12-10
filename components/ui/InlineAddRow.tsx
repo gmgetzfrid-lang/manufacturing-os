@@ -38,16 +38,20 @@ export interface AddField {
  *  header row"). */
 export type AddResult = void | string | { ok: boolean; text: string };
 
-export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", what = "line", disabled, disabledWhy, draftKey, wrap = false }: {
+export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", what = "line", disabled, disabledWhy, draftKey, wrap = false, ownRow = false }: {
   /** Many boxes: wrap onto more lines at every width, not one long row. */
   wrap?: boolean;
+  /** The button on a row of its own under the boxes. Beside the last box it
+   *  read as adding to that box ("Add" next to a name: another name?). */
+  ownRow?: boolean;
   fields: AddField[];
   /** Save one line. Throw (or return a message) to keep the boxes as typed. */
   onAdd: (values: Record<string, string>) => Promise<AddResult>;
   /** Lines pasted from a spreadsheet, each split into its cells, in the
    *  order of `fields`. Without it, a paste is plain text. */
   onPasteRows?: (rows: string[][]) => Promise<AddResult>;
-  addLabel?: string;
+  /** The button's words; from what's typed when it depends on it ("Add to WO 1001"). */
+  addLabel?: string | ((values: Record<string, string>) => string);
   /** The word for one line in messages ("material", "punch item"). */
   what?: string;
   disabled?: boolean;
@@ -100,12 +104,23 @@ export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", wha
     } finally { setBusy(false); }
   };
 
+  const label = typeof addLabel === "function" ? addLabel(v) : addLabel;
+  const button = (
+    <button
+      type="submit"
+      disabled={disabled || busy}
+      className={`ui-press shrink-0 inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 ${ownRow ? "max-sm:w-full min-w-0" : ""}`}
+    >
+      <Plus aria-hidden className="w-4 h-4 shrink-0" /> <span className="truncate">{busy ? "Adding" : label}</span>
+    </button>
+  );
+
   return (
     <div>
       <form
         onSubmit={(e) => { e.preventDefault(); void add(); }}
         className={`flex flex-wrap ${wrap ? "gap-x-2 gap-y-3" : "sm:flex-nowrap gap-2"} items-end`}
-        aria-label={`Add a ${what}`}
+        aria-label={`Add ${/^[aeiou]/i.test(what) ? "an" : "a"} ${what}`}
       >
         {fields.map((f, i) => (
           <label key={f.key} className={`flex flex-col gap-1 min-w-0 ${f.width ?? (i === 0 ? "flex-1 min-w-[12rem]" : "w-full sm:w-36")}`}>
@@ -140,13 +155,11 @@ export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", wha
             {f.list?.length ? <datalist id={`${id}-${f.key}`}>{f.list.map((o) => <option key={o} value={o} />)}</datalist> : null}
           </label>
         ))}
-        <button
-          type="submit"
-          disabled={disabled || busy}
-          className="ui-press shrink-0 inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"
-        >
-          <Plus aria-hidden className="w-4 h-4" /> {busy ? "Adding" : addLabel}
-        </button>
+        {ownRow ? (
+          <div className="basis-full flex">
+            {button}
+          </div>
+        ) : button}
       </form>
       <p role={note && !note.ok ? "alert" : "status"} className={`min-h-5 mt-1 text-body ${note && !note.ok ? "font-medium text-[var(--state-overdue-text)]" : "text-[var(--color-text-muted)]"}`}>
         {disabled && disabledWhy ? disabledWhy

@@ -3,9 +3,11 @@
 // ReturnsSecurity - how a project's packages take scans from outside: the
 // crew code, the day sending closes, and what came in or was refused. Opened
 // from the packages bar (QR security) and from inside a package, by its QR.
+// It leads with the answer (locked or open), then one short line per guard:
+// a paragraph listing every guard at once wasn't understood.
 
 import React, { useState } from "react";
-import { ShieldCheck } from "lucide-react";
+import { Check, ChevronRight, Copy, Lock, LockOpen, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
@@ -37,39 +39,80 @@ export default function ReturnsSecurity({ projectId, all, onClose }: { projectId
   React.useEffect(() => { void call({ action: "activity" }).then((b) => setAct(b as never), () => setAct(null)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const WORD: Record<string, string> = { send: "sent", bad_code: "bad or made-up codes", bad_crew_code: "wrong crew codes", bad_file: "files refused", limited: "over a limit", blocked: "blocked", bot: "robots" };
   const sum = (c: Record<string, number>) => Object.entries(c).map(([k, n]) => `${n} ${WORD[k] ?? k}`).join(" · ") || "nothing";
+  const on = !!r.crew;
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    if (!shownCode) return;
+    try { await navigator.clipboard.writeText(shownCode); setCopied(true); window.setTimeout(() => setCopied(false), 2000); } catch { /* the code is on screen to write down */ }
+  };
+  const head = "text-body font-semibold text-[var(--color-text)]";
+  const say = "text-body text-[var(--color-text-muted)]";
   return (
-    <div className="grid gap-3 rounded-lg border border-[var(--color-border)] p-3">
+    <div className="grid gap-4 rounded-lg border border-[var(--color-border)] p-3">
       <div className="flex items-center gap-2">
         <ShieldCheck aria-hidden className="w-4 h-4 text-[var(--color-text-muted)]" />
         <h3 className="flex-1 text-reading font-semibold text-[var(--color-text)]">QR security</h3>
         <Button variant="ghost" onClick={onClose}>Done</Button>
       </div>
-      <p className="text-body text-[var(--color-text-muted)]">Anyone holding a printed package can look at it. Scans they send wait for your review, with their name and company. The server limits how much one phone, one sheet and the project can send, blocks a network that keeps failing, pauses a sheet being flooded and tells you, and rebuilds every file as a clean PDF.</p>
 
-      <div className="grid gap-1.5">
-        <div className="text-body font-medium text-[var(--color-text)]">Crew code {r.crew ? <span className="font-normal text-[var(--color-text-muted)]">· on since {new Date(r.crew.setAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span> : <span className="font-normal text-[var(--color-text-muted)]">· off</span>}</div>
-        <p className="text-caption text-[var(--color-text-muted)]">A 6-digit code asked before anything is sent from a QR or a returns link, one code for every package in this project. People type it once on their phone. Give it out in person or by text; it&apos;s never printed. Only its fingerprint is kept, so a new code is made rather than shown again; the old one stops working.</p>
+      {/* The answer first: is it locked? (The owner didn't follow a paragraph of guards.) */}
+      <div role="status" className={`flex items-start gap-2.5 rounded-lg px-3 py-2.5 ${on ? "bg-[color-mix(in_srgb,var(--state-released)_12%,transparent)]" : "bg-[color-mix(in_srgb,var(--state-held)_14%,transparent)]"}`}>
+        {on ? <Lock aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--state-released-text)]" /> : <LockOpen aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--state-held-text)]" />}
+        <p className="text-reading text-[var(--color-text)]">
+          {on
+            ? <><b className="font-semibold">Locked with a crew code.</b> Only people you give the code to can open the package or send forms from its QR.</>
+            : <><b className="font-semibold">Open: no crew code.</b> Anyone holding a printed copy can send scans from its QR. Nobody can open the package from it.</>}
+        </p>
+      </div>
+
+      <section className="grid gap-1.5" aria-label="Crew code">
+        <h4 className={head}>Crew code {on ? <span className="font-normal text-[var(--color-text-muted)]">· on since {new Date(r.crew!.setAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span> : <span className="font-normal text-[var(--color-text-muted)]">· off</span>}</h4>
+        <p className={say}>6 digits you give your crew in person or by text. They type it once on their phone. It&apos;s never printed, and it&apos;s the same for every package on this project.</p>
         {shownCode && (
-          <div role="status" className="rounded-md bg-[var(--color-surface-2)] px-3 py-2">
-            <div className="text-caption text-[var(--color-text-muted)]">The crew code (shown this once)</div>
-            <div className="font-display text-title font-bold tabular-nums tracking-[0.2em] text-[var(--color-text)]">{shownCode}</div>
+          <div role="status" className="rounded-md bg-[var(--color-surface-2)] px-3 py-2 grid gap-1">
+            <div className="text-caption text-[var(--color-text-muted)]">The crew code. Copy it or write it down now: it&apos;s shown only this once.</div>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="font-display text-title font-bold tabular-nums tracking-[0.2em] text-[var(--color-text)]">{shownCode}</div>
+              <Button variant="secondary" onClick={() => void copy()}>{copied ? <><Check className="w-4 h-4" /> Copied</> : <><Copy className="w-4 h-4" /> Copy</>}</Button>
+            </div>
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" loading={busy === "code"} disabled={!!busy} onClick={() => void run("code", { action: "crew-new" }, (b) => setShownCode(String(b.code)))}>{r.crew ? "Make a new code" : "Turn on a crew code"}</Button>
-          {r.crew && <Button variant="ghost" disabled={!!busy} onClick={() => void run("off", { action: "crew-off" }, () => setShownCode(null))}>Turn it off</Button>}
+          <Button variant="secondary" loading={busy === "code"} disabled={!!busy} onClick={() => void run("code", { action: "crew-new" }, (b) => setShownCode(String(b.code)))}>{on ? "Make a new code" : "Turn on a crew code"}</Button>
+          {on && <Button variant="ghost" disabled={!!busy} onClick={() => void run("off", { action: "crew-off" }, () => setShownCode(null))}>Turn it off</Button>}
         </div>
-      </div>
+        {on && <p className="text-caption text-[var(--color-text-muted)]">A new code stops the old one at once. The app keeps only a fingerprint of it, so it can&apos;t show you the old one again.</p>}
+      </section>
 
-      <form className="grid gap-1.5" onSubmit={(e) => { e.preventDefault(); void run("until", { action: "send-until", sendUntil: until || null }); }}>
+      <section className="grid gap-1" aria-label="You check everything first">
+        <h4 className={head}>You check everything first</h4>
+        <p className={say}>Nothing sent from a QR changes a package until someone on the team accepts it. Each send shows who sent it, with their company.</p>
+      </section>
+
+      <form className="grid gap-1.5" aria-label="When sending stops" onSubmit={(e) => { e.preventDefault(); void run("until", { action: "send-until", sendUntil: until || null }); }}>
+        <h4 className={head}>When sending stops</h4>
         <label htmlFor="rs-until" className={labelCls}>Sending closes after (optional)</label>
         <div className="flex flex-wrap items-center gap-2">
           <input id="rs-until" type="date" value={until} onChange={(e) => setUntil(e.target.value)} className={`${fieldCls} !w-auto`} />
           <Button type="submit" variant="secondary" loading={busy === "until"} disabled={!!busy || until === (r.sendUntil ?? "")}>Save</Button>
           {r.sendUntil && <span className="text-caption text-[var(--color-text-muted)]">Now: closes after {r.sendUntil}.</span>}
         </div>
-        <p className="text-caption text-[var(--color-text-muted)]">Sending also stops for a package once it&apos;s filed. To stop one sheet now, open the package: Stop the QR on printed copies.</p>
+        <p className="text-caption text-[var(--color-text-muted)]">It also stops for a package once it&apos;s filed. To stop one printed copy now, open its package and press Stop the QR.</p>
       </form>
+
+      <details className="group/g rounded-lg border border-[var(--color-border)]">
+        <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden flex items-center gap-2 min-h-11 px-3 rounded-lg hover:bg-[var(--color-surface-2)]">
+          <ChevronRight aria-hidden className="ui-chevron w-4 h-4 shrink-0 text-[var(--color-text-muted)] group-open/g:rotate-90" />
+          <span className={head}>What the app does on its own</span>
+        </summary>
+        <ul className="px-3 pb-3 pt-1 grid gap-1 list-disc pl-8 text-body text-[var(--color-text-muted)]">
+          <li>Caps how much one phone, one sheet and the project can send.</li>
+          <li>Blocks a network that keeps trying wrong codes.</li>
+          <li>Pauses a sheet that&apos;s being flooded, and tells you.</li>
+          <li>Rebuilds every file as a clean PDF before anyone opens it.</li>
+          <li>Links that open the package last 10 minutes.</li>
+        </ul>
+      </details>
 
       <div className="grid gap-1">
         <div className="text-body font-medium text-[var(--color-text)]">What came in</div>

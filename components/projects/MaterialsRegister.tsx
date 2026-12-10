@@ -17,7 +17,7 @@
 // answered in 24 hours shows in red until it is.
 
 import { Card } from "@/components/ui/PageHero";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SubTabs } from "@/components/projects/SubTabs";
 import { ChevronDown, ChevronRight, CircleAlert, Loader2, Package, Plus, Search, Trash2 } from "lucide-react";
 import DropZone from "@/components/ui/DropZone";
@@ -26,7 +26,7 @@ import type { Milestone } from "@/types/schema";
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import {
-  OWNER_WORD, QUESTION_LIMIT_H, STATUSES, STATUS_WORD, ageWord, arrived, blankMaterial, closed, deleteMaterial, late, listMaterials, nextStatus,
+  OWNER_WORD, QUESTION_LIMIT_H, STATUSES, STATUS_WORD, ageWord, arrived, blankMaterial, closed, deleteMaterial, late, listMaterials, nextStatus, onMaterialsChanged,
   parseDay, pastedLines, questionAgeH, questionOpen, specIncomplete, statusAllowed, summarize, verifyDate, VERIFY_LEAD_DAYS,
   type Material, type MaterialFields, type MaterialKind, type MaterialStatus, type NewLine, type SavedMaterial, CORRECTION_KIND_WORD, CORRECTION_CAUSE_WORD, newCorrectionId, type Correction, type CorrectionKind, type CorrectionCause, type CorrectedFields,
 } from "@/lib/materials";
@@ -168,10 +168,22 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const now = useMemo(() => Date.now(), [rows]);
   const me = useMemo(() => ({ id: actor.uid, name: actor.email }), [actor.uid, actor.email]);
 
+  const loadedAt = useRef(0);
   const load = useCallback(() => {
+    loadedAt.current = Date.now();
     listMaterials(projectId).then((r) => { setRows(r.rows); setCrewColumn(r.crewColumn); }).catch((e) => { setErr(sayError(e)); setRows((o) => o ?? []); });
   }, [projectId]);
   useEffect(() => { load(); }, [load]);
+  // One list, both ways: a line saved on a package's bill of materials (or in
+  // another browser tab) shows here without a reload; back on this tab after
+  // a while away, it's read again.
+  useEffect(() => {
+    let soon = 0;
+    const stop = onMaterialsChanged((id) => { if (id !== projectId) return; window.clearTimeout(soon); soon = window.setTimeout(load, 400); });
+    const back = () => { if (document.visibilityState === "visible" && Date.now() - loadedAt.current > 30_000) load(); };
+    document.addEventListener("visibilitychange", back);
+    return () => { stop(); window.clearTimeout(soon); document.removeEventListener("visibilitychange", back); };
+  }, [projectId, load]);
   // Who each save told (lib/materialNotices): said once for a burst of
   // saves (a paste, an import), not once a line.
   const { showToast } = useToast();
@@ -251,6 +263,43 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     const t2 = setTimeout(() => setLit(null), 2_500);
     return () => { clearTimeout(t1); clearTimeout(t2); };
   }, [wantLine, rows, canManage]);
+  // From a package ("On the Materials tab", ?wo=<number>): that work order
+  // opened, scrolled to and lit; with nothing listed yet, its add row open.
+  const [litWo, setLitWo] = useState<string | null>(null);
+  const [wantWo, setWantWo] = useState<string | null>(null);
+  useEffect(() => {
+    const wo = new URLSearchParams(window.location.search).get("wo");
+    if (wo) setWantWo(wo);
+  }, []);
+  useEffect(() => {
+    if (!wantWo || !rows) return;
+    const k = woKey(wantWo);
+    const g = groups.find((x) => x.key === k);
+    const onScope = scopeItems.some((x) => woKey(x.wo) === k);
+    if (!g && !onScope && !scopeItems.length) return; // the scope may still be on its way
+    setWantWo(null);
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.delete("wo");
+      window.history.replaceState(window.history.state, "", u.href);
+    } catch { /* a convenience */ }
+    if (!g && !onScope) return;
+    setFilter("all"); setQ(""); setPhaseId(null);
+    if (g) {
+      setShut((o) => { const n = new Set(o); n.delete(k); return n; });
+      if (g.allInHand) setShowInHand(true);
+    } else {
+      setShowNone(true);
+      if (canManage) setAddingTo(k);
+    }
+    setLitWo(k);
+    const t1 = setTimeout(() => {
+      const el = [...document.querySelectorAll<HTMLElement>(`[data-wo="${CSS.escape(k)}"]`)].find((x) => x.offsetParent !== null);
+      el?.scrollIntoView({ block: "start", behavior: "smooth" });
+    }, 200);
+    const t2 = setTimeout(() => setLitWo(null), 2_500);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [wantWo, rows, groups, scopeItems, canManage]);
   const owners = useMemo(() => [...new Set([...people, ...(rows ?? []).flatMap((r) => [r.owner.trim(), r.crewOwner.trim()]).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [rows, people]);
   // The work orders a line can go on: the scope's (by number, with what each
   // is), then any on the schedule the scope doesn't have.
@@ -450,7 +499,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     const pkgKey = x ? pkgOf.get(x.wo) : undefined;
     const what = x ? [x.tag && x.equipmentName ? `${x.tag} ${x.equipmentName}` : x.tag || x.equipmentName, x.what].filter(Boolean).join(" · ") : "";
     return (
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 sm:pl-2 sm:pr-5 py-2 bg-[var(--color-surface-2)]">
+      <div data-wo={g.key} className={`scroll-mt-24 flex flex-wrap items-center gap-x-4 gap-y-1 px-3 sm:pl-2 sm:pr-5 py-2 transition-colors ${litWo && litWo === g.key ? "bg-[var(--color-accent-soft)]" : "bg-[var(--color-surface-2)]"}`}>
         <button type="button" aria-expanded={!isShut} onClick={() => setShut((o) => { const n = new Set(o); if (n.has(g.key)) n.delete(g.key); else n.add(g.key); return n; })}
           className="min-w-0 flex-1 basis-72 flex items-start gap-1.5 text-left min-h-10 pointer-coarse:min-h-11 py-1">
           <ChevronDown aria-hidden className={`ui-chevron w-4 h-4 mt-0.5 shrink-0 text-[var(--color-text-muted)] ${isShut ? "-rotate-90" : ""}`} />
@@ -464,18 +513,28 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
           {g.late.length > 0 && <span className={`font-semibold ${red}`}>{g.late.length} delinquent</span>}
           <span className={g.allInHand ? "text-[var(--state-released-text)] font-medium" : "text-[var(--color-text)]"}>{g.inHand} of {g.live} in hand</span>
           {g.needBy && !g.allInHand && <span className={muted}>need-by {dateWord(g.needBy)}</span>}
-          {pkgKey && built[pkgKey] && <a href={`/projects/${projectId}?tab=plan&package=${encodeURIComponent(pkgKey)}`} className={link}><Package aria-hidden className="w-4 h-4" />Package</a>}
-          {canManage && g.key && <button type="button" onClick={() => setAddingTo((o) => (o === g.key ? null : g.key))} aria-expanded={addingTo === g.key} className={link}><Plus aria-hidden className="w-4 h-4" />Add an item</button>}
+          {pkgKey && built[pkgKey] && <a href={`/projects/${projectId}?tab=plan&package=${encodeURIComponent(pkgKey)}&bom=1`} className={link} title="Open its package at the bill of materials: the same lines"><Package aria-hidden className="w-4 h-4" />In its package</a>}
         </span>
       </div>
     );
   };
+  const woName = (wo: string, key: string) => (key.startsWith("t:") ? wo : `WO ${wo}`);
+  // Adding to one work order: under its lines (where the next line goes),
+  // the button saying where it goes. In the heading, by the owners, "Add an
+  // item" read as adding a person.
   const addTo = (wo: string, key: string) => (
-    <div className="px-4 sm:px-5 py-3 border-b border-[var(--color-border)]">
-      <InlineAddRow wrap fields={WO_ADD_FIELDS} what="item" draftKey={`materials-add:${projectId}:${key}`}
+    <div className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface)]">
+      <p className={`${groupHead} mb-2`}>New item for {woName(wo, key)}</p>
+      <InlineAddRow wrap ownRow fields={WO_ADD_FIELDS} what="item" addLabel={`Add to ${woName(wo, key)}`} draftKey={`materials-add:${projectId}:${key}`}
         onAdd={(v) => onAdd({ ...v, workOrder: wo, kind: v.kind || "material" })} />
       <button type="button" onClick={() => setAddingTo(null)} className={`${link} mt-1`}>Done adding</button>
     </div>
+  );
+  const addRow = (g: WoMaterials) => !canManage || !g.key ? null : addingTo === g.key ? addTo(g.wo, g.key) : (
+    <button type="button" onClick={() => setAddingTo(g.key)}
+      className="w-full flex items-center gap-2 min-h-11 px-4 sm:px-5 border-t border-[var(--color-border)] text-left text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]">
+      <Plus aria-hidden className="w-4 h-4 shrink-0" />Add an item to {woName(g.wo, g.key)}
+    </button>
   );
 
   // The add row's boxes: stacked on a phone, side by side from a small
@@ -576,8 +635,8 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
             {listedWos.map(({ g, lines }) => (
               <tbody key={g.key || "none"} aria-label={g.key ? `Work order ${g.wo}` : "No work order"}>
                 <tr><th colSpan={COLS.length} scope="rowgroup" className="p-0 text-left font-normal border-b border-[var(--color-border)]">{woHead(g)}</th></tr>
-                {addingTo === g.key && <tr><td colSpan={COLS.length} className="p-0">{addTo(g.wo, g.key)}</td></tr>}
                 {!(shut.has(g.key) && !narrowed) && lines.map(lineRow)}
+                {!(shut.has(g.key) && !narrowed) && canManage && g.key && <tr><td colSpan={COLS.length} className="p-0 border-b border-[var(--color-border)]">{addRow(g)}</td></tr>}
               </tbody>
             ))}
           </table>
@@ -588,8 +647,8 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
           {listedWos.map(({ g, lines }) => (
             <section key={g.key || "none"} aria-label={g.key ? `Work order ${g.wo}` : "No work order"} className="border-b border-[var(--color-border)]">
               {woHead(g)}
-              {addingTo === g.key && addTo(g.wo, g.key)}
               {!(shut.has(g.key) && !narrowed) && <ul className="divide-y divide-[var(--color-border)]">{lines.map(lineCard)}</ul>}
+              {!(shut.has(g.key) && !narrowed) && addRow(g)}
             </section>
           ))}
         </div>
@@ -608,19 +667,19 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
       {/* The scope's work orders with nothing listed yet: each can get its items here. */}
       {!narrowed && noMaterial.length > 0 && (
         <div className="px-4 sm:px-5 py-1.5 border-t border-[var(--color-border)]">
-          <button type="button" onClick={() => setShowNone((v) => !v)} aria-expanded={showNone} className={`${link} !text-[var(--color-text-muted)]`}>
-            <ChevronRight aria-hidden className={`w-4 h-4 transition-transform ${showNone ? "rotate-90" : ""}`} />
-            {noMaterial.length} work order{noMaterial.length === 1 ? "" : "s"} on the scope with no material listed
+          <button type="button" onClick={() => setShowNone((v) => !v)} aria-expanded={showNone} className={`${link} !whitespace-normal text-left !text-[var(--color-text-muted)]`}>
+            <ChevronRight aria-hidden className={`w-4 h-4 shrink-0 transition-transform ${showNone ? "rotate-90" : ""}`} />
+            <span>{noMaterial.length} work order{noMaterial.length === 1 ? "" : "s"} on the scope with no material listed</span>
           </button>
           {showNone && (
             <ul className="pb-2 grid">
               {noMaterial.map((x) => {
                 const k = woKey(x.wo);
                 return (
-                  <li key={k} className="border-t border-[var(--color-border)] first:border-t-0">
+                  <li key={k} data-wo={k} className={`scroll-mt-24 border-t border-[var(--color-border)] first:border-t-0 transition-colors ${litWo === k ? "bg-[var(--color-accent-soft)]" : ""}`}>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
                       <span className="min-w-0 flex-1 basis-64 text-body"><b className="font-semibold tabular-nums">WO {x.wo}</b> <span className={muted}>{[x.tag, x.what].filter(Boolean).join(" · ")}</span></span>
-                      {canManage && <button type="button" onClick={() => setAddingTo((o) => (o === k ? null : k))} aria-expanded={addingTo === k} className={link}><Plus aria-hidden className="w-4 h-4" />Add items</button>}
+                      {canManage && <button type="button" onClick={() => setAddingTo((o) => (o === k ? null : k))} aria-expanded={addingTo === k} className={link}><Plus aria-hidden className="w-4 h-4" />Add items to WO {x.wo}</button>}
                     </div>
                     {addingTo === k && addTo(x.wo, k)}
                   </li>
@@ -635,10 +694,11 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
       {canManage && (
         <div className="px-4 sm:px-5 pt-3 pb-1 border-t border-[var(--color-border)]">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
-            <h3 className={groupHead}>Add a line</h3>
+            <h3 className={groupHead}>Add a line to any work order</h3>
             <KindSwitch value={kind} onChange={setKind} />
           </div>
-          <InlineAddRow wrap fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="line" draftKey={`materials-add:${projectId}`} />
+          <InlineAddRow wrap ownRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="line" draftKey={`materials-add:${projectId}`}
+            addLabel={(v) => (v.workOrder ? `Add to WO ${v.workOrder}` : "Add to the register (no work order yet)")} />
           {canEditKit && <BomOnPackages orgId={orgId} projectId={projectId} projectName={projectName} actorEmail={actor.email ?? undefined} />}
           <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan) => {
             for (const a of plan.add) {
@@ -988,8 +1048,10 @@ export function BomEditor({ orgId, projectId, wos, phases, actor, lines, onChang
       {said && <p role="status" className="text-body text-[var(--state-released-text)]">{said}</p>}
       {held.map((h) => <p key={h} role="status" className="text-body text-[var(--state-held-text)]">{h}</p>)}
       <div>
-        <p className={`${groupHead} mb-1`}>Add an item</p>
-        <InlineAddRow wrap fields={fields} what="item" draftKey={`bom-add:${projectId}:${wos[0] ?? ""}`} onAdd={onAdd} />
+        <p className={`${groupHead} mb-1`}>New item for this package&apos;s list</p>
+        <InlineAddRow wrap ownRow fields={fields} what="item" draftKey={`bom-add:${projectId}:${wos[0] ?? ""}`} onAdd={onAdd}
+          addLabel={(v) => `Add to WO ${v.workOrder || wos[0] || ""}`.trim()} />
+        <p className={`mt-1 text-caption ${muted}`}>It goes on the Materials tab too: one list, kept in both places.</p>
       </div>
     </div>
   );
