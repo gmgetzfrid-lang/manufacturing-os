@@ -258,10 +258,11 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
  *  then runs down it). */
 export interface IslandFlows {
   edges: ReadonlyArray<{ a: string; b: string; stream?: string | null; color?: string; checked?: boolean; undirected?: boolean; shut?: boolean }>;
-  /** The unit's pieces on its drawing with no line read to them (and a
-   *  drawn pump's spare): laid out where the drawing has them (`hint`),
-   *  inside the picture, not off on their own. */
-  alone?: ReadonlyArray<string>;
+  /** The unit's pieces with no line (lib/pfdMaps FlowAlone), each inside
+   *  the picture: by what it stands by (`by`: a spare by its pump, one not
+   *  on the drawing by the nearest tag of its kind), else where the drawing
+   *  has it (`hint`). Never in a row of their own. */
+  alone?: ReadonlyArray<{ id: string; by?: string | null }>;
   /** What the flow comes from or goes to outside the unit's equipment
    *  (storage, other units, equipment not in the registry): each a point of
    *  its own at the end of its line, so the flow is whole. */
@@ -325,9 +326,6 @@ export interface FlowIsland {
   up: V3;
   /** One unit of the layout, in map units. */
   step: number;
-  /** Words over part of the island ("Not on the drawing · 15"): set off
-   *  from one of its pieces (`of`) by `at`, so they move with it. */
-  notes?: Array<{ of: string; at: V3; text: string }>;
 }
 
 /** One unit of the layout (a pump to its spare), in steps: room for a name
@@ -337,8 +335,9 @@ export interface FlowIsland {
 const FLOW_UNIT = 2.1, FLOW_UNIT_TALL = 1.7;
 
 /** What a unit's flow layout is worked out from: its lines between the
- *  island's own equipment (where each piece is drawn), the drawing's order
- *  and the pieces that mix. Null when fewer than two lines join them. */
+ *  island's own equipment (where each piece is drawn), the drawing's order,
+ *  the pieces that mix, and every other piece of the island with what it
+ *  stands by. Null when fewer than two open lines join them. */
 export function flowInput(g: Shaped, pickId: string, flows: IslandFlows): TraceInput | null {
   const pi = g.info.get(pickId);
   if (!pi || !g.pos[pickId] || pi.role !== "area") return null;
@@ -348,8 +347,16 @@ export function flowInput(g: Shaped, pickId: string, flows: IslandFlows): TraceI
   const at0 = (id: string) => g.place?.get(id) ?? id;
   const edges = flows.edges.map((e) => ({ a: at0(e.a), b: at0(e.b), stream: e.stream ?? null, ...(e.shut ? { shut: true } : {}) })).filter((e) => e.a !== e.b && mine.has(e.a) && mine.has(e.b));
   if (edges.filter((e) => !e.shut).length < 2) return null;
-  // With the pieces on the drawing that no line reaches, where it has them.
-  const ids = [...new Set([...edges.flatMap((e) => [e.a, e.b]), ...(flows.alone ?? []).map(at0).filter((id) => mine.has(id) && !!flows.hint?.(id))])];
+  // And every other piece of the island, each inside the picture by what
+  // it stands by (owner, Dec 10: "you can not pull things out and stick
+  // them on the bottom").
+  const ids = [...new Set([...edges.flatMap((e) => [e.a, e.b]), ...(flows.alone ?? []).map((a) => at0(a.id)).filter((id) => mine.has(id)), ...assets])];
+  const has = new Set(ids);
+  const by: Array<[string, string]> = [];
+  for (const a of flows.alone ?? []) {
+    const x = at0(a.id), y = a.by ? at0(a.by) : null;
+    if (y && x !== y && has.has(x) && has.has(y)) by.push([x, y]);
+  }
   const hint: TraceInput["hint"] = [];
   for (const id of ids) { const h = flows.hint?.(id); if (h) hint.push([id, [h[0], h[1], h[2]]]); }
   // A pump and its spare share the tag's letters; an end never pairs.
@@ -358,12 +365,12 @@ export function flowInput(g: Shaped, pickId: string, flows: IslandFlows): TraceI
   const kinds: Array<[string, string]> = [];
   for (const id of ids) { const k = ends.has(id) ? "" : /^[A-Za-z]+/.exec(name.get(id) ?? "")?.[0]?.toUpperCase() ?? ""; if (k) kinds.push([id, k]); }
   const inlets = ids.filter((id) => ends.get(id)?.outside);
-  return { ids, edges, hint, mixes: ids.filter((id) => flows.mixes?.(id)), kinds, inlets };
+  return { ids, edges, hint, mixes: ids.filter((id) => flows.mixes?.(id)), kinds, inlets, ...(by.length ? { by } : {}) };
 }
 
 /** An operating area's island laid out by its process flow: the trace's
- *  steps left to right (down a phone), the area and its types in a row
- *  before it, its equipment on no flow in rows after it. Null when fewer
+ *  steps left to right (down a phone), every piece of it inside that one
+ *  picture, and the area and its types in a row before it. Null when fewer
  *  than two lines join its equipment (the wheel then). */
 export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: IslandFlows, pitch = GATHER_PITCH): { plan: Map<string, V3>; flow: FlowIsland } | null {
   const A = g.pos[pickId];
@@ -383,23 +390,13 @@ export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: 
   const spot = (col: number, row: number): [number, number] => (P ? [(row - L.top) * ROW - Hh / 2, col * COL] : [col * COL - W / 2, (row - L.top) * ROW]);
   const flat = new Map<string, [number, number, number]>();
   for (const [id, p] of L.at) { const [x, z] = spot(p.col, p.row); flat.set(id, [x, z, 0]); }
-  const span = P ? Hh : W, deep = P ? Math.max(0, L.cols - 1) * COL : Hh;
-  // Equipment not on the drawing: rows after it, each type's pieces
-  // together, under words that say so. As far apart as the flow's own
-  // pieces, so they're drawn the same size (owner, Dec 8: "its dumb that
-  // some are smaller than others").
-  const rest = holders.flatMap((h) => byHolder.get(h)!.filter((id) => !L.at.has(id)));
-  const across = COL, per = Math.max(4, Math.floor(span / across) + 1);
-  const restTop = deep + 1.5 * COL;
-  rest.forEach((id, j) => {
-    const r = Math.floor(j / per), inRow = Math.min(per, rest.length - r * per), k = j - r * per;
-    flat.set(id, [(k - (inRow - 1) / 2) * across, restTop + r * COL, 0]);
-  });
+  const span = P ? Hh : W;
   // The area and its types (and anything between) in a row before the
-  // flow, the area in the middle.
+  // flow, the area in the middle, clear of the flow's first row (a piece
+  // standing by the flow's top edge never reads as one of its types).
   const over = [...holders.filter((h) => h !== pickId), ...branch.filter((id) => !mine.has(id) && !byHolder.has(id))]
     .filter((id, i, l) => g.pos[id] && l.indexOf(id) === i).sort(byName);
-  const topZ = -2.2 * pitch, gap = Math.min(2.6 * pitch, (span + 2 * pitch) / Math.max(1, over.length + 1));
+  const topZ = -2.6 * COL, gap = Math.min(2.6 * pitch, (span + 2 * pitch) / Math.max(1, over.length + 1));
   const half = Math.ceil(over.length / 2);
   over.forEach((id, i) => {
     const side = i < half ? -(half - i) : i - half + 1;
@@ -426,12 +423,7 @@ export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: 
       ...(l.shut ? { shut: true } : {}),
     });
   }
-  const notes: NonNullable<FlowIsland["notes"]> = [];
-  if (rest.length) {
-    const o = plan.get(rest[0])!, w = at(0, restTop - 0.75 * COL - mid, 0);
-    notes.push({ of: rest[0], at: [w[0] - o[0], w[1] - o[1], w[2] - o[2]], text: `Not on the drawing · ${rest.length}` });
-  }
-  return { plan, flow: { layout: L, lines, axis: P ? v : u, down: P ? u : v, up, step: COL, ...(notes.length ? { notes } : {}) } };
+  return { plan, flow: { layout: L, lines, axis: P ? v : u, down: P ? u : v, up, step: COL } };
 }
 
 /** The map with the pick's island in place: what it gathers moves there,

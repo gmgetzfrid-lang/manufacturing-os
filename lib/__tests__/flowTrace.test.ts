@@ -317,6 +317,29 @@ describe("closed lines and pieces with no line, in the picture", () => {
     for (const id of ["P1", "X1", "X2", "C1"]) expect(L.at.get(id), id).toEqual(L0.at.get(id));
     expect(traceTimes(L).lit.has("X7")).toBe(false);
   });
+
+  it("stands a piece tied to another by it, wherever the drawing has it", () => {
+    const spots: Record<string, [number, number, number]> = { P1: [1, 0, 0], X1: [1, 10, 0], X2: [1, 20, 0], C1: [1, 30, 0], Y9: [1, 0, 40] };
+    const run = [e("P1", "X1"), e("X1", "X2"), e("X2", "C1")];
+    // Drawn nearest P1, but tied to C1 (the nearest of its kind, say).
+    const L = traceLayout(["P1", "X1", "X2", "C1", "Y9"], run, { hint: (id) => spots[id] ?? null, by: (id) => (id === "Y9" ? "C1" : null) });
+    const c1 = L.at.get("C1")!, y9 = L.at.get("Y9")!;
+    expect(Math.hypot(y9.col - c1.col, y9.row - c1.row)).toBeLessThanOrEqual(1.6);
+  });
+
+  it("puts pieces tied to nothing by the middle of the picture, never in a row under it", () => {
+    // Owner, Dec 10: "you can not pull things out and stick them on the bottom".
+    const run = [e("P1", "X1"), e("X1", "X2"), e("X2", "X3"), e("X3", "C1")];
+    const L = traceLayout([...ids(run), "K7", "K8", "K9"], run);
+    const on = ids(run).map((id) => L.at.get(id)!);
+    const cols = on.map((p) => p.col), rows = on.map((p) => p.row);
+    const mid = { col: (Math.min(...cols) + Math.max(...cols)) / 2, row: (Math.min(...rows) + Math.max(...rows)) / 2 };
+    for (const id of ["K7", "K8", "K9"]) {
+      const k = L.at.get(id)!;
+      expect(Math.hypot(k.col - mid.col, k.row - mid.row), id).toBeLessThanOrEqual(2.5);
+      expect(k.row, id).toBeLessThanOrEqual(Math.max(...rows) + 1.2);
+    }
+  });
 });
 
 describe("a unit's pieces with no open line", () => {
@@ -324,14 +347,17 @@ describe("a unit's pieces with no open line", () => {
     id: key, map_id: "m", org_id: "o", key, kind: "link", added: false, verdict: null, note: null, checked_by: null, checked_by_name: null, checked_at: null,
     data: { key, from, to, color: "#1f4e9c", stream: null, undirected: false, sure: true, nc: !!extra.nc, oos: !!extra.oos, seen: [] } as unknown as PfdItemRow["data"],
   });
-  const thing = (tag: string, x: number) => ({ key: `tag:${tag}`, kind: "equipment", tag, name: null, oos: false, drawn: true, seen: [{ page: 1, box: [x, 10, x + 2, 12] }] });
+  const thing = (tag: string, x: number, number?: string) => ({ key: `tag:${tag}`, kind: "equipment", tag, name: null, oos: false, drawn: true, seen: [{ page: 1, box: [x, 10, x + 2, 12] }], ...(number ? { number } : {}) });
+  // Not on the drawing: V-108, C-109, and a second E-102 (the registry has
+  // it twice; the drawing's, by its number, is the first).
   const site = [
     { id: "p", tag: "P-101", code: "1026.01", unit: "10" }, { id: "pa", tag: "P-101A", code: "1026.02", unit: "10" },
     { id: "e", tag: "E-102", code: "1030.01", unit: "10" }, { id: "v", tag: "V-103", code: "1010.01", unit: "10" },
     { id: "x", tag: "X-104", code: "1030.02", unit: "10" }, { id: "v5", tag: "V-105", code: "1010.02", unit: "10" },
-    { id: "c9", tag: "C-109", code: "1015.01", unit: "10" },
+    { id: "c9", tag: "C-109", code: "1015.01", unit: "10" }, { id: "v8", tag: "V-108", code: "1010.08", unit: "10" },
+    { id: "e2", tag: "E-102", code: "1031.07", unit: "10" },
   ];
-  const things = [thing("P-101", 0), thing("E-102", 10), thing("V-103", 20), thing("X-104", 30), thing("V-105", 40)];
+  const things = [thing("P-101", 0), thing("E-102", 10, "1030.01"), thing("V-103", 20), thing("X-104", 30), thing("V-105", 40)];
   const pfd = { map: { id: "m", unit_code: "10", book: { things } }, items: [
     link("1", "tag:P-101", "tag:E-102"), link("2", "tag:E-102", "tag:V-103"),
     // V-105's one line is out of service; E-102 to V-103 also runs through a
@@ -347,11 +373,21 @@ describe("a unit's pieces with no open line", () => {
     expect(flow.tally).toEqual({ links: 4, drawn: 3, out: 0, shut: 1, dotted: 1, wrong: 0, apart: 0 });
     expect(flowTallyWords(flow.tally)).toBe("3 of 4 lines drawn, 1 of them closed or out of service, drawn dotted. Not drawn: 1 more closed or out of service.");
   });
-  it("stands a piece with no line where the drawing has it, a spare by its pump, the rest apart", () => {
-    expect(flow.alone.find((a) => a.id === "asset:x")).toEqual({ id: "asset:x", at: [1, 31, 11] });
-    expect(flow.alone.find((a) => a.id === "asset:pa")).toEqual({ id: "asset:pa", at: [1, 1, 11], spare: "asset:p" });
-    expect(flow.alone).toHaveLength(2);
-    expect(flow.off).toEqual(["asset:c9"]);
+  it("stands every piece with no line by something, none apart", () => {
+    const of = (id: string) => flow.alone.find((a) => a.id === id);
+    // On the drawing: where it has it.
+    expect(of("asset:x")).toEqual({ id: "asset:x", at: [1, 31, 11] });
+    // A spare the drawing doesn't show: by its pump.
+    expect(of("asset:pa")).toEqual({ id: "asset:pa", at: [1, 1, 11], by: "asset:p", why: "spare" });
+    // The registry's second E-102: by the one drawn.
+    expect(of("asset:e2")).toEqual({ id: "asset:e2", at: [1, 11, 11], by: "asset:e", why: "same" });
+    // Not on the drawing: by the nearest tag of its kind on the flow (V-105,
+    // not V-103).
+    expect(of("asset:v8")).toEqual({ id: "asset:v8", at: [1, 41, 11], by: "asset:v5", why: "kind" });
+    // Nothing of its kind on the flow: tied to nothing, still in the picture.
+    expect(of("asset:c9")).toEqual({ id: "asset:c9", at: null, why: "none" });
+    expect(flow.alone).toHaveLength(5);
+    expect(flow).not.toHaveProperty("off");
   });
 });
 
@@ -368,34 +404,37 @@ describe("a unit's island laid out by its flow", () => {
   const spots: Record<string, V3> = { p: [1, 0, 0], pa: [1, 0, 0], e: [1, 10, 0], x: [1, 12, 5], v: [1, 20, 0], v5: [1, 30, 0] };
   const flows: IslandFlows = {
     edges: [{ a: "p", b: "e" }, { a: "e", b: "v" }, { a: "v", b: "v5", shut: true }],
-    // V-106 is on the drawing too, but nowhere it can be placed.
-    alone: ["x", "pa", "v6"],
+    // V-106 has no spot on the drawing; C-109 isn't on it at all (in no
+    // list here): both still stand in the picture.
+    alone: [{ id: "x" }, { id: "pa", by: "p" }, { id: "v6" }],
     hint: (id) => spots[id] ?? null,
   };
 
-  it("takes the closed line and the pieces with no line into the picture", () => {
+  it("takes the closed line and every piece of the island into the picture", () => {
     const input = flowInput(g, "u", flows)!;
     expect(input.edges.find((x) => x.b === "v5")?.shut).toBe(true);
-    for (const id of ["p", "pa", "e", "x", "v", "v5"]) expect(input.ids, id).toContain(id);
-    expect(input.ids).not.toContain("v6");
-    expect(input.ids).not.toContain("c9");
+    for (const id of ["p", "pa", "e", "x", "v", "v5", "v6", "c9"]) expect(input.ids, id).toContain(id);
+    expect(input.by).toEqual([["pa", "p"]]);
   });
   it("no flow from closed lines alone", () => {
     expect(flowInput(g, "u", { ...flows, edges: [{ a: "p", b: "e" }, { a: "v", b: "v5", shut: true }] })).toBeNull();
   });
-  it("heads the rows of what isn't on the drawing, and draws the closed line dotted", () => {
+  it("stands every piece in the one picture, none in a row under it, and draws the closed line dotted", () => {
     const fp = flowPlan(g, "u", "tower", flows)!;
-    for (const id of ["p", "pa", "e", "x", "v", "v5"]) expect(fp.flow.layout.at.has(id), id).toBe(true);
+    for (const id of ["p", "pa", "e", "x", "v", "v5", "v6", "c9"]) expect(fp.flow.layout.at.has(id), id).toBe(true);
     expect(fp.flow.lines.find((l) => l.b === "v5")?.shut).toBe(true);
-    expect(fp.flow.notes).toEqual([expect.objectContaining({ text: "Not on the drawing · 2" })]);
-    // The rows after the flow, the words between: set off from their first
-    // piece, so they move with it.
-    const dn = (p: readonly number[]) => p[0] * fp.flow.down[0] + p[1] * fp.flow.down[1] + p[2] * fp.flow.down[2];
-    const nt = fp.flow.notes![0], o = fp.plan.get(nt.of)!, w = [o[0] + nt.at[0], o[1] + nt.at[1], o[2] + nt.at[2]];
-    expect(["v6", "c9"]).toContain(nt.of);
-    const flowDeep = Math.max(...[...fp.flow.layout.at.keys()].map((id) => dn(fp.plan.get(id)!)));
-    for (const id of ["v6", "c9"]) expect(dn(fp.plan.get(id)!), id).toBeGreaterThan(dn(w));
-    expect(dn(w)).toBeGreaterThan(flowDeep);
+    expect(fp.flow).not.toHaveProperty("notes");
+    // Owner, Dec 10: "you can not pull things out and stick them on the
+    // bottom". The spare by its pump; the two tied to nothing by the middle
+    // of the picture, never under the open lines' pieces.
+    const at = (id: string) => fp.flow.layout.at.get(id)!;
+    expect(Math.hypot(at("pa").col - at("p").col, at("pa").row - at("p").row)).toBeLessThanOrEqual(1.6);
+    const flowRows = ["p", "e", "v", "v5"].map((id) => at(id).row), flowCols = ["p", "e", "v", "v5"].map((id) => at(id).col);
+    for (const id of ["v6", "c9"]) {
+      expect(at(id).row, id).toBeLessThanOrEqual(Math.max(...flowRows) + 1.2);
+      expect(at(id).col, id).toBeGreaterThanOrEqual(Math.min(...flowCols));
+      expect(at(id).col, id).toBeLessThanOrEqual(Math.max(...flowCols));
+    }
   });
 });
 
@@ -520,9 +559,9 @@ describe("a unit's flow, whole", () => {
   it("is one whole: every line joined to the unit is drawn", () => {
     expect(flow.tally).toEqual({ links: 11, drawn: 11, out: 8, shut: 0, dotted: 0, wrong: 0, apart: 0 });
     expect(flow.ends).toHaveLength(8);
-    // E-105 is the unit's, on no drawing: it stands with the rest that aren't.
-    expect(flow.alone).toEqual([]);
-    expect(flow.off).toEqual(["asset:x5"]);
+    // E-105 is the unit's, on no drawing: it stands by E-101, the nearest
+    // tag of its kind on the flow.
+    expect(flow.alone).toEqual([{ id: "asset:x5", at: [1, 0.5, 0.5], by: "asset:e1", why: "kind" }]);
   });
   it("says a unit's short name", () => {
     expect(unitShort("Product Treater Unit (PTU)")).toBe("PTU");

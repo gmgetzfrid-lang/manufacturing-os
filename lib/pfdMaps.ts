@@ -397,11 +397,20 @@ type Spot = readonly [number, number, number];
  *  and never run by the trace (drawn only where it's the one line a piece
  *  of the unit has). */
 export interface FlowLine { key: string; a: string; b: string; color: string; checked: boolean; undirected: boolean; stream: string | null; at: { a?: Spot; b?: Spot }; shut?: "nc" | "oos" }
-/** One of a unit's pieces with no line of its drawing: shown on it with no
- *  line to it read (where the drawing has it), or the spare of a piece
- *  that is drawn (the drawing shows the pump, not its spare: where that
- *  pump is, and its id). */
-export interface FlowAlone { id: string; at: Spot | null; spare?: string }
+/** One of a unit's pieces with no line of its drawing, and what it stands
+ *  by in the picture (owner, Dec 10: "you can not pull things out and
+ *  stick them on the bottom"):
+ *  - on the drawing, no line to it read: where the drawing has it (no `by`);
+ *  - "spare": the spare of a pump that is drawn (the drawing shows the
+ *    pump, not its spare): by that pump;
+ *  - "same": the registry has it twice, the drawing once: by the one drawn;
+ *  - "kind": not on the drawing: by the nearest tag of its kind on the flow
+ *    (P-158 by P-157), a guess the words say is one;
+ *  - "none": not on the drawing, and nothing of its kind is: in the
+ *    picture, tied to nothing.
+ *  `by`: the piece (or end) it stands by. `at`: where it, or that, is on
+ *  the drawing. */
+export interface FlowAlone { id: string; at: Spot | null; by?: string; why?: "spare" | "same" | "kind" | "none" }
 /** Where each piece is first drawn: sheet, then the middle of its tag. */
 function spotsOf(pfd: UnitPfd): Map<string, Spot> {
   const spot = new Map<string, Spot>();
@@ -521,9 +530,9 @@ export interface FlowTally {
 /** A unit's flow, whole: every open line of its drawing that is joined to
  *  its equipment (and a closed or out-of-service one where it's the only
  *  line a piece has), the outside ends those lines run to, where every
- *  line ended up, and the unit's pieces with no line: on the drawing
- *  (`alone`) or not (`off`). */
-export function unitFlow(pfd: UnitPfd, ctx: FlowCtx): { lines: FlowLine[]; ends: FlowEnd[]; tally: FlowTally; alone: FlowAlone[]; off: string[] } {
+ *  line ended up, and the unit's pieces with no line, each with what it
+ *  stands by in the picture (`alone`). */
+export function unitFlow(pfd: UnitPfd, ctx: FlowCtx): { lines: FlowLine[]; ends: FlowEnd[]; tally: FlowTally; alone: FlowAlone[] } {
   const things = new Map(pfd.map.book.things.map((t) => [t.key, t]));
   const spot = spotsOf(pfd);
   const unit = pfd.map.unit_code;
@@ -631,10 +640,11 @@ export function unitFlow(pfd: UnitPfd, ctx: FlowCtx): { lines: FlowLine[]; ends:
     tally.dotted++;
     draw(c, c.shut);
   }
-  // The unit's pieces with no line: on the drawing with none read to them
-  // (where the drawing has them), the spare of a piece that is drawn (the
-  // sheet shows the pump, not its spare: it stands by that pump), or not
-  // on the drawing at all.
+  // The unit's pieces with no line, each inside the picture by something
+  // (FlowAlone; owner, Dec 10: "you can not pull things out and stick them
+  // on the bottom"): where the drawing has it; by its pump (a spare the
+  // sheet doesn't show); by the one drawn (the registry has it twice); by
+  // the nearest tag of its kind on the flow (not on the drawing: a guess).
   const onSheet = new Map<string, Spot | null>();
   for (const [key, id] of ctx.assetOf) {
     if (!ctx.own.has(id)) continue;
@@ -642,26 +652,54 @@ export function unitFlow(pfd: UnitPfd, ctx: FlowCtx): { lines: FlowLine[]; ends:
     if (!onSheet.get(k)) onSheet.set(k, spot.get(key) ?? null);
   }
   const tagOf = (k: string) => ctx.piece?.(k.slice(6))?.tag ?? null;
-  const drawnBy = new Map<string, string>();
+  // What a piece can stand by: the unit's pieces on the flow, and the
+  // equipment on its drawing that isn't in the registry (not another
+  // unit's), each by its tag.
+  const kin: Array<{ id: string; tag: string }> = [];
   for (const k of used) {
-    const t = k.startsWith("asset:") ? tagOf(k) : null;
-    if (t && !drawnBy.has(tagStem(t))) drawnBy.set(tagStem(t), k);
+    const t = k.startsWith("asset:") ? tagOf(k) : ends.get(k)?.kind === "unknown" && !ends.get(k)!.href ? ends.get(k)!.tag : null;
+    if (t) kin.push({ id: k, tag: t });
   }
-  const alone: FlowAlone[] = [], off: string[] = [];
+  kin.sort((a, b) => natural.compare(a.tag, b.tag));
+  const drawnBy = new Map<string, string>();
+  for (const x of kin) if (!drawnBy.has(tagStem(x.tag))) drawnBy.set(tagStem(x.tag), x.id);
+  const alone: FlowAlone[] = [];
   for (const id of ctx.own) {
     const k = `asset:${id}`;
     if (used.has(k)) continue;
     if (onSheet.has(k)) { alone.push({ id: k, at: onSheet.get(k) ?? null }); continue; }
-    const t = tagOf(k), base = t && /\d[A-Z]$/i.test(t.trim()) ? drawnBy.get(tagStem(t)) : undefined;
-    if (base) alone.push({ id: k, at: spotOf.get(base) ?? null, spare: base });
-    else off.push(k);
+    const t = tagOf(k), twin = t ? drawnBy.get(tagStem(t)) : undefined;
+    if (twin) { alone.push({ id: k, at: spotOf.get(twin) ?? null, by: twin, why: /\d[A-Z]$/i.test(t!.trim()) ? "spare" : "same" }); continue; }
+    const by = t ? nearestOfKind(t, kin) : null;
+    alone.push(by ? { id: k, at: spotOf.get(by) ?? null, by, why: "kind" } : { id: k, at: null, why: "none" });
   }
-  return { lines, ends: [...ends.values()].filter((e) => used.has(e.id)), tally, alone, off };
+  return { lines, ends: [...ends.values()].filter((e) => used.has(e.id)), tally, alone };
 }
 
+const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 /** A tag without its spare's letter, in one form: "P-0101A", "P 101" and
  *  "P-101" are all "P101". */
 const tagStem = (t: string) => t.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/(\d)[A-Z]$/, "$1").replace(/(^|[A-Z])0+(\d)/g, "$1$2");
+/** A tag's letters and number: "P-0158A" is ["P", 158]. */
+const tagParts = (t: string): [string, number] | null => {
+  const m = /^([A-Z]+)(\d+)/.exec(t.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+  return m ? [m[1], Number(m[2])] : null;
+};
+/** Of the pieces in `kin` (sorted by tag), the one with the same letters
+ *  and the nearest number (on a tie, the lower): P-158 stands by P-157.
+ *  Null when none has its letters. */
+function nearestOfKind(tag: string, kin: ReadonlyArray<{ id: string; tag: string }>): string | null {
+  const me = tagParts(tag);
+  if (!me) return null;
+  let best: { id: string; d: number; n: number } | null = null;
+  for (const x of kin) {
+    const p = tagParts(x.tag);
+    if (!p || p[0] !== me[0]) continue;
+    const d = Math.abs(p[1] - me[1]);
+    if (!best || d < best.d || (d === best.d && p[1] < best.n)) best = { id: x.id, d, n: p[1] };
+  }
+  return best?.id ?? null;
+}
 
 /** Where the lines of a unit's drawings ended up, all its reads together. */
 export function flowTally(pfds: ReadonlyArray<UnitPfd>, ctxOf: (pfd: UnitPfd) => FlowCtx): FlowTally {

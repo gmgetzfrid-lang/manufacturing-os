@@ -62,7 +62,7 @@ export function FlowTraceBar({ now, label, checked, playing, reduced, onPlay, on
         <p className="text-body font-medium text-[var(--color-text)] line-clamp-2" aria-live="polite">{w.head}</p>
         {/* Wraps rather than cutting words off on a 320 phone. */}
         <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-[var(--color-text-muted)] min-w-0">
-          <span className="tabular-nums">{reduced ? "Motion is off: every line shown" : w.sub}</span>
+          <span className="tabular-nums">{reduced && !now.none ? "Motion is off: every line shown" : w.sub}</span>
           <BetaTag />
           {checked ? <StatusTag tone="released" className="shrink-0">Checked</StatusTag> : <StatusTag tone="held" className="shrink-0">Unverified</StatusTag>}
         </p>

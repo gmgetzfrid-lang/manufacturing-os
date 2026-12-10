@@ -1031,9 +1031,6 @@ export default function SiteMap3D(props: SiteMapProps) {
        *  "from P-101"), the way a flow sheet carries a line it can't run
        *  across without crossing another. */
       let fTips: Array<{ key: string; at: readonly number[]; text: string; of: number }> = [];
-      /** Words over part of the island (FlowIsland.notes), by the piece
-       *  they're set off from. */
-      let fNotes: Array<{ at: readonly number[]; text: string; of: number }> = [];
       /** Lines with one the other way between the same two pieces. */
       let fBoth = new Set<string>();  // `at`: from where piece `of` stands
       /** On the flow (1), and when the trace reaches each point, in steps. */
@@ -1147,7 +1144,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           }
           if (island) ids.forEach((id, i) => { if (island.has(id)) islandArr[i] = 1; });
           flowIsle = island ? (g as { flowIsland?: FlowIsland }).flowIsland ?? null : null;
-          fLines = []; fTips = []; fNotes = []; fBoth = new Set(); fOn = new Uint8Array(ids.length); fStill = new Uint8Array(ids.length); fDeg = new Uint8Array(ids.length); fLit = new Float32Array(ids.length).fill(Infinity); fArrC = []; fTimes = null; fFromKey = "";
+          fLines = []; fTips = []; fBoth = new Set(); fOn = new Uint8Array(ids.length); fStill = new Uint8Array(ids.length); fDeg = new Uint8Array(ids.length); fLit = new Float32Array(ids.length).fill(Infinity); fArrC = []; fTimes = null; fFromKey = "";
           if (flowIsle) {
             const from = (id: string, p: readonly number[]) => { const o = g.pos[id] ?? [0, 0, 0]; return [p[0] - o[0], p[1] - o[1], p[2] - o[2]]; };
             for (const l of flowIsle.lines) {
@@ -1185,7 +1182,6 @@ export default function SiteMap3D(props: SiteMapProps) {
               }
             }
             for (const id of flowIsle.layout.at.keys()) { const i = idx.get(id); if (i !== undefined) { fOn[i] = 1; fStill[i] = 1; } }
-            for (const nt of flowIsle.notes ?? []) { const i = idx.get(nt.of); if (i !== undefined) fNotes.push({ at: nt.at, text: nt.text, of: i }); }
             for (const l of fLines) if (!l.shut) { fStill[l.ia] = 0; fStill[l.ib] = 0; }
             if (!fLines.length) flowIsle = null;
           }
@@ -3677,17 +3673,6 @@ export default function SiteMap3D(props: SiteMapProps) {
             const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
             const dx = x - sx[tp.of], dy = y - sy[tp.of], dl = Math.hypot(dx, dy) || 1;
             cands.push({ i: -1, pri: 850, x, y, d: sd[tp.of], tier: "base", text: tp.text, nodePx: 0, key: `${tp.text}|tip|${mode}`, muted: true, tip: wat, tipKey: tp.key, dir: [dx / dl, dy / dl] });
-          }
-          // Words over part of the island ("Not on the drawing · 15"),
-          // over the pieces they name.
-          if (fT >= 0 && flowIsle && fOn.length === n) for (const nt of fNotes) {
-            const s = st.get(ids[nt.of]);
-            if (!s || s.fade < 0.5 || sr[nt.of] <= 0) continue;
-            const wat = [s.x + nt.at[0], s.y + nt.at[1], s.z + nt.at[2]];
-            vTmp.set(wat[0], wat[1], wat[2]).project(camera);
-            if (vTmp.z > 1) continue;
-            const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
-            cands.push({ i: -1, pri: 840, x, y, d: sd[nt.of], tier: "base", text: nt.text, nodePx: 0, key: `${nt.text}|note|${mode}`, muted: true, tip: wat, tipKey: `note:${nt.text}` });
           }
           cands.sort((a, b) => b.pri - a.pri);
           const max = W < 480 ? 40 : 110;

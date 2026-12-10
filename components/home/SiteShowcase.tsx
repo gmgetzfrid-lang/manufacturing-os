@@ -417,8 +417,8 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
       if (l.at?.a && !where.has(at(l.a))) where.set(at(l.a), l.at.a);
       if (l.at?.b && !where.has(at(l.b))) where.set(at(l.b), l.at.b);
     }
-    // A piece with no line read stands where the drawing has it (a spare,
-    // by its pump).
+    // A piece with no line read stands where the drawing has it; one tied
+    // to another (a spare, one not on the drawing) by that one.
     for (const a of islandWhole.alone) if (a.at && !where.has(at(a.id))) where.set(at(a.id), a.at);
     const MIX = new Set(["column", "vessel", "tank", "reactor", "mixer"]);
     const ends = islandWhole.ends.map((e) => ({
@@ -432,7 +432,7 @@ export default function SiteShowcase({ needs, team = null, starred = null, class
     const endIcon = new Map(ends.map((e) => [e.id, e.icon]));
     return {
       edges: lines.map((l) => ({ a: l.a, b: l.b, stream: l.stream, color: l.color, checked: l.checked, undirected: l.undirected, ...(l.shut ? { shut: true } : {}) })),
-      alone: islandWhole.alone.map((a) => a.id),
+      alone: islandWhole.alone.map((a) => ({ id: a.id, by: a.by ?? null })),
       ends,
       hint: (x) => where.get(x),
       mixes: (x) => MIX.has(shaped.info.get(x)?.icon ?? endIcon.get(x) ?? ""),
@@ -1934,7 +1934,7 @@ function MapGuide({ onClose, team, pfd = false }: { onClose: () => void; team: b
     ["Explain", "Beside the title: what this view shows, in a few lines."],
     ["Only this", "On a picked thing's card: only its branch, the rest set aside. Show everything brings it back."],
     ["Watch", "On the card: a dashed ring marks it on the map. Your starred documents are ringed too."],
-    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. With it on, the area's equipment on the map is laid out the way the process runs, as one picture, joined by straight lines in the drawing's stream colors, no two crossing. Where a line could only cross another, it is drawn as two short ends that say where it goes and where it comes from (to E-101, from P-101), as on a flow sheet. Lines to and from storage, other units and equipment not in the registry end in points of their own: tap one to go there. A closed or out-of-service line is drawn dotted and never traced. Equipment on the drawing with no line read stands where the drawing has it; the area's equipment not on the drawing stands in a row under the flow. A trace runs from where the flow comes in and splits where the flow splits; on a phone the camera follows it close enough to read the tags. Pick a piece to trace what it feeds, or a line's end out to storage to trace what feeds it. Pause stops the trace; Run again starts it over."] as [string, string]] : []),
+    ...(pfd ? [["Process flow", "Beta. On an operating area's card when its PFD is in the library: the app reads the drawing's lines, arrows and tags, and the flow shows on a switch, labelled Unverified, until engineers, managers, admins and document control check each flow against the drawing. With it on, the area's equipment on the map is laid out the way the process runs, as one picture, joined by straight lines in the drawing's stream colors, no two crossing. Where a line could only cross another, it is drawn as two short ends that say where it goes and where it comes from (to E-101, from P-101), as on a flow sheet. Lines to and from storage, other units and equipment not in the registry end in points of their own: tap one to go there. A closed or out-of-service line is drawn dotted and never traced. Equipment on the drawing with no line read stands where the drawing has it, a spare by its pump, and equipment not on the drawing by the nearest tag of its kind (a guess, and its card says so): everything stands inside the one picture. A trace runs from where the flow comes in and splits where the flow splits; on a phone the camera follows it close enough to read the tags. Pick a piece to trace what it feeds, or a line's end out to storage to trace what feeds it. Pause stops the trace; Run again starts it over."] as [string, string]] : []),
     ["View by", "Areas, Equipment, Documents or Projects: what the floors are built around."],
     ["Layers", "Turn equipment types, documents, projects and names on or off."],
     ["Key", "What each color and symbol is, for this view. Each equipment type has its own color."],

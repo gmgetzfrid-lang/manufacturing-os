@@ -17,15 +17,18 @@ function readShown(): Set<string> {
   try { const v = JSON.parse(localStorage.getItem(SHOWN_KEY) ?? "[]"); return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []); } catch { return new Set(); }
 }
 
-/** A unit's pieces with no line on any of its drawings: on one with none
- *  read to them (`alone`), or on none (`off`). One with a line on another
- *  of its drawings is neither. */
-function lineless(fs: ReadonlyArray<{ lines: FlowLine[]; alone: FlowAlone[]; off: string[] }>): { alone: FlowAlone[]; off: string[] } {
+/** How sure a piece with no line is of where it stands: on a drawing,
+ *  then by its pump, by the one drawn, by the nearest of its kind, then
+ *  tied to nothing; one with a spot before one without. */
+const SURE = { spare: 1, same: 2, kind: 3, none: 4 } as const;
+/** A unit's pieces with no line on any of its drawings, each once, by the
+ *  surest of its drawings. One with a line on another of them is none. */
+function lineless(fs: ReadonlyArray<{ lines: FlowLine[]; alone: FlowAlone[] }>): { alone: FlowAlone[] } {
   const used = new Set(fs.flatMap((f) => f.lines.flatMap((l) => [l.a, l.b])));
+  const rank = (a: FlowAlone) => (a.at ? 0 : 10) + (a.why ? SURE[a.why] : 0);
   const alone = new Map<string, FlowAlone>();
-  for (const f of fs) for (const a of f.alone) if (!used.has(a.id) && (!alone.get(a.id)?.at || (!a.spare && a.at))) alone.set(a.id, a);
-  const off = [...new Set(fs.flatMap((f) => f.off))].filter((id) => !used.has(id) && !alone.has(id));
-  return { alone: [...alone.values()], off };
+  for (const f of fs) for (const a of f.alone) { const had = alone.get(a.id); if (!used.has(a.id) && (!had || rank(a) < rank(had))) alone.set(a.id, a); }
+  return { alone: [...alone.values()] };
 }
 
 export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, codebook: Codebook | undefined) {
@@ -158,8 +161,8 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
   /** A unit's flow, whole: its lines (between its pieces, and out to
    *  storage, other units and equipment not in the registry), those
    *  outside ends, where each line of its drawings ended up, and its
-   *  pieces with no line (on a drawing, or not on any). */
-  const unitFlowFor = React.useCallback((code: string): { lines: FlowLine[]; ends: FlowEnd[]; tally: FlowTally; alone: FlowAlone[]; off: string[] } => {
+   *  pieces with no line, each with what it stands by. */
+  const unitFlowFor = React.useCallback((code: string): { lines: FlowLine[]; ends: FlowEnd[]; tally: FlowTally; alone: FlowAlone[] } => {
     const lines: FlowLine[] = [], ends: FlowEnd[] = [];
     const mine = (maps ?? []).filter((m) => m.map.unit_code === code);
     const flowsOf = mine.map((m) => unitFlow(m, flowCtx(m)));
@@ -169,15 +172,15 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
 
   /** The flows of the units whose switch is on, whole. */
   const flows = React.useMemo(() => {
-    const lines: FlowLine[] = [], ends: FlowEnd[] = [], alone: FlowAlone[] = [], off: string[] = [];
+    const lines: FlowLine[] = [], ends: FlowEnd[] = [], alone: FlowAlone[] = [];
     const byUnit = new Map<string, Array<ReturnType<typeof unitFlow>>>();
     for (const m of maps ?? []) if (shown.has(m.map.unit_code)) {
       const f = unitFlow(m, flowCtx(m));
       lines.push(...f.lines); ends.push(...f.ends);
       byUnit.set(m.map.unit_code, [...(byUnit.get(m.map.unit_code) ?? []), f]);
     }
-    for (const fs of byUnit.values()) { const x = lineless(fs); alone.push(...x.alone); off.push(...x.off); }
-    return { lines, ends, alone, off };
+    for (const fs of byUnit.values()) alone.push(...lineless(fs).alone);
+    return { lines, ends, alone };
   }, [maps, shown, flowCtx]);
 
   /** The hover card's lines, by record id: a unit says whether it has a
@@ -208,14 +211,20 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
         m.set(id, [`Process flow (Beta${e.open ? ", unverified" : ", checked"}): ${parts.join("; ")}`]);
       }
       for (const e of flows.ends) m.set(e.id, [e.line, ...(m.get(e.id) ?? [])]);
-      // What has no line says why it stands where it does.
+      // What has no line says why it stands where it does: in the picture,
+      // by something (owner, Dec 10: "you can not pull things out and
+      // stick them on the bottom"). An end by its tag ("C-101", not
+      // "C-101 · not in the registry").
+      const tagOf = new Map(flows.ends.map((e) => [e.id, e.tag ?? e.label]));
       for (const a of flows.alone) {
-        const base = a.spare ? name.get(a.spare) ?? "its pump" : null;
-        m.set(a.id, [base
-          ? `Process flow (Beta, unverified): the spare of ${base}. The drawing shows ${base} only, so it stands by it.`
-          : "Process flow (Beta, unverified): on the drawing, but no line to it was read. It stands where the drawing has it."]);
+        const me = name.get(a.id) ?? "This", by = a.by ? tagOf.get(a.by) ?? name.get(a.by) ?? "?" : "";
+        m.set(a.id, [`Process flow (Beta, unverified): ${
+          a.why === "spare" ? `the spare of ${by}. The drawing shows ${by} only, so it stands by it.`
+          : a.why === "same" ? (by === me ? `the registry has two ${me} and the drawing shows one, so this one stands by it.` : `the drawing shows ${by}, not ${me}, so it stands by it.`)
+          : a.why === "kind" ? `not on the unit's drawing. It stands by ${by}, the nearest tag of its kind on the flow: a guess, not the drawing.`
+          : a.why === "none" ? "not on the unit's drawing, and nothing of its kind is, so it stands in the picture with no line."
+          : "on the drawing, but no line to it was read. It stands where the drawing has it."}`]);
       }
-      for (const id of flows.off) m.set(id, ["Process flow (Beta): not on the unit's drawing, so it stands under the flow with the rest that aren't."]);
     }
     return m;
   }, [maps, units, pfdsFor, docsFor, flows, graph]);

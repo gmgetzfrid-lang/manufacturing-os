@@ -24,9 +24,12 @@
 //   the crude through an exchanger, not into its other side) is one
 //   straight row; each group of pieces off it keeps to one side of it.
 // - A run not joined to the rest (pieces tied only by a closed line, a
-//   piece with no line read) stands inside the picture, in the first clear
-//   spot by the piece it is drawn nearest on the drawing (owner, Dec 10:
-//   "it all needs to be a whole").
+//   piece with no line) stands inside the picture, in the first clear spot
+//   by what it stands by: the piece it's tied to (a spare by its pump, a
+//   piece not on the drawing by the nearest tag of its kind), else the
+//   piece it is drawn nearest on the drawing (owner, Dec 9: "it all needs
+//   to be a whole"; Dec 10: "you can not pull things out and stick them on
+//   the bottom"). Never in a row of its own.
 // - A closed or out-of-service line is laid out like any other, drawn
 //   dotted, and never run by a trace.
 // - Then every run is placed again so each line is straight and no two
@@ -90,6 +93,9 @@ export interface TraceOptions {
    *  another unit): the trace starts at the one the most of the unit is
    *  downstream of. */
   inlet?: (id: string) => boolean;
+  /** What a piece with no line stands by: a spare by its pump, a piece not
+   *  on the drawing by the nearest tag of its kind. */
+  by?: (id: string) => string | null | undefined;
 }
 
 const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
@@ -133,17 +139,21 @@ export function traceLayout(ids: ReadonlyArray<string>, edges: ReadonlyArray<Flo
   const inlet = new Set(nodes.filter((id) => opts.inlet?.(id)));
   const boxes = [...runs.values()].map((run) => straightRun(layRun(run, outs, ins, byDrawing, H, mixes, inlet), mixes, kindOf));
   boxes.sort((x, y) => y.n - x.n || y.cols - x.cols || byDrawing(x.start[0], y.start[0]));
-  const L = joinRuns(boxes, H, mixes);
+  const by = new Map<string, string>();
+  for (const id of nodes) { const t = opts.by?.(id); if (t && t !== id && has.has(t)) by.set(id, t); }
+  const L = joinRuns(boxes, H, mixes, by);
   for (const [k, l] of L.lines) if (shutKeys.has(k)) L.lines.set(k, { ...l, shut: true });
   return L;
 }
 
 /** The runs as one picture: the biggest where it is, and each other run
- *  inside it, in the first clear spot nearest the piece it is drawn
- *  nearest on the drawing (owner, Dec 9: "i still cant have certain
- *  things on its own linear plan ... it all needs to be a whole"). Only a
- *  run with nowhere clear stands under the rest. */
-function joinRuns(boxes: Run[], H: Map<string, readonly [number, number, number] | null>, mixes: Set<string>): TraceLayout {
+ *  inside it, in the first clear spot nearest what it stands by: the piece
+ *  it's tied to (`by`), else the piece it is drawn nearest on the drawing,
+ *  else the middle of the picture (owner, Dec 9: "i still cant have
+ *  certain things on its own linear plan ... it all needs to be a whole";
+ *  Dec 10: "you can not pull things out and stick them on the bottom").
+ *  None stands in a row of its own. */
+function joinRuns(boxes: Run[], H: Map<string, readonly [number, number, number] | null>, mixes: Set<string>, by: ReadonlyMap<string, string>): TraceLayout {
   const at = new Map<string, Pt>();
   const lines = new Map<string, TraceLine>();
   const start: string[] = [], pairs: string[][] = [];
@@ -186,33 +196,43 @@ function joinRuns(boxes: Run[], H: Map<string, readonly [number, number, number]
     return true;
   };
   for (const b of boxes.slice(1)) {
-    // The pair on the drawing nearest each other: one of its pieces, one
-    // placed (the same sheet first).
-    let best: { mine: Pt; there: Pt; d: number } | null = null;
-    for (const [id, p] of b.at) {
-      const h = H.get(id);
-      if (!h) continue;
-      for (const [o, q] of at) {
-        const g = H.get(o);
-        if (!g) continue;
-        const d = (g[0] === h[0] ? 0 : 1e6) + Math.hypot(g[1] - h[1], g[2] - h[2]);
-        if (!best || d < best.d) best = { mine: p, there: q, d };
+    // What it stands by: the piece one of its pieces is tied to, placed.
+    let best: { mine: Pt; there: Pt } | null = null;
+    for (const [id, p] of b.at) { const q = at.get(by.get(id) ?? ""); if (q) { best = { mine: p, there: q }; break; } }
+    // Else the pair on the drawing nearest each other: one of its pieces,
+    // one placed (the same sheet first).
+    if (!best) {
+      let near: { mine: Pt; there: Pt; d: number } | null = null;
+      for (const [id, p] of b.at) {
+        const h = H.get(id);
+        if (!h) continue;
+        for (const [o, q] of at) {
+          const g = H.get(o);
+          if (!g) continue;
+          const d = (g[0] === h[0] ? 0 : 1e6) + Math.hypot(g[1] - h[1], g[2] - h[2]);
+          if (!near || d < near.d) near = { mine: p, there: q, d };
+        }
       }
+      best = near;
     }
     const { x0, x1, y0, y1 } = bounds();
+    // Tied to nothing: the middle of the picture.
+    const to = best ?? { mine: b.at.values().next().value!, there: { col: (x0 + x1) / 2, row: (y0 + y1) / 2 } };
+    const w = b.cols - 1, h = b.bottom - b.top;
+    // The clear spot nearest it, looking further out till there is one.
     let spot: [number, number] | null = null;
-    if (best) {
+    for (let pad = 2; !spot && pad <= 42; pad += 8) {
       const cand: Array<[number, number, number]> = [];
-      const w = b.cols - 1, h = b.bottom - b.top;
-      for (let x = Math.floor(x0 - w - 2); x <= x1 + 2; x += GRID) for (let y = Math.floor(y0 - h - 2); y <= y1 + 2; y += GRID) {
-        const d = Math.hypot(best.mine.col + x - best.there.col, best.mine.row + y - best.there.row);
-        if (d >= 1.2) cand.push([x, y, d]);
+      for (let x = Math.floor(x0 - w - pad); x <= x1 + pad; x += GRID) for (let y = Math.floor(y0 - h - pad); y <= y1 + pad; y += GRID) {
+        const d = Math.hypot(to.mine.col + x - to.there.col, to.mine.row + y - to.there.row);
+        if (d >= 1.2 || !best) cand.push([x, y, d]);
       }
       cand.sort((p, q) => p[2] - q[2] || p[1] - q[1] || p[0] - q[0]);
       for (const [x, y] of cand) if (clear(b, x, y)) { spot = [x, y]; break; }
     }
-    // Nowhere clear inside: under the rest.
-    put(b, spot ? spot[0] : 0, spot ? spot[1] : y1 + 1.6 - b.top);
+    // Never found (no layout has needed it): beside the picture, level with
+    // what it stands by.
+    put(b, spot ? spot[0] : x1 + 2 - to.mine.col, spot ? spot[1] : to.there.row - to.mine.row);
   }
   // Columns from 0.
   const { x0, x1, y0, y1 } = bounds();
@@ -239,12 +259,14 @@ export interface TraceInput {
   kinds?: Array<[string, string]>;
   /** Where the flow comes in from outside (TraceOptions.inlet). */
   inlets?: string[];
+  /** A piece with no line, and what it stands by (TraceOptions.by). */
+  by?: Array<[string, string]>;
 }
 /** Bumped whenever the layout itself changes, so a kept one is not reused. */
-export const TRACE_VERSION = 6;
+export const TRACE_VERSION = 7;
 /** The same input, the same key (a short hash of it). */
 export function traceKey(x: TraceInput): string {
-  const s = JSON.stringify([TRACE_VERSION, x.ids, x.edges.map((e) => [e.a, e.b, e.stream ?? "", e.shut ? 1 : 0]), x.hint, x.mixes, x.kinds ?? null, x.inlets ?? null]);
+  const s = JSON.stringify([TRACE_VERSION, x.ids, x.edges.map((e) => [e.a, e.b, e.stream ?? "", e.shut ? 1 : 0]), x.hint, x.mixes, x.kinds ?? null, x.inlets ?? null, x.by ?? null]);
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
@@ -252,8 +274,8 @@ export function traceKey(x: TraceInput): string {
   return `${TRACE_VERSION}.${(h2 >>> 0).toString(36)}${(h1 >>> 0).toString(36)}`;
 }
 export function layTrace(x: TraceInput): TraceLayout {
-  const H = new Map(x.hint), M = new Set(x.mixes), K = x.kinds ? new Map(x.kinds) : null, I = new Set(x.inlets ?? []);
-  return traceLayout(x.ids, x.edges, { hint: (id) => H.get(id), mixes: (id) => M.has(id), ...(K ? { kindOf: (id: string) => K.get(id) ?? "" } : {}), inlet: (id) => I.has(id) });
+  const H = new Map(x.hint), M = new Set(x.mixes), K = x.kinds ? new Map(x.kinds) : null, I = new Set(x.inlets ?? []), B = new Map(x.by ?? []);
+  return traceLayout(x.ids, x.edges, { hint: (id) => H.get(id), mixes: (id) => M.has(id), ...(K ? { kindOf: (id: string) => K.get(id) ?? "" } : {}), inlet: (id) => I.has(id), by: (id) => B.get(id) });
 }
 /** A layout as text, to keep in the browser. */
 export function packTrace(L: TraceLayout): string {
