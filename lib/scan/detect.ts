@@ -6,32 +6,39 @@
 // out print and paper grain):
 //   1. "paperness" per pixel: brightness minus a share of color, so white
 //      paper stands out from a tan desk or a yellow hard hat
-//   2. 5x5 blur, then Otsu's threshold splits paper from background
+//   2. 5x5 blur, then Otsu's threshold splits paper from background; the
+//      paper then grows into darker patches that still have its color (a
+//      shadow across the page dims the paper but doesn't change its tint)
 //   3. the largest connected bright patch is the page
 //   4. its convex hull, then the hull's 4 points that enclose the most area
 //   5. straight lines fitted along each side, crossed to place the corners
 //      (a dog-eared or rounded corner doesn't pull the corner inward)
+//   6. each side traced at full size, so a bowed or curled edge is
+//      followed rather than cut across (see bend.ts)
 
 import { type Pt, type Quad, dist, isConvex, orderQuad, polygonArea } from "./geometry";
 import type { ImageDataLike } from "./enhance";
+import { type Bows, STRAIGHT, bowFromPoints, tidyBows } from "./bend";
 
 /** Long side of the working copy, in px. */
 const WORK_SIDE = 400;
 
-export function findPage(img: ImageDataLike): { quad: Quad; confident: boolean } {
+export type Found = { quad: Quad; confident: boolean; bows: Bows };
+
+export function findPage(img: ImageDataLike): Found {
   const W = img.width;
   const H = img.height;
-  const fallback = { quad: insetRect(W, H, 0.06), confident: false };
+  const fallback: Found = { quad: insetRect(W, H, 0.06), confident: false, bows: STRAIGHT };
   if (W < 16 || H < 16) return fallback;
 
   const s = Math.max(1, Math.max(W, H) / WORK_SIDE);
   const w = Math.max(1, Math.round(W / s));
   const h = Math.max(1, Math.round(H / s));
 
-  const soft = blur5(paperness(img, w, h), w, h);
+  const score = paperness(img, w, h);
+  const soft = blur5(score.v, w, h);
   const t = otsu(soft);
-  const mask = new Uint8Array(w * h);
-  for (let i = 0; i < mask.length; i++) mask[i] = soft[i] > t ? 1 : 0;
+  const mask = growPaper(soft, score.v, score.tint, w, h, t);
   // Bridge thin dark rules (a form's table lines) so they can't cut the
   // page into separate patches.
   closeMask(mask, w, h);
@@ -47,13 +54,22 @@ export function findPage(img: ImageDataLike): { quad: Quad; confident: boolean }
   // Back to full size: centers of small pixels to centers of full ones.
   const sx = W / w;
   const sy = H / h;
-  const quad = orderQuad(small.map((p) => ({
+  let quad = orderQuad(small.map((p) => ({
     x: clamp((p.x + 0.5) * sx - 0.5, 0, W - 1),
     y: clamp((p.y + 0.5) * sy - 0.5, 0, H - 1),
   })));
   const share = polygonArea(quad) / (W * H);
   const confident = share >= 0.2 && share <= 0.98 && isConvex(quad);
-  return confident ? { quad, confident } : fallback;
+  if (!confident) return fallback;
+  let samples = traceEdges(img, quad, edge.inside, w, h);
+  // A corner lost in shade (paper and desk the same tone there): the two
+  // sides that meet there, carried on from where they're sharp.
+  const mended = mendCorners(quad, samples, W, H);
+  if (mended) {
+    quad = mended;
+    samples = traceEdges(img, quad, edge.inside, w, h);
+  }
+  return { quad, confident, bows: bowsOf(quad, samples, W, H) };
 }
 
 /** A rectangle `m` (a share of each side) in from the photo's edges. */
@@ -66,17 +82,20 @@ export function insetRect(W: number, H: number, m: number): Quad {
 // ── 1. shrink and score each pixel ──────────────────────────────────
 
 /** Box-average shrink to w x h, scoring each pixel as gray minus half its
- *  color spread (max - min channel). Paper is bright and colorless. */
-function paperness(img: ImageDataLike, w: number, h: number): Float32Array {
+ *  color spread (max - min channel). Paper is bright and colorless. Also
+ *  each small pixel's tint (its red and green shares of r + g + b), which
+ *  a shadow leaves alone. */
+function paperness(img: ImageDataLike, w: number, h: number): { v: Float32Array; tint: Float32Array } {
   const { data, width: W, height: H } = img;
   const out = new Float32Array(w * h);
+  const tint = new Float32Array(w * h * 2);
   for (let oy = 0; oy < h; oy++) {
     const y0 = Math.floor((oy * H) / h);
     const y1 = Math.max(y0 + 1, Math.floor(((oy + 1) * H) / h));
     for (let ox = 0; ox < w; ox++) {
       const x0 = Math.floor((ox * W) / w);
       const x1 = Math.max(x0 + 1, Math.floor(((ox + 1) * W) / w));
-      let sum = 0;
+      let sum = 0, sr = 0, sg = 0, sb = 0;
       for (let y = y0; y < y1; y++) {
         let p = (y * W + x0) * 4;
         for (let x = x0; x < x1; x++, p += 4) {
@@ -84,12 +103,17 @@ function paperness(img: ImageDataLike, w: number, h: number): Float32Array {
           const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
           const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
           sum += 0.299 * r + 0.587 * g + 0.114 * b - 0.5 * (mx - mn);
+          sr += r; sg += g; sb += b;
         }
       }
-      out[oy * w + ox] = sum / ((x1 - x0) * (y1 - y0));
+      const i = oy * w + ox;
+      out[i] = sum / ((x1 - x0) * (y1 - y0));
+      const all = sr + sg + sb + 1;
+      tint[2 * i] = sr / all;
+      tint[2 * i + 1] = sg / all;
     }
   }
-  return out;
+  return { v: out, tint };
 }
 
 /** 5x5 box blur (two 5-tap passes), edges repeated. */
@@ -138,6 +162,72 @@ function otsu(v: Float32Array): number {
   return cut;
 }
 
+/** Paper is everything above the cut, plus darker patches joined to it
+ *  that still have the paper's tint (a shadow across the page). Without
+ *  this a shadowed corner falls on the background side of the cut and gets
+ *  chopped off. `v` is blurred, `raw` isn't (for sharp steps). */
+function growPaper(v: Float32Array, raw: Float32Array, tint: Float32Array, w: number, h: number, cut: number): Uint8Array {
+  const n = w * h;
+  const mask = new Uint8Array(n);
+  // The background: how bright it runs.
+  let bn = 0, bs = 0;
+  for (let i = 0; i < n; i++) if (v[i] <= cut) { bn++; bs += v[i]; }
+  // The paper's tint: the middle of the bright side's.
+  const rs: number[] = [], gs: number[] = [];
+  for (let i = 0; i < n; i += 3) if (v[i] > cut) { rs.push(tint[2 * i]); gs.push(tint[2 * i + 1]); }
+  const stack = new Int32Array(n);
+  let sp = 0;
+  for (let i = 0; i < n; i++) if (v[i] > cut) { mask[i] = 1; stack[sp++] = i; }
+  if (bn < n * 0.02 || rs.length < 16) return mask;
+  const mean = bs / bn;
+  rs.sort((a, b) => a - b);
+  gs.sort((a, b) => a - b);
+  const pr = rs[rs.length >> 1], pg = gs[gs.length >> 1];
+  const off = (j: number) => Math.abs(tint[2 * j] - pr) + Math.abs(tint[2 * j + 1] - pg);
+  // How far the background's tint is from the paper's. A brown desk is
+  // far off, so tint alone tells shadowed paper from desk and the paper
+  // may grow into deep shade. A gray or white desk under the same light
+  // has the paper's tint, so only clearly brighter-than-desk counts.
+  const offs: number[] = [];
+  for (let i = 0; i < n; i += 3) if (v[i] <= cut) offs.push(off(i));
+  offs.sort((a, b) => a - b);
+  const deskOff = offs.length ? offs[offs.length >> 1] : 0;
+  const byTint = deskOff >= 0.04;
+  const tol = byTint ? Math.min(0.03, deskOff * 0.45) : 0.02;
+  // Same tint as the desk: a shadow's edge is soft, the page's edge is
+  // sharp, so the paper grows into shade but never across a sharp step.
+  // How big the desk's own small steps run sets what counts as sharp.
+  const steps: number[] = [];
+  for (let i = 0; i < n - 1; i += 2) if (v[i] <= cut && (i + 1) % w) steps.push(Math.abs(raw[i + 1] - raw[i]));
+  steps.sort((a, b) => a - b);
+  const sharp = Math.max(8, 2.5 * (steps.length ? steps[Math.floor(steps.length * 0.9)] : 0));
+  const pv: number[] = [];
+  for (let i = 0; i < n; i += 3) if (v[i] > cut) pv.push(v[i]);
+  pv.sort((a, b) => a - b);
+  const paperLevel = pv[pv.length >> 1];
+  const low = byTint ? Math.max(20, 0.5 * mean) : Math.max(20, 0.3 * paperLevel);
+  const ok = (from: number, j: number) => v[j] > low && off(j) < tol && (byTint || Math.abs(raw[j] - raw[from]) < sharp);
+  let strong = 0, strongEdge = 0;
+  const onEdge = (i: number) => { const x = i % w, y = (i / w) | 0; return x === 0 || y === 0 || x === w - 1 || y === h - 1; };
+  for (let i = 0; i < n; i++) if (mask[i]) { strong++; if (onEdge(i)) strongEdge++; }
+  while (sp > 0) {
+    const j = stack[--sp];
+    const x = j % w;
+    if (x > 0 && !mask[j - 1] && ok(j, j - 1)) { mask[j - 1] = 1; stack[sp++] = j - 1; }
+    if (x < w - 1 && !mask[j + 1] && ok(j, j + 1)) { mask[j + 1] = 1; stack[sp++] = j + 1; }
+    if (j >= w && !mask[j - w] && ok(j, j - w)) { mask[j - w] = 1; stack[sp++] = j - w; }
+    if (j < n - w && !mask[j + w] && ok(j, j + w)) { mask[j + w] = 1; stack[sp++] = j + w; }
+  }
+  // Leaked onto the desk (it grew as big as the paper again, or out to
+  // the photo's edge where the paper wasn't): keep the bright part only.
+  let all = 0, allEdge = 0;
+  for (let i = 0; i < n; i++) if (mask[i]) { all++; if (onEdge(i)) allEdge++; }
+  if (all - strong > 0.8 * strong || allEdge > strongEdge + 0.02 * (2 * w + 2 * h)) {
+    for (let i = 0; i < n; i++) mask[i] = v[i] > cut ? 1 : 0;
+  }
+  return mask;
+}
+
 /** Morphological close (grow then shrink by 1 px). Past the image edge
  *  counts as the pixel itself, so a page running off the photo keeps its
  *  edge. */
@@ -167,7 +257,7 @@ function pass3(src: Uint8Array, dst: Uint8Array, w: number, h: number, across: b
  *  leftmost and rightmost pixel of each row, enough for the hull) and
  *  `all` (those plus the top and bottom pixel of each column, for fitting
  *  the top and bottom sides). Null when there is no real patch. */
-function pageEdge(mask: Uint8Array, w: number, h: number): { sides: Pt[]; all: Pt[] } | null {
+function pageEdge(mask: Uint8Array, w: number, h: number): { sides: Pt[]; all: Pt[]; inside: Uint8Array } | null {
   const n = w * h;
   const labels = new Int32Array(n);
   const stack = new Int32Array(n);
@@ -208,7 +298,9 @@ function pageEdge(mask: Uint8Array, w: number, h: number): { sides: Pt[]; all: P
     }
     if (lo >= 0) { all.push({ x, y: lo }); if (hi !== lo) all.push({ x, y: hi }); }
   }
-  return { sides, all };
+  const inside = new Uint8Array(n);
+  for (let i = 0; i < n; i++) inside[i] = labels[i] === best ? 1 : 0;
+  return { sides, all, inside };
 }
 
 // ── 4. hull and corners ─────────────────────────────────────────────
@@ -327,6 +419,135 @@ function intersect(a: Line, b: Line): Pt | null {
   if (Math.abs(den) < 1e-6) return null;
   const t = ((b.cx - a.cx) * b.dy - (b.cy - a.cy) * b.dx) / den;
   return { x: a.cx + t * a.dx, y: a.cy + t * a.dy };
+}
+
+// ── 6. trace each side ──────────────────────────────────────────────
+
+/** Points along a side where the page's edge was found sharp, with how
+ *  far along the side (t) each sits. */
+type EdgeHits = Array<{ t: number; p: Pt }>;
+const HIT_STEPS = 48;
+
+/** Along each side, at many points, looks out along the side's normal for
+ *  where the page patch ends, then pins that down on the full-size photo
+ *  at the steepest drop from paper to background. Where the patch ends at
+ *  a soft change (a shadow's edge, not the paper's), there's no hit. */
+function traceEdges(img: ImageDataLike, quad: Quad, inside: Uint8Array, w: number, h: number): EdgeHits[] {
+  const { data, width: W, height: H } = img;
+  const sx = W / w, sy = H / h;
+  const inAt = (x: number, y: number) => {
+    const ix = Math.round((x + 0.5) / sx - 0.5), iy = Math.round((y + 0.5) / sy - 0.5);
+    return ix >= 0 && iy >= 0 && ix < w && iy < h && inside[iy * w + ix] === 1;
+  };
+  const score = (x: number, y: number) => {
+    const xi = Math.min(W - 1, Math.max(0, Math.round(x))), yi = Math.min(H - 1, Math.max(0, Math.round(y)));
+    const p = (yi * W + xi) * 4;
+    const r = data[p], g = data[p + 1], b = data[p + 2];
+    return 0.299 * r + 0.587 * g + 0.114 * b - 0.5 * (Math.max(r, g, b) - Math.min(r, g, b));
+  };
+  const cell = Math.max(sx, sy);
+  return [0, 1, 2, 3].map((k) => {
+    const a = quad[k], b = quad[(k + 1) % 4];
+    const len = dist(a, b);
+    const hits: EdgeHits = [];
+    if (len < 40) return hits;
+    const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+    const nx = uy, ny = -ux; // away from the page
+    const reach = Math.min(len * 0.15, 60 * cell);
+    for (let j = 1; j < HIT_STEPS; j++) {
+      const t = j / HIT_STEPS;
+      const cx = a.x + (b.x - a.x) * t, cy = a.y + (b.y - a.y) * t;
+      // Coarse: the outermost spot along the normal still on the page.
+      let edge = NaN;
+      for (let o = reach; o >= -reach; o -= cell * 0.5) {
+        if (inAt(cx + nx * o, cy + ny * o)) { edge = o; break; }
+      }
+      if (!Number.isFinite(edge) || edge >= reach || edge <= -reach) continue;
+      // Fine: the steepest drop within two small pixels of it, smoothed a
+      // little along the side so print and grain don't decide it.
+      let best = 0, at = edge;
+      const prof: number[] = [];
+      const o0 = edge - 2.5 * cell, o1 = edge + 2.5 * cell;
+      for (let o = o0; o <= o1; o += 1) {
+        let v = 0;
+        for (let d = -2; d <= 2; d++) v += score(cx + nx * o + ux * d * 2, cy + ny * o + uy * d * 2);
+        prof.push(v / 5);
+      }
+      for (let i = 2; i < prof.length - 2; i++) {
+        const drop = prof[i - 2] - prof[i + 2];
+        if (drop > best) { best = drop; at = o0 + i; }
+      }
+      if (best < 12) continue;
+      hits.push({ t, p: { x: cx + nx * at, y: cy + ny * at } });
+    }
+    return hits;
+  });
+}
+
+/** How each side bows (see bend.ts), from its hits. A side within a hair
+ *  of straight is straight, so noise doesn't bend it. */
+function bowsOf(quad: Quad, hits: EdgeHits[], W: number, H: number): Bows {
+  const bows = [0, 1, 2, 3].map((k) => bowFromPoints(quad, k, hits[k].map((e) => e.p))) as Bows;
+  return tidyBows(quad, bows, Math.max(3, 0.004 * Math.max(W, H)));
+}
+
+/** When a corner's end of a side has no sharp edge (the page there was
+ *  lost in shade), the corner goes where the two sides meeting there
+ *  cross, each side's line fitted to its sharp stretch. Only ever makes
+ *  the page bigger, and only when both lines are well supported. Null
+ *  when no corner needs it. */
+function mendCorners(quad: Quad, hits: EdgeHits[], W: number, H: number): Quad | null {
+  const within = (k: number, t0: number, t1: number) => hits[k].filter((e) => e.t >= t0 && e.t <= t1);
+  const steps = (t0: number, t1: number) => Math.max(1, Math.round((t1 - t0) * HIT_STEPS));
+  const out = quad.slice() as Quad;
+  let moved = false;
+  for (let k = 0; k < 4; k++) {
+    // The side coming into corner k, and the side going out of it: each
+    // one's line from its stretch away from the corner, and its stretch
+    // next to the corner.
+    const sides = [
+      { side: (k + 3) % 4, far: [0, 0.55], end: [0.75, 1] },
+      { side: k, far: [0.45, 1], end: [0, 0.25] },
+    ].map(({ side, far, end }) => {
+      const anchor = within(side, far[0], far[1]);
+      const line = anchor.length >= 8 && anchor.length >= 0.5 * steps(far[0], far[1]) ? robustLine(anchor.map((e) => e.p)) : null;
+      const len = dist(quad[side], quad[(side + 1) % 4]);
+      const tol = Math.max(3, 0.01 * len);
+      const near = within(side, end[0], end[1]);
+      const onLine = line ? near.filter((e) => Math.abs((e.p.x - line.cx) * line.dy - (e.p.y - line.cy) * line.dx) <= tol).length : 0;
+      return { line, cover: near.length / steps(end[0], end[1]), onLine: onLine / steps(end[0], end[1]) };
+    });
+    // Lost: next to the corner, a side has little sharp edge, and what it
+    // has isn't on its own line (a bowed edge keeps plenty, so it stays).
+    const lost = sides.some((e) => e.cover < 0.6 && e.onLine < 0.3);
+    if (!lost || !sides[0].line || !sides[1].line) continue;
+    const c = intersect(sides[0].line, sides[1].line);
+    if (!c) continue;
+    const slack = 0.02 * Math.max(W, H);
+    if (c.x < -slack || c.y < -slack || c.x > W - 1 + slack || c.y > H - 1 + slack) continue;
+    out[k] = { x: clamp(c.x, 0, W - 1), y: clamp(c.y, 0, H - 1) };
+    moved = true;
+  }
+  if (!moved || !isConvex(out)) return null;
+  // A real mend reaches out to take back the lost corner.
+  if (polygonArea(out) < polygonArea(quad) * 1.01) return null;
+  return out;
+}
+
+/** A line fitted to points, refitted twice without the ones well off it. */
+function robustLine(pts: Pt[]): Line | null {
+  let use = pts;
+  let line = fitLine(use);
+  for (let round = 0; round < 2; round++) {
+    const off = use.map((p) => Math.abs((p.x - line.cx) * line.dy - (p.y - line.cy) * line.dx));
+    const sorted = off.slice().sort((x, y) => x - y);
+    const tol = Math.max(2, 2.5 * sorted[sorted.length >> 1]);
+    const keep = use.filter((_, i) => off[i] <= tol);
+    if (keep.length < 6) return null;
+    use = keep;
+    line = fitLine(use);
+  }
+  return line;
 }
 
 function clamp(v: number, lo: number, hi: number): number {

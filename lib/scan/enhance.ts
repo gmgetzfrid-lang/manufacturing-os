@@ -49,50 +49,33 @@ export function warp(img: ImageDataLike, quad: Quad, w: number, h: number): Imag
 }
 
 /** Black and white for forms: shadows and uneven light flattened out,
- *  paper pure white, ink dark. It stays grayscale (not hard 1-bit) so
- *  light pencil and handwriting keep their shape. */
+ *  paper pure white, ink dark, gray shading kept. It stays grayscale (not
+ *  hard 1-bit) so light pencil and handwriting keep their shape. */
 export function toDocument(img: ImageDataLike): ImageDataLike {
   const { width: w, height: h, data } = img;
   const n = w * h;
-  const gray = new Uint8Array(n);
-  for (let i = 0, p = 0; i < n; i++, p += 4) gray[i] = (data[p] * 77 + data[p + 1] * 150 + data[p + 2] * 29) >> 8;
-
-  const bg = paperLevel(gray, w, h);
-
-  // Gray over the paper's own local brightness: 1.0 is paper, wherever the
-  // shadow falls; ink is well under. Kept as ratio x 200 in a byte.
+  const light = lightField(img);
+  // Each pixel over the light that falls on it: 1.0 is paper, wherever a
+  // shadow falls; ink is well under. Grain from the shadows taken out,
+  // desk showing at the rim set to paper, sharpened a touch, then kept as
+  // ratio x 200 in a byte.
+  const clean = quietGrain(ratioOf(data, w, h, light, -1), w, h, light);
+  rimOf(clean, w, h);
+  const y = sharpenRatio(clean, w, h);
   const RATIO = 200;
   const ratio = new Uint8Array(n);
   const hist = new Uint32Array(256);
-  const { grid, gw, gh, f } = bg;
-  const gx0 = new Int32Array(w), gx1 = new Int32Array(w), gfx = new Float32Array(w);
-  for (let x = 0; x < w; x++) {
-    const gx = Math.min(gw - 1, Math.max(0, (x + 0.5) / f - 0.5));
-    gx0[x] = gx | 0;
-    gx1[x] = Math.min(gw - 1, gx0[x] + 1);
-    gfx[x] = gx - gx0[x];
+  for (let i = 0; i < n; i++) {
+    const q = Math.round(y[i] * RATIO);
+    const v = q > 255 ? 255 : q < 0 ? 0 : q;
+    ratio[i] = v;
+    hist[v]++;
   }
-  for (let y = 0, i = 0; y < h; y++) {
-    const gy = Math.min(gh - 1, Math.max(0, (y + 0.5) / f - 0.5));
-    const r0 = (gy | 0) * gw;
-    const r1 = Math.min(gh - 1, (gy | 0) + 1) * gw;
-    const fy = gy - (gy | 0);
-    for (let x = 0; x < w; x++, i++) {
-      const top = grid[r0 + gx0[x]] + (grid[r0 + gx1[x]] - grid[r0 + gx0[x]]) * gfx[x];
-      const bot = grid[r1 + gx0[x]] + (grid[r1 + gx1[x]] - grid[r1 + gx0[x]]) * gfx[x];
-      const level = top + (bot - top) * fy;
-      const q = Math.round((gray[i] / (level > 8 ? level : 8)) * RATIO);
-      const v = q > 255 ? 255 : q;
-      ratio[i] = v;
-      hist[v]++;
-    }
-  }
-
   // Black point from the darkest 1% (the ink), kept within sane bounds so
   // a nearly blank page doesn't turn its paper grain into black specks.
   // White point a little under paper: faint grain and JPEG noise go white.
   let black = percentile(hist, n, 0.01) / RATIO;
-  black = Math.min(0.55, Math.max(0.15, black));
+  black = Math.min(0.5, Math.max(0.12, black));
   const white = 0.9;
   const lut = new Uint8Array(256);
   for (let v = 0; v < 256; v++) {
@@ -101,7 +84,6 @@ export function toDocument(img: ImageDataLike): ImageDataLike {
     // A gentle curve darkens the middle tones so pen strokes read bolder.
     lut[v] = Math.round(255 * Math.pow(c, 1.35));
   }
-
   const out = new Uint8ClampedArray(n * 4);
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     const v = lut[ratio[i]];
@@ -113,106 +95,641 @@ export function toDocument(img: ImageDataLike): ImageDataLike {
   return { data: out, width: w, height: h };
 }
 
-/** Color kept for photos: gray-world white balance (the page averages to
- *  neutral, which undoes a yellow work light) and a mild contrast stretch. */
+/** Color that reads like a scan, not a photo: the same shadow and light
+ *  flattening as black and white, done for each color, so the paper comes
+ *  out white everywhere (a yellow work light and a shadow both go) while
+ *  red stamps, blue ink, highlighter and gray shading keep their color. */
 export function toColor(img: ImageDataLike): ImageDataLike {
   const { data, width: w, height: h } = img;
   const n = w * h;
-  // Every 4th pixel is plenty for averages and percentiles.
-  let sr = 0, sg = 0, sb = 0;
-  for (let p = 0; p < data.length; p += 16) {
-    const r = data[p], g = data[p + 1], b = data[p + 2];
-    const l = (r * 77 + g * 150 + b * 29) >> 8;
-    if (l < 24 || l > 250) continue; // ink and blown highlights say nothing about the light
-    sr += r; sg += g; sb += b;
-  }
-  let kr = 1, kg = 1, kb = 1;
-  if (sr > 0 && sg > 0 && sb > 0) {
-    const m = (sr + sg + sb) / 3;
-    // Capped, so a page that really is colored doesn't swing too far.
-    kr = Math.min(1.4, Math.max(0.7, m / sr));
-    kg = Math.min(1.4, Math.max(0.7, m / sg));
-    kb = Math.min(1.4, Math.max(0.7, m / sb));
-  }
+  const light = lightField(img);
+  const [yr, cr, cg, cb] = ratiosAll(data, w, h, light);
+  // Grain lifted with the shadows is smoothed out of the brightness first;
+  // the change reaches each color through `lift` below.
+  const clean = quietGrain(yr, w, h, light);
+  const rim = rimOf(clean, w, h);
+  const ys = sharpenRatio(clean, w, h);
+  const floor = colorNoise(yr, cr, cg, cb, w, h, light);
 
   const hist = new Uint32Array(256);
-  let count = 0;
-  for (let p = 0; p < data.length; p += 16) {
-    const l = Math.round(0.299 * data[p] * kr + 0.587 * data[p + 1] * kg + 0.114 * data[p + 2] * kb);
-    hist[l > 255 ? 255 : l]++;
-    count++;
-  }
-  let lo = Math.min(48, percentile(hist, count, 0.005));
-  let hi = Math.max(170, percentile(hist, count, 0.995));
-  if (hi - lo < 32) { lo = 0; hi = 255; }
-  const span = 255 / (hi - lo);
-
-  const lr = new Uint8ClampedArray(256), lg = new Uint8ClampedArray(256), lb = new Uint8ClampedArray(256);
-  for (let v = 0; v < 256; v++) {
-    lr[v] = (v * kr - lo) * span;
-    lg[v] = (v * kg - lo) * span;
-    lb[v] = (v * kb - lo) * span;
-  }
+  for (let i = 0; i < n; i += 4) { const v = Math.round(ys[i] * 200); hist[v > 255 ? 255 : v < 0 ? 0 : v]++; }
+  let black = percentile(hist, Math.ceil(n / 4), 0.005) / 200;
+  black = Math.min(0.35, Math.max(0.04, black));
+  const white = 0.92;
+  // The tone curve as a table (a power per color per pixel is slow on a phone).
+  const STEPS = 4096;
+  const curve = new Float32Array(STEPS + 1);
+  for (let k = 0; k <= STEPS; k++) curve[k] = Math.pow(k / STEPS, 1.2);
+  const span = STEPS / (white - black);
+  const tone = (v: number) => { const t = (v - black) * span; return t <= 0 ? 0 : t >= STEPS ? 1 : curve[t | 0]; };
   const out = new Uint8ClampedArray(n * 4);
-  for (let p = 0; p < out.length; p += 4) {
-    out[p] = lr[data[p]];
-    out[p + 1] = lg[data[p + 1]];
-    out[p + 2] = lb[data[p + 2]];
-    out[p + 3] = 255;
+  const { gw, gh, f } = light;
+  const cellX = new Int32Array(w);
+  for (let x = 0; x < w; x++) cellX[x] = Math.min(gw - 1, (x / f) | 0);
+  for (let yy = 0, i = 0, p = 0; yy < h; yy++) {
+    const row = Math.min(gh - 1, (yy / f) | 0) * gw;
+    for (let x = 0; x < w; x++, i++, p += 4) {
+      // The grain cleanup and sharpening are worked out on brightness and
+      // added to each color.
+      const y = yr[i];
+      const lift = ys[i] - y;
+      let dr = cr[i] - y, dg = cg[i] - y, db = cb[i] - y;
+      if (rim && rim[i]) dr = dg = db = 0;
+      // Color no stronger than the shadow's color noise goes; real color
+      // (a stamp, ink, highlighter) is far stronger and stays.
+      if (floor) {
+        const a = dr < 0 ? -dr : dr, b = dg < 0 ? -dg : dg, c = db < 0 ? -db : db;
+        const d = a > b ? (a > c ? a : c) : b > c ? b : c;
+        const t = floor[row + cellX[x]];
+        if (d < 2 * t) { const keep = d <= t ? 0 : (d - t) / t; dr *= keep; dg *= keep; db *= keep; }
+      }
+      const base = y + lift;
+      const r = tone(base + dr), g = tone(base + dg), b = tone(base + db);
+      // Colors from a phone come out washed: a little more saturation, so a
+      // red stamp reads red. Paper (near white) is left alone.
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const k = 1.15;
+      out[p] = 255 * (l + (r - l) * k);
+      out[p + 1] = 255 * (l + (g - l) * k);
+      out[p + 2] = 255 * (l + (b - l) * k);
+      out[p + 3] = 255;
+    }
   }
   return { data: out, width: w, height: h };
 }
 
-// ── the paper's local brightness ────────────────────────────────────
+// ── the light on the page ────────────────────────────────────────────
 
-/** How bright the bare paper is around each spot, on a coarse grid (the
- *  light changes slowly, so ~400 px across is plenty and keeps memory low
- *  on a phone). A box mean over a window about 1/16 of the page wide,
- *  from integral images, taken twice: the second time only over cells
- *  that look like paper, so dense writing doesn't drag the level down
- *  and wash itself out. */
-function paperLevel(gray: Uint8Array, w: number, h: number): { grid: Float32Array; gw: number; gh: number; f: number } {
-  const f = Math.max(1, Math.floor(Math.min(w, h) / 400));
+/** How much light falls on each part of the page, as brightness on a
+ *  grid of `f` px cells plus the light's color (each channel's share of
+ *  the paper's brightness), on the same grid.
+ *
+ *  Light and print are told apart by their edges. The light changes
+ *  softly, even at a shadow's edge (a phone or hand over the page throws
+ *  a blurred shadow); print changes at once (a gray header cell, a black
+ *  logo, a photo). So, on the paper's brightness with the writing taken
+ *  out:
+ *    1. every step between neighbouring cells is read as light, unless it
+ *       happens within a couple of cells while the brightness on either
+ *       side is level: that's print, so the light is taken as the same on
+ *       both sides;
+ *    2. the light is rebuilt from those steps (a least-squares fit, solved
+ *       on a coarser grid), then set so the paper comes out at 1.0.
+ *  A shadow is in the light, so it's divided out; a gray box isn't, so
+ *  it stays gray. */
+export type LightField = { level: Float32Array; tint: [Float32Array, Float32Array, Float32Array]; gw: number; gh: number; f: number };
+
+export function lightField(img: ImageDataLike): LightField {
+  const { data, width: w, height: h } = img;
+  const f = Math.max(1, Math.round(Math.min(w, h) / 425));
   const gw = Math.ceil(w / f);
   const gh = Math.ceil(h / f);
-  const cells = new Float32Array(gw * gh);
-  // The brightest pixel of each cell: thin pen strokes vanish here.
+  const N = gw * gh;
+  // Per cell: the middle brightness, not the brightest pixel. In a shadow
+  // a phone's grain is strong, and the brightest pixel there is grain: the
+  // light would read too bright and the paper come out gray. To calm the
+  // grain further (the "close" below picks maxima, which grain inflates):
+  // pixels averaged in 2x2 blocks first, the middle taken over a window
+  // twice the cell's size, then the middle of each 3x3 of cells. Middles
+  // keep the sharp edge of print where it is; writing covering less than
+  // half a window is passed over, and the close takes out the rest.
+  const bw = w >> 1, bh = h >> 1;
+  const bin = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      const p = (2 * y * w + 2 * x) * 4, q = p + w * 4;
+      bin[y * bw + x] = (0.299 * (data[p] + data[p + 4] + data[q] + data[q + 4]) +
+        0.587 * (data[p + 1] + data[p + 5] + data[q + 1] + data[q + 5]) +
+        0.114 * (data[p + 2] + data[p + 6] + data[q + 2] + data[q + 6])) * 0.25;
+    }
+  }
+  const raw = new Float32Array(N);
+  const buf = new Float32Array((f + 2) * (f + 2));
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = Math.max(0, Math.floor((gy * f - f / 2) / 2)), y1 = Math.min(bh, Math.max(y0 + 1, Math.floor((gy * f + 1.5 * f) / 2)));
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.max(0, Math.floor((gx * f - f / 2) / 2)), x1 = Math.min(bw, Math.max(x0 + 1, Math.floor((gx * f + 1.5 * f) / 2)));
+      let k = 0;
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) buf[k++] = bin[y * bw + x];
+      raw[gy * gw + gx] = k ? middle(buf, k) : 0;
+    }
+  }
+  const top = new Float32Array(N);
+  for (let gy = 0; gy < gh; gy++) {
+    const r0 = (gy > 0 ? gy - 1 : 0) * gw, r1 = gy * gw, r2 = (gy < gh - 1 ? gy + 1 : gy) * gw;
+    for (let gx = 0; gx < gw; gx++) {
+      const xl = gx > 0 ? gx - 1 : 0, xr = gx < gw - 1 ? gx + 1 : gx;
+      top[r1 + gx] = median9(raw[r0 + xl], raw[r0 + gx], raw[r0 + xr], raw[r1 + xl], raw[r1 + gx], raw[r1 + xr], raw[r2 + xl], raw[r2 + gx], raw[r2 + xr]);
+    }
+  }
+  // Writing out: a "close" (brightest then darkest over a window) fills
+  // in dark marks narrower than the window, and leaves bigger shapes, and
+  // the edges of shadows, where they are.
+  const wr = Math.max(2, Math.round(14 / f));
+  const closed = minFilter(maxFilter(top, gw, gh, wr), gw, gh, wr);
+  const lg = new Float32Array(N);
+  for (let i = 0; i < N; i++) lg[i] = Math.log(Math.max(4, closed[i]));
+
+  // 1. Steps read as light, or as print (set to zero).
+  const long = 4; // cells each side for the "is it level either side" check
+  const gxs = new Float32Array(N), gys = new Float32Array(N);
+  const crisp = (a: Float32Array, i: number, stride: number, at: number, len: number) => {
+    // The step from cell i to the next, at position `at` along a line of `len`.
+    const g = a[i + stride] - a[i];
+    const lo = Math.max(0, at - long), hi = Math.min(len - 1, at + 1 + long);
+    const whole = a[i + (hi - at) * stride] - a[i - (at - lo) * stride];
+    if (Math.abs(whole) < 0.06) return g;
+    const p = at > 0 ? a[i] - a[i - stride] : 0;
+    const q = at + 2 < len ? a[i + 2 * stride] - a[i + stride] : 0;
+    const near = Math.max(Math.abs(g), Math.abs(g + p), Math.abs(g + q));
+    return near >= 0.65 * Math.abs(whole) && Math.sign(g) === Math.sign(whole) ? 0 : g;
+  };
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw - 1; x++) { const i = y * gw + x; gxs[i] = crisp(lg, i, 1, x, gw); }
+  for (let y = 0; y < gh - 1; y++) for (let x = 0; x < gw; x++) { const i = y * gw + x; gys[i] = crisp(lg, i, gw, y, gh); }
+
+  // 2. Rebuilt on a grid `c` times coarser (the light is smooth, and it
+  // keeps the solve quick on a phone), then brought back up.
+  const c = 3;
+  const cw = Math.ceil(gw / c), ch = Math.ceil(gh / c);
+  const cgx = new Float32Array(cw * ch), cgy = new Float32Array(cw * ch);
+  // The coarse step is the sum of the fine steps along a line through the
+  // block's middle row (or column): the fine choices carry over.
+  for (let Y = 0; Y < ch; Y++) {
+    const y = Math.min(gh - 1, Y * c + (c >> 1));
+    for (let X = 0; X < cw - 1; X++) {
+      let s = 0;
+      for (let x = X * c + (c >> 1); x < Math.min(gw - 1, (X + 1) * c + (c >> 1)); x++) s += gxs[y * gw + x];
+      cgx[Y * cw + X] = s;
+    }
+  }
+  for (let X = 0; X < cw; X++) {
+    const x = Math.min(gw - 1, X * c + (c >> 1));
+    for (let Y = 0; Y < ch - 1; Y++) {
+      let s = 0;
+      for (let y = Y * c + (c >> 1); y < Math.min(gh - 1, (Y + 1) * c + (c >> 1)); y++) s += gys[y * gw + x];
+      cgy[Y * cw + X] = s;
+    }
+  }
+  const start = new Float32Array(cw * ch);
+  for (let Y = 0; Y < ch; Y++) for (let X = 0; X < cw; X++) {
+    start[Y * cw + X] = lg[Math.min(gh - 1, Y * c + (c >> 1)) * gw + Math.min(gw - 1, X * c + (c >> 1))];
+  }
+  const coarse = integrate(cgx, cgy, cw, ch, start);
+
+  // Back to the fine grid, and set so the paper is 1.0: the brightest
+  // common level of (paper over light) is paper.
+  const L = new Float32Array(N);
+  for (let y = 0; y < gh; y++) {
+    const fy = Math.min(ch - 1, Math.max(0, (y - (c >> 1)) / c));
+    const y0 = fy | 0, y1 = Math.min(ch - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < gw; x++) {
+      const fx = Math.min(cw - 1, Math.max(0, (x - (c >> 1)) / c));
+      const x0 = fx | 0, x1 = Math.min(cw - 1, x0 + 1), tx = fx - x0;
+      const a = coarse[y0 * cw + x0] + (coarse[y0 * cw + x1] - coarse[y0 * cw + x0]) * tx;
+      const b = coarse[y1 * cw + x0] + (coarse[y1 * cw + x1] - coarse[y1 * cw + x0]) * tx;
+      L[y * gw + x] = a + (b - a) * ty;
+    }
+  }
+  const hist = new Uint32Array(512);
+  for (let i = 0; i < N; i++) { const v = Math.round((lg[i] - L[i]) * 100) + 256; hist[v < 0 ? 0 : v > 511 ? 511 : v]++; }
+  const off = (percentile(hist, N, 0.85) - 256) / 100;
+  const level = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    // The light is never dimmer than the paper's own brightness there.
+    level[i] = Math.max(closed[i], Math.exp(L[i] + off));
+  }
+
+  // The light's color: each channel's share of brightness on the paper,
+  // averaged widely (it changes slowly), leaving out colored print such
+  // as highlighter.
+  const sums = [new Float32Array(N), new Float32Array(N), new Float32Array(N)];
+  const cnt = new Float32Array(N);
   for (let gy = 0; gy < gh; gy++) {
     const y1 = Math.min(h, (gy + 1) * f);
     for (let gx = 0; gx < gw; gx++) {
+      const i = gy * gw + gx;
       const x1 = Math.min(w, (gx + 1) * f);
-      let m = 0;
+      const bar = 0.9 * top[i];
       for (let y = gy * f; y < y1; y++) {
-        for (let x = gx * f, i = y * w + x; x < x1; x++, i++) if (gray[i] > m) m = gray[i];
+        for (let x = gx * f, p = (y * w + x) * 4; x < x1; x++, p += 4) {
+          const l = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+          if (l < bar || l < 8) continue;
+          const inv = 1 / l;
+          sums[0][i] += data[p] * inv; sums[1][i] += data[p + 1] * inv; sums[2][i] += data[p + 2] * inv; cnt[i]++;
+        }
       }
-      cells[gy * gw + gx] = m;
     }
   }
-
-  const r = Math.max(2, Math.round(w / 16 / f / 2));
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < cells.length; i++) hist[cells[i]]++;
-  const global = Math.max(16, percentile(hist, cells.length, 0.9));
-
-  const ones = new Float32Array(cells.length).fill(1);
-  const mean1 = windowMean(cells, ones, gw, gh, r);
-  const keep = new Float32Array(cells.length);
-  for (let i = 0; i < cells.length; i++) keep[i] = cells[i] >= 0.85 * mean1[i] && cells[i] >= 0.4 * global ? 1 : 0;
-
-  const level = windowMean(cells, keep, gw, gh, r);
-  // A dark block bigger than the window has no paper in reach: look wider,
-  // then fall back to the page's usual paper level.
-  let holes = false;
-  for (let i = 0; i < level.length; i++) if (Number.isNaN(level[i])) { holes = true; break; }
-  if (holes) {
-    const wide = windowMean(cells, keep, gw, gh, r * 4);
-    for (let i = 0; i < level.length; i++) {
-      if (Number.isNaN(level[i])) level[i] = Number.isNaN(wide[i]) ? global : wide[i];
+  const paper = new Float32Array(N);
+  const share: Float32Array[] = [new Float32Array(N), new Float32Array(N), new Float32Array(N)];
+  for (let i = 0; i < N; i++) {
+    if (cnt[i] > 0 && closed[i] >= 0.9 * level[i]) {
+      paper[i] = 1;
+      for (let k = 0; k < 3; k++) share[k][i] = sums[k][i] / cnt[i];
     }
   }
-  // Smooth the small steps where the paper mask switches on and off.
-  const grid = windowMean(level, ones, gw, gh, Math.max(1, r >> 1));
-  return { grid, gw, gh, f };
+  // The usual paper color, then cells far from it (colored print) left out.
+  const med = [0, 1, 2].map((k) => medianOf(share[k], paper));
+  for (let i = 0; i < N; i++) {
+    if (!paper[i]) continue;
+    let d = 0;
+    for (let k = 0; k < 3; k++) d = Math.max(d, Math.abs(share[k][i] - med[k]));
+    if (d > 0.07) paper[i] = 0;
+  }
+  const r = Math.max(2, Math.round(gw / 12));
+  const tint = [0, 1, 2].map((k) => {
+    const m = windowMean(share[k], paper, gw, gh, r);
+    for (let i = 0; i < N; i++) if (Number.isNaN(m[i])) m[i] = med[k];
+    return m;
+  }) as [Float32Array, Float32Array, Float32Array];
+  return { level, tint, gw, gh, f };
+}
+
+/** Each pixel's brightness (ch = -1) or one channel over the light that
+ *  falls on it, read from the light field with bilinear blending. */
+function ratioOf(data: Uint8ClampedArray, w: number, h: number, light: LightField, ch: number): Float32Array {
+  const { level, tint, gw, gh, f } = light;
+  const out = new Float32Array(w * h);
+  const gx0 = new Int32Array(w), gx1 = new Int32Array(w), gfx = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    const gx = Math.min(gw - 1, Math.max(0, (x + 0.5) / f - 0.5));
+    gx0[x] = gx | 0;
+    gx1[x] = Math.min(gw - 1, gx0[x] + 1);
+    gfx[x] = gx - gx0[x];
+  }
+  const grid = ch < 0 ? level : new Float32Array(level.length);
+  if (ch >= 0) for (let i = 0; i < level.length; i++) grid[i] = level[i] * tint[ch][i];
+  for (let y = 0, i = 0; y < h; y++) {
+    const gy = Math.min(gh - 1, Math.max(0, (y + 0.5) / f - 0.5));
+    const r0 = (gy | 0) * gw;
+    const r1 = Math.min(gh - 1, (gy | 0) + 1) * gw;
+    const fy = gy - (gy | 0);
+    for (let x = 0; x < w; x++, i++) {
+      const a = grid[r0 + gx0[x]] + (grid[r0 + gx1[x]] - grid[r0 + gx0[x]]) * gfx[x];
+      const b = grid[r1 + gx0[x]] + (grid[r1 + gx1[x]] - grid[r1 + gx0[x]]) * gfx[x];
+      const lv = a + (b - a) * fy;
+      const p = i * 4;
+      const v = ch < 0 ? 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2] : data[p + ch];
+      out[i] = v / (lv > 4 ? lv : 4);
+    }
+  }
+  return out;
+}
+
+/** Brightness and each channel over the light, in one pass (as ratioOf
+ *  with ch = -1, 0, 1, 2). */
+function ratiosAll(data: Uint8ClampedArray, w: number, h: number, light: LightField): [Float32Array, Float32Array, Float32Array, Float32Array] {
+  const { level, tint, gw, gh, f } = light;
+  const n = w * h;
+  const oy = new Float32Array(n), or = new Float32Array(n), og = new Float32Array(n), ob = new Float32Array(n);
+  // One grid holding the light and its three colors side by side.
+  const G = new Float32Array(level.length * 4);
+  for (let i = 0; i < level.length; i++) {
+    G[4 * i] = level[i];
+    G[4 * i + 1] = level[i] * tint[0][i];
+    G[4 * i + 2] = level[i] * tint[1][i];
+    G[4 * i + 3] = level[i] * tint[2][i];
+  }
+  const gx0 = new Int32Array(w), gx1 = new Int32Array(w), gfx = new Float32Array(w);
+  for (let x = 0; x < w; x++) {
+    const gx = Math.min(gw - 1, Math.max(0, (x + 0.5) / f - 0.5));
+    gx0[x] = (gx | 0) * 4;
+    gx1[x] = Math.min(gw - 1, (gx | 0) + 1) * 4;
+    gfx[x] = gx - (gx | 0);
+  }
+  // The light blended down to this row once, then across for each pixel.
+  const rowG = new Float32Array(gw * 4);
+  for (let y = 0, i = 0; y < h; y++) {
+    const gy = Math.min(gh - 1, Math.max(0, (y + 0.5) / f - 0.5));
+    const r0 = (gy | 0) * gw * 4;
+    const r1 = Math.min(gh - 1, (gy | 0) + 1) * gw * 4;
+    const fy = gy - (gy | 0);
+    for (let k = 0; k < gw * 4; k++) rowG[k] = G[r0 + k] + (G[r1 + k] - G[r0 + k]) * fy;
+    for (let x = 0; x < w; x++, i++) {
+      const a = gx0[x], b = gx1[x], fx = gfx[x];
+      let l0 = rowG[a] + (rowG[b] - rowG[a]) * fx;
+      let l1 = rowG[a + 1] + (rowG[b + 1] - rowG[a + 1]) * fx;
+      let l2 = rowG[a + 2] + (rowG[b + 2] - rowG[a + 2]) * fx;
+      let l3 = rowG[a + 3] + (rowG[b + 3] - rowG[a + 3]) * fx;
+      if (l0 < 4) l0 = 4;
+      if (l1 < 4) l1 = 4;
+      if (l2 < 4) l2 = 4;
+      if (l3 < 4) l3 = 4;
+      const p = i * 4;
+      const R = data[p], Gc = data[p + 1], B = data[p + 2];
+      oy[i] = (0.299 * R + 0.587 * Gc + 0.114 * B) / l0;
+      or[i] = R / l1;
+      og[i] = Gc / l2;
+      ob[i] = B / l3;
+    }
+  }
+  return [oy, or, og, ob];
+}
+
+/** Desk showing at the rim. A printed page has a blank margin, so what
+ *  is darker than paper and touches the picture's border, within its
+ *  outer 1.2%, is not print: it's a sliver of desk (or the page's own
+ *  shadow on it) where a found edge sat a few pixels out. Those pixels
+ *  are set to paper in `y` (brightness over the light: paper is about 1)
+ *  and marked in the mask returned; null when there are none. */
+function rimOf(y: Float32Array, w: number, h: number): Uint8Array | null {
+  const band = Math.max(3, Math.round(0.012 * Math.min(w, h)));
+  const stack: number[] = [];
+  let mask: Uint8Array | null = null;
+  const take = (x: number, yy: number) => {
+    const i = yy * w + x;
+    if (y[i] >= 0.9) return;
+    mask ??= new Uint8Array(w * h);
+    mask[i] = 1;
+    y[i] = 1; // also keeps it from being taken twice
+    stack.push(i);
+  };
+  for (let x = 0; x < w; x++) { take(x, 0); take(x, h - 1); }
+  for (let yy = 1; yy < h - 1; yy++) { take(0, yy); take(w - 1, yy); }
+  const inBand = (x: number, yy: number) => x < band || x >= w - band || yy < band || yy >= h - band;
+  while (stack.length) {
+    const i = stack.pop()!;
+    const x = i % w, yy = (i / w) | 0;
+    if (x > 0 && inBand(x - 1, yy)) take(x - 1, yy);
+    if (x < w - 1 && inBand(x + 1, yy)) take(x + 1, yy);
+    if (yy > 0 && inBand(x, yy - 1)) take(x, yy - 1);
+    if (yy < h - 1 && inBand(x, yy + 1)) take(x, yy + 1);
+  }
+  return mask;
+}
+
+/** Camera grain, taken out where it shows. Lifting a shadow to white
+ *  lifts its grain too (a phone's grain is worst in the dark), so shaded
+ *  paper would come out speckled and blotchy. Two steps, both sized by
+ *  the grain measured on the page itself at each light level:
+ *    1. In each 9x9 window: how much of the spread is only grain? That
+ *       share is smoothed away (a Lee filter). Writing spreads far more
+ *       than grain and is left as it is.
+ *    2. A flat patch sitting just under paper white, by less than grain
+ *       alone could put it there, is set to paper. A gray fill sits
+ *       further down than that and keeps its gray. */
+function quietGrain(y: Float32Array, w: number, h: number, light: LightField): Float32Array {
+  // The statistics at half size (2x2 pixels averaged): a quarter of the
+  // work, and the window (5x5 there) covers 10x10 pixels.
+  const bw = w >> 1, bh = h >> 1;
+  if (bw < 8 || bh < 8) return y;
+  const yb = new Float32Array(bw * bh), sq = new Float32Array(bw * bh);
+  for (let by = 0, j = 0; by < bh; by++) {
+    for (let bx = 0, p = 2 * by * w; bx < bw; bx++, p += 2, j++) {
+      const a = (y[p] + y[p + 1] + y[p + w] + y[p + w + 1]) * 0.25;
+      yb[j] = a;
+      sq[j] = a * a;
+    }
+  }
+  const m = boxMean(yb, bw, bh, 2);
+  const q = boxMean(sq, bw, bh, 2);
+  // Grain: the median spread over windows that are plain paper (mean near 1).
+  const grain = paperByLight(w, h, light, (x, yy, L) => {
+    const j = Math.min(bh - 1, yy >> 1) * bw + Math.min(bw - 1, x >> 1);
+    if (m[j] < 0.9 || m[j] > 1.1) return -1;
+    const v = q[j] - m[j] * m[j];
+    return Math.sqrt(v > 0 ? v : 0) * L;
+  }, 0.5);
+  if (!grain) return y;
+  const noise = perCell(light, grain);
+  const { gw, gh, f } = light;
+  const cellX = new Int32Array(w), binX = new Int32Array(w);
+  for (let x = 0; x < w; x++) { cellX[x] = Math.min(gw - 1, (x / f) | 0); binX[x] = Math.min(bw - 1, x >> 1); }
+  const out = new Float32Array(w * h);
+  for (let yy = 0, i = 0; yy < h; yy++) {
+    const row = Math.min(gh - 1, (yy / f) | 0) * gw;
+    const brow = Math.min(bh - 1, yy >> 1) * bw;
+    for (let x = 0; x < w; x++, i++) {
+      const j = brow + binX[x];
+      const mean = m[j];
+      const v = q[j] - mean * mean;
+      const g = noise[row + cellX[x]];
+      const nv = g * g;
+      // A window spreads up to about 1.5x the median for grain alone.
+      const k = v > 1.5 * nv ? (v - 1.5 * nv) / v : 0;
+      let o = mean + k * (y[i] - mean);
+      // 2. Flat, and under white by less than grain could put it: paper
+      // (eased in, not a cut).
+      const under = 1 - mean, reach = SNAP * g;
+      if (under > 0 && under < reach) o += (1 - under / reach) * (1 - k) * under;
+      out[i] = o;
+    }
+  }
+  return out;
+}
+
+/** How far under white a flat patch can sit and still be taken as paper,
+ *  in units of the measured grain (see quietGrain). */
+const SNAP = 2.5;
+
+/** One measure of plain paper for each of 8 bands of light (32 levels
+ *  each): the `share` point of what `stat` gives for a pixel (in pixel
+ *  levels, or below 0 to pass it over), over every second pixel and row. A band
+ *  with too little paper carries on the trend of the two nearest that
+ *  have it (grain grows in the dark), within 1x to 2x of the nearest.
+ *  Null when no band has enough. */
+function paperByLight(w: number, h: number, light: LightField, stat: (x: number, y: number, L: number) => number, share: number): Float32Array | null {
+  const { level, gw, gh, f } = light;
+  const BANDS = 8, BINS = 640, BIN = 0.1;
+  const hist = new Uint32Array(BANDS * BINS);
+  const count = new Uint32Array(BANDS);
+  for (let yy = 2; yy < h - 2; yy += 2) {
+    const row = Math.min(gh - 1, (yy / f) | 0) * gw;
+    for (let x = 2; x < w - 2; x += 2) {
+      const lv = level[row + Math.min(gw - 1, (x / f) | 0)];
+      const L = lv > 4 ? lv : 4;
+      const s = stat(x, yy, L);
+      if (s < 0) continue;
+      const b = Math.min(BANDS - 1, (L / 32) | 0);
+      hist[b * BINS + Math.min(BINS - 1, (s / BIN) | 0)]++;
+      count[b]++;
+    }
+  }
+  const out = new Float32Array(BANDS).fill(NaN);
+  for (let b = 0; b < BANDS; b++) {
+    if (count[b] >= 2000) out[b] = (percentile(hist.subarray(b * BINS, (b + 1) * BINS), count[b], share) + 0.5) * BIN;
+  }
+  const known: number[] = [];
+  for (let b = 0; b < BANDS; b++) if (!Number.isNaN(out[b])) known.push(b);
+  if (!known.length) return null;
+  for (let b = 0; b < BANDS; b++) {
+    if (!Number.isNaN(out[b])) continue;
+    const near = b < known[0] ? known.slice(0, 2) : known.slice(-2).reverse();
+    const g0 = out[near[0]];
+    if (near.length < 2) { out[b] = g0; continue; }
+    const est = g0 + ((g0 - out[near[1]]) / (near[0] - near[1])) * (b - near[0]);
+    out[b] = Math.min(2 * g0, Math.max(g0, est));
+  }
+  return out;
+}
+
+/** A per-band measure (pixel levels) for each light cell, as a ratio to
+ *  that cell's light (blended between bands). */
+function perCell(light: LightField, bands: Float32Array): Float32Array {
+  const { level } = light;
+  const B = bands.length;
+  const out = new Float32Array(level.length);
+  for (let c = 0; c < level.length; c++) {
+    const L = level[c] > 4 ? level[c] : 4;
+    const t = Math.min(B - 1, Math.max(0, L / 32 - 0.5));
+    const b0 = t | 0, b1 = Math.min(B - 1, b0 + 1);
+    out[c] = (bands[b0] + (bands[b1] - bands[b0]) * (t - b0)) / L;
+  }
+  return out;
+}
+
+/** Color speckle from the shadows: grain differs a little from channel to
+ *  channel, so a lifted shadow on plain paper comes out with faint pink,
+ *  green and blue blotches. For each light cell, how much color is only
+ *  that noise, for the light that fell there: twice the 80% point of the
+ *  color on plain paper. Null when the page has too little plain paper. */
+function colorNoise(yr: Float32Array, cr: Float32Array, cg: Float32Array, cb: Float32Array, w: number, h: number, light: LightField): Float32Array | null {
+  const bands = paperByLight(w, h, light, (x, yy, L) => {
+    const i = yy * w + x;
+    const y = yr[i];
+    if (y < 0.85 || y > 1.15) return -1;
+    const a = Math.abs(cr[i] - y), b = Math.abs(cg[i] - y), c = Math.abs(cb[i] - y);
+    return (a > b ? (a > c ? a : c) : b > c ? b : c) * L;
+  }, 0.8);
+  if (!bands) return null;
+  const cell = perCell(light, bands);
+  for (let i = 0; i < cell.length; i++) cell[i] *= 2;
+  return cell;
+}
+
+/** Mean over a (2R+1) square window (edges repeat), as two running sums. */
+function boxMean(v: Float32Array, w: number, h: number, R: number): Float32Array {
+  const inv = 1 / (2 * R + 1);
+  const t = new Float32Array(v.length), o = new Float32Array(v.length);
+  for (let y = 0; y < h; y++) {
+    const r = y * w, last = r + w - 1;
+    let acc = v[r] * (R + 1);
+    for (let k = 1; k <= R; k++) acc += v[k < w ? r + k : last];
+    for (let x = 0; x < w; x++) {
+      t[r + x] = acc * inv;
+      const add = x + R + 1, sub = x - R;
+      acc += v[add < w ? r + add : last] - v[sub > 0 ? r + sub : r];
+    }
+  }
+  const col = new Float64Array(w);
+  for (let k = -R; k <= R; k++) { const r = (k < 0 ? 0 : k >= h ? h - 1 : k) * w; for (let x = 0; x < w; x++) col[x] += t[r + x]; }
+  for (let y = 0; y < h; y++) {
+    const r = y * w, add = (y + R + 1 < h ? y + R + 1 : h - 1) * w, sub = (y - R > 0 ? y - R : 0) * w;
+    for (let x = 0; x < w; x++) {
+      o[r + x] = col[x] * inv;
+      col[x] += t[add + x] - t[sub + x];
+    }
+  }
+  return o;
+}
+
+/** A light unsharp mask (a 3x3 blur taken twice, then 0.6 of the
+ *  difference added back): text from a phone photo reads crisper. The
+ *  blur is done as one 5-tap pass each way (weights 1 2 3 2 1, which is
+ *  the 3-wide mean taken twice). */
+function sharpenRatio(v: Float32Array, w: number, h: number): Float32Array {
+  const t = new Float32Array(v.length), o = new Float32Array(v.length);
+  const ninth = 1 / 9;
+  for (let y = 0; y < h; y++) {
+    const r = y * w;
+    for (let x = 0; x < w; x++) {
+      const a = r + (x > 1 ? x - 2 : 0), b = r + (x > 0 ? x - 1 : 0), c = r + (x < w - 1 ? x + 1 : w - 1), d = r + (x < w - 2 ? x + 2 : w - 1);
+      t[r + x] = (v[a] + v[d] + 2 * (v[b] + v[c]) + 3 * v[r + x]) * ninth;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    const r = y * w;
+    const a = (y > 1 ? y - 2 : 0) * w, b = (y > 0 ? y - 1 : 0) * w, c = (y < h - 1 ? y + 1 : h - 1) * w, d = (y < h - 2 ? y + 2 : h - 1) * w;
+    for (let x = 0; x < w; x++) {
+      const blur = (t[a + x] + t[d + x] + 2 * (t[b + x] + t[c + x]) + 3 * t[r + x]) * ninth;
+      o[r + x] = v[r + x] + 0.6 * (v[r + x] - blur);
+    }
+  }
+  return o;
+}
+
+/** Least-squares fit of a surface to given steps between neighbours
+ *  (gx: from each cell to its right; gy: to the one below), by conjugate
+ *  gradients from a starting guess. */
+function integrate(gx: Float32Array, gy: Float32Array, w: number, h: number, start: Float32Array): Float32Array {
+  const n = w * h;
+  // Normal equations: (sum over neighbours of (u_i - u_j)) = div terms.
+  const b = new Float64Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (x < w - 1) { b[i] -= gx[i]; b[i + 1] += gx[i]; }
+    if (y < h - 1) { b[i] -= gy[i]; b[i + w] += gy[i]; }
+  }
+  const A = (u: Float64Array, out: Float64Array) => {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      let s = 0;
+      if (x > 0) s += u[i] - u[i - 1];
+      if (x < w - 1) s += u[i] - u[i + 1];
+      if (y > 0) s += u[i] - u[i - w];
+      if (y < h - 1) s += u[i] - u[i + w];
+      out[i] = s;
+    }
+  };
+  const u = Float64Array.from(start);
+  const r = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
+  A(u, Ap);
+  let rr = 0;
+  for (let i = 0; i < n; i++) { r[i] = b[i] - Ap[i]; p[i] = r[i]; rr += r[i] * r[i]; }
+  const stop = 1e-8 * n;
+  for (let it = 0; it < 400 && rr > stop; it++) {
+    A(p, Ap);
+    let pAp = 0;
+    for (let i = 0; i < n; i++) pAp += p[i] * Ap[i];
+    if (pAp <= 0) break;
+    const a = rr / pAp;
+    let rr2 = 0;
+    for (let i = 0; i < n; i++) { u[i] += a * p[i]; r[i] -= a * Ap[i]; rr2 += r[i] * r[i]; }
+    const beta = rr2 / rr;
+    rr = rr2;
+    for (let i = 0; i < n; i++) p[i] = r[i] + beta * p[i];
+  }
+  return Float32Array.from(u);
+}
+
+function maxFilter(v: Float32Array, w: number, h: number, r: number): Float32Array { return rankFilter(v, w, h, r, true); }
+function minFilter(v: Float32Array, w: number, h: number, r: number): Float32Array { return rankFilter(v, w, h, r, false); }
+/** Separable square max (or min) over a (2r+1) window, clipped at edges. */
+function rankFilter(v: Float32Array, w: number, h: number, r: number, max: boolean): Float32Array {
+  const t = new Float32Array(v.length), o = new Float32Array(v.length);
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let m = v[row + x];
+      for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++) { const q = v[row + k]; if (max ? q > m : q < m) m = q; }
+      t[row + x] = m;
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let m = t[y * w + x];
+      for (let k = Math.max(0, y - r); k <= Math.min(h - 1, y + r); k++) { const q = t[k * w + x]; if (max ? q > m : q < m) m = q; }
+      o[y * w + x] = m;
+    }
+  }
+  return o;
+}
+
+/** The middle of the masked values, which run 0 to 3 here (a channel's
+ *  share of brightness), to the nearest 0.001: a histogram, not a sort,
+ *  so it stays quick on a phone. */
+function medianOf(v: Float32Array, mask: Float32Array): number {
+  const BINS = 3000;
+  const hist = new Uint32Array(BINS + 1);
+  let n = 0;
+  for (let i = 0; i < v.length; i++) {
+    if (!mask[i]) continue;
+    const b = Math.round(v[i] * 1000);
+    hist[b < 0 ? 0 : b > BINS ? BINS : b]++;
+    n++;
+  }
+  if (!n) return 1;
+  return percentile(hist, n, 0.5) / 1000;
 }
 
 /** Weighted box mean over a (2r+1) square window, clipped at the edges,
@@ -245,6 +762,40 @@ function windowMean(v: Float32Array, wt: Float32Array, w: number, h: number, r: 
     }
   }
   return out;
+}
+
+/** The middle of nine values (a fixed set of 19 swaps). */
+function median9(a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number): number {
+  let t: number;
+  if (b > c) { t = b; b = c; c = t; } if (e > f) { t = e; e = f; f = t; } if (h > i) { t = h; h = i; i = t; }
+  if (a > b) { t = a; a = b; b = t; } if (d > e) { t = d; d = e; e = t; } if (g > h) { t = g; g = h; h = t; }
+  if (b > c) { t = b; b = c; c = t; } if (e > f) { t = e; e = f; f = t; } if (h > i) { t = h; h = i; i = t; }
+  if (a > d) { d = a; } if (f > i) { f = i; }
+  if (e > h) { t = e; e = h; h = t; }
+  if (d > g) { g = d; } if (b > e) { e = b; } if (c > f) { c = f; }
+  if (e > h) { e = h; }
+  if (g > e) { t = g; g = e; e = t; }
+  if (e > c) { e = c; }
+  return g > e ? g : e;
+}
+
+/** The middle value of the first n in buf (reorders them). */
+function middle(buf: Float32Array, n: number): number {
+  const want = n >> 1;
+  let lo = 0, hi = n - 1;
+  while (lo < hi) {
+    const pivot = buf[(lo + hi) >> 1];
+    let i = lo, j = hi;
+    while (i <= j) {
+      while (buf[i] < pivot) i++;
+      while (buf[j] > pivot) j--;
+      if (i <= j) { const t = buf[i]; buf[i] = buf[j]; buf[j] = t; i++; j--; }
+    }
+    if (want <= j) hi = j;
+    else if (want >= i) lo = i;
+    else break;
+  }
+  return buf[want];
 }
 
 /** The value below which `share` of the counted values fall. */

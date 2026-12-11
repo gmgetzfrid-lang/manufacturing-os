@@ -2,9 +2,10 @@
 
 // DocScanner: a phone document scanner, built by hand (no OpenCV, no new
 // packages). The phone's own camera app takes the photo (so focus and
-// flash work), we find the page, the person nudges the corners, and each
-// page is squared up and cleaned to crisp black and white (or kept in
-// color). Pages collect in a strip; Done hands back one PDF.
+// flash work), we find the page and its edges, the person nudges the
+// corners (and the middle of any bent edge), and each page is flattened
+// and cleaned: crisp black and white, or color with the shadows taken out.
+// Pages collect in a strip; Done hands back one PDF.
 //
 //   <DocScanner open={open} title="Scan the signed Exchanger closure"
 //     onClose={() => setOpen(false)}
@@ -24,15 +25,16 @@ import DropZone from "@/components/ui/DropZone";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { findPage } from "@/lib/scan/detect";
-import { type ImageDataLike, toColor, toDocument, warp } from "@/lib/scan/enhance";
-import { type Pt, type Quad, insetQuad, isConvex, orderQuad, outputSize } from "@/lib/scan/geometry";
+import { type ImageDataLike, toColor, toDocument } from "@/lib/scan/enhance";
+import { type Pt, type Quad, isConvex, orderQuad } from "@/lib/scan/geometry";
+import { type Bows, carryBows, curvedOutputSize, dragBow, insetFrame, sideMids, sidePoint, straighten, warpCurved } from "@/lib/scan/bend";
 
 type Mode = "bw" | "color";
 type Step = "camera" | "adjust" | "pages";
 
 export type DocScannerProps = {
   open: boolean;
-  /** What's being scanned, shown at the top: "Scan the signed Exchanger closure". */
+  /** What's being scanned, shown at the top: "Scan the signed inspection form". */
   title: string;
   /** "bw" for forms (default), "color" for photos. */
   mode?: Mode;
@@ -51,6 +53,7 @@ const EDGE_TRIM = 0.005;
 const PAD = 24;
 const LOUPE = 112;
 const CORNERS = ["Top left", "Top right", "Bottom right", "Bottom left"] as const;
+const EDGES = ["Top", "Right", "Bottom", "Left"] as const;
 const READING = "Reading the photo…";
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])';
 
@@ -63,6 +66,8 @@ type Photo = {
   w: number;
   h: number;
   quad: Quad;
+  /** How each edge bends (straight unless the page is curled or bowed). */
+  bows: Bows;
   confident: boolean;
 };
 
@@ -194,18 +199,24 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
 
   const acceptPage = async () => {
     if (!photo) return;
-    // Corners dragged past each other still make a page once put back in order.
+    // Corners dragged past each other still make a page once put back in
+    // order (their edges' bends no longer belong to them, so those go).
     const quad = orderQuad(photo.quad);
     if (!isConvex(quad)) {
       setProblem({ title: "Those corners don't make a page.", next: "Drag each one to a corner of the page." });
       return;
     }
+    const bows = carryBows(photo.quad, photo.bows, quad);
     setProblem(null);
-    setBusy("Squaring up the page…");
+    setBusy("Flattening the page…");
     try {
       await nextPaint();
-      const { w, h } = outputSize(quad);
-      const flat = warp(photo.pixels, insetQuad(quad, EDGE_TRIM), w, h);
+      const { w, h } = curvedOutputSize(quad, bows);
+      const frame = insetFrame(quad, bows, EDGE_TRIM);
+      const squared = warpCurved(photo.pixels, frame.quad, frame.bows, w, h);
+      // A bent page's lines still wave a little inside; even them out.
+      // A flat page is left exactly as squared.
+      const flat = bows.some(Boolean) ? straighten(squared) : squared;
       const original = await canvasBlob(canvasOf(flat), "image/jpeg", 0.92);
       const cleaned = await cleanPage(flat, mode, null);
       if (!alive.current) return;
@@ -215,7 +226,7 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
       setRemoved(null);
       setStep("pages");
     } catch {
-      setProblem({ title: "That page couldn't be squared up.", next: "Try again." });
+      setProblem({ title: "That page couldn't be flattened.", next: "Try again." });
     } finally {
       setBusy(null);
     }
@@ -284,7 +295,9 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
 
   const subtitle = step === "pages" ? (n ? pageWord(n) : "No pages yet") : `Page ${n + 1}`;
   const hint = step === "adjust" && photo
-    ? photo.confident ? "Drag the corners to the page's edges." : "Couldn't find the page edges. Drag the corners to them."
+    ? photo.confident
+      ? "Drag the dots onto the page's corners. If an edge bends, drag its middle dot onto it."
+      : "Couldn't find the page. Drag the dots onto its corners and edges."
     : null;
 
   return createPortal(
@@ -340,7 +353,7 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
             photo={photo}
             describedBy={hintId}
             disabled={!!busy}
-            onChange={(quad) => setPhoto((p) => (p ? { ...p, quad } : p))}
+            onChange={(quad, bows) => setPhoto((p) => (p ? { ...p, quad, bows } : p))}
           />
         )}
 
@@ -452,12 +465,14 @@ function ScannerSheet({ title, mode: startMode = "bw", onClose, onDone }: DocSca
 // ── Corner editor ────────────────────────────────────────────────────
 
 /** The photo fitted to the space, the page outlined, and a draggable
- *  handle on each corner. While dragging, a magnifier above the finger
- *  shows what's under it. Arrow keys move a focused corner (Shift for
- *  bigger steps), so dragging is never the only way. */
+ *  handle on each corner and in the middle of each edge (drag it onto a
+ *  bent edge and the outline bends to follow). While dragging, a
+ *  magnifier above the finger shows what's under it. Arrow keys move a
+ *  focused handle (Shift for bigger steps), so dragging is never the only
+ *  way. Handles 0-3 are the corners, 4-7 the edges' middles. */
 function CornerEditor({ photo, onChange, describedBy, disabled }: {
   photo: Photo;
-  onChange: (q: Quad) => void;
+  onChange: (q: Quad, bows: Bows) => void;
   describedBy: string;
   disabled: boolean;
 }) {
@@ -484,7 +499,10 @@ function CornerEditor({ photo, onChange, describedBy, disabled }: {
 
   const scale = box.w > 0 ? box.w / photo.w : 0;
   const q = photo.quad;
-  const shown = q.map((p) => ({ x: p.x * scale, y: p.y * scale }));
+  const bows = photo.bows;
+  /** Where each handle sits on the photo: the corners, then the edges' middles. */
+  const spots: Pt[] = React.useMemo(() => [...q, ...sideMids(q, bows)], [q, bows]);
+  const shown = spots.map((p) => ({ x: p.x * scale, y: p.y * scale }));
 
   const toPhoto = (clientX: number, clientY: number): Pt | null => {
     const r = boxRef.current?.getBoundingClientRect();
@@ -492,9 +510,11 @@ function CornerEditor({ photo, onChange, describedBy, disabled }: {
     return { x: (clientX - r.left) / scale, y: (clientY - r.top) / scale };
   };
   const place = (i: number, p: Pt) => {
+    const at = { x: clamp(p.x, 0, photo.w - 1), y: clamp(p.y, 0, photo.h - 1) };
+    if (i >= 4) { onChange(q, dragBow(q, bows, i - 4, at)); return; }
     const next = q.slice() as Quad;
-    next[i] = { x: clamp(p.x, 0, photo.w - 1), y: clamp(p.y, 0, photo.h - 1) };
-    onChange(next);
+    next[i] = at;
+    onChange(next, bows);
   };
   const endDrag = () => { grab.current = null; setActive(null); };
 
@@ -508,13 +528,21 @@ function CornerEditor({ photo, onChange, describedBy, disabled }: {
     c.width = Math.round(LOUPE * dpr);
     c.height = Math.round(LOUPE * dpr);
     const span = LOUPE / (scale * 2.5);
-    const p = q[active];
+    const p = spots[active];
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(photo.canvas, p.x - span / 2, p.y - span / 2, span, span, 0, 0, c.width, c.height);
-  }, [active, q, scale, photo.canvas]);
+  }, [active, spots, scale, photo.canvas]);
 
-  const outline = shown.map((p) => `${p.x},${p.y}`).join(" ");
+  // The page's outline along its (maybe bent) edges.
+  const ring: string[] = [];
+  for (let k = 0; k < 4; k++) {
+    for (let j = 0; j < (bows[k] ? 24 : 1); j++) {
+      const p = sidePoint(q, bows, k, j / (bows[k] ? 24 : 1));
+      ring.push(`${(p.x * scale).toFixed(1)} ${(p.y * scale).toFixed(1)}`);
+    }
+  }
+  const outline = `M${ring.join(" L")}Z`;
   const loupeAt = active === null ? null : {
     left: clamp(shown[active].x - LOUPE / 2, -PAD / 2, box.w - LOUPE + PAD / 2),
     // Above the finger; below it when the corner is near the top.
@@ -529,16 +557,16 @@ function CornerEditor({ photo, onChange, describedBy, disabled }: {
         {scale > 0 && (
           <svg aria-hidden className="absolute inset-0 pointer-events-none" width={box.w} height={box.h} viewBox={`0 0 ${box.w} ${box.h}`}>
             {/* Dim what's outside the page, so the page reads at a glance. */}
-            <path d={`M0 0H${box.w}V${box.h}H0Z M${shown.map((p) => `${p.x} ${p.y}`).join(" L")}Z`} fillRule="evenodd" style={{ fill: "var(--color-ink)", fillOpacity: 0.45 }} />
-            <polygon points={outline} style={{ fill: "none", stroke: "var(--color-ink-fg)", strokeOpacity: 0.85, strokeWidth: 4, strokeLinejoin: "round" }} />
-            <polygon points={outline} style={{ fill: "none", stroke: "var(--color-current)", strokeWidth: 2, strokeLinejoin: "round" }} />
+            <path d={`M0 0H${box.w}V${box.h}H0Z ${outline}`} fillRule="evenodd" style={{ fill: "var(--color-ink)", fillOpacity: 0.45 }} />
+            <path d={outline} style={{ fill: "none", stroke: "var(--color-ink-fg)", strokeOpacity: 0.85, strokeWidth: 4, strokeLinejoin: "round" }} />
+            <path d={outline} style={{ fill: "none", stroke: "var(--color-current)", strokeWidth: 2, strokeLinejoin: "round" }} />
           </svg>
         )}
         {scale > 0 && shown.map((p, i) => (
           <button
             key={i}
             type="button"
-            aria-label={`${CORNERS[i]} corner`}
+            aria-label={i < 4 ? `${CORNERS[i]} corner` : `${EDGES[i - 4]} edge, middle`}
             aria-describedby={describedBy}
             disabled={disabled}
             className="absolute w-11 h-11 -translate-x-1/2 -translate-y-1/2 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none disabled:cursor-default"
@@ -549,8 +577,8 @@ function CornerEditor({ photo, onChange, describedBy, disabled }: {
               e.currentTarget.setPointerCapture(e.pointerId);
               const at = toPhoto(e.clientX, e.clientY);
               if (!at) return;
-              // Keep the corner where it is under the finger: no jump on touch.
-              grab.current = { i, dx: q[i].x - at.x, dy: q[i].y - at.y };
+              // Keep the handle where it is under the finger: no jump on touch.
+              grab.current = { i, dx: spots[i].x - at.x, dy: spots[i].y - at.y };
               setActive(i);
             }}
             onPointerMove={(e) => {
@@ -567,12 +595,13 @@ function CornerEditor({ photo, onChange, describedBy, disabled }: {
               if (!dir) return;
               e.preventDefault();
               const step = Math.max(photo.w, photo.h) * (e.shiftKey ? 0.02 : 0.004);
-              place(i, { x: q[i].x + dir[0] * step, y: q[i].y + dir[1] * step });
+              place(i, { x: spots[i].x + dir[0] * step, y: spots[i].y + dir[1] * step });
             }}
           >
+            {/* Corners are big dots; an edge's middle is a smaller one. */}
             <span
               aria-hidden
-              className={`block size-[18px] rounded-full bg-[var(--color-ink-fg)] ring-[3px] ring-[var(--color-current)] shadow-[0_0_0_5px_color-mix(in_srgb,var(--color-ink)_40%,transparent)] transition-transform ${active === i ? "scale-125" : ""}`}
+              className={`block rounded-full bg-[var(--color-ink-fg)] ring-[var(--color-current)] shadow-[0_0_0_5px_color-mix(in_srgb,var(--color-ink)_40%,transparent)] transition-transform ${i < 4 ? "size-[18px] ring-[3px]" : "size-[12px] ring-2"} ${active === i ? "scale-125" : ""}`}
             />
           </button>
         ))}
@@ -668,10 +697,10 @@ async function loadPhoto(file: Blob): Promise<Photo> {
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) throw new Error("No canvas");
     const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const { quad, confident } = findPage(pixels);
+    const { quad, confident, bows } = findPage(pixels);
     const preview = fitCanvas(canvas, canvas.width, canvas.height, 1600);
     const previewUrl = URL.createObjectURL(await canvasBlob(preview, "image/jpeg", 0.85));
-    return { canvas, pixels, previewUrl, w: canvas.width, h: canvas.height, quad, confident };
+    return { canvas, pixels, previewUrl, w: canvas.width, h: canvas.height, quad, bows, confident };
   } finally {
     d.done();
   }
