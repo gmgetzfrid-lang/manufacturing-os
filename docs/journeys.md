@@ -20,13 +20,19 @@ Where people start matters:
 Who: a crew member or contractor holding the printed package.
 
 1. Scan the QR on the cover or a form: the package's page (`/r/<code>`).
-2. The big button, "Send back a signed form or page".
-3. Step 1 of 3, "Which page is it?": the forms, then other pages, then
-   "Something new". Not sure? "Scan it to find out" reads the page's code.
-4. Step 2: scan it with the camera or choose a file.
-5. Step 3: check it. It says what it goes in place of ("in place of the
-   blank", or "in place of the signed copy in now; that one is kept"). Name
-   and company, then "Send to the project team".
+2. Two buttons, both in sight: "Replace a document" (the green one) and
+   "Add a new document" under it. The rest (the latest package, fill in
+   here, use a computer) are under "Other ways".
+3. Replace: "Which document does it replace?" lists the package's forms,
+   drawings and other pages, each saying what's in now ("Blank", "Signed
+   copy in, Dec 10"). Not sure? "Scan it to find out" reads the page's
+   code. "None of these: add it as a new document" is at the bottom.
+4. Scan it with the camera or choose a file.
+5. Check it: it says what it goes in place of ("in place of the blank", or
+   "in place of the signed copy in now; that one is kept"). Name and
+   company, then "Send to the project team".
+   Add: photos, scanned pages or files, then check and send (2 steps);
+   nothing is replaced.
 6. Sent: who was told, when, and what it replaces. "Done" or "Send another".
 
 Done when: the project team has it to review, and the sender knows that.

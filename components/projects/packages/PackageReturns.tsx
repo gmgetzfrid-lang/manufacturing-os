@@ -16,8 +16,8 @@
 //      (/api/package-returns/unlock). Without a code the choices show at
 //      once and the name is asked where it's needed.
 //   3. A few big choices, the likely one first: See the latest package
-//      (only with a crew code), Send back a signed form or page, Fill in
-//      and sign here, Add photos or other pages.
+//      (only with a crew code), Replace a document, Add a new document,
+//      Fill in and sign here.
 //   4. Each choice steps through: which page it takes the place of (any
 //      page of the package: forms, drawings, files, photos), scan it or
 //      pick the file, check it (what it replaces, in words), send (with
@@ -32,7 +32,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   ArrowLeft, BookOpen, Camera, CheckCircle2, ChevronRight, CircleAlert, Clock, ExternalLink, FileDown, FilePlus2, FileUp,
-  ImagePlus, Info, LogIn, Monitor, MoreHorizontal, PenLine, Search, Send, ShieldCheck, X, ZoomIn, ZoomOut,
+  Info, LogIn, Monitor, MoreHorizontal, PenLine, Replace, Search, Send, ShieldCheck, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import MoreMenu from "@/components/ui/MoreMenu";
@@ -114,7 +114,7 @@ type Step =
   | { at: "pick"; held?: { file: File; pages: number } | null; said?: string | null }
   | { at: "capture"; target: Target }
   | { at: "check"; target: Target; files: File[]; pages?: number; said?: string | null; from?: "fill"; pictures?: string[] }
-  | { at: "sent"; items: Array<{ title: string; what: string }>; time: string }
+  | { at: "sent"; items: Array<{ title: string; what: string }>; time: string; again: "add" | "replace" | "computer" }
   | { at: "computer" }
   | { at: "fill"; itemId?: string };
 
@@ -401,7 +401,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       setSentHere((s) => [...s, { title: what, time: t }]);
       // A form sent: what was typed on it here is done with.
       if (target.kind !== "add") setDraft(target.itemId, null);
-      setStep({ at: "sent", items: [{ title: what, what: target.kind === "add" ? "New pages for the package" : `${cap(words.what)}, ${words.place}` }], time: t });
+      setStep({ at: "sent", items: [{ title: what, what: target.kind === "add" ? "New pages for the package" : `${cap(words.what)}, ${words.place}` }], time: t, again: target.kind === "add" ? "add" : "replace" });
       setAddName("");
       void refresh();
       return true;
@@ -447,7 +447,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       went.push({ title: x.target.title, what: x.target.kind === "add" ? "New pages" : `The signed ${x.target.title}` });
       setTray((t) => t.filter((y) => y.id !== x.id));
     }
-    if (went.length > 1) setStep({ at: "sent", items: went, time: clock() });
+    if (went.length > 1) setStep({ at: "sent", items: went, time: clock(), again: "computer" });
   };
 
   // A scan is back. For a page picked first: check it. Scanned first: its
@@ -466,7 +466,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       return;
     }
     if (coded) { setStep({ at: "check", target: targetOf(coded), files: [pdfFile(out.pdf, coded.title)], pages: out.pages, said: `Its code says it's the ${coded.title}.` }); return; }
-    setStep({ at: "pick", held: { file: pdfFile(out.pdf, "scan"), pages: out.pages }, said: "Its code couldn't be read. Which page is it?" });
+    setStep({ at: "pick", held: { file: pdfFile(out.pdf, "scan"), pages: out.pages }, said: "Its code couldn't be read. Which document does it replace?" });
   };
 
   // Each form's blank as a PDF, to fill in on a computer (the crew code goes as a header).
@@ -688,20 +688,26 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   if (canView) ways.push({ key: "view", icon: BookOpen, title: building ? "Putting the package together…" : "See the latest package", disabled: building,
     sub: building ? "A few seconds: it's built fresh, as it stands now." : tone === "stop" ? "Your copy is out of date. This is the package as it stands now." : "The package as it stands now, on this phone.",
     menu: "See the latest package", short: "see the latest", go: () => void seeLatest() });
-  if (sendOpen) ways.push({ key: "send", icon: Camera, title: "Send back a signed form or page",
-    sub: blanks ? `Scan it or pick the file. ${blanks} form${blanks === 1 ? " is" : "s are"} still blank.` : "Scan it or pick the file, and say which page it takes the place of.",
-    menu: "Send back a signed form or page", short: "send a page", go: () => { setMsg(null); setStep({ at: "pick" }); } });
+  // The two things people come to do, in their words (Dec 11: "which button
+  // would you click to replace a document, which to add a new document?"):
+  // replace one that's in the package, or add a new one. Both in sight.
+  if (sendOpen) ways.push({ key: "send", icon: Replace, title: "Replace a document",
+    sub: `A signed form, a marked-up drawing or a newer copy. Pick which one it replaces, then scan it.${blanks ? ` ${blanks} form${blanks === 1 ? " is" : "s are"} still blank.` : ""}`,
+    menu: "Replace a document", short: "replace", go: () => { setMsg(null); setStep({ at: "pick" }); } });
   if (fillable) ways.push({ key: "fill", icon: PenLine, title: "Fill in and sign here",
     sub: forms.length === 1 ? `Type into the ${forms[0].title} on this phone and sign with your finger. No paper.` : "Type into a form on this phone and sign with your finger. No paper.",
     menu: "Fill in and sign on this device", short: "fill in here", go: () => { setMsg(null); setStep(forms.length === 1 ? { at: "fill", itemId: forms[0].id } : { at: "fill" }); } });
-  if (sendOpen) ways.push({ key: "add", icon: ImagePlus, title: "Add photos or other pages", sub: "A test chart, photos, anything else that belongs with it.",
-    menu: "Add photos or other pages", short: "add photos", go: () => { setMsg(null); setAddName(""); setStep({ at: "capture", target: { itemId: "add", title: "", kind: "add" } }); } });
+  if (sendOpen) ways.push({ key: "add", icon: FilePlus2, title: "Add a new document", sub: "Photos, a test chart, anything not in the package. Nothing is replaced.",
+    menu: "Add a new document", short: "add", go: () => { setMsg(null); setAddName(""); setStep({ at: "capture", target: { itemId: "add", title: "", kind: "add" } }); } });
   if (sendOpen && forms.length > 0) ways.push({ key: "computer", icon: Monitor, title: "Fill the forms in on a computer", sub: "Get the blanks there and drop them back.",
     menu: "Fill the forms in on a computer", short: "use a computer",
     // On a phone it sends the link to the computer; on a computer it's the drop-all step.
     go: () => { setMsg(null); if (window.matchMedia("(pointer: coarse)").matches) void toComputer(); else setStep({ at: "computer" }); } });
   const main = ways.find((w) => w.key === recommend) ?? ways[0];
-  const rest = ways.filter((w) => w !== main);
+  // In sight under the main one: Replace (when the main one is the latest
+  // package) and Add. The rest wait in one menu.
+  const inSight = ways.filter((w) => w !== main && (w.key === "add" || (w.key === "send" && main?.key === "view")));
+  const rest = ways.filter((w) => w !== main && !inSight.includes(w));
 
   // No crew code on this project: say what that means, to the team and to the field.
   const crewNote = needCode ? null : view.inApp
@@ -802,6 +808,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           </Card>
         )}
         {main && <Choice icon={main.icon} primary title={main.title} sub={main.sub} disabled={main.disabled} onClick={main.go} />}
+        {inSight.map((w) => <Choice key={w.key} icon={w.icon} title={w.title} sub={w.sub} disabled={w.disabled} onClick={w.go} />)}
         {rest.length > 0 && (
           // The other ways, in one menu (a sheet from the bottom on a phone):
           // one obvious thing to do on the page, the rest a tap away.
@@ -816,9 +823,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     );
   } else if (step.at === "pick") {
     work = (
-      <StepCard n={1} of={3} title="Which page is it?" onBack={() => { setMsg(null); setStep({ at: "home" }); }}>
+      <StepCard n={1} of={3} title="Which document does it replace?" onBack={() => { setMsg(null); setStep({ at: "home" }); }}>
         {step.said && <p role="status" className="text-body font-medium text-[var(--state-held-text)]">{step.said}</p>}
-        <p className="text-body text-[var(--color-text-muted)]">What you send takes that page&apos;s place in the package once the project team accepts it. The copy in now is kept.</p>
+        <p className="text-body text-[var(--color-text-muted)]">Tap the one it goes in place of. It replaces it in the package once the project team accepts it; the copy in now is kept.</p>
         {!step.held && forms.length > 0 && (
           // The Button keeps its label on one line; this one wraps (at 320 it
           // ran off both edges).
@@ -833,7 +840,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           onClick={() => { setMsg(null); setAddName(""); const t: Target = { itemId: "add", title: "", kind: "add" }; if (step.held) setStep({ at: "check", target: t, files: [step.held.file], pages: step.held.pages }); else setStep({ at: "capture", target: t }); }}
           className="w-full text-left flex items-center gap-3 min-h-14 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]">
           <FilePlus2 aria-hidden className="w-5 h-5 shrink-0 text-[var(--color-text-muted)]" />
-          <span className="min-w-0 flex-1"><span className="block text-reading font-medium text-[var(--color-text)]">Something new, not in the package</span><span className="block text-body text-[var(--color-text-muted)]">It&apos;s added as pages of its own</span></span>
+          <span className="min-w-0 flex-1"><span className="block text-reading font-medium text-[var(--color-text)]">None of these: add it as a new document</span><span className="block text-body text-[var(--color-text-muted)]">Nothing is replaced</span></span>
           <ChevronRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)]" />
         </button>
         {message}
@@ -844,11 +851,11 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     const page = pageOf(t);
     const add = t.kind === "add";
     work = (
-      <StepCard n={2} of={3} title={add ? "Photos or pages to add" : t.kind === "form" ? `The signed ${t.title}` : t.kind === "drawing" ? `A marked-up copy of ${t.title}` : `A newer copy of ${t.title}`}
+      <StepCard n={add ? 1 : 2} of={add ? 2 : 3} title={add ? "Add a new document" : t.kind === "form" ? `The signed ${t.title}` : t.kind === "drawing" ? `A marked-up copy of ${t.title}` : `A newer copy of ${t.title}`}
         onBack={() => { setMsg(null); setStep(add ? { at: "home" } : { at: "pick" }); }} backLabel={add ? "Back" : "Pick another page"}>
         {page?.waiting && <p className="flex items-start gap-1.5 text-body text-[var(--color-text)]"><Clock aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held-text)]" />One is already waiting for the project team. Send this one only if it&apos;s a better copy: they pick.</p>}
         {page?.back && !page.waiting && <p className="text-body text-[var(--color-text)]">A copy came in {when(page.back.at)}. This one takes its place; that one is kept.</p>}
-        <p className="text-body text-[var(--color-text-muted)]">{add ? "Take photos, scan the pages, or pick the files." : "Lay it flat in good light and scan it, or pick the file if you have it."}</p>
+        <p className="text-body text-[var(--color-text-muted)]">{add ? "Take photos, scan the pages, or pick the files. They're added to the package; nothing is replaced." : "Lay it flat in good light and scan it, or pick the file if you have it."}</p>
         {add ? (
           <div className="grid gap-2">
             <TakePhotosButton title="Photos for this package" everywhere className="ui-press w-full inline-flex items-center justify-center gap-2 min-h-12 px-4 rounded-lg bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] text-reading font-semibold shadow-[var(--shadow-action)]"
@@ -873,7 +880,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     const coded = step.said && /not the/.test(step.said) ? pkg.pages.find((p) => step.said!.includes(`the ${p.title},`)) : undefined;
     const total = step.files.reduce((a, f) => a + f.size, 0);
     work = (
-      <StepCard n={3} of={3} title="Check it, then send" onBack={() => { setMsg(null); setStep(step.from === "fill" && !add ? { at: "fill", itemId: t.itemId } : { at: "capture", target: t }); }} backLabel={step.from === "fill" ? "Back to the form" : "Scan or pick again"}>
+      <StepCard n={add ? 2 : 3} of={add ? 2 : 3} title="Check it, then send" onBack={() => { setMsg(null); setStep(step.from === "fill" && !add ? { at: "fill", itemId: t.itemId } : { at: "capture", target: t }); }} backLabel={step.from === "fill" ? "Back to the form" : "Scan or pick again"}>
         {step.said && <p role="status" className={`text-body font-medium ${coded ? "text-[var(--state-overdue-text)]" : "text-[var(--color-text)]"}`}>{step.said}</p>}
         {coded && (
           <div className="grid gap-1.5">
@@ -971,7 +978,10 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         <p className="text-body text-[var(--color-text-muted)]">What happens next: someone on the project team checks it and accepts it into the package. Until then it shows here as &quot;Sent, waiting for the project team&quot;. You don&apos;t need to send it again.</p>
         <div className="grid gap-2">
           <Button className="w-full" onClick={() => { setMsg(null); setStep({ at: "home" }); }}>Done, back to the package</Button>
-          <Button variant="secondary" className="w-full" onClick={() => { setMsg(null); setStep({ at: "pick" }); }}><Camera className="w-4 h-4" /> Send another page</Button>
+          {/* Again means the same job: added goes back to adding, replaced back to "which does it replace?". */}
+          <Button variant="secondary" className="w-full" onClick={() => { setMsg(null); if (step.again === "add") { setAddName(""); setStep({ at: "capture", target: { itemId: "add", title: "", kind: "add" } }); } else setStep(step.again === "computer" ? { at: "computer" } : { at: "pick" }); }}>
+            {step.again === "add" ? <><FilePlus2 className="w-4 h-4" /> Add another document</> : step.again === "computer" ? <><FileUp className="w-4 h-4" /> Send more files</> : <><Replace className="w-4 h-4" /> Replace another document</>}
+          </Button>
         </div>
       </Card>
     );
@@ -1102,7 +1112,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       }} />
       {scanning && (
         <DocScanner open
-          title={scanning.for === "auto" ? "Scan a signed form" : scanning.target.kind === "add" ? "Scan pages to add" : scanning.target.kind === "form" ? `Scan the signed ${scanning.target.title}` : `Scan the copy of ${scanning.target.title}`}
+          title={scanning.for === "auto" ? "Scan it to find out which it replaces" : scanning.target.kind === "add" ? "Scan pages to add" : scanning.target.kind === "form" ? `Scan the signed ${scanning.target.title}` : `Scan the copy of ${scanning.target.title}`}
           mode={scanning.for === "target" && scanning.target.kind !== "form" ? "color" : "bw"}
           onClose={() => setScanning(null)}
           onDone={scanned} />
