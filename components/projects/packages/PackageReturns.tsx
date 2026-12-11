@@ -32,9 +32,11 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   ArrowLeft, BookOpen, Camera, CheckCircle2, ChevronRight, CircleAlert, Clock, ExternalLink, FileDown, FilePlus2, FileUp,
-  ImagePlus, LogIn, Monitor, PenLine, Search, Send, ShieldCheck, X, ZoomIn, ZoomOut,
+  ImagePlus, Info, LogIn, Monitor, MoreHorizontal, PenLine, Search, Send, ShieldCheck, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import MoreMenu from "@/components/ui/MoreMenu";
+import { Modal, ModalBody, ModalHeader } from "@/components/ui/Modal";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
 import TakePhotosButton from "@/components/camera/TakePhotosButton";
@@ -219,6 +221,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const [tray, setTray] = useState<{ id: string; target: Target | null; file: File; how?: string }[]>([]);
   const [sorting, setSorting] = useState<string | null>(null);
   const [shared, setShared] = useState<string | null>(null);
+  // The facts about this copy (status, each drawing, crew code), in a sheet.
+  const [details, setDetails] = useState(false);
   const [fetching, setFetching] = useState<string | null>(null);
   // Who's sending, and the crew code: asked once, kept on this phone.
   const [who, setWho] = useState<{ name: string; company: string; crew: string }>(() => {
@@ -677,30 +681,77 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const host = typeof window !== "undefined" ? window.location.host : "";
   const fillable = sendOpen && forms.length > 0;
   const recommend: "view" | "send" = tone === "stop" && canView ? "view" : "send";
+  // Everything you can do with this copy. The likely one is the big button;
+  // the others go in one "Other ways" menu.
+  type Way = { key: string; icon: React.ElementType; title: string; sub: string; menu: string; short: string; go: () => void; disabled?: boolean };
+  const ways: Way[] = [];
+  if (canView) ways.push({ key: "view", icon: BookOpen, title: building ? "Putting the package together…" : "See the latest package", disabled: building,
+    sub: building ? "A few seconds: it's built fresh, as it stands now." : tone === "stop" ? "Your copy is out of date. This is the package as it stands now." : "The package as it stands now, on this phone.",
+    menu: "See the latest package", short: "see the latest", go: () => void seeLatest() });
+  if (sendOpen) ways.push({ key: "send", icon: Camera, title: "Send back a signed form or page",
+    sub: blanks ? `Scan it or pick the file. ${blanks} form${blanks === 1 ? " is" : "s are"} still blank.` : "Scan it or pick the file, and say which page it takes the place of.",
+    menu: "Send back a signed form or page", short: "send a page", go: () => { setMsg(null); setStep({ at: "pick" }); } });
+  if (fillable) ways.push({ key: "fill", icon: PenLine, title: "Fill in and sign here",
+    sub: forms.length === 1 ? `Type into the ${forms[0].title} on this phone and sign with your finger. No paper.` : "Type into a form on this phone and sign with your finger. No paper.",
+    menu: "Fill in and sign on this device", short: "fill in here", go: () => { setMsg(null); setStep(forms.length === 1 ? { at: "fill", itemId: forms[0].id } : { at: "fill" }); } });
+  if (sendOpen) ways.push({ key: "add", icon: ImagePlus, title: "Add photos or other pages", sub: "A test chart, photos, anything else that belongs with it.",
+    menu: "Add photos or other pages", short: "add photos", go: () => { setMsg(null); setAddName(""); setStep({ at: "capture", target: { itemId: "add", title: "", kind: "add" } }); } });
+  if (sendOpen && forms.length > 0) ways.push({ key: "computer", icon: Monitor, title: "Fill the forms in on a computer", sub: "Get the blanks there and drop them back.",
+    menu: "Fill the forms in on a computer", short: "use a computer",
+    // On a phone it sends the link to the computer; on a computer it's the drop-all step.
+    go: () => { setMsg(null); if (window.matchMedia("(pointer: coarse)").matches) void toComputer(); else setStep({ at: "computer" }); } });
+  const main = ways.find((w) => w.key === recommend) ?? ways[0];
+  const rest = ways.filter((w) => w !== main);
 
-  // The facts card: the package, and each drawing as printed.
+  // No crew code on this project: say what that means, to the team and to the field.
+  const crewNote = needCode ? null : view.inApp
+    ? "Only your team sees this: this project has no crew code. Anyone holding a printed copy can send scans (you check each one before it goes in), and nobody can open the package from this QR. To change that, turn on a crew code in the app: Work order packages, QR security."
+    : "To see the latest package here, ask your project contact to set a crew code.";
+  const drawingList = (list: typeof pkg.drawings) => (
+    <ul className="mt-1 grid gap-1.5">
+      {list.map((d, i) => (
+        <li key={i} className="flex items-start gap-2">
+          <span aria-hidden className={`mt-2 w-2 h-2 rounded-full shrink-0 ${d.current ? "bg-[var(--state-released)]" : "bg-[var(--state-overdue)]"}`} />
+          <span className="min-w-0">
+            <span className="block text-reading text-[var(--color-text)] break-words">{d.title}</span>
+            <span className={`block text-body ${d.current ? "text-[var(--color-text-muted)]" : "font-medium text-[var(--state-overdue-text)]"}`}>{d.current ? `Rev ${d.rev ?? "?"} · current` : `Printed rev ${d.rev ?? "?"} · now rev ${d.currentRev ?? "?"}`}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+  // The facts card: what was scanned (the package, the project), any drawing
+  // that changed, and the rest (status, every drawing) one tap away.
   const facts = (
     <Card>
       <VerdictFact label="Work package" sub={pkg.wos.length ? [pkg.equipment, pkg.description].filter(Boolean).join(" · ") : pkg.description}>{job}</VerdictFact>
-      <div className="pt-2 border-t border-[var(--color-border)]"><VerdictFact label="Status" sub={status.sub}>{status.word}</VerdictFact></div>
       <div className="pt-2 border-t border-[var(--color-border)]"><VerdictFact label="Project">{view.projectName}</VerdictFact></div>
-      {pkg.drawings.length > 0 && (
+      {stale.length > 0 && (
         <div className="pt-2 border-t border-[var(--color-border)]">
-          <div className="text-body font-medium text-[var(--color-text-muted)]">Drawings</div>
-          <ul className="mt-1 grid gap-1.5">
-            {pkg.drawings.map((d, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <span aria-hidden className={`mt-2 w-2 h-2 rounded-full shrink-0 ${d.current ? "bg-[var(--state-released)]" : "bg-[var(--state-overdue)]"}`} />
-                <span className="min-w-0">
-                  <span className="block text-reading text-[var(--color-text)] break-words">{d.title}</span>
-                  <span className={`block text-body ${d.current ? "text-[var(--color-text-muted)]" : "font-medium text-[var(--state-overdue-text)]"}`}>{d.current ? `Rev ${d.rev ?? "?"} · current` : `Printed rev ${d.rev ?? "?"} · now rev ${d.currentRev ?? "?"}`}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
+          <div className="text-body font-medium text-[var(--color-text-muted)]">Changed since this copy</div>
+          {drawingList(stale)}
         </div>
       )}
+      <button type="button" onClick={() => setDetails(true)}
+        className="-mb-1 inline-flex items-center gap-1.5 justify-self-start min-h-11 text-body font-semibold text-[var(--color-accent-text)] hover:underline">
+        <Info aria-hidden className="w-4 h-4" />Status{pkg.drawings.length ? `, ${pkg.drawings.length} drawing${pkg.drawings.length === 1 ? "" : "s"}` : ""}{crewNote ? ", crew code" : ""}
+      </button>
     </Card>
+  );
+  const detailsSheet = details && (
+    <Modal onClose={() => setDetails(false)} size="sm" labelledBy="copy-details">
+      <ModalHeader title={<span id="copy-details">This copy</span>} subtitle={job} onClose={() => setDetails(false)} />
+      <ModalBody className="grid gap-3">
+        <VerdictFact label="Status" sub={status.sub}>{status.word}</VerdictFact>
+        {pkg.drawings.length > 0 && (
+          <div className="pt-2 border-t border-[var(--color-border)]">
+            <div className="text-body font-medium text-[var(--color-text-muted)]">Drawings</div>
+            {drawingList(pkg.drawings)}
+          </div>
+        )}
+        {crewNote && <p className="pt-2 border-t border-[var(--color-border)] text-body text-[var(--color-text-muted)]">{crewNote}</p>}
+      </ModalBody>
+    </Modal>
   );
 
   // A page in the pick list: tap to send a copy for it.
@@ -750,32 +801,17 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <p role="status" className="flex items-start gap-2 text-reading text-[var(--color-text)]"><CircleAlert aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--state-held-text)]" />{pkg.send.why}</p>
           </Card>
         )}
-        {canView && <Choice icon={BookOpen} primary={recommend === "view"} title={building ? "Putting the package together…" : "See the latest package"} disabled={building}
-          sub={building ? "A few seconds: it's built fresh, as it stands now." : tone === "stop" ? "Your copy is out of date. This is the package as it stands now." : "The package as it stands now, on this phone."}
-          onClick={() => void seeLatest()} />}
-        {sendOpen && <Choice icon={Camera} primary={recommend === "send"} title="Send back a signed form or page"
-          sub={blanks ? `Scan it or pick the file. ${blanks} form${blanks === 1 ? " is" : "s are"} still blank.` : "Scan it or pick the file, and say which page it takes the place of."}
-          onClick={() => { setMsg(null); setStep({ at: "pick" }); }} />}
-        {fillable && <Choice icon={PenLine} title="Fill in and sign here" sub={forms.length === 1 ? `Type into the ${forms[0].title} on this phone and sign with your finger. No paper.` : "Type into a form on this phone and sign with your finger. No paper."}
-          onClick={() => { setMsg(null); setStep(forms.length === 1 ? { at: "fill", itemId: forms[0].id } : { at: "fill" }); }} />}
-        {sendOpen && <Choice icon={ImagePlus} title="Add photos or other pages" sub="A test chart, photos, anything else that belongs with it."
-          onClick={() => { setMsg(null); setAddName(""); setStep({ at: "capture", target: { itemId: "add", title: "", kind: "add" } }); }} />}
-        {message && <Card>{message}</Card>}
-        {/* No crew code on this project: say what that means, to the team and to the field. */}
-        {!needCode && (view.inApp
-          ? <p className="text-body text-left text-[var(--color-ink-fg)]/90">Only your team sees this: this project has no crew code. Anyone holding a printed copy can send scans (you check each one before it goes in), and nobody can open the package from this QR. To change that, turn on a crew code in the app: Work order packages, QR security.</p>
-          : <p className="text-body text-left text-[var(--color-ink-fg)]/90">To see the latest package here, ask your project contact to set a crew code.</p>)}
-        {sendOpen && forms.length > 0 && (
-          <>
-            <button type="button" onClick={() => { setMsg(null); setStep({ at: "computer" }); }} className="pointer-coarse:hidden justify-self-start min-h-11 text-left text-body font-semibold text-[var(--color-ink-fg)] underline underline-offset-2">
-              Filling the forms in on this computer? Get the blanks and drop them back
-            </button>
-            <button type="button" onClick={() => void toComputer()} className="pointer-fine:hidden justify-self-start inline-flex items-center gap-1.5 min-h-11 text-left text-body font-semibold text-[var(--color-ink-fg)] underline underline-offset-2">
-              <Monitor aria-hidden className="w-4 h-4" />Fill them in on a computer instead
-            </button>
-            {shared && <p role="status" className="text-body text-left text-[var(--color-ink-fg)] break-words">{shared}{view.deskCode ? <> On the computer you can also go to <b className="font-semibold">{host}/r</b> and type <b className="font-semibold whitespace-nowrap">{view.deskCode}</b>.</> : null}</p>}
-          </>
+        {main && <Choice icon={main.icon} primary title={main.title} sub={main.sub} disabled={main.disabled} onClick={main.go} />}
+        {rest.length > 0 && (
+          // The other ways, in one menu (a sheet from the bottom on a phone):
+          // one obvious thing to do on the page, the rest a tap away.
+          <MoreMenu label="Other ways" boxClass="w-full"
+            items={rest.map((w) => ({ icon: <w.icon aria-hidden className="w-5 h-5 shrink-0" />, label: w.menu, onClick: w.go }))}
+            triggerClass="ui-press w-full flex items-center gap-3 min-h-12 px-4 rounded-xl border border-[var(--color-ink-fg)]/45 text-left text-reading text-[var(--color-ink-fg)] hover:bg-[var(--color-ink-fg)]/10"
+            trigger={<><MoreHorizontal aria-hidden className="w-5 h-5 shrink-0" /><span className="shrink-0 font-semibold">Other ways</span><span className="min-w-0 truncate opacity-90">{rest.map((w) => w.short).join(", ")}</span></>} />
         )}
+        {message && <Card>{message}</Card>}
+        {shared && <p role="status" className="text-body text-left text-[var(--color-ink-fg)] break-words">{shared}{view.deskCode ? <> On the computer you can also go to <b className="font-semibold">{host}/r</b> and type <b className="font-semibold whitespace-nowrap">{view.deskCode}</b>.</> : null}</p>}
       </div>
     );
   } else if (step.at === "pick") {
@@ -1070,6 +1106,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
           onDone={scanned} />
       )}
       {fillLayer}
+      {detailsSheet}
       {latestPdf && (
         <SharedPdfViewer url={latestPdf.url} title={`${job}: the latest package`}
           sub={`As it stands at ${latestPdf.at}${latestPdf.pages ? `, ${latestPdf.pages} pages` : ""}.${latestPdf.left.length ? ` Not on this copy: ${latestPdf.left.join(" ")}` : ""} A saved copy goes out of date: open it here again before you work from it.`}

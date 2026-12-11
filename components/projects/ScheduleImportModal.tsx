@@ -340,16 +340,16 @@ export default function ScheduleImportModal({
   return (
     <div className="fixed inset-0 z-[200] bg-[var(--color-ink)]/55 backdrop-blur-sm animate-in fade-in flex items-start sm:items-center justify-center overflow-y-auto p-4">
       <div className="w-full max-w-3xl bg-[var(--color-surface)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] animate-in fade-in zoom-in-95">
-        <div className="px-5 py-4 border-b border-[var(--color-border)] flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center">
+        <div className="px-5 py-4 max-sm:px-4 border-b border-[var(--color-border)] flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 flex items-center gap-3">
+            <div className="max-sm:hidden shrink-0 w-10 h-10 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center">
               <Upload className="w-5 h-5 text-[var(--color-text-muted)]" />
             </div>
             <div className="min-w-0">
               <h2 className="text-reading font-medium text-[var(--color-text)]">Import schedule</h2>
-              <div className="text-caption text-[var(--color-text-muted)] inline-flex items-center gap-1.5">
-                <span>Importing into</span>
-                <span className="font-medium text-[var(--color-text)] truncate max-w-[200px]">{projectName ?? `Project ${projectId.slice(0,8)}`}</span>
+              <div className="text-caption text-[var(--color-text-muted)] flex min-w-0 items-center gap-1.5">
+                <span className="shrink-0">Importing into</span>
+                <span className="min-w-0 font-medium text-[var(--color-text)] truncate sm:max-w-[200px]">{projectName ?? `Project ${projectId.slice(0,8)}`}</span>
                 {projectStatus && projectStatus !== "active" && (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-body font-medium bg-transparent text-[var(--state-overdue-text)] border border-[var(--color-border)]">
                     <AlertTriangle className="w-2.5 h-2.5" /> {projectStatus}
@@ -357,10 +357,10 @@ export default function ScheduleImportModal({
                 )}
               </div>
               {phases.length > 0 && (
-                <label className="mt-1 flex items-center gap-1.5 text-caption text-[var(--color-text)]">
+                <label className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-[var(--color-text)]">
                   <span className="font-medium">Phase</span>
                   <select value={target ?? ""} onChange={(e) => setTarget(e.target.value)} disabled={importing || !!importResult} aria-label="Phase to import into"
-                    className="h-7 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-1.5 text-caption font-medium">
+                    className="h-7 pointer-coarse:h-11 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-1.5 text-caption pointer-coarse:text-reading font-medium">
                     {phases.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                   <span className="text-caption text-[var(--color-text-muted)]">{existingCount ? `${existingCount} task${existingCount === 1 ? "" : "s"} there now: the file is merged into them` : "no schedule yet"}; other phases aren&apos;t touched.</span>
@@ -368,7 +368,7 @@ export default function ScheduleImportModal({
               )}
             </div>
           </div>
-          <button onClick={importResult ? onDone : onClose} disabled={importing} aria-label="Close" className="ui-hit p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-text-muted)] transition-colors disabled:opacity-40">
+          <button onClick={importResult ? onDone : onClose} disabled={importing} aria-label="Close" className="ui-hit shrink-0 p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-text-muted)] transition-colors disabled:opacity-40">
             <X className="w-4 h-4" />
           </button>
         </div>

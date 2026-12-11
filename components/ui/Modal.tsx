@@ -2,6 +2,8 @@
 
 // Modal — the single overlay shell. One backdrop recipe, one container
 // recipe, one entrance, token-driven so it follows theme + dark mode.
+// On a phone it is a sheet: it slides up from the bottom, full width, with
+// a handle you can pull down to close it (thumb reach, no centered box).
 // The app had 76 hand-rolled `fixed inset-0` shells with ~12 backdrop
 // variants; new/retrofitted modals compose this instead:
 //
@@ -37,6 +39,11 @@ function triggerPoint(panel: HTMLElement): { x: number; y: number } | null {
     if (r.width || r.height) return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   }
   return null;
+}
+
+/** Phone width: dialogs and menus come up from the bottom as sheets. */
+export function isPhone(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(max-width: 639.98px)").matches;
 }
 
 const SIZES = {
@@ -79,19 +86,43 @@ export function Modal({
   const panel = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
     const el = panel.current;
-    if (!el) return;
+    if (!el || isPhone()) return;
     const p = triggerPoint(el);
     if (!p) return;
     const r = el.getBoundingClientRect();
     el.style.transformOrigin = `${Math.round(p.x - r.left)}px ${Math.round(p.y - r.top)}px`;
   }, []);
 
+  // Pull the handle down to close the sheet (phone). It follows the finger;
+  // let go past a third of the way and it closes, else it springs back.
+  const pull = React.useRef<{ y: number; id: number } | null>(null);
+  const onPullDown = (e: React.PointerEvent) => {
+    if (!dismissable) return;
+    pull.current = { y: e.clientY, id: e.pointerId };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onPullMove = (e: React.PointerEvent) => {
+    const p = pull.current, el = panel.current;
+    if (!p || !el || p.id !== e.pointerId) return;
+    el.style.transition = "none";
+    el.style.transform = `translateY(${Math.max(0, e.clientY - p.y)}px)`;
+  };
+  const onPullEnd = (e: React.PointerEvent) => {
+    const p = pull.current, el = panel.current;
+    pull.current = null;
+    if (!p || !el) return;
+    const dy = Math.max(0, e.clientY - p.y);
+    el.style.transition = "transform 180ms var(--ease-out-quick)";
+    if (dy > Math.min(160, el.offsetHeight / 3)) { el.style.transform = "translateY(100%)"; window.setTimeout(onClose, 150); }
+    else el.style.transform = "";
+  };
+
   // Modals are interaction-driven, so the document always exists by the
   // time one renders; the guard only protects an SSR edge case.
   if (typeof document === "undefined") return null;
   return createPortal(
     <div
-      className="fixed inset-0 flex items-center justify-center p-4"
+      className="fixed inset-0 flex items-center justify-center p-4 max-sm:items-end max-sm:p-0"
       style={{ zIndex }}
       role="dialog"
       aria-modal="true"
@@ -104,8 +135,12 @@ export function Modal({
       />
       <div
         ref={panel}
-        className={`relative w-full ${SIZES[size]} max-h-[90vh] flex flex-col bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl ui-float ui-float-in ${className}`}
+        className={`relative w-full ${SIZES[size]} max-h-[90vh] max-sm:max-w-none max-sm:max-h-[92dvh] max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:border-x-0 max-sm:border-b-0 max-sm:pb-[env(safe-area-inset-bottom)] flex flex-col bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl ui-float ui-float-in ui-sheet ${className}`}
       >
+        <div aria-hidden onPointerDown={onPullDown} onPointerMove={onPullMove} onPointerUp={onPullEnd} onPointerCancel={onPullEnd}
+          className="sm:hidden shrink-0 flex justify-center pt-2 pb-1 touch-none cursor-grab">
+          <span className="h-1 w-10 rounded-full bg-[var(--color-border-strong)]" />
+        </div>
         {children}
       </div>
     </div>,
@@ -131,7 +166,7 @@ export function ModalHeader({
   // iconClassName (text-*) is kept, fills are dropped.
   const iconText = iconClassName.split(/\s+/).filter((c) => /^(?:dark:)?text-/.test(c)).join(" ") || "text-[var(--color-text-faint)]";
   return (
-    <div className="flex items-start gap-2.5 px-5 py-4 border-b border-[var(--color-border)] shrink-0">
+    <div className="flex items-start gap-2.5 px-5 py-4 max-sm:pt-1.5 border-b border-[var(--color-border)] shrink-0">
       {Icon && (
         <span aria-hidden className={`inline-flex shrink-0 mt-[3px] ${iconText}`}>
           <Icon className="w-5 h-5" />

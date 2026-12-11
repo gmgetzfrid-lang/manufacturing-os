@@ -16,8 +16,9 @@ import { openContractor } from "@/lib/costsNav";
 import type { CrewSettings } from "@/lib/crewSettings";
 import { newFinding } from "@/components/projects/Findings";
 import React, { useId, useRef, useState } from "react";
-import { AlertTriangle, Check, Pencil, Plus, Trash2, X as XIcon, CircleAlert } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, Pencil, Plus, Trash2, X as XIcon, CircleAlert } from "lucide-react";
 import { AddCompany } from "@/components/projects/ShiftRecordParts";
+import MoreMenu from "@/components/ui/MoreMenu";
 import type { CrewCount, ShiftRecord } from "@/lib/shiftRecord";
 import { newId } from "@/lib/shiftRecord";
 import type { TimeLogRow } from "@/lib/timeLog";
@@ -110,6 +111,7 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
   meetings?: { start?: MeetingCtx; end?: MeetingCtx };
 }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [allHours, setAllHours] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [otForm, setOtForm] = useState<"new" | "edit" | "send" | null>(null);
   const rows = hourlyRows(h.notes, h.slots, h.upTo, h.entries, tz, { ...h.meet, closes: h.closes });
@@ -192,6 +194,13 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
     );
   }
 
+  // An hour with nothing in it. On a phone those fold away behind one
+  // line ("Show the 9 empty hours"): the hours that say something are what
+  // the page is for.
+  const blank = rows.map((r) => r.slot.kind === "work" && !r.typed && !r.text.trim() && !r.lines.length && !r.progress.length && !r.closed.length && editing !== r.slot.key);
+  const blankCount = blank.filter(Boolean).length;
+  const foldHour = (i: number) => (blank[i] && !allHours ? "max-sm:hidden" : "");
+
   return (
     <div className="space-y-1.5">
       {/* On the report's card: the hours as rows split by hairlines, no frame. */}
@@ -238,8 +247,19 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
                   // The hour's own buttons show when its row is pointed at
                   // (always on touch): 13 rows of the same buttons were clutter.
                   <div className="flex items-center justify-end gap-1 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/hr:opacity-100 focus-within:opacity-100 transition-opacity">
+                    {(h.onAddWork || edit) && (
+                      <MoreMenu iconOnly label={`${clocks[i]}: more`} boxClass="[@media(hover:hover)]:hidden"
+                        triggerClass="inline-flex items-center justify-center size-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"
+                        items={[
+                          ...(edit ? [{ icon: <Pencil className="w-4 h-4" />, label: `Write in ${clocks[i]}`, onClick: () => setEditing(hr.key) }] : []),
+                          ...(h.onAddWork ? [
+                            { icon: <Plus className="w-4 h-4" />, label: "Add discovery or added scope here", onClick: () => h.onAddWork?.(hr.start) },
+                            { icon: <Plus className="w-4 h-4" />, label: "Add a finding here", onClick: () => newFinding({ at: hr.start }) },
+                          ] : []),
+                        ]} />
+                    )}
                     {h.onAddWork && (
-                      <>
+                      <span className="contents [@media(hover:none)]:hidden">
                       <button type="button" onClick={() => h.onAddWork?.(hr.start)} aria-label={`Add discovery or added scope at ${clocks[i]}`}
                         title="Add discovery or added scope at this hour: it goes into the schedule"
                         className="shrink-0 inline-flex items-center gap-0.5 h-8 pointer-coarse:h-11 px-2 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
@@ -250,10 +270,10 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
                       className="shrink-0 inline-flex items-center gap-0.5 h-8 pointer-coarse:h-11 px-2 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
                       <Plus className="w-3 h-3" /> Finding
                     </button>
-                      </>
+                      </span>
                     )}
                     {edit && (
-                      <button type="button" onClick={() => setEditing(hr.key)} aria-label={`Edit ${clocks[i]}`} className={iconBtn}>
+                      <button type="button" onClick={() => setEditing(hr.key)} aria-label={`Edit ${clocks[i]}`} className={`${iconBtn} [@media(hover:none)]:hidden`}>
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -264,7 +284,7 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
           }
           const note = m ? noteOf(m) : [];
           return (
-            <li key={r.slot.key} className={`group/hr grid grid-cols-[66px_minmax(0,1fr)_auto] max-sm:grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-0.5 px-3 py-1.5 text-caption leading-snug ${isMeeting ? "bg-[var(--color-surface-2)]/30" : ""}`}>
+            <li key={r.slot.key} className={`group/hr grid grid-cols-[66px_minmax(0,1fr)_auto] max-sm:grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-0.5 px-3 py-1.5 text-caption leading-snug ${isMeeting ? "bg-[var(--color-surface-2)]/30" : ""} ${foldHour(i)}`}>
               <span className="font-medium text-[var(--color-text)] whitespace-nowrap tabular-nums">{clocks[i]}{isMeeting && <span className="sm:hidden font-medium"> {label}</span>}</span>
               {/* On a phone the time and its buttons share a line; what happened gets the full width under them. */}
               <div className="min-w-0 max-sm:order-last max-sm:col-span-2">
@@ -304,8 +324,21 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
                 )}
               </div>
               <div className={`flex items-center justify-end gap-1 ${isMeeting ? "" : "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/hr:opacity-100 focus-within:opacity-100 transition-opacity"}`}>
+              {/* A touch screen (no hover to bring the buttons up): the hour's
+                  three actions in one ⋯ menu, not three buttons on every row. */}
+              {!isMeeting && editing !== r.slot.key && (h.onAddWork || edit) && (
+                <MoreMenu iconOnly label={`${clocks[i]}: more`} boxClass="[@media(hover:hover)]:hidden"
+                  triggerClass="inline-flex items-center justify-center size-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"
+                  items={[
+                    ...(edit ? [{ icon: <Pencil className="w-4 h-4" />, label: `Write in ${clocks[i]}`, onClick: () => setEditing(r.slot.key) }] : []),
+                    ...(h.onAddWork ? [
+                      { icon: <Plus className="w-4 h-4" />, label: "Add discovery or added scope here", onClick: () => h.onAddWork?.(r.slot.start) },
+                      { icon: <Plus className="w-4 h-4" />, label: "Add a finding here", onClick: () => newFinding({ at: r.slot.start }) },
+                    ] : []),
+                  ]} />
+              )}
               {h.onAddWork && editing !== r.slot.key && !isMeeting && (
-                <>
+                <span className="contents [@media(hover:none)]:hidden">
                 <button type="button" onClick={() => h.onAddWork?.(r.slot.start)} aria-label={`Add discovery or added scope at ${clocks[i]}`}
                   title="Add discovery or added scope at this hour: it goes into the schedule"
                   className="shrink-0 inline-flex items-center gap-0.5 h-8 pointer-coarse:h-11 px-2 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
@@ -316,7 +349,7 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
                       className="shrink-0 inline-flex items-center gap-0.5 h-8 pointer-coarse:h-11 px-2 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
                       <Plus className="w-3 h-3" /> Finding
                     </button>
-                </>
+                </span>
               )}
               {edit && editing !== r.slot.key && isMeeting && (
                 <button type="button" onClick={() => void setOff(r.slot, true)} aria-label={`Remove the ${label.toLowerCase()} from the log`}
@@ -327,7 +360,7 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
               )}
               {edit && editing !== r.slot.key && (!isMeeting || m) && (
                 <button type="button" onClick={() => setEditing(r.slot.key)} aria-label={isMeeting ? `Notes from the ${label.toLowerCase()}` : `Edit ${clocks[i]}`}
-                  title={isMeeting ? "Anything else from the meeting" : undefined} className={iconBtn}>
+                  title={isMeeting ? "Anything else from the meeting" : undefined} className={`${iconBtn} ${isMeeting ? "" : "[@media(hover:none)]:hidden"}`}>
                   <Pencil className="w-3.5 h-3.5" />
                 </button>
               )}
@@ -336,6 +369,12 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
           );
         })}
       </ul>
+      {blankCount > 0 && (
+        <button type="button" onClick={() => setAllHours((v) => !v)} aria-expanded={allHours}
+          className="sm:hidden inline-flex items-center gap-1.5 min-h-11 text-body font-medium text-[var(--color-accent-text)]">
+          {allHours ? `Hide the ${blankCount} empty hour${blankCount === 1 ? "" : "s"}` : `Show the ${blankCount} empty hour${blankCount === 1 ? "" : "s"}`}
+        </button>
+      )}
       {/* Keeping a crew on past the end of the shift (overtime). */}
       {edit && h.overtime && (otForm === "send"
         ? <SentHomeForm ot={h.overtime} onDone={() => setOtForm(null)} onError={setMsg} />
@@ -543,6 +582,11 @@ export function MeetingBox({ m, edit }: { m: MeetingCtx; edit: boolean }) {
   const crewSettings = useCrewSettings(m.projectId);
   const plans = plansAt(crewSettings, m.shiftKey, list, (c) => !!crews[c]?.plant);
   const grid = "grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(5.5rem,9.5rem)_minmax(0,1fr)_auto] gap-x-2";
+  // On a phone the names fold into one line until asked for (dozens of
+  // name pills took two screens); editing shows them all.
+  const [showWho, setShowWho] = useState(false);
+  const people = list.reduce((n, c) => n + crewNames(crews[c]).length, 0);
+  const whoFolded = !rowEdit && !showWho && list.length > 0;
   return (
     <div className="mt-1 space-y-1">
       {/* Carried from the last same shift until someone changes or checks it. */}
@@ -576,13 +620,22 @@ export function MeetingBox({ m, edit }: { m: MeetingCtx; edit: boolean }) {
           <span className="w-[6.5rem] text-right" title="Everyone on site from the resource. Split gives direct (on the tools) and indirect (supervision, safety, hole and fire watch, QC, tool room).">On site</span>
         </div>
         {list.length === 0 && <div className="px-2 py-1 text-caption italic text-[var(--color-text-muted)]">No crews on the plan{rowEdit ? ". Add a company below." : edit ? ". Edit attendees to add a company." : ""}</div>}
+        {list.length > 0 && !rowEdit && (
+          <button type="button" onClick={() => setShowWho((v) => !v)} aria-expanded={showWho}
+            className="sm:hidden w-full flex items-center gap-1.5 min-h-11 px-2 text-left text-body font-medium text-[var(--color-accent-text)]">
+            <ChevronRight aria-hidden className={`w-4 h-4 shrink-0 transition-transform ${showWho ? "rotate-90" : ""}`} />
+            <span className="min-w-0">{showWho ? "Hide the names" : `${people ? `${people} name${people === 1 ? "" : "s"}` : "Who was there"} from ${list.length} compan${list.length === 1 ? "y" : "ies"}`}</span>
+          </button>
+        )}
         {list.map((crew) => (
-          <CrewRow key={crew} grid={grid} crew={crew} value={crews[crew]} known={m.known?.[crew]} edit={rowEdit} plan={plans.get(crew) ?? null}
+          <div key={crew} className={whoFolded ? "max-sm:hidden" : ""}>
+          <CrewRow grid={grid} crew={crew} value={crews[crew]} known={m.known?.[crew]} edit={rowEdit} plan={plans.get(crew) ?? null}
             onNames={(f) => setCrew(crew, (c) => setNames(c, f))}
             onCount={(d, i) => void setCrew(crew, (c) => withCounts(c, d, i)).catch(() => undefined)}
             onTotal={(t) => void setCrew(crew, (c) => withTotal(c, t)).catch(() => undefined)}
             onPlant={(on) => void setCrew(crew, (c) => ({ ...(c ?? {}), plant: on || undefined, ...(on ? { headcount: null } : {}) })).catch(() => undefined)}
             onRemove={m.crews.includes(crew) ? undefined : () => void setCrew(crew, () => null).catch(() => undefined)} />
+          </div>
         ))}
         {(rowEdit || (total != null && list.length > 1)) && (
           <div className={`${grid} items-center px-2 py-1 border-t border-[var(--color-border)]`}>

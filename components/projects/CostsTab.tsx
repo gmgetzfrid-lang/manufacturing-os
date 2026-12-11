@@ -51,6 +51,7 @@ import ContractorsPanel from "@/components/projects/cost/ContractorsPanel";
 import { OPEN_COSTS_EVENT, takePendingCosts, type CostsViewAsked } from "@/lib/costsNav";
 import { sayError } from "@/components/projects/sayError";
 import { InlineAddRow } from "@/components/ui/InlineAddRow";
+import FormSheet from "@/components/ui/FormSheet";
 import { MoreDetails } from "@/components/ui/MoreDetails";
 import { AnswerLine, SpendBar, answerButton, money, share } from "@/components/projects/cost/Answer";
 
@@ -823,6 +824,8 @@ function PartiesPanel({ orgId, projectId, actor, parties, canManage, onChanged }
   // A company being edited, and one being switched on or off the job.
   const [editing, setEditing] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  // Once there are companies, the add row opens from one button (rule B9).
+  const [adding, setAdding] = useState(false);
 
   // Never deleted: their quotes, invoices and entries still point at them.
   const setStatus = async (p: CostParty, status: "active" | "inactive") => {
@@ -854,8 +857,8 @@ function PartiesPanel({ orgId, projectId, actor, parties, canManage, onChanged }
 
   return (
     <div className="px-4 pb-4 space-y-2 border-t border-[var(--color-border)]">
-      {canManage && (
-        <div className="pt-3">
+      {canManage && (() => {
+        const addRow = (
           <InlineAddRow what="company" addLabel="Add"
             fields={[
               { key: "name", label: "Company name", required: true },
@@ -877,8 +880,19 @@ function PartiesPanel({ orgId, projectId, actor, parties, canManage, onChanged }
                 }
               } finally { if (added) onChanged(); }
             }} />
-        </div>
-      )}
+        );
+        return parties.length === 0 ? <div className="pt-3">{addRow}</div> : (
+          <div className="pt-3">
+            <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
+              <Plus aria-hidden className="w-4 h-4" /> Add a company
+            </button>
+            <FormSheet open={adding} onClose={() => setAdding(false)} icon={Plus} title="Add a contractor or vendor"
+              subtitle="Added as a contractor; change the kind and contact with Edit. Rows copied from Excel are added all at once.">
+              {addRow}
+            </FormSheet>
+          </div>
+        );
+      })()}
       {error && <p role="alert" className="text-body font-medium text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{error}</span></p>}
       {parties.length > 0 && (
         <ul className={`${canManage ? "" : "pt-3 "}grid grid-cols-1 sm:grid-cols-2 gap-2`}>

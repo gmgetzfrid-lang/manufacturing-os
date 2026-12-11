@@ -27,7 +27,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import DropZone from "@/components/ui/DropZone";
 import Link from "next/link";
 import {
-  FileText, Loader2, Sparkles, Search, X, Plus, Check, ChevronRight, ShieldCheck, ListChecks, Ban, Wand2, Pencil, RotateCcw, Paperclip, Trash2,
+  FileText, Loader2, Sparkles, Search, X, Plus, Check, ChevronRight, ShieldCheck, ListChecks, Ban, Wand2, Pencil, RotateCcw, Paperclip, Trash2, CircleAlert, ClipboardList,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { listParties, type Actor, type CostParty } from "@/lib/costs";
@@ -56,6 +56,8 @@ import { SourceHelp } from "@/components/projects/NeedParts";
 import { InlineAddRow, type AddField } from "@/components/ui/InlineAddRow";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import MoreMenu from "@/components/ui/MoreMenu";
+import FormSheet from "@/components/ui/FormSheet";
+import { Modal, ModalBody, ModalHeader } from "@/components/ui/Modal";
 import { parseDay } from "@/lib/materials";
 import { useScheduleTz } from "@/components/projects/ScheduleTzContext";
 import { sayError } from "@/components/projects/sayError";
@@ -167,6 +169,8 @@ const foldBtn = "ui-press inline-flex items-center gap-1.5 min-h-8 pointer-coars
 // Turnover rows: waiting on review first, then rejected, then not received; done ones last.
 const TURNOVER_RANK: Record<TurnoverItem["status"], number> = { received: 0, rejected: 1, open: 2, accepted: 3, waived: 4 };
 /** The project's company with this name, as typed or pasted (case aside). */
+/** A section's own button beside its heading (Add, New). */
+const headBtn = "shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors";
 const companyNamed = (list: CostParty[], name: string) => { const n = name.trim().toLowerCase(); return list.find((p) => p.name.trim().toLowerCase() === n) ?? null; };
 
 // ── Checklists ───────────────────────────────────────────────────────────
@@ -177,6 +181,7 @@ function ChecklistsSection({ orgId, projectId, canManage, actor, checklists, onC
   announce: Announce;
 }) {
   const [showNew, setShowNew] = useState(false);
+  const [newErr, setNewErr] = useState<string | null>(null);
   // Open lists first; complete ones after them.
   const live = checklists.filter((c) => c.status !== "void").sort((a, b) => Number(a.status === "complete") - Number(b.status === "complete"));
   const none = live.length === 0;
@@ -197,12 +202,18 @@ function ChecklistsSection({ orgId, projectId, canManage, actor, checklists, onC
       <div className="bg-[var(--color-surface)] rounded-lg border border-[var(--color-border)]">
 
       {showNew && canManage && (
-        <NewChecklistFlow orgId={orgId} projectId={projectId} actor={actor}
-          onDone={() => { setShowNew(false); onChanged(); }} onCancel={() => setShowNew(false)} setErr={setErr} />
+        <Modal onClose={() => setShowNew(false)} size="lg">
+          <ModalHeader icon={ListChecks} title="New checklist" subtitle="Upload your PSSR or QA/QC checklist. It's read into items you check before anything is kept." onClose={() => setShowNew(false)} />
+          <ModalBody className="!p-0">
+            {newErr && <div role="alert" className="px-4 pt-3 text-body font-medium text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{newErr}</span></div>}
+            <NewChecklistFlow orgId={orgId} projectId={projectId} actor={actor}
+              onDone={() => { setShowNew(false); setNewErr(null); onChanged(); }} onCancel={() => { setShowNew(false); setNewErr(null); }} setErr={setNewErr} />
+          </ModalBody>
+        </Modal>
       )}
 
       {none ? (
-        !showNew && <p className="px-4 py-3 text-body text-[var(--color-text-muted)]">No checklists yet.</p>
+        <p className="px-4 py-3 text-body text-[var(--color-text-muted)]">No checklists yet.</p>
       ) : (
         <div className="divide-y divide-[var(--color-border)]">
           {live.map((c) => (
@@ -710,6 +721,8 @@ function TurnoverSection({ orgId, projectId, canManage, actor, items, jobKind, p
   const [busy, setBusy] = useState<string | null>(null);
   // Accepted and waived documents fold away under the ones still owed.
   const [showSettled, setShowSettled] = useState(false);
+  // The add form, in a sheet (rule B9).
+  const [adding, setAdding] = useState(false);
   const progress = useMemo(() => computeTurnoverProgress(items), [items]);
   const tz = useScheduleTz();
   const usual = seedsForJobKind(jobKind).length;
@@ -882,22 +895,25 @@ function TurnoverSection({ orgId, projectId, canManage, actor, items, jobKind, p
           </span>
         )}
         {canManage && (
-          <button onClick={() => void seed()} disabled={busy != null}
-            className="ml-auto inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors"
-            title={`Adds the usual documents for a ${jobSizeWord(jobKind).toLowerCase()} (the ones already here are kept).`}>
-            {busy === "seed" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />} Add the usual list ({usual} for a {jobSizeWord(jobKind).toLowerCase()})
-          </button>
+          <span className="ml-auto flex items-center gap-1">
+            <button type="button" onClick={() => setAdding(true)} className={headBtn}><Plus aria-hidden className="w-4 h-4" /> Add a document</button>
+            <MoreMenu iconOnly label="Turnover package: more" triggerClass={moreBtn} items={[
+              { icon: busy === "seed" ? <Loader2 className="w-4 h-4 animate-spin" /> : <ClipboardList className="w-4 h-4" />, label: `Add the usual list (${usual} for a ${jobSizeWord(jobKind).toLowerCase()})`, onClick: () => { if (busy == null) void seed(); } },
+            ]} />
+          </span>
         )}
       </div>
       {/* No clipping here: the document picker has a "?" popover. */}
       <div className="bg-[var(--color-surface)] rounded-lg border border-[var(--color-border)]">
-        {canManage && (
-          <div className="px-4 pt-3 border-b border-[var(--color-border)]">
-            <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="document" />
-          </div>
-        )}
+        <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add a required document"
+          subtitle="Enter adds it. Rows copied from Excel are added all at once.">
+          <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="document" />
+        </FormSheet>
         {items.length === 0 ? (
-          <p className="px-4 py-3 text-body text-[var(--color-text-muted)]">Nothing required yet.</p>
+          <p className="px-4 py-3 text-body text-[var(--color-text-muted)]">
+            Nothing required yet.
+            {canManage && usual > 0 && <> <button type="button" onClick={() => void seed()} disabled={busy != null} className="font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2 min-h-11 sm:min-h-0">Add the usual list ({usual} for a {jobSizeWord(jobKind).toLowerCase()})</button></>}
+          </p>
         ) : (
           <ul className="divide-y divide-[var(--color-border)]">
             {owed.map(row)}
@@ -1034,6 +1050,7 @@ function PunchSection({ orgId, projectId, canManage, actor, items, parties, peop
   // The item being edited in place, and whether the closed ones are shown.
   const [editing, setEditing] = useState<string | null>(null);
   const [showClosed, setShowClosed] = useState(false);
+  const [adding, setAdding] = useState(false);
   // Captured once at mount — render stays pure.
   const [now] = useState(() => Date.now());
   const partyName = useMemo(() => new Map(parties.map((p) => [p.id, p.name])), [parties]);
@@ -1150,13 +1167,13 @@ function PunchSection({ orgId, projectId, canManage, actor, items, parties, peop
         <span className="text-body tabular-nums text-[var(--color-text-muted)]">
           {open.length ? <><b className="font-semibold text-[var(--color-text)]">{open.length}</b> open{open.filter(overdue).length ? <>, <b className="font-semibold text-[var(--state-overdue-text)]">{open.filter(overdue).length}</b> overdue</> : null}</> : items.length ? "nothing open" : null}
         </span>
+        {canManage && <button type="button" onClick={() => setAdding(true)} className={`ml-auto ${headBtn}`}><Plus aria-hidden className="w-4 h-4" /> Add a snag</button>}
       </div>
       <div className="bg-[var(--color-surface)] rounded-lg overflow-hidden border border-[var(--color-border)]">
-        {canManage && (
-          <div className="px-4 pt-3 border-b border-[var(--color-border)]">
-            <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="punch item" draftKey={`punch-add:${projectId}`} />
-          </div>
-        )}
+        <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add to the punch list"
+          subtitle="Enter adds it. Rows copied from Excel are added all at once.">
+          <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="punch item" draftKey={`punch-add:${projectId}`} />
+        </FormSheet>
         {items.length === 0 ? (
           <p className="px-4 py-3 text-body text-[var(--color-text-muted)]">Nothing on the punch list.</p>
         ) : (

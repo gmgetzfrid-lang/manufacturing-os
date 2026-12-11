@@ -17,14 +17,14 @@
 // the exports, and Pause / Complete / Cancel / Archive / Reopen / Delete.
 // Status changes auto-release every active checkout (lib/projects.ts).
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { readAsk } from "@/lib/asks";
 import ProjectAsk from "@/components/projects/ProjectAsk";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
   Pause, Play,
-  CheckCircle2, XCircle, Archive as ArchiveIcon, Layers, Send, Settings2,
+  CheckCircle2, XCircle, Archive as ArchiveIcon, Layers, Send, Settings2, ChevronDown,
   Users, FileText, Activity as ActivityIcon,
   Hash, Trash2, Plus, Flag, X, Download, Target, ShieldCheck, Pencil, CircleDollarSign, Package, Lock,
   UploadCloud, ClipboardList, Sun, FileBarChart, RotateCcw, ListChecks, Bell, BellOff, CalendarRange,
@@ -62,7 +62,9 @@ import EventOrganization from "@/components/projects/EventOrganization";
 import ProjectCoach from "@/components/projects/ProjectCoach";
 import ProjectNeeds from "@/components/projects/ProjectNeeds";
 import ScopeList, { type ScopeNext } from "@/components/projects/setup/ScopeList";
-import { loadScope, scheduleFacts, SCOPE_CHANGED } from "@/lib/scopeStore";
+import { loadScope, scheduleFacts, SCOPE_CHANGED, OPEN_SCHEDULE_IMPORT } from "@/lib/scopeStore";
+import { isPlanPart, PLAN_SHOW, type PlanPart } from "@/lib/planView";
+import { Segmented } from "@/components/ui/Segmented";
 import { planningPath, NEXT_WORDS, STEP_NOUN, type PathStep } from "@/lib/planningPath";
 import { isTypedItem, packageCounts } from "@/lib/woIntake";
 import SetupHost from "@/components/projects/SetupHost";
@@ -73,6 +75,7 @@ import { gatherProjectSnapshot } from "@/lib/projectSnapshot";
 import type { ProjectStateSnapshot } from "@/lib/projectHealth";
 import { exportProjectToCsv } from "@/lib/projectExport";
 import QuickNoteComposer from "@/components/notes/QuickNoteComposer";
+import FormSheet from "@/components/ui/FormSheet";
 import PresenceIndicator from "@/components/ui/PresenceIndicator";
 import { useRole } from "@/components/providers/RoleContext";
 import { appAlert, appConfirm } from "@/components/providers/DialogProvider";
@@ -268,6 +271,36 @@ function ProjectDetail() {
   // The warehouse works the materials register: it opens there.
   const warehouseOnly = hasAnyRole(["Warehouse"]) && !hasAnyRole(["Admin", "DocCtrl", "Manager", "Supervisor"]);
   const tab: Tab | null = asked ?? (project && warehouseOnly ? "materials" : project && stepRows ? (workDone ? "closeout" : nextToSchedule ? "plan" : started ? "today" : "plan") : null);
+  // The Plan tab shows one part at a time (lib/planView): the one asked for
+  // in the link (?part=), else the last one used on this project, else Overview.
+  const [planPart, setPlanPartState] = useState<PlanPart>(() => {
+    const asked = search?.get("part");
+    if (isPlanPart(asked)) return asked;
+    try { const kept = window.localStorage.getItem(`plan.part:${projectId}`); if (isPlanPart(kept)) return kept; } catch { /* a convenience */ }
+    return "overview";
+  });
+  const setPlanPart = useCallback((p: PlanPart) => {
+    setPlanPartState(p);
+    try { window.localStorage.setItem(`plan.part:${projectId}`, p); } catch { /* a convenience */ }
+  }, [projectId]);
+  const planPartRef = useRef(planPart);
+  useEffect(() => { planPartRef.current = planPart; }, [planPart]);
+  // A button in one part that leads to another (the path's "Approve the
+  // packages") asks for it; "Import the schedule" opens the Tasks part first,
+  // then the import (the schedule hears it once it's there).
+  const importAsked = useRef(false);
+  useEffect(() => {
+    const show = (e: Event) => { const p = (e as CustomEvent<unknown>).detail; if (isPlanPart(p)) setPlanPart(p); };
+    const imp = () => { if (planPartRef.current !== "tasks") { importAsked.current = true; setPlanPart("tasks"); } };
+    window.addEventListener(PLAN_SHOW, show);
+    window.addEventListener(OPEN_SCHEDULE_IMPORT, imp);
+    return () => { window.removeEventListener(PLAN_SHOW, show); window.removeEventListener(OPEN_SCHEDULE_IMPORT, imp); };
+  }, [setPlanPart]);
+  useEffect(() => {
+    if (planPart !== "tasks" || !importAsked.current) return;
+    importAsked.current = false;
+    window.dispatchEvent(new Event(OPEN_SCHEDULE_IMPORT));
+  }, [planPart]);
   const [commentDraft, setCommentDraft] = useState("");
   const [posting, setPosting] = useState(false);
   // A comment being written comes back after a reload.
@@ -1081,7 +1114,18 @@ function ProjectDetail() {
         {/* Which phase this tab shows, in sight right above what it filters,
             with each phase's step count; the chosen one is marked. */}
         {/* Not while the schedule has no steps (it read "All phases · 0 steps"). */}
-        {phases.length > 0 && (isScheduleTab(tab) || tab === "costs") && !(standings && standings.reduce((n, s) => n + s.steps, 0) === 0) && (() => {
+        {/* Plan: one part at a time, picked here (Overview, Scope, Tasks,
+            Needs), so a phone isn't a dozen screens of everything at once. */}
+        {tab === "plan" && (
+          <Segmented label="Part of the plan shown" value={planPart} onChange={setPlanPart} className="max-sm:!w-full sm:self-start"
+            options={[
+              { value: "overview", label: "Overview" },
+              { value: "scope", label: "Scope", count: planning?.wos || null },
+              { value: "tasks", label: "Tasks", count: standings ? standings.reduce((n, x) => n + x.steps, 0) || null : null },
+              { value: "needs", label: "Needs" },
+            ]} />
+        )}
+        {phases.length > 0 && (isScheduleTab(tab) || tab === "costs") && (tab !== "plan" || planPart === "tasks") && !(standings && standings.reduce((n, s) => n + s.steps, 0) === 0) && (() => {
           const opts = [{ id: null as string | null, name: "All phases", steps: (standings ?? []).reduce((n, s) => n + s.steps, 0) },
             ...phases.map((ph) => ({ id: ph.id as string | null, name: ph.name, steps: standings?.find((s) => s.id === ph.id)?.steps ?? 0 }))];
           return (
@@ -1093,34 +1137,41 @@ function ProjectDetail() {
                   {standings && <span className="tabular-nums font-normal text-[var(--color-text-muted)]">{o.steps} steps</span>}
                 </button>
               ))}
-              {/* A phone: one picker on one row (the chips wrapped to two). */}
-              <select value={phase ?? ""} onChange={(e) => setPhase(e.target.value || null)} aria-label="Phase shown"
-                className={`sm:hidden min-w-0 flex-1 h-11 rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${phase ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-[var(--color-border-strong)] bg-[var(--color-surface)]"}`}>
-                {opts.map((o) => <option key={o.id ?? "all"} value={o.id ?? ""}>{o.name}{standings ? ` · ${o.steps} steps` : ""}</option>)}
-              </select>
+              {/* A phone: one compact button; the phases come up in a sheet
+                  (the chips wrapped to two rows, a full-width box shouted). */}
+              {(() => {
+                const cur = opts.find((o) => o.id === (phase ?? null)) ?? opts[0];
+                return (
+                  <MoreMenu label="Phase shown" boxClass="sm:hidden min-w-0"
+                    items={opts.map((o) => ({ icon: o.id === (phase ?? null) ? <CheckCircle2 aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-current)]" /> : <span aria-hidden className="w-4 h-4 shrink-0" />, label: `${o.name}${standings ? ` · ${o.steps} steps` : ""}`, current: o.id === (phase ?? null), onClick: () => setPhase(o.id) }))}
+                    triggerClass={`inline-flex items-center gap-1.5 min-w-0 max-w-full h-11 px-3 rounded-full border text-body font-medium text-[var(--color-text)] bg-[var(--color-surface)] ${phase ? "border-[var(--color-text)]" : "border-[var(--color-border-strong)]"}`}
+                    trigger={<><span className="truncate">{cur.name}</span>{standings && <span className="shrink-0 tabular-nums font-normal text-[var(--color-text-muted)]">{cur.steps} steps</span>}<ChevronDown aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" /></>} />
+                );
+              })()}
             </div>
           );
         })()}
         {/* The work is done: what's left to close, as one path. */}
-        {tab === "plan" && closing && (
+        {tab === "plan" && planPart === "overview" && closing && (
           <ClosePath close={close} standings={standings} when={when} />
         )}
         {/* Every work order as a square, by where its package (or work) stands. */}
-        {tab === "plan" && project.id && project.orgId && (
+        {tab === "plan" && planPart === "overview" && project.id && project.orgId && (
           <UnitGlance orgId={project.orgId} projectId={project.id} steps={allSteps} canManage={!!canManage} />
         )}
         {/* The scope, as the work order list says it (components/projects/setup). */}
         {tab === "plan" && project.id && (
           <ScopeList orgId={project.orgId} projectId={project.id} projectName={project.name} phases={phases} uid={uid ?? null} canManage={!!canManage} noSchedule={!!noSchedule} actorEmail={userEmail ?? undefined} tz={tz}
             finish={project.targetCompletionDate ? String(project.targetCompletionDate).slice(0, 10) : undefined}
-            onNext={setScopeNext} pathButton={nextBtn || reviewFirst ? "quiet" : "accent"} />
+            onNext={setScopeNext} pathButton={nextBtn || reviewFirst ? "quiet" : "accent"}
+            part={planPart === "overview" ? "path" : planPart === "scope" ? "list" : "none"} />
         )}
         {/* Everything this project asks for, from day one, each changed in
             place. With no schedule yet, importing it comes first (below). */}
-        {tab === "plan" && !noSchedule && needsPanel}
+        {tab === "plan" && planPart === "needs" && !noSchedule && needsPanel}
         {/* Health + "what do I feed you": the wizard for the rest of the
             project's life. */}
-        {project.id && project.orgId && tab === "plan" && (
+        {project.id && project.orgId && tab === "plan" && planPart === "needs" && (
           <ProjectCoach orgId={project.orgId} projectId={project.id} refreshKey={coachKey} />
         )}
         {tab === "documents" && (
@@ -1145,6 +1196,7 @@ function ProjectDetail() {
                 userEmail={userEmail || undefined}
                 userName={userEmail?.split("@")[0]}
                 scope={{ projectId: project.id }}
+                folded
               />
             )}
           </div>
@@ -1236,7 +1288,7 @@ function ProjectDetail() {
             onPost={handlePostComment}
           />
         )}
-        {isScheduleTab(tab) && uid && (
+        {isScheduleTab(tab) && uid && (tab !== "plan" || planPart === "tasks") && (
           <ScheduleTzProvider timeZone={project.timezone}>
             <ScheduleTab
               orgId={project.orgId}
@@ -1260,7 +1312,7 @@ function ProjectDetail() {
             />
           </ScheduleTzProvider>
         )}
-        {tab === "plan" && noSchedule && needsPanel}
+        {tab === "plan" && planPart === "needs" && noSchedule && needsPanel}
         {tab === "members" && project.id && (
           <EventOrganization projectId={project.id} canManage={!!canManage || access.canEdit} actor={{ email: userEmail ?? null }} people={[...new Set(members.map((m) => (m.userName || m.userEmail || "").trim()).filter(Boolean))]} />
         )}
@@ -1698,10 +1750,13 @@ function MembersTab({
   const [transferTo, setTransferTo] = useState<string | null | undefined>(undefined);
   const [transferNote, setTransferNote] = useState<string | null>(null);
 
+  // Adding someone: a form in a sheet, from one button by the list (B9).
+  const [inviting, setInviting] = useState(false);
   const addCard = canManage && (
-    <Card label="Add a member">
+    <FormSheet open={inviting} onClose={() => { setInviting(false); setError(null); }} icon={Plus} title="Add a member"
+      subtitle="Someone already in this workspace, by their email.">
       <form onSubmit={(e) => { e.preventDefault(); if (addEmail.trim() && !busy) add(); }}
-        className="grid gap-x-4 gap-y-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)] lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.6fr)_minmax(0,1.4fr)_auto] items-end">
+        className="grid gap-3">
         <div className="min-w-0">
           <label htmlFor="member-email" className={fieldLabel}>Email</label>
           <input id="member-email" type="email" autoComplete="email" inputMode="email" value={addEmail} onChange={(e) => setAddEmail(e.target.value)} placeholder="name@company.com"
@@ -1713,19 +1768,19 @@ function MembersTab({
             {MEMBER_ROLES.map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
           </Select>
         </div>
-        <div className="min-w-0 sm:col-span-2 lg:col-span-1">
+        <div className="min-w-0">
           <label htmlFor="member-resp" className={fieldLabel}>Responsible for <span className="font-normal text-[var(--color-text-muted)]">(optional)</span></label>
           <input id="member-resp" value={addResp} onChange={(e) => setAddResp(e.target.value)} placeholder="e.g. Exchanger bundles, nights"
             className={fieldCls} />
         </div>
         {/* The accent once there's someone to add. */}
         <Button type="submit" variant={addEmail.trim() ? "primary" : "secondary"} disabled={!addEmail.trim()} loading={busy} done={adding.done} doneLabel="Added"
-          title={!addEmail.trim() ? "Type their email first" : undefined} className="sm:col-span-2 lg:col-span-1 justify-self-end">
+          title={!addEmail.trim() ? "Type their email first" : undefined} className="justify-self-end">
           <Plus className="w-4 h-4" /> Add member
         </Button>
       </form>
-      {error && <ErrorNote compact className="mt-3" title={error} next="" />}
-    </Card>
+      {error && <ErrorNote compact title={error} next="" />}
+    </FormSheet>
   );
 
   return (
@@ -1737,17 +1792,21 @@ function MembersTab({
       )}
 
       <Card label={<>Members <span className="ml-1 text-reading font-normal tabular-nums text-[var(--color-text-muted)]">{members.length}</span></>} pad={false} className="overflow-hidden"
-        action={canTransfer ? (
-          <span className="flex items-center gap-3">
+        action={canManage || canTransfer ? (
+          <span className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
             {transferNote && <span role="status" className="inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)]"><span aria-hidden className="w-[7px] h-[7px] rounded-full bg-[var(--state-released)]" />{transferNote}</span>}
-            <button type="button" onClick={() => setTransferTo(null)} title="Hand the project to someone else and choose what you become" className={heroQuiet}>
-              Transfer ownership
-            </button>
+            <span className="flex items-center gap-1">
+              {canManage && <button type="button" onClick={() => { setError(null); setInviting(true); }} className={heroQuiet}><Plus aria-hidden className="w-4 h-4" /> Add a member</button>}
+              {canTransfer && (
+                <MoreMenu label="Members: more" iconOnly items={[{ icon: <ShieldCheck className="w-4 h-4" />, label: "Transfer ownership", onClick: () => setTransferTo(null) }]}
+                  triggerClass="inline-flex items-center justify-center w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]" />
+              )}
+            </span>
           </span>
         ) : undefined}>
         {members.length === 0 ? (
           <p className="px-4 sm:px-5 py-4 text-reading text-[var(--color-text-muted)]">
-            Only the owner{project.ownerUserName ? ` (${project.ownerUserName})` : ""} so far.{canManage ? " Add people below to let them edit or view it." : ""}
+            Only the owner{project.ownerUserName ? ` (${project.ownerUserName})` : ""} so far.{canManage ? " Add a member to let them edit or view it." : ""}
           </p>
         ) : (
         <table className="w-full text-body">
@@ -1828,6 +1887,8 @@ function MembersTab({
           </tbody>
         </table>
         )}
+        {/* A permission change that failed says so under the list. */}
+        {error && !inviting && <div className="px-4 sm:px-5 pb-4"><ErrorNote compact title={error} next="" /></div>}
       </Card>
       {addCard}
     </>

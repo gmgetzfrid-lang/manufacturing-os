@@ -38,6 +38,8 @@ import { useProjectWord } from "@/components/projects/ProjectTypeContext";
 import { CancelJobForm, CancelledJobsList } from "@/components/projects/CancelledJobs";
 import type { CancelledJob } from "@/lib/cancelledJobs";
 import AddWorkPicker from "@/components/projects/AddWorkPicker";
+import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
+import FilterSheet from "@/components/ui/FilterSheet";
 import { useWoClasses, passes, WoClassSelects } from "@/components/projects/WoClassFilter";
 import { typeLabel, unitLabel } from "@/lib/woClass";
 import { sayError } from "@/components/projects/sayError";
@@ -196,10 +198,9 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
 
   // ── Print: the work orders shown, each opened up with all its steps.
   const { lh } = useLetterhead(projectId);
-  const [printMenu, setPrintMenu] = useState(false);
   const [printMsg, setPrintMsg] = useState<string | null>(null);
   const printIt = async (format: PrintFormat) => {
-    setPrintMenu(false); setPrintMsg(null);
+    setPrintMsg(null);
     // Opened at the tap, so the browser doesn't take it for a pop-up.
     const w = window.open("", "_blank");
     if (!w) { setPrintMsg("Your browser blocked the print window. Allow pop-ups for this site and try again."); return; }
@@ -320,46 +321,25 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
             <Plus className="w-3.5 h-3.5" /> New work order
           </button>
         )}
-        {canEdit && onDiscovery && (
-          <button type="button" onClick={() => setPicking(true)}
-            className={`${QUIET} max-sm:grow whitespace-nowrap`}>
-            <Plus className="w-3.5 h-3.5" /> Add to a work order
-          </button>
-        )}
-        <span className="relative inline-flex max-sm:grow">
-          <button type="button" onClick={() => setPrintMenu((v) => !v)} aria-expanded={printMenu} disabled={shown.length === 0 || showCancelled}
-            className={`${QUIET} max-sm:w-full max-sm:justify-center`}>
-            <Printer className="w-3.5 h-3.5" /> Print
-          </button>
-          {printMenu && (
-            <>
-              <span className="fixed inset-0 z-[40]" onClick={() => setPrintMenu(false)} aria-hidden />
-              <span className="absolute right-0 top-full mt-1 z-[41] w-72 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg p-1.5 flex flex-col text-caption">
-                <span className="px-2 pt-1 pb-1.5 text-caption text-[var(--color-text-muted)]">The {shown.length} work order{shown.length === 1 ? "" : "s"} shown, each opened up with all its steps. Your view here stays as it is.</span>
-                <button type="button" onClick={() => { if (onOpenReport) { setPrintMenu(false); onOpenReport({ id: "workorders", show, query, also: [...open], units, types }); } else void printIt("report"); }} className="text-left px-2 py-1.5 rounded hover:bg-[var(--color-surface-2)]">
-                  <span className="font-medium">Report</span>
-                  <span className="block text-caption text-[var(--color-text-muted)]">Plan, actual, status, % and the latest comment</span>
-                </button>
-                <button type="button" onClick={() => { if (onOpenReport) { setPrintMenu(false); onOpenReport({ id: "workorders", show, query, also: [...open], history: true, units, types }); } else void printIt("history"); }} disabled={!projectId} className="text-left px-2 py-1.5 rounded hover:bg-[var(--color-surface-2)] disabled:opacity-50">
-                  <span className="font-medium">Report with history</span>
-                  <span className="block text-caption text-[var(--color-text-muted)]">Every start, % update, hold and comment, with its time</span>
-                </button>
-                {onOpenReport && (
-                  <button type="button" onClick={() => { setPrintMenu(false); onOpenReport({ id: "sheet" }); }} className="text-left px-2 py-1.5 rounded hover:bg-[var(--color-surface-2)]">
-                    <span className="font-medium">Shift sheet: fill in by pen</span>
-                    <span className="block text-caption text-[var(--color-text-muted)]">One page for the coming shift: only its work, by equipment</span>
-                  </button>
-                )}
-              </span>
-            </>
-          )}
-        </span>
+        {/* The rest in one ⋯ menu (a sheet on a phone): adding to a work
+            order, and the three ways to print what's shown. */}
+        {(() => {
+          const canPrint = shown.length > 0 && !showCancelled;
+          const items: MoreItem[] = [];
+          if (canEdit && onDiscovery) items.push({ icon: <Plus className="w-4 h-4" />, label: "Add to a work order", onClick: () => setPicking(true) });
+          if (canPrint) {
+            items.push({ icon: <Printer className="w-4 h-4" />, label: `Print the ${shown.length} shown: report`, line: true, onClick: () => { if (onOpenReport) onOpenReport({ id: "workorders", show, query, also: [...open], units, types }); else void printIt("report"); } });
+            if (projectId) items.push({ icon: <Printer className="w-4 h-4" />, label: "Print the report with history", onClick: () => { if (onOpenReport) onOpenReport({ id: "workorders", show, query, also: [...open], history: true, units, types }); else void printIt("history"); } });
+          }
+          if (onOpenReport) items.push({ icon: <FileText className="w-4 h-4" />, label: "Print a shift sheet to fill in by pen", onClick: () => onOpenReport({ id: "sheet" }) });
+          return items.length ? <MoreMenu items={items} iconOnly label="Work orders: more" /> : null;
+        })()}
         </div>
       </div>
       {/* Every control that decides which work orders show, together and
           labeled, right above the list; the ones in use are filled. */}
       <div role="group" aria-label="Which work orders show" className="px-3 sm:px-4 pb-3 flex flex-wrap items-end gap-x-4 gap-y-2.5">
-        <div className="flex-1 min-w-[220px] max-w-[420px] max-sm:min-w-full">
+        <div className="flex-1 min-w-[220px] max-w-[420px] max-sm:min-w-0">
           <div className={FILTER_LABEL}>Search</div>
           <label className={`flex items-center gap-1.5 h-10 rounded-lg border px-2.5 focus-within:bg-[var(--color-surface)] ${query ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`}>
             <Search className="w-4 h-4 text-[var(--color-text-muted)] shrink-0" />
@@ -368,6 +348,10 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
             {query && <button type="button" onClick={() => setQuery("")} className="inline-flex items-center justify-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">Clear</button>}
           </label>
         </div>
+        {/* A phone: Show, Crew, Unit and Type behind one Filter button. */}
+        <FilterSheet on={(show !== "all" || showCancelled ? 1 : 0) + (who != null ? 1 : 0) + units.length + types.length} title="Filter work orders"
+          said={filtered ? <>Showing <b className="font-medium text-[var(--color-text)]">{showCancelled ? cancelledShown.length : shown.length}</b> of {orders.length}</> : `All ${orders.length} work orders`}
+          onClear={() => { setShow("all"); setShowCancelled(false); setWho(null); setUnits([]); setTypes([]); }}>
         <div className="min-w-0 max-sm:w-full">
           <div className={FILTER_LABEL} aria-hidden>Show</div>
           {(() => {
@@ -410,6 +394,7 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
             <WoClassSelects c={wc} units={units} types={types} onUnits={setUnits} onTypes={setTypes} className="max-sm:w-full" />
           </div>
         )}
+        </FilterSheet>
       </div>
       {printMsg && <div role="alert" className="px-3 sm:px-4 pb-2 text-caption font-medium text-[var(--state-overdue-text)]">{printMsg}</div>}
       {preErr && <div role="alert" className="px-3 sm:px-4 pb-2 text-caption font-medium text-[var(--state-overdue-text)]">Couldn&apos;t read the steps&apos; comments and history. They&apos;re missing below until the page is opened again.</div>}
@@ -462,7 +447,16 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
                         {o.wo && inScope && !inScope.has(o.wo) && <span className="ui-pill is-warn">Not in the scope list</span>}
                         <span className="text-body font-medium text-[var(--color-text)] break-words">{o.owner.name}{o.also?.map((x) => <span key={x.id} className="text-[var(--color-text-muted)]"> · {x.name}</span>)}</span>
                       </div>
-                      {!isOpen && detailsOf(o)}
+                      {/* Closed on a phone: one short line; the tags and the plan
+                          and actual dates are in the card once it's opened. */}
+                      {!isOpen && <div className="max-sm:hidden">{detailsOf(o)}</div>}
+                      {!isOpen && (
+                        <div className="sm:hidden mt-0.5 text-caption text-[var(--color-text-muted)]">
+                          {descOf(o.owner) && <div className="text-[var(--color-text)] line-clamp-1 break-words">{descOf(o.owner)}</div>}
+                          {!single ? <><b className="font-semibold tabular-nums text-[var(--color-text)]">{o.done}</b> of {o.steps.length} steps done</> : Number.isFinite(o.actStart) ? <>Started {fmt(o.actStart)}</> : "Not started"}
+                          {o.crews.length > 0 && <> · {o.crews.slice(0, 2).join(", ")}{o.crews.length > 2 ? ` +${o.crews.length - 2}` : ""}</>}
+                        </div>
+                      )}
                     </div>
                     <div className="shrink-0 flex flex-col items-end gap-1">
                       <span className={`ui-pill ${stTone}`}>{st.word}</span>

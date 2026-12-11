@@ -21,6 +21,7 @@ import { scheduleByWo, woKey, isTypedItem, type WoOnSchedule } from "@/lib/woInt
 import { groupsWithPackages } from "@/lib/packageSync";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import { scopeClass, NONE } from "@/lib/woClass";
+import { showPlanPart } from "@/lib/planView";
 import { equipmentOf, readScopePick, SCOPE_PICK, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
 import { requestSetup } from "@/lib/scheduleSetup";
 import { schedRowsOf } from "@/components/projects/projectLife";
@@ -213,9 +214,12 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
     if (i == null) return;
     setFocusAt(i);
     if (coarse() || e.detail === 0) { setTipAt((t) => (t === i && hit ? null : i)); return; }
-    // A mouse: the click finds the work order in the list below.
-    const row = document.getElementById(`wo-${squares[i].wo}`);
-    if (row) { row.scrollIntoView({ behavior: "smooth", block: "center" }); row.classList.add("ui-reveal"); window.setTimeout(() => row.classList.remove("ui-reveal"), 400); }
+    // A mouse: the click finds the work order in the list (the Scope part).
+    const wo = squares[i].wo;
+    showPlanPart("scope", () => {
+      const row = document.getElementById(`wo-${wo}`);
+      if (row) { row.scrollIntoView({ behavior: "smooth", block: "center" }); row.classList.add("ui-reveal"); window.setTimeout(() => row.classList.remove("ui-reveal"), 400); }
+    });
   };
   // A tap outside lets the tip go.
   useEffect(() => {
@@ -239,11 +243,12 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
     : `${of != null ? `${list.length} of ${of}` : list.length} ${noun}`);
 
   if (!n) {
-    const addWork = () => {
+    // The add form is in the Scope part: that part first, then the form.
+    const addWork = () => showPlanPart("scope", () => {
       const box = document.getElementById("add-work");
       if (box) { box.scrollIntoView({ behavior: "smooth", block: "center" }); box.querySelector<HTMLInputElement>("input, textarea")?.focus(); }
       else requestSetup();
-    };
+    });
     return (
       <section aria-labelledby="glance-title" className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-card)] p-4 sm:p-5">
         <h2 id="glance-title" className="font-display text-section font-semibold text-[var(--color-text)]">Unit at a glance</h2>

@@ -8,7 +8,7 @@ import { useToast } from "@/components/providers/ToastProvider";
 // they added without bouncing to /scratchpad.
 
 import React, { useCallback, useEffect, useState } from "react";
-import { StickyNote, Loader2, Send, Trash2 } from "lucide-react";
+import { StickyNote, Loader2, Send, Trash2, Plus } from "lucide-react";
 import { createNote, deleteNote, listNotes, type Note } from "@/lib/notes";
 import MentionableTextarea from "@/components/requests/MentionableTextarea";
 import CommentBody from "@/components/requests/CommentBody";
@@ -21,9 +21,12 @@ interface Props {
   userEmail?: string;
   userName?: string;
   scope: { documentId?: string; projectId?: string; assetId?: string };
+  /** The writing box stays closed behind "Add a note" until asked for
+   *  (a draft left in it opens it). */
+  folded?: boolean;
 }
 
-export default function QuickNoteComposer({ orgId, userId, userEmail, userName, scope }: Props) {
+export default function QuickNoteComposer({ orgId, userId, userEmail, userName, scope, folded = false }: Props) {
   const { showToast } = useToast();
   const [body, setBody] = useState("");
   const noteOn = scope.documentId ?? scope.projectId ?? scope.assetId ?? null;
@@ -32,6 +35,8 @@ export default function QuickNoteComposer({ orgId, userId, userEmail, userName, 
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [composing, setComposing] = useState(false);
+  const boxOpen = !folded || composing || !!body.trim();
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -68,6 +73,7 @@ export default function QuickNoteComposer({ orgId, userId, userEmail, userName, 
         createdByName: userName ?? userEmail?.split("@")[0],
       });
       setBody("");
+      setComposing(false);
       await refresh();
     } catch (e) {
       showToast({ type: "error", title: "Couldn't post note", message: (e as Error).message });
@@ -96,7 +102,7 @@ export default function QuickNoteComposer({ orgId, userId, userEmail, userName, 
       ) : loadError ? (
         <div role="alert" className="py-2 text-caption font-medium text-[var(--state-overdue-text)]">Couldn&apos;t load the notes: {loadError}</div>
       ) : notes.length === 0 ? (
-        <div className="py-2 text-caption text-[var(--color-text-muted)]">No notes yet. A note you add below shows here.</div>
+        <div className="py-2 text-caption text-[var(--color-text-muted)]">{folded ? "No notes yet." : "No notes yet. A note you add below shows here."}</div>
       ) : (
         // Notes sit on this panel itself (no card inside the card), spaced
         // apart; the words at the reading step of this small panel, who and
@@ -123,6 +129,12 @@ export default function QuickNoteComposer({ orgId, userId, userEmail, userName, 
         </ul>
       )}
 
+      {!boxOpen ? (
+        <button type="button" onClick={() => setComposing(true)}
+          className="inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+          <Plus aria-hidden className="w-4 h-4" /> Add a note
+        </button>
+      ) : (
       <div
         className="flex items-start gap-1.5"
         onKeyDown={(e) => {
@@ -137,6 +149,7 @@ export default function QuickNoteComposer({ orgId, userId, userEmail, userName, 
             placeholder="Add a note. Type @ to name someone."
             aria-label="New note"
             rows={2}
+            autoFocus={folded && composing}
           />
         </div>
         <button
@@ -149,6 +162,7 @@ export default function QuickNoteComposer({ orgId, userId, userEmail, userName, 
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
         </button>
       </div>
+      )}
     </div>
   );
 }

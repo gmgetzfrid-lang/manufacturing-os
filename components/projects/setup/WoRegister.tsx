@@ -26,6 +26,7 @@ import { field as fieldCls } from "@/components/admin/kit";
 import { bandSeg, bandSegItem } from "@/components/admin/band";
 import { SubTabs } from "@/components/projects/SubTabs";
 import { WoClassSelects } from "@/components/projects/WoClassFilter";
+import FilterSheet from "@/components/ui/FilterSheet";
 import { byCategory, isTypedItem, packageGroup, type ScopeWO, type WoOnSchedule } from "@/lib/woIntake";
 import { changeWords, groupsWithPackages, type PackageChange } from "@/lib/packageSync";
 import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packageWords, type PackageState, type PackageWalk, type WoPackage } from "@/lib/woPackages";
@@ -218,10 +219,14 @@ export default function WoRegister(p: RegisterProps) {
     <div className="@container">
       {/* Find and group. */}
       <div className="px-5 pb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <div className="relative flex-1 min-w-52 max-w-md max-sm:min-w-full">
+        <div className="relative flex-1 min-w-52 max-w-md max-sm:min-w-0">
           <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" />
           <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or package" placeholder={typedOnly ? "Find a job or equipment" : "Find a WO or equipment"} className={`${fieldCls} pl-9`} />
         </div>
+        {/* A phone: the pickers fold behind one Filter button (a sheet). */}
+        <FilterSheet on={pick.units.length + pick.types.length} title={typedOnly ? "Filter the jobs" : "Filter work orders"}
+          said={narrowed ? tallyWords(tally(shown, (wo) => byWo.get(wo)?.key), { of: items.length, packages: !p.noPkg }) : undefined}
+          onClear={() => setPick({ units: [], types: [] })}>
         <WoClassSelects c={{ ready: !!book, choices }} units={pick.units} types={pick.types} className="max-sm:w-full"
           onUnits={(units) => setPick({ ...pick, units })} onTypes={(types) => setPick({ ...pick, types })} />
         <div className="flex items-center gap-2 max-sm:w-full">
@@ -237,6 +242,7 @@ export default function WoRegister(p: RegisterProps) {
             {(Object.keys(GROUP_WORDS) as GroupBy[]).map((g) => <option key={g} value={g}>{GROUP_WORDS[g]}</option>)}
           </select>
         </div>
+        </FilterSheet>
         {narrowed && (
           <span role="status" className="text-body tabular-nums text-[var(--color-text-muted)]">
             {/* What's shown, said with what each number counts. */}

@@ -13,7 +13,8 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, UploadCloud, ArrowRight, Loader2, Plus, FileText, ChevronDown, ChevronUp, CircleAlert } from "lucide-react";
+import { Check, UploadCloud, ArrowRight, Loader2, Plus, FileText, ChevronDown, ChevronUp, CircleAlert, Ban } from "lucide-react";
+import MoreMenu from "@/components/ui/MoreMenu";
 import type { Milestone } from "@/types/schema";
 import { listMilestones } from "@/lib/milestones";
 import { loadProgressLog, type ProgressLogRow } from "@/lib/progressHistory";
@@ -32,7 +33,7 @@ import { pssrSource, turnoverSource, sourceWords, JOB_SIZES, type Source } from 
 import { saveJobKind } from "@/lib/projectStamps";
 import { loadAfeHistory, readAfe, type Afe, type AfeRevision } from "@/lib/costRevisions";
 import { AfeEditor } from "@/components/projects/cost/CostEdits";
-import { SourceLine, NeededChoice } from "@/components/projects/NeedParts";
+import { SourceLine } from "@/components/projects/NeedParts";
 import { workSummary, vsPlanWords } from "@/lib/closeoutStatus";
 import { phaseStats, chartKey, shiftLabel, behindAt, noScheduleWords, slipWords, slipStepLine, type CostLine, type CostEntry, type SlipStep } from "@/lib/phaseReport";
 import { buildLookBack, lostWords, rootWords, whileWaiting, finishChain, causeOf, ownCause, CAUSE_LABEL, type Cause as CauseKind, type StepLook, type LookBack } from "@/lib/lookBack";
@@ -257,6 +258,8 @@ export default function CloseoutTab({ orgId, projectId, projectName, projectStat
   // Uploading a PSSR: for the whole job ("all") or a phase.
   const [uploading, setUploading] = useState<string | null>(null);
   const [newDoc, setNewDoc] = useState("");
+  // Once the list has documents, adding one opens from one link (B9).
+  const [docAdd, setDocAdd] = useState(false);
   const [phasePick, setPhasePick] = useState<string | null>(null);
   // The close-out's pages: the steps to close, and the post-event review.
   const [view, setView] = useState<"steps" | "review">(() => pendingView ?? "steps");
@@ -485,7 +488,7 @@ export default function CloseoutTab({ orgId, projectId, projectName, projectStat
             </span>
             {x.list && <button type="button" onClick={() => onTab("quality")} className={btn}>Open</button>}
             {!x.list && !x.notNeeded && canManage && <button type="button" onClick={() => { setErr(null); setUploading(p.id); }} className={main === "pssr" && firstPssrMissing?.id === p.id ? pri : btn}><UploadCloud className="w-4 h-4" /> Upload</button>}
-            {!x.list && canManage && <NeededChoice needed={!x.notNeeded} what={`${p.name}'s PSSR`} disabled={!!busy} onChange={(v) => void run("pssr", () => savePssrNeeded(projectId, p.id, v, userEmail))} />}
+            {!x.list && canManage && <NeedMenu needed={!x.notNeeded} what={`${p.name}'s PSSR`} disabled={!!busy} onChange={(v) => void run("pssr", () => savePssrNeeded(projectId, p.id, v, userEmail))} />}
           </div>
         );
       })}
@@ -542,7 +545,7 @@ export default function CloseoutTab({ orgId, projectId, projectName, projectStat
       action: pssr ? <button type="button" onClick={() => onTab("quality")} className={btn}>Open <ArrowRight className="w-3.5 h-3.5" /></button>
         : canManage ? <span className="flex items-center gap-3 flex-wrap">
           {!pssrNotNeeded && <button type="button" onClick={() => { setErr(null); setUploading("all"); }} className={main === "pssr" ? pri : btn}><UploadCloud className="w-4 h-4" /> Upload PSSR</button>}
-          <NeededChoice needed={!pssrNotNeeded} what="The PSSR" disabled={!!busy} onChange={(v) => void run("pssr", () => savePssrNeeded(projectId, null, v, userEmail))} />
+          <NeedMenu needed={!pssrNotNeeded} what="The PSSR" disabled={!!busy} onChange={(v) => void run("pssr", () => savePssrNeeded(projectId, null, v, userEmail))} />
         </span> : null,
     },
     {
@@ -566,6 +569,9 @@ export default function CloseoutTab({ orgId, projectId, projectName, projectStat
           ))}
           {canManage && (
             <div className="py-2 flex items-center gap-2 flex-wrap">
+              {items.length === 0 && !docAdd ? (
+                <button type="button" onClick={() => setDocAdd(true)} className="inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Plus aria-hidden className="w-4 h-4" /> Add turnover documents</button>
+              ) : <>
               {items.length === 0 && <>
                 {/* The usual list is sized by the job: pick the size here, then start from it. */}
                 <label className="inline-flex items-center gap-2 text-body text-[var(--color-text)]">
@@ -578,9 +584,15 @@ export default function CloseoutTab({ orgId, projectId, projectName, projectStat
                 </label>
                 <button type="button" disabled={!!busy} onClick={() => void run("seed", async () => { const r = await seedTurnoverItems({ orgId, projectId, jobKind, actor }); return { ok: r.ok, error: r.error }; })} className={btn}>Start from it ({seedsForJobKind(jobKind).length} documents)</button>
               </>}
-              <input value={newDoc} onChange={(e) => setNewDoc(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && newDoc.trim()) { const n = newDoc.trim(); setNewDoc(""); void run("add", async () => { const r = await addTurnoverItem({ orgId, projectId, name: n, required: true, actor }); return { ok: r.ok, error: r.error }; }); } }}
+              {items.length > 0 && !docAdd && !newDoc ? (
+                <button type="button" onClick={() => setDocAdd(true)} className="inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Plus aria-hidden className="w-4 h-4" /> Add a document</button>
+              ) : <>
+              <input value={newDoc} autoFocus={docAdd} onChange={(e) => setNewDoc(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { setNewDoc(""); setDocAdd(false); } if (e.key === "Enter" && newDoc.trim()) { const n = newDoc.trim(); setNewDoc(""); void run("add", async () => { const r = await addTurnoverItem({ orgId, projectId, name: n, required: true, actor }); return { ok: r.ok, error: r.error }; }); } }}
                 placeholder="Add a document this job needs" aria-label="Add a document this job needs" className="h-9 pointer-coarse:h-11 flex-1 min-w-40 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 text-body placeholder:text-[var(--color-text-faint)]" />
               <button type="button" disabled={!newDoc.trim() || !!busy} onClick={() => { const n = newDoc.trim(); setNewDoc(""); void run("add", async () => { const r = await addTurnoverItem({ orgId, projectId, name: n, required: true, actor }); return { ok: r.ok, error: r.error }; }); }} className={btn}><Plus className="w-3.5 h-3.5" /> Add</button>
+              <button type="button" onClick={() => { setNewDoc(""); setDocAdd(false); }} className={btn}>Done</button>
+              </>}
+              </>}
             </div>
           )}
         </div>
@@ -1057,5 +1069,18 @@ function TurnoverRow({ it, doc, canManage, busy, onRequired, onAccept, onFile, o
       </div>
     )}
     </DropZone>
+  );
+}
+
+/** Needed or not, for a PSSR: the rare change in a ⋯ menu beside its
+ *  Upload, not a pair of radio buttons on every phase (the row already
+ *  says "Not needed" when it isn't). */
+function NeedMenu({ needed, what, disabled, onChange }: { needed: boolean; what: string; disabled?: boolean; onChange: (needed: boolean) => void }) {
+  return (
+    <MoreMenu iconOnly label={`${what}: more`}
+      triggerClass="inline-flex items-center justify-center w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"
+      items={[needed
+        ? { icon: <Ban className="w-4 h-4" />, label: "Not needed for this project", onClick: () => { if (!disabled) onChange(false); } }
+        : { icon: <Check className="w-4 h-4" />, label: "Needed after all", onClick: () => { if (!disabled) onChange(true); } }]} />
   );
 }

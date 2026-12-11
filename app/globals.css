@@ -223,6 +223,7 @@
 /* A menu or dialog opening from its trigger (transform-origin is set by
    the component to the trigger's side). */
 @keyframes float-in { from { opacity: 0; transform: scale(0.96); } }
+@keyframes sheet-up { from { transform: translateY(100%); } }
 @keyframes skeleton-pulse { 50% { opacity: 0.55; } }
 /* A drop zone's arrow while a file is over it: a small lift, again and
    again (decoration; none with reduced motion). */
@@ -996,6 +997,8 @@ html[data-density="compact"] tbody tr {
      opened from (the component sets transform-origin to its trigger). */
   .ui-float { box-shadow: var(--shadow-float); }
   .ui-float-in { animation: float-in 170ms var(--ease-out-quick) backwards; }
+  /* On a phone, dialogs and menus are sheets: they slide up from the bottom. */
+  @media (max-width: 639.98px) { .ui-sheet { animation: sheet-up 240ms var(--ease-out-quick) backwards; } }
 
   /* A chevron turns instead of swapping icons. */
   .ui-chevron { transition: transform 180ms var(--ease-out-quick), rotate 180ms var(--ease-out-quick); }
@@ -1029,7 +1032,7 @@ html.vt-on .vt-top { view-transition-name: top-bar; }
 ::view-transition-group(side-menu), ::view-transition-group(top-bar) { animation-duration: 0s; }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-skeleton, .ui-float-in { animation: none; }
+  .ui-skeleton, .ui-float-in, .ui-sheet { animation: none; }
   .ui-chevron { transition: none; }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }

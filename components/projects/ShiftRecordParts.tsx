@@ -14,7 +14,7 @@
 
 import React, { useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { FileSpreadsheet, RotateCcw, CircleAlert, Check } from "lucide-react";
+import { FileSpreadsheet, RotateCcw, CircleAlert, Check, Plus } from "lucide-react";
 import {
   INCIDENT_KINDS, saveShiftRecord, editIncident, restoreIncident, editNote, restoreNote, unclearNote,
   type Incident, type IncidentKind, type ShiftNote, type ShiftRecord,
@@ -252,6 +252,8 @@ export function ShiftNotesBox({ notes, edit, print, shift, tz, T, D, onAdd, onCl
 }) {
   const [clock, setClock] = useState(() => clockIfNow(shift, tz));
   const [text, setText] = useState("");
+  // The add form, opened from its button (see below).
+  const [composing, setComposing] = useState(false);
   const [follow, setFollow] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // The note being edited (the line below fills with it), the one just
@@ -341,14 +343,22 @@ export function ShiftNotesBox({ notes, edit, print, shift, tz, T, D, onAdd, onCl
       {cleared && cleared.from && canUnclear(cleared) && edit && !print && (
         <UndoLine text={`Cleared: ${cleared.text}`} onUndo={() => unclear(cleared)} onDismiss={() => setCleared(null)} />
       )}
-      {edit && !print && (
+      {/* One button until a note is wanted (the form stood open on every
+          report); open while one is written or edited. */}
+      {edit && !print && !(composing || editing || text) && (
+        <button type="button" onClick={() => setComposing(true)}
+          className="inline-flex items-center gap-1.5 min-h-9 pointer-coarse:min-h-11 px-1 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+          <Plus aria-hidden className="w-4 h-4" />Add a note
+        </button>
+      )}
+      {edit && !print && (composing || editing || text) && (
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           <TimeChip value={clock} onChange={(v) => { setClock(v); setMsg(null); }} tz={tz} />
           <button type="button" onClick={() => setClock(nowClock(tz))} className="h-8 pointer-coarse:h-11 px-2.5 rounded-lg border border-[var(--color-border-strong)] text-body font-medium">Now</button>
           <input value={text} onChange={(e) => { setText(e.target.value); setMsg(null); }} onKeyDown={(e) => { if (e.key === "Enter") add(); }} placeholder="What happened, or what needs doing" aria-label="Note" className={`${inputCls} flex-1 min-w-[160px]`} />
           <label className="inline-flex items-center gap-1 text-caption"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow-up</label>
           <button type="button" onClick={add} className={addBtn}>{editing ? "Save" : "Add"}</button>
-          {editing && <button type="button" onClick={reset} className="inline-flex items-center justify-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">Cancel</button>}
+          {(editing || composing) && <button type="button" onClick={() => { reset(); setComposing(false); }} className="inline-flex items-center justify-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">{editing ? "Cancel" : "Done"}</button>}
           {msg && <span role="alert" className="basis-full text-caption text-[var(--state-overdue-text)] font-medium flex items-start gap-1.5"><CircleAlert aria-hidden className="w-3.5 h-3.5 shrink-0 mt-0.5" /><span>{msg}</span></span>}
         </div>
       )}

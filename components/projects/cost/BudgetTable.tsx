@@ -13,7 +13,7 @@
 // and spent; over budget is said in red, in words.
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Loader2, Undo2, Search, ListTree, ArrowRightLeft, Archive, RotateCcw, Trash2 } from "lucide-react";
+import { ChevronRight, Loader2, Undo2, Search, ListTree, ArrowRightLeft, Archive, RotateCcw, Trash2, Plus } from "lucide-react";
 import type { Actor, CostAccount, CostEntry, CostParty } from "@/lib/costs";
 import { saveAccount } from "@/lib/costs";
 import { reviseAccount } from "@/lib/costRevisions";
@@ -24,6 +24,8 @@ import { fmtMoney as fmtMoneyCents } from "@/lib/costs";
 import { sayError } from "@/components/projects/sayError";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import { InlineAddRow } from "@/components/ui/InlineAddRow";
+import FilterSheet from "@/components/ui/FilterSheet";
+import FormSheet from "@/components/ui/FormSheet";
 import { SpendBar } from "@/components/projects/cost/Answer";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
 import { useNarrow } from "@/components/requests/RequestBits";
@@ -51,6 +53,8 @@ export default function BudgetTable({ orgId, projectId, accounts, numbers, entri
   const [groupBy, setGroupBy] = useState<GroupBy>("none");
   const [q, setQ] = useState("");
   const [showClosed, setShowClosed] = useState(false);
+  // The add form, in a sheet once there are lines (rule B9).
+  const [adding, setAdding] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<string | null>(null);
   // A phone: the lines as cards, not a table to scroll sideways.
@@ -197,11 +201,13 @@ export default function BudgetTable({ orgId, projectId, accounts, numbers, entri
       <div className="px-4 py-3 border-b border-[var(--color-border)] flex items-center gap-2 flex-wrap">
         <span className="text-body font-medium text-[var(--color-text)]">Budget lines</span>
         <span className="text-body text-[var(--color-text-muted)]">{accounts.length - closedCount} open{closedCount ? ` · ${closedCount} closed` : ""}</span>
-        <span className="relative ml-auto">
+        <span className="relative ml-auto max-sm:ml-0 max-sm:flex-1 max-sm:basis-full max-sm:order-last">
           <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--color-text-faint)]" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a line" aria-label="Find a line" className="h-8 pointer-coarse:h-11 w-40 pl-7 pr-2 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a line" aria-label="Find a line" className="h-8 pointer-coarse:h-11 w-40 max-sm:w-full pl-7 pr-2 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption" />
         </span>
-        <label className="inline-flex items-center gap-1.5 text-caption font-medium text-[var(--color-text)]">Group
+        <FilterSheet on={(groupBy !== "none" ? 1 : 0) + (showClosed ? 1 : 0)} title="Show budget lines" buttonClass="max-sm:ml-auto"
+          onClear={() => { setGroupBy("none"); setShowClosed(false); }}>
+        <label className="inline-flex items-center gap-1.5 text-caption font-medium text-[var(--color-text)] max-sm:grid max-sm:gap-1 max-sm:text-body">Group
           <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} aria-label="Group by" className="h-8 pointer-coarse:h-11 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2 text-caption">
             <option value="none">None</option><option value="type">Type</option><option value="contractor">Contractor</option>{phases.length > 0 && <option value="phase">Phase</option>}
           </select>
@@ -211,9 +217,18 @@ export default function BudgetTable({ orgId, projectId, accounts, numbers, entri
             <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} className="w-4 h-4 accent-[var(--color-text)]" /> Closed
           </label>
         )}
+        </FilterSheet>
+        {canManage && (
+          <button type="button" onClick={() => setAdding(true)} className="inline-flex items-center gap-1.5 h-8 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
+            <Plus aria-hidden className="w-4 h-4" /> Add a line
+          </button>
+        )}
       </div>
 
-      {canManage && <div className="px-4 pt-3 pb-1 border-b border-[var(--color-border)]">{addRow}</div>}
+      <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add a budget line"
+        subtitle="Enter adds it. Rows copied from Excel are added all at once.">
+        {addRow}
+      </FormSheet>
 
       {canManage && sel.size > 0 && (
         <div className="px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-surface-2)] flex items-center gap-2 flex-wrap text-caption">

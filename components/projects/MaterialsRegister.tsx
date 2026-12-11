@@ -38,6 +38,8 @@ import { sayError } from "@/components/projects/sayError";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { InlineAddRow, type AddField, type AddResult } from "@/components/ui/InlineAddRow";
 import { MoreDetails } from "@/components/ui/MoreDetails";
+import FormSheet from "@/components/ui/FormSheet";
+import { Button } from "@/components/ui/Button";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import { controlClass } from "@/components/ui/Field";
 import { listMembers } from "@/lib/projects";
@@ -154,6 +156,8 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const [phaseId, setPhaseId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [kind, setKind] = useState<MaterialKind>("material");
+  // The add form or the bill of materials, open in a sheet.
+  const [sheet, setSheet] = useState<null | "add" | "bom">(null);
   const [q, setQ] = useState("");
   // Work orders closed by a tap on their heading; those with everything in
   // hand, and the scope's work orders with nothing listed, fold at the end.
@@ -546,7 +550,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const addFields: AddField[] = [
     { key: "item", label: "Item", required: true, width: "w-full sm:min-w-0 md:flex-1 md:min-w-[14rem]" },
     { key: "spec", label: kind === "material" ? "Spec" : "What to do", placeholder: kind === "material" ? "Size, rating, material" : "Repair, test, calibrate", width: "w-full sm:min-w-0 md:w-56 md:shrink-0" },
-    ...(kind === "material" ? [{ key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-20 md:shrink-0" } as AddField] : []),
+    ...(kind === "material" ? [{ key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-32 md:shrink-0" } as AddField] : []),
     { key: "qty", label: "Qty", placeholder: "Qty", width: "w-full sm:min-w-0 md:w-20 md:shrink-0" },
     woChoices.length
       ? { key: "workOrder", label: "Work order", type: "select", options: pick("None", woChoices), width: "w-full sm:min-w-0 md:w-56 md:shrink-0" }
@@ -569,7 +573,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
       {/* The answer: work orders with delinquent material, out of how many. */}
       <div className="px-4 sm:px-5 pt-4 pb-3 space-y-1">
         {sum.lines === 0 ? (
-          <p className="text-reading text-[var(--color-text)]">{!rows.length ? "Nothing on the register yet. Add each work order's items below, or read in a filled bill of materials." : !scoped.length ? "Nothing in this phase yet." : "Every line is cancelled."}</p>
+          <p className="text-reading text-[var(--color-text)]">{!rows.length ? (canManage ? "Nothing on the register yet. Add a line below, or read in a filled bill of materials." : "Nothing on the register yet.") : !scoped.length ? "Nothing in this phase yet." : "Every line is cancelled."}</p>
         ) : (
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
             <p className="text-reading text-[var(--color-text)]">
@@ -690,31 +694,38 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
         </div>
       )}
 
-      {/* Add a line the way it's done in a spreadsheet. */}
+      {/* Adding is one button away (rule B9): the form opens in a sheet,
+          not standing open under the list. Each work order also has its own
+          Add under it. */}
       {canManage && (
-        <div className="px-4 sm:px-5 pt-3 pb-1 border-t border-[var(--color-border)]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-2">
-            <h3 className={groupHead}>Add a line to any work order</h3>
-            <KindSwitch value={kind} onChange={setKind} />
-          </div>
-          <InlineAddRow wrap ownRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="line" draftKey={`materials-add:${projectId}`}
-            addLabel={(v) => (v.workOrder ? `Add to WO ${v.workOrder}` : "Add to the register (no work order yet)")} />
-          {canEditKit && <BomOnPackages orgId={orgId} projectId={projectId} projectName={projectName} actorEmail={actor.email ?? undefined} />}
-          <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan) => {
-            for (const a of plan.add) {
-              const no = Number.parseInt(a.row.no, 10);
-              saved(await saveAndTell({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(wo) ?? phaseId), kind: "material", item: a.item, spec: a.spec, size: a.row.size, qty: a.row.qty, lineNo: Number.isFinite(no) ? no : null, workOrder: wo } }));
-            }
-            for (const c of plan.change) {
-              saved(await saveAndTell({ id: c.line.id, orgId, projectId, actor: me, was: c.line, fields: { ...c.line, ...(c.qty !== undefined ? { qty: c.qty } : {}), ...(c.lineNo !== undefined ? { lineNo: c.lineNo } : {}) } }));
-            }
-            load();
-          }} />
-          <p className="mt-1 text-caption text-[var(--color-text-muted)]">
-            Verify by: when it is to be in hand and checked. Left blank, it is the need-by date less {VERIFY_LEAD_DAYS} days, a default until your turnaround book&apos;s number is in. The warehouse owner is reminded 3 days before it, on the day, and weekly while it&apos;s late; the line&apos;s people hear when it&apos;s ordered, delivered or checked.
-          </p>
+        <div className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] flex flex-wrap items-center gap-2">
+          <Button variant="secondary" onClick={() => setSheet("add")}><Plus aria-hidden className="w-4 h-4 mr-1.5" />Add a line</Button>
+          <Button variant="ghost" onClick={() => setSheet("bom")}>Bill of materials</Button>
         </div>
       )}
+      <FormSheet open={sheet === "add"} onClose={() => setSheet(null)} size="xl" icon={Plus} title="Add a line to any work order"
+        subtitle="Enter adds it. Rows copied from Excel are added all at once.">
+        <KindSwitch value={kind} onChange={setKind} />
+        <InlineAddRow wrap ownRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="line" draftKey={`materials-add:${projectId}`}
+          addLabel={(v) => (v.workOrder ? `Add to WO ${v.workOrder}` : "Add to the register (no work order yet)")} />
+        <p className="text-caption text-[var(--color-text-muted)]">
+          Verify by: when it is to be in hand and checked. Left blank, it is the need-by date less {VERIFY_LEAD_DAYS} days, a default until your turnaround book&apos;s number is in. The warehouse owner is reminded 3 days before it, on the day, and weekly while it&apos;s late; the line&apos;s people hear when it&apos;s ordered, delivered or checked.
+        </p>
+      </FormSheet>
+      <FormSheet open={sheet === "bom"} onClose={() => setSheet(null)} size="lg" icon={Package} title="Bill of materials"
+        subtitle="Read a filled one into the register, or set up the sheet every package prints.">
+        <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan) => {
+          for (const a of plan.add) {
+            const no = Number.parseInt(a.row.no, 10);
+            saved(await saveAndTell({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(wo) ?? phaseId), kind: "material", item: a.item, spec: a.spec, size: a.row.size, qty: a.row.qty, lineNo: Number.isFinite(no) ? no : null, workOrder: wo } }));
+          }
+          for (const c of plan.change) {
+            saved(await saveAndTell({ id: c.line.id, orgId, projectId, actor: me, was: c.line, fields: { ...c.line, ...(c.qty !== undefined ? { qty: c.qty } : {}), ...(c.lineNo !== undefined ? { lineNo: c.lineNo } : {}) } }));
+          }
+          load();
+        }} />
+        {canEditKit && <BomOnPackages orgId={orgId} projectId={projectId} projectName={projectName} actorEmail={actor.email ?? undefined} />}
+      </FormSheet>
     </Card>
     </div>
   );

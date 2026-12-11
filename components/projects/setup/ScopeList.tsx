@@ -44,6 +44,8 @@ const PackageKitDialog = dynamic(() => import("@/components/projects/packages/Pa
 import ListChanges, { ListChangesPreview } from "@/components/projects/packages/ListChanges";
 import { groupsWithPackages, packageChanges, syncPackages } from "@/lib/packageSync";
 import WoRegister from "@/components/projects/setup/WoRegister";
+import { showPlanPart } from "@/lib/planView";
+import MoreMenu from "@/components/ui/MoreMenu";
 import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
 import { supabase } from "@/lib/supabase";
 
@@ -62,7 +64,7 @@ export interface ScopeNext { key: PathKey; label: string; run?: () => void; href
 
 const NO_PHASES: ProjectPhase[] = [];
 
-export default function ScopeList({ orgId, projectId, projectName, phases = NO_PHASES, uid, canManage, noSchedule, actorEmail, finish, tz, onNext, pathButton = "accent" }: {
+export default function ScopeList({ orgId, projectId, projectName, phases = NO_PHASES, uid, canManage, noSchedule, actorEmail, finish, tz, onNext, pathButton = "accent", part = "all" }: {
   orgId: string; projectId: string; projectName: string; uid: string | null; canManage: boolean; noSchedule: boolean; actorEmail?: string;
   /** The project's phases: an item added to a package's bill of materials takes its work order's. */
   phases?: ProjectPhase[];
@@ -76,6 +78,10 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   /** The current step's button in the path: the accent (the default), or
    *  quiet when the page shows the same action as its accent. */
   pathButton?: "accent" | "quiet";
+  /** Which part shows (the Plan tab shows one at a time): the planning path,
+   *  the list, both, or neither. The package and other dialogs open from
+   *  any part, so the header's next-step button always works. */
+  part?: "path" | "list" | "all" | "none";
 }) {
   const [scope, setScope] = useState<ScopeState | null | undefined>(undefined);
   const [facts, setFacts] = useState<ScheduleFacts | null>(null);
@@ -465,12 +471,12 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     } catch (e) { setError(sayError(e)); } finally { setDrafting(false); }
   };
   const actions: Partial<Record<PathKey, { label: string; run?: () => void; href?: string; alt?: { label: string; run: () => void } }>> = {
-    scope: n ? undefined : { label: "Add the work", run: () => { document.getElementById("add-work")?.scrollIntoView({ behavior: "smooth", block: "center" }); (document.querySelector("#add-work input") as HTMLInputElement | null)?.focus(); } },
+    scope: n ? undefined : { label: "Add the work", run: () => showPlanPart("scope", () => { document.getElementById("add-work")?.scrollIntoView({ behavior: "smooth", block: "center" }); (document.querySelector("#add-work input") as HTMLInputElement | null)?.focus(); }) },
     pkg: pkgMissing.length && kitEmpty ? { label: "Set up the package kit", run: () => setKitOpen(true) }
       : pkgMissing.length ? { label: pkgMissing.length === groupsByKey.size ? `Build the ${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"} from the kit` : `Build the other ${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"}`, run: () => void buildAll(), alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
       : firstDraft ? { label: `Check and approve ${firstDraft.wos[0] ? `WO ${firstDraft.wos[0]}` : firstDraft.equipment}`, run: () => openPackage(firstDraft.key) }
-      : firstWithout ? { label: `Attach the package for ${firstWithout.tag || (isTypedItem(firstWithout.wo) ? firstWithout.what.slice(0, 28) : `WO ${firstWithout.wo}`)}`, run: () => { if (home?.place) document.getElementById(`wo-${firstWithout.wo}`)?.scrollIntoView({ behavior: "smooth", block: "center" }); pickPackage(firstWithout.wo); } }
-      : approved < n ? { label: "Approve the packages", run: () => document.getElementById("scope-list")?.scrollIntoView({ behavior: "smooth" }) } : undefined,
+      : firstWithout ? { label: `Attach the package for ${firstWithout.tag || (isTypedItem(firstWithout.wo) ? firstWithout.what.slice(0, 28) : `WO ${firstWithout.wo}`)}`, run: () => { if (home?.place) showPlanPart("scope", () => document.getElementById(`wo-${firstWithout.wo}`)?.scrollIntoView({ behavior: "smooth", block: "center" })); pickPackage(firstWithout.wo); } }
+      : approved < n ? { label: "Approve the packages", run: () => showPlanPart("scope", () => document.getElementById("scope-list")?.scrollIntoView({ behavior: "smooth" })) } : undefined,
     sched: !canMake ? { label: facts?.steps ? "Import the schedule again" : "Import the schedule", run: importSched }
       : typedOnly ? { label: "Make the schedule from the jobs", run: () => setMakeOpen(true), alt: { label: "Or import a schedule file", run: importSched } }
       : { label: "Import the schedule", run: importSched, alt: { label: "No schedule file? Make it from the jobs", run: () => setMakeOpen(true) } },
@@ -488,6 +494,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
       {onNext && <NextReporter onNext={onNext} next={nowNext} />}
       <input ref={pkgInput} type="file" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} />
 
+      {(part === "path" || part === "all") && <>
       {/* The planning path: the five steps in order. The current one stands
           out (shaded, its button in it); done ones are checked; later ones
           sit back. The page's header says the next step in words. */}
@@ -540,7 +547,20 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
         {pkgNote && <p role="status" className="px-1 text-body text-[var(--color-text)]">{pkgNote}</p>}
         {error && <ErrorNote title={error} />}
       </section>
+      </>}
+      {/* The path's note and errors, said in the list too (they come from its buttons). */}
+      {part === "list" && (pkgNote || error || (needPlace && home && uid)) && <div className="grid gap-2">
+        {needPlace && home && uid && (
+          <div className="rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 grid gap-2">
+            <p className="text-body text-[var(--color-text)]">First, pick where this project&apos;s packages are filed in document control. It&apos;s asked once.</p>
+            <ProjectFilePlace orgId={orgId} projectId={projectId} uid={uid} canManage={canManage} home={home} onChange={(h) => { setHome(h); if (h.place) setNeedPlace(false); }} what="the packages" />
+          </div>
+        )}
+        {pkgNote && <p role="status" className="px-1 text-body text-[var(--color-text)]">{pkgNote}</p>}
+        {error && <ErrorNote title={error} />}
+      </div>}
 
+      {(part === "list" || part === "all") && <>
       {n === 0 && (
         <section id="add-work" aria-labelledby="add-title" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 grid gap-3">
           <div>
@@ -572,13 +592,20 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           inputRef={input} letGo={() => "Let go to check it against this list"} onFiles={(fs) => void take(fs[0])}
           className="px-5 pt-4 pb-3 flex flex-wrap items-start gap-x-4 gap-y-2">
           {/* On a phone the button goes under the title, so neither squeezes. */}
-          <div className="min-w-0 flex-1 basis-full sm:basis-auto">
+          <div className="min-w-0 flex-1 sm:basis-auto">
             <h2 id="scope-title" className="font-display text-section font-semibold text-[var(--color-text)]">Scope <span className="font-normal text-[var(--color-text-muted)] tabular-nums">· {n} {jobWord}</span></h2>
             <p className="text-caption text-[var(--color-text-muted)] break-words">{scope.source.sheet ? `From ${scope.source.file}, tab ${scope.source.sheet}${last ? `, imported ${when(last.at, tz)}${last.by ? ` by ${last.by}` : ""}` : ""}` : scope.start === "schedule" ? `From the schedule, ${scope.source.file}` : "Typed in on this page"}</p>
           </div>
           {/* A phone: the two buttons stacked full width, one edge (they
               wrapped to two ragged widths). */}
-          {canManage && <div className="flex flex-wrap gap-2 max-sm:grid max-sm:w-full">
+          {/* A phone: the two in one ⋯ menu beside the title (they were two
+              full-width buttons stacked over the list). */}
+          {canManage && <MoreMenu iconOnly label="Scope: more" boxClass="sm:hidden"
+            items={[
+              ...(kit ? [{ icon: <ClipboardList className="w-4 h-4" />, label: "Package kit", onClick: () => openKit() }] : []),
+              { icon: <Upload className="w-4 h-4" />, label: scope.source.sheet ? "Import the list again" : "Import a work order list", onClick: () => input.current?.click() },
+            ]} />}
+          {canManage && <div className="flex flex-wrap gap-2 max-sm:hidden">
             {/* The sheets every package is printed with: always in reach here. */}
             {kit && <Button variant="secondary" onClick={() => openKit()}><ClipboardList className="w-4 h-4" /> Package kit</Button>}
             <Button variant="secondary" onClick={() => input.current?.click()} loading={busy && !incoming}><Upload className="w-4 h-4" /> {scope.source.sheet ? "Import the list again" : "Import a work order list"}</Button>
@@ -689,6 +716,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           </div>
         )}
       </section>}
+      </>}
 
       {building && kit && pkgs && scope && (() => {
         const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building) : null);

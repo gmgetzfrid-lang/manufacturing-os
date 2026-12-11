@@ -412,6 +412,14 @@ From two reels the owner sent: `Derh6MRlvot` (Hick's law: the more choices, the 
 
 **H5. An option that isn't relevant yet isn't shown yet.** A project with no schedule keeps Shift, Work, Reports and Close-out under More until the schedule is in. (Derh6MRlvot)
 
+**H6. How it's built (the owner, Dec 11: "overload overload overload").** Use the shared pieces, never a one-off:
+- a form opened from one button: `components/ui/FormSheet` (a sheet from the bottom on a phone, a window on the desk; one Done);
+- a part's or an item's less-used actions: `components/ui/MoreMenu` (⋯), an action sheet with big rows on a phone;
+- filters: `components/ui/FilterSheet`, one Filter button that shows how many are on, with Clear;
+- a tab made of big parts (Plan: Overview, Scope, Tasks, Needs): one part at a time behind a switcher (`lib/planView.ts`); a button that needs another part opens it first;
+- on a phone, fold what is empty or repeated behind a line that counts it ("Show the 9 empty hours", "32 names from 7 companies") with CSS (`max-sm:hidden`), so the desk keeps it open.
+Measure on a 375 phone before and after: buttons on the first screen, fields open, screens of scroll. Nothing is dropped, only moved (B6).
+
 ## Ideas (optional, use where they fit)
 
 Layout and hierarchy

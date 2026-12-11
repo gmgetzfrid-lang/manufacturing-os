@@ -13,12 +13,13 @@ import { Card } from "@/components/ui/PageHero";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Link2, Loader2, Check, X, Copy, Ban, ShieldCheck, Clock,
-  FilePlus2, Search, CalendarPlus, ChevronRight,
+  FilePlus2, Search, CalendarPlus, ChevronRight, Plus,
 } from "lucide-react";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import MoreMenu from "@/components/ui/MoreMenu";
 import { MoreDetails } from "@/components/ui/MoreDetails";
 import { controlClass } from "@/components/ui/Field";
+import FormSheet from "@/components/ui/FormSheet";
 import { supabase } from "@/lib/supabase";
 import { dayOfIso, endOfDayIso, extendedExpiry, isExpired } from "@/lib/intakeExpiry";
 import { finalizeReviewedRevision } from "@/lib/reviewControl";
@@ -60,6 +61,8 @@ export default function IntakePanel({ orgId, projectId, canManage, uid, userEmai
 
   // New-link form
   const [company, setCompany] = useState("");
+  // The new-link form, in a sheet from one button (B9).
+  const [linkSheet, setLinkSheet] = useState(false);
   const [email, setEmail] = useState("");
   const [expires, setExpires] = useState("");
   const [trusted, setTrusted] = useState(false);
@@ -177,6 +180,7 @@ export default function IntakePanel({ orgId, projectId, canManage, uid, userEmai
       }).then(() => undefined, () => undefined);
       const name = company.trim();
       setCompany(""); setEmail(""); setExpires(""); setTrusted(false);
+      setLinkSheet(false);
       await refresh();
       // Straight to the next step: the link is on the clipboard, ready to send.
       let copied = false;
@@ -491,7 +495,12 @@ export default function IntakePanel({ orgId, projectId, canManage, uid, userEmai
       )}
 
       {/* Submit links */}
-      <Card label={<span className="inline-flex items-center gap-1.5">Contractor submit links <HelpTooltip><span className="font-normal">Each company gets its own link to upload to this project. No account needed, upload only.</span></HelpTooltip></span>}>
+      <Card label={<span className="inline-flex items-center gap-1.5">Contractor submit links <HelpTooltip><span className="font-normal">Each company gets its own link to upload to this project. No account needed, upload only.</span></HelpTooltip></span>}
+        action={canManage ? (
+          <button type="button" onClick={() => { setMsg(null); setLinkSheet(true); }} className="inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+            <Plus aria-hidden className="w-4 h-4" /> New link
+          </button>
+        ) : undefined}>
         {active.length === 0 && <p className="text-body text-[var(--color-text-muted)]">{revoked.length ? "No links in use." : "No links yet."}</p>}
         {active.length > 0 && <ul className="-mt-2.5 divide-y divide-[var(--color-border)]">{active.map(linkRow)}</ul>}
         {revoked.length > 0 && (
@@ -503,10 +512,11 @@ export default function IntakePanel({ orgId, projectId, canManage, uid, userEmai
           </div>
         )}
 
-        {canManage && (
-          <form onSubmit={(e) => { e.preventDefault(); void createLink(); }} className="mt-4 pt-4 border-t border-[var(--color-border)] space-y-3">
-            <h3 className="text-body font-semibold text-[var(--color-text)]">New submit link</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <FormSheet open={linkSheet && canManage} onClose={() => setLinkSheet(false)} icon={Link2} title="New submit link"
+          subtitle="One company's own upload link. Made and copied, ready to paste into your email to them.">
+          <form onSubmit={(e) => { e.preventDefault(); void createLink(); }} className="space-y-3">
+            {msg && <p role="alert" className="text-body font-medium text-[var(--state-overdue-text)]">{msg}</p>}
+            <div className="grid grid-cols-1 gap-3">
               <label className="block min-w-0"><span className={lab}>Company name <span className="font-normal">· stamped on every submission</span></span>
                 <input value={company} onChange={(e) => setCompany(e.target.value)} autoComplete="organization" className={controlClass} /></label>
               <label className="block min-w-0"><span className={lab}>Contact email (optional)</span>
@@ -531,7 +541,7 @@ export default function IntakePanel({ orgId, projectId, canManage, uid, userEmai
               {busy === "create" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />} {busy === "create" ? "Creating link" : "Create link"}
             </button>
           </form>
-        )}
+        </FormSheet>
       </Card>
     </div>
   );

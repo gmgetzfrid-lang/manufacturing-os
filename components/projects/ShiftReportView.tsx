@@ -35,7 +35,7 @@ import { createPortal } from "react-dom";
 import {
   Printer, ChevronLeft, ChevronRight, ChevronDown, Sun, Moon, Flag, FastForward,
   Zap, Presentation, X, Settings2, Rocket, ArrowLeftRight, Trophy,
-  Mail, FileText, Hourglass, Clock, Pencil, Plus, CalendarClock, Eye, EyeOff, ListChecks, ListFilter,
+  Mail, FileText, Hourglass, Clock, Pencil, Plus, CalendarClock, Eye, EyeOff, ListChecks, ListFilter, Users,
 } from "lucide-react";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import MoreMenu from "@/components/ui/MoreMenu";
@@ -83,6 +83,7 @@ import { resolveCriticalPath, floatsOf, pathMarks, CRITICAL_MODES, type PathMark
 import { useCriticalMode, saveCriticalMode } from "@/lib/criticalModeStore";
 import { effectiveSpans } from "@/lib/scheduleTime";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
+import { Segmented } from "@/components/ui/Segmented";
 import { SafetyMomentBox } from "@/components/projects/SafetyMomentBox";
 import { useLetterhead } from "@/lib/letterheadStore";
 import { letterheadLayersHtml, letterheadPrintCss, type Letterhead } from "@/lib/letterhead";
@@ -814,6 +815,8 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
   const phone = useIsMobile();
   const sections = inMeetingView ? agendaList : reportSections;
   const [showSecs, setShowSecs] = useState(false);
+  // A phone: which shift is picked in a sheet (one button on the bar).
+  const [shiftSheet, setShiftSheet] = useState(false);
 
   // A step's card: asked about mid-meeting, answered from the schedule.
   const qlIndex = useMemo(() => quickLookIndex(milestones), [milestones]);
@@ -1170,7 +1173,9 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
         )}
 
         {/* The report, or the meeting's agenda (attendance, the safety topic, what the next shift picks up). */}
-        {meeting === "turnover" && agendaList.length > 0 && (
+        {/* A phone: the report or the meeting is chosen in More (it said
+            so here as two more tabs on an already full bar). */}
+        {meeting === "turnover" && agendaList.length > 0 && !phone && (
           <SubTabs label="Report or meeting" value={inMeetingView ? "meeting" : "report"} size="sm"
             onChange={(id) => { setScreenState(id); setPresenting(null); }}
             items={[{ id: "report" as const, label: "Report" }, { id: "meeting" as const, label: "Meeting" }]} />
@@ -1181,16 +1186,28 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
           <div role="group" aria-label="Which shift" className="flex items-center gap-1 max-md:order-2 max-md:w-full">
             {(!meetingFixed || agendaList.length > 0) && <span aria-hidden className="max-md:hidden mr-2 w-px h-5 bg-[var(--color-border)]" />}
             <button type="button" onClick={() => pick(previousShift(shift, tz, times))} className={ARROW} title="Previous shift" aria-label="Previous shift"><ChevronLeft className="w-4 h-4" /></button>
+            {phone ? (
+              // A phone: the shift in words on one button; day or night and
+              // the date are picked in a sheet.
+              <button type="button" onClick={() => setShiftSheet(true)} aria-haspopup="dialog"
+                className={`${PICK} flex-1 inline-flex items-center justify-center gap-1.5 font-medium`}>
+                {shift.kind === "day" ? <Sun aria-hidden className="w-4 h-4 shrink-0" /> : <Moon aria-hidden className="w-4 h-4 shrink-0" />}
+                <span className="truncate">{shift.kind === "day" ? "Day" : "Night"} · {new Date(`${shift.dayKey}T12:00:00`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}</span>
+                <ChevronDown aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+                <span className="sr-only">, pick another shift</span>
+              </button>
+            ) : (<>
             <select value={shift.kind} onChange={(e) => setSel({ dayKey: shift.dayKey, kind: e.target.value as "day" | "night" })}
               aria-label="Which shift hands over"
               title="Day → Night: the day shift's report and the plan for the night after it"
               className={`${PICK} pr-7 max-md:shrink-0`}>
-              <option value="day">{phone ? "Day" : "Day → Night"}</option>
-              <option value="night">{phone ? "Night" : "Night → Day"}</option>
+              <option value="day">Day → Night</option>
+              <option value="night">Night → Day</option>
             </select>
             <input type="date" value={shift.dayKey} onChange={(e) => { if (e.target.value) setSel({ dayKey: e.target.value, kind: shift.kind }); }}
               aria-label="Which day's shift" title="Which day's shift to close"
               className={`${PICK} w-[9.5rem] max-md:flex-1 max-md:w-auto max-md:min-w-[8.5rem]`} />
+            </>)}
             <button type="button" onClick={() => pick(nextShift(shift, tz, times))} className={ARROW} title="Next shift" aria-label="Next shift"><ChevronRight className="w-4 h-4" /></button>
             {/* Back to the shift on now: only once another one is picked. */}
             {ownSel != null && <button type="button" onClick={() => setSel(null)} className={`${LINK} ml-2 max-md:hidden`}>Current shift</button>}
@@ -1281,6 +1298,7 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
           {/* More, grouped by job: where to go, the meeting, the shift's
               other reports, what the report shows, then setup. */}
           <MoreMenu label="More" triggerClass={`${QUIET} max-sm:w-11 max-sm:px-0`} iconOnly={phone} items={[
+            ...(phone && meeting === "turnover" && agendaList.length > 0 ? [{ icon: <Users className="w-4 h-4" />, label: inMeetingView ? "Back to the report" : "The meeting (attendance, safety topic)", onClick: () => { setScreenState(inMeetingView ? "report" : "meeting"); setPresenting(null); } }] : []),
             ...(phone && meeting === "turnover" && ownSel != null ? [{ icon: <Clock className="w-4 h-4" />, label: "Back to the current shift", onClick: () => setSel(null) }] : []),
             ...(presenting == null ? [{ icon: <Presentation className="w-4 h-4" />, label: "Present the meeting", onClick: () => setPresenting(0), line: phone && meeting === "turnover" && ownSel != null }] : []),
             { icon: <Printer className="w-4 h-4" />, label: "Print the full report", onClick: () => window.print() },
@@ -1300,6 +1318,31 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
           ]} />
         </div>
       </div>
+      {/* A phone in the meeting view: said, with the way back. */}
+      {phone && inMeetingView && (
+        <p className="px-3 py-2 border-b border-[var(--color-border)] flex items-center gap-2 text-body text-[var(--color-text)]">
+          <Users aria-hidden className="w-4 h-4 text-[var(--color-text-muted)]" /><span className="flex-1 font-medium">The meeting</span>
+          <button type="button" onClick={() => { setScreenState("report"); setPresenting(null); }} className={LINK}>Back to the report</button>
+        </p>
+      )}
+      {shiftSheet && (
+        <Modal onClose={() => setShiftSheet(false)} size="sm" label="Which shift">
+          <ModalHeader title="Which shift" subtitle="Its report, and the plan for the shift after it" onClose={() => setShiftSheet(false)} />
+          <ModalBody className="grid gap-4">
+            <Segmented label="Day or night" value={shift.kind} onChange={(k) => setSel({ dayKey: shift.dayKey, kind: k })}
+              options={[{ value: "day" as const, label: "Day → Night" }, { value: "night" as const, label: "Night → Day" }]} />
+            <label className="grid gap-1.5">
+              <span className="text-body font-medium text-[var(--color-text)]">Day</span>
+              <input type="date" value={shift.dayKey} onChange={(e) => { if (e.target.value) setSel({ dayKey: e.target.value, kind: shift.kind }); }}
+                className="h-11 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 text-reading text-[var(--color-text)] tabular-nums" />
+            </label>
+          </ModalBody>
+          <ModalFooter>
+            {ownSel != null && <Button variant="secondary" onClick={() => { setSel(null); setShiftSheet(false); }}>The shift on now</Button>}
+            <Button onClick={() => setShiftSheet(false)}>Done</Button>
+          </ModalFooter>
+        </Modal>
+      )}
       {notice && <div className="px-4 sm:px-5 border-b border-[var(--color-border)]">{notice}</div>}
       {meeting === "turnover" && planOpen && planBase && (
         <ShiftPlanPicker next={planFor === "after" ? afterWin : planFor === "this" ? shift : report.next} groups={planGroups} pool={planPool} byId={byId} plan={planFor === "after" ? afterPlan : planFor === "this" ? thisPlan : nextPlan}

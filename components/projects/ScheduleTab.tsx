@@ -519,13 +519,10 @@ export default function ScheduleTab({ orgId, projectId, projectName, projectStat
               </div>
               <div className="inline-flex flex-wrap items-center gap-2">
                 <ScheduleSetupButton {...setupProps} />
-                {canEdit && (
-                  <button onClick={() => setImportOpen(true)} className={QUIET}>
-                    <Upload className="w-4 h-4" /> Import schedule
-                  </button>
-                )}
                 {(() => {
+                  // Import (a new revision) is rare once there is a schedule: in More.
                   const more: MoreItem[] = [
+                    ...(canEdit ? [{ icon: <Upload className="w-4 h-4" />, label: "Import schedule", onClick: () => setImportOpen(true) }] : []),
                     { icon: showGhost ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />, label: showGhost ? "Hide imported rows" : "Show imported rows", onClick: () => setShowGhost((v) => !v) },
                   ];
                   if (canEdit && milestones.length > 0 && !busy) {
