@@ -15,14 +15,15 @@
 
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { ChevronRight } from "lucide-react";
 import { loadScope, SCOPE_CHANGED, type ScopeState } from "@/lib/scopeStore";
 import { loadPackages, PACKAGE_STATES, PACKAGE_STATE_WORDS, PACKAGES_CHANGED, packageState, type PackageState, type ProjectPackages } from "@/lib/woPackages";
 import { scheduleByWo, woKey, isTypedItem, type WoOnSchedule } from "@/lib/woIntake";
 import { groupsWithPackages } from "@/lib/packageSync";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import { scopeClass, NONE } from "@/lib/woClass";
-import { showPlanPart } from "@/lib/planView";
-import { equipmentOf, readScopePick, SCOPE_PICK, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
+import { goToPlanPart, showPlanPart } from "@/lib/planView";
+import { equipmentOf, readScopePick, SCOPE_PICK, showScopeState, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
 import { requestSetup } from "@/lib/scheduleSetup";
 import { schedRowsOf } from "@/components/projects/projectLife";
 import { Segmented } from "@/components/ui/Segmented";
@@ -311,6 +312,14 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
             {filtering && <>{[typesOn.map(nameOf).join(", "), stateOn ? wordOf(stateOn) : null].filter(Boolean).join(", ")}: <span className="tabular-nums">{said(matched, n)}</span>.{" "}
               {!hoverGroup && <button type="button" onClick={() => { setPickState(null); writeScopePick(projectId, { units: [], types: [] }); }} className="font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Clear</button>}</>}
           </p>
+          {/* The picked ones in the list, filtered the same (Dec 11: a pick
+              only dimmed squares; finding them meant hunting for the list). */}
+          {filtering && !hoverGroup && fromList && (lens === "pkg" || !stateOn) && (
+            <button type="button" onClick={() => { showScopeState(projectId, stateOn ?? "all"); goToPlanPart("scope", "wo-list"); }}
+              className="mt-1 inline-flex items-center gap-0.5 min-h-9 pointer-coarse:min-h-11 text-body font-semibold text-[var(--color-accent-text)] hover:underline underline-offset-2">
+              See {matched.length === 1 ? "it" : `these ${matched.length}`} in the list<ChevronRight aria-hidden className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* The equipment types: point to light their squares, click to pick

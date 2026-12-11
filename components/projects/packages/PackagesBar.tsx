@@ -164,13 +164,14 @@ export default function PackagesBar({
     : null;
 
   return (
-    <section aria-label="Work order packages" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 sm:px-4 grid gap-2">
+    <section aria-label="Printing and forms back" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 sm:px-4 grid gap-2">
       {/* A phone: the name keeps its row with the menu; the button goes
           under it, full width (the name was squeezed to a word a line). */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 max-sm:gap-x-3">
         <FileStack aria-hidden className="shrink-0 w-5 h-5 text-[var(--color-text-muted)]" />
         <div className="min-w-0 flex-1">
-          <div className="text-reading font-semibold text-[var(--color-text)]">Work order packages</div>
+          {/* What's out in the field (the list under it is every package). */}
+          <div className="text-reading font-semibold text-[var(--color-text)]">Printing and forms back</div>
           <div className="text-body text-[var(--color-text-muted)] tabular-nums">
             {printed + filed ? `${printed + filed} of ${pkgs.length} printed` : "None printed yet"}{printed + filed && forms ? ` · ${signed} of ${forms} forms back` : ""}{filed ? ` · ${filed} filed` : ""}
             {toReview > 0 && <> · <b className="font-semibold text-[var(--state-held-text)]">{toReview} scan{toReview === 1 ? "" : "s"} to review</b></>}

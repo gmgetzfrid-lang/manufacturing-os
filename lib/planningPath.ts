@@ -4,8 +4,10 @@
 // page's header says the next step; the Plan tab's path shows all five
 // (components/projects/setup/ScopeList). Pure.
 
-import { againstSchedule, isTypedItem, packageCounts, type ScopeWO } from "@/lib/woIntake";
+import { againstSchedule, isTypedItem, type ScopeWO } from "@/lib/woIntake";
+import { packageCountsLive } from "@/lib/packageSync";
 import type { ScopeState } from "@/lib/scopeStore";
+import type { WoPackage } from "@/lib/woPackagesCore";
 
 export type PathKey = "scope" | "pkg" | "sched" | "rfq" | "award";
 export interface PathStep { key: PathKey; name: string; done: boolean; state: string; skipped?: boolean;
@@ -32,13 +34,14 @@ export function scheduleMatch(items: ScopeWO[], facts: PathFacts | null) {
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
-export function planningPath(scopeIn: ScopeState | null, facts: PathFacts | null): { steps: PathStep[]; next: number } {
+export function planningPath(scopeIn: ScopeState | null, facts: PathFacts | null, packages?: Record<string, WoPackage> | null): { steps: PathStep[]; next: number } {
   // No work added yet: the path still shows, with adding the work first.
   const scope: ScopeState = scopeIn ?? { items: [], coming: [], source: { file: "", sheet: "", headers: [], map: {} }, imports: [] };
   const skip = new Set(scope.skipped ?? []);
   const n = scope.items.length;
-  // Counted as packages (one per equipment group), not work orders.
-  const pk = packageCounts(scope.items);
+  // Counted as packages (one per equipment group), not work orders, from
+  // the packages themselves when they're read.
+  const pk = packageCountsLive(scope.items, packages);
   const vs = scheduleMatch(scope.items, facts);
   const rfqs = scope.rfqs ?? [];
   // Jobs typed in, with no work order numbers: no schedule file to import, so
@@ -50,7 +53,7 @@ export function planningPath(scopeIn: ScopeState | null, facts: PathFacts | null
   const noNumbers = fromSchedule && n === 0;
   const raw: PathStep[] = [
     { key: "scope", name: "Scope", done: n > 0 || noNumbers,
-      state: noNumbers ? "The schedule's steps (no work order numbers on it)" : n ? `${n} ${fromSchedule ? `work order${n === 1 ? "" : "s"}, from the schedule` : `job${n === 1 ? "" : "s"}`}${scope.coming.length ? `, ${scope.coming.length} still adding scope` : ""}` : "No work added yet" },
+      state: noNumbers ? "The schedule's steps (no work order numbers on it)" : n ? `${n} ${typed ? `job${n === 1 ? "" : "s"}` : `work order${n === 1 ? "" : "s"}${fromSchedule ? ", from the schedule" : ""}`}${scope.coming.length ? `, ${scope.coming.length} still adding scope` : ""}` : "No work added yet" },
     { key: "pkg", name: "Packages", done: noNumbers || (n > 0 && pk.approved === pk.total), state: noNumbers ? "No work orders on the schedule to package" : n ? `${pk.built} of ${pk.total} built, ${pk.approved} approved` : "After the work is added" },
     { key: "sched", name: "Schedule", done: noNumbers || (typed ? !!facts?.steps : !!vs && vs.missing.length === 0), ...(typed && !facts?.steps ? { ask: "make the schedule" } : !typed && !noNumbers && facts?.steps && vs?.missing.length ? { ask: "match the schedule to the list" } : {}),
       state: !facts?.steps ? (typed ? "Not made yet" : "Not imported yet") : noNumbers ? `${facts.steps} steps` : typed ? "On the Schedule tab" : vs ? `${vs.on.length} of ${n} work orders on it${vs.missing.length ? `, ${vs.missing.length} missing` : ""}${vs.extra.length ? `, ${vs.extra.length} not in the list` : ""}` : "Imported, with no work order numbers on it" },

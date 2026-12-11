@@ -61,12 +61,15 @@ import MaterialsRegister from "@/components/projects/MaterialsRegister";
 import EventOrganization from "@/components/projects/EventOrganization";
 import ProjectCoach from "@/components/projects/ProjectCoach";
 import ProjectNeeds from "@/components/projects/ProjectNeeds";
-import ScopeList, { type ScopeNext } from "@/components/projects/setup/ScopeList";
+import ScopeList, { type LifeStep, type ScopeNext } from "@/components/projects/setup/ScopeList";
 import { loadScope, scheduleFacts, SCOPE_CHANGED, OPEN_SCHEDULE_IMPORT } from "@/lib/scopeStore";
 import { isPlanPart, PLAN_SHOW, type PlanPart } from "@/lib/planView";
 import { Segmented } from "@/components/ui/Segmented";
 import { planningPath, NEXT_WORDS, STEP_NOUN, type PathStep } from "@/lib/planningPath";
-import { isTypedItem, packageCounts } from "@/lib/woIntake";
+import { isTypedItem } from "@/lib/woIntake";
+import { packageCountsLive } from "@/lib/packageSync";
+import { loadPackages } from "@/lib/woPackages";
+import { PACKAGES_CHANGED } from "@/lib/woPackagesCore";
 import SetupHost from "@/components/projects/SetupHost";
 import { isWatching, watch, unwatch } from "@/lib/subscriptions";
 import { openProjectReport } from "@/lib/projectReport";
@@ -276,6 +279,7 @@ function ProjectDetail() {
   const [planPart, setPlanPartState] = useState<PlanPart>(() => {
     const asked = search?.get("part");
     if (isPlanPart(asked)) return asked;
+    if (asked === "packages") return "scope";
     try { const kept = window.localStorage.getItem(`plan.part:${projectId}`); if (isPlanPart(kept)) return kept; } catch { /* a convenience */ }
     return "overview";
   });
@@ -589,21 +593,25 @@ function ProjectDetail() {
   useEffect(() => {
     const on = () => setScopeRev((r) => r + 1);
     window.addEventListener(SCOPE_CHANGED, on);
-    return () => window.removeEventListener(SCOPE_CHANGED, on);
+    window.addEventListener(PACKAGES_CHANGED, on);
+    return () => { window.removeEventListener(SCOPE_CHANGED, on); window.removeEventListener(PACKAGES_CHANGED, on); };
   }, []);
   useEffect(() => {
     if (!unscheduled0 || !project?.id) return;
     let on = true;
-    void Promise.all([loadScope(project.id), scheduleFacts(project.id).catch(() => null)]).then(([s, f]) => {
+    // The packages themselves say how many are built and approved (Dec 11:
+    // the list's marks said "0 of 58 built" with 10 built).
+    const orgId = project.orgId;
+    void Promise.all([loadScope(project.id), scheduleFacts(project.id).catch(() => null), orgId ? loadPackages(orgId, project.id).catch(() => null) : null]).then(([s, f, pk]) => {
       if (!on) return;
       // No work added yet: still a path, with adding the work first.
-      const p = planningPath(s, f);
+      const p = planningPath(s, f, pk?.packages);
       // What follows the next step, leaving out the steps this job doesn't need.
-      setPlanning({ wos: s?.items.length ?? 0, typed: !!s?.items.length && s.items.every((x) => isTypedItem(x.wo)), pk: packageCounts(s?.items ?? []), pkgSkipped: !!p.steps[1]?.skipped,
+      setPlanning({ wos: s?.items.length ?? 0, typed: !!s?.items.length && s.items.every((x) => isTypedItem(x.wo)), pk: packageCountsLive(s?.items ?? [], pk?.packages), pkgSkipped: !!p.steps[1]?.skipped,
         next: p.next >= 0 ? p.steps[p.next] : null, step: p.next + 1, done: p.steps.filter((x) => x.done).length, after: p.next >= 0 ? p.steps.slice(p.next + 1).filter((x) => !x.skipped).map((x) => STEP_NOUN[x.key]) : [] });
     }, () => undefined);
     return () => { on = false; };
-  }, [unscheduled0, project?.id, tab, scopeRev]);
+  }, [unscheduled0, project?.id, project?.orgId, tab, scopeRev]);
 
   // "On now" in others' side menus: which project this person is in.
   useEffect(() => {
@@ -767,6 +775,20 @@ function ProjectDetail() {
     };
   });
   const closeNote = project.status === "completed" ? "Complete" : close ? (close.open.length ? `${close.open.length} left to close` : "Ready to close") : workDone ? "Next" : "After the work";
+  // The path's last two steps (the Plan tab's Overview): the work, then
+  // close-out, each where it stands and one tap to its tab.
+  const complete = project.status === "completed";
+  const workLate = lastDone?.lateHours;
+  const lifeSteps: LifeStep[] = [
+    { key: "work", name: "The work", done: workDone || complete, active: !!running && !workDone, place: "Open Shift", go: () => goTab("today"),
+      state: workDone || complete ? (workLate != null && workLate >= 0.5 ? `Done, ${h1(workLate)} h late` : "Done")
+        : running ? `${who(running)} is ${running.pct}% done. A shift report every shift.`
+        : noSchedule ? "Once the schedule is in. A shift report every shift."
+        : upcoming?.plannedStart ? `Starts ${when(upcoming.plannedStart).split(",").slice(0, 2).join(",")}. A shift report every shift.`
+        : "Not started. A shift report every shift." },
+    { key: "close", name: "Close-out", done: complete, active: workDone && !complete, place: "Open Close-out", go: () => goTab("closeout"),
+      state: complete ? "Complete" : close ? (close.open.length ? `${close.open.length} left to close` : "Ready to close") : "After the work" },
+  ];
   // A project in planning: planning is where it is, before the work.
   const planningNow = !!planning && (noSchedule || (!!planning.next && planning.wos > 0 && !running && !!upcoming));
 
@@ -1117,10 +1139,12 @@ function ProjectDetail() {
         {/* Plan: one part at a time, picked here (Overview, Scope, Tasks,
             Needs), so a phone isn't a dozen screens of everything at once. */}
         {tab === "plan" && (
-          <Segmented label="Part of the plan shown" value={planPart} onChange={setPlanPart} className="max-sm:!w-full sm:self-start"
+          <Segmented label="Part of the plan shown" value={planPart} onChange={setPlanPart} className="max-sm:!w-full sm:self-start scroll-mt-28"
             options={[
               { value: "overview", label: "Overview" },
-              { value: "scope", label: "Scope", count: planning?.wos || null },
+              // Named for what people come for (Dec 11: "where are all the
+              // packages? You have to know they're under Scope").
+              { value: "scope", label: planning?.pkgSkipped ? (planning.typed ? "Jobs" : "Work orders") : "Packages", count: planning ? (planning.pkgSkipped ? planning.wos : planning.pk.total) || null : null },
               { value: "tasks", label: "Tasks", count: standings ? standings.reduce((n, x) => n + x.steps, 0) || null : null },
               { value: "needs", label: "Needs" },
             ]} />
@@ -1155,16 +1179,17 @@ function ProjectDetail() {
         {tab === "plan" && planPart === "overview" && closing && (
           <ClosePath close={close} standings={standings} when={when} />
         )}
-        {/* Every work order as a square, by where its package (or work) stands. */}
-        {tab === "plan" && planPart === "overview" && project.id && project.orgId && (
-          <UnitGlance orgId={project.orgId} projectId={project.id} steps={allSteps} canManage={!!canManage} />
-        )}
-        {/* The scope, as the work order list says it (components/projects/setup). */}
+        {/* The scope, as the work order list says it (components/projects/setup):
+            on the Overview, the whole project start to finish, first. */}
         {tab === "plan" && project.id && (
           <ScopeList orgId={project.orgId} projectId={project.id} projectName={project.name} phases={phases} uid={uid ?? null} canManage={!!canManage} noSchedule={!!noSchedule} actorEmail={userEmail ?? undefined} tz={tz}
             finish={project.targetCompletionDate ? String(project.targetCompletionDate).slice(0, 10) : undefined}
             onNext={setScopeNext} pathButton={nextBtn || reviewFirst ? "quiet" : "accent"}
-            part={planPart === "overview" ? "path" : planPart === "scope" ? "list" : "none"} />
+            part={planPart === "overview" ? "path" : planPart === "scope" ? "list" : "none"} life={lifeSteps} />
+        )}
+        {/* Every work order as a square, by where its package (or work) stands. */}
+        {tab === "plan" && planPart === "overview" && project.id && project.orgId && (
+          <UnitGlance orgId={project.orgId} projectId={project.id} steps={allSteps} canManage={!!canManage} />
         )}
         {/* Everything this project asks for, from day one, each changed in
             place. With no schedule yet, importing it comes first (below). */}

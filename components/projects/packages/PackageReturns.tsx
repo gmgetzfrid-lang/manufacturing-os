@@ -705,7 +705,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
 
   // No crew code on this project: say what that means, to the team and to the field.
   const crewNote = needCode ? null : view.inApp
-    ? "Only your team sees this: this project has no crew code. Anyone holding a printed copy can send scans (you check each one before it goes in), and nobody can open the package from this QR. To change that, turn on a crew code in the app: Work order packages, QR security."
+    ? "Only your team sees this: this project has no crew code. Anyone holding a printed copy can send scans (you check each one before it goes in), and nobody can open the package from this QR. To change that, turn on a crew code in the app: the Plan tab, Packages, then ⋯ and QR security."
     : "To see the latest package here, ask your project contact to set a crew code.";
   const drawingList = (list: typeof pkg.drawings) => (
     <ul className="mt-1 grid gap-1.5">
@@ -820,8 +820,10 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         {step.said && <p role="status" className="text-body font-medium text-[var(--state-held-text)]">{step.said}</p>}
         <p className="text-body text-[var(--color-text-muted)]">What you send takes that page&apos;s place in the package once the project team accepts it. The copy in now is kept.</p>
         {!step.held && forms.length > 0 && (
-          <Button variant="secondary" className="w-full" onClick={() => { setMsg(null); setScanning({ for: "auto" }); }}>
-            <Camera className="w-4 h-4" /> Not sure? Scan it and its code finds the form
+          // The Button keeps its label on one line; this one wraps (at 320 it
+          // ran off both edges).
+          <Button variant="secondary" className="w-full !h-auto min-h-11 py-2 !whitespace-normal text-left" onClick={() => { setMsg(null); setScanning({ for: "auto" }); }}>
+            <Camera className="w-4 h-4 shrink-0" /> <span className="min-w-0">Not sure which? Scan it to find out</span>
           </Button>
         )}
         {forms.length > 0 && <div><h3 className="text-body font-semibold text-[var(--color-text-muted)] mb-1.5">Forms</h3><ul className="grid gap-1.5">{forms.map(pageRow)}</ul></div>}

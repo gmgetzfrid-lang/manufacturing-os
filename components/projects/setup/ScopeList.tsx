@@ -16,7 +16,7 @@ import type { ProjectPhase } from "@/lib/projectPhases";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Check, ChevronDown, ClipboardList, FileSpreadsheet, FileText, Upload, Package, CalendarRange, Handshake, RotateCcw, Plus } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, ClipboardList, ClipboardCheck, Clock, FileSpreadsheet, FileText, Upload, Package, CalendarRange, Handshake, HardHat, RotateCcw, Plus } from "lucide-react";
 import { planningPath, scheduleMatch, type PathKey } from "@/lib/planningPath";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
@@ -44,8 +44,10 @@ const PackageKitDialog = dynamic(() => import("@/components/projects/packages/Pa
 import ListChanges, { ListChangesPreview } from "@/components/projects/packages/ListChanges";
 import { groupsWithPackages, packageChanges, syncPackages } from "@/lib/packageSync";
 import WoRegister from "@/components/projects/setup/WoRegister";
-import { showPlanPart } from "@/lib/planView";
+import { goToPlanPart, showPlanPart } from "@/lib/planView";
+import { showScopeState } from "@/lib/scopeTally";
 import MoreMenu from "@/components/ui/MoreMenu";
+import FormSheet from "@/components/ui/FormSheet";
 import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
 import { supabase } from "@/lib/supabase";
 
@@ -62,9 +64,15 @@ const KIND: Record<ScopeChange["kind"], { word: string; tone: TimelineTone }> = 
  *  (its next-step card carries it as the screen's one accent button). */
 export interface ScopeNext { key: PathKey; label: string; run?: () => void; href?: string; busy: boolean }
 
+/** The steps after planning, from the page: the work, then close-out. Each
+ *  says where it stands and goes to its tab. `active`: it's under way now
+ *  (the work running, close-out open), so it's the current step whatever
+ *  planning has left. */
+export interface LifeStep { key: "work" | "close"; name: string; state: string; done: boolean; active: boolean; place: string; go: () => void }
+
 const NO_PHASES: ProjectPhase[] = [];
 
-export default function ScopeList({ orgId, projectId, projectName, phases = NO_PHASES, uid, canManage, noSchedule, actorEmail, finish, tz, onNext, pathButton = "accent", part = "all" }: {
+export default function ScopeList({ orgId, projectId, projectName, phases = NO_PHASES, uid, canManage, noSchedule, actorEmail, finish, tz, onNext, pathButton = "accent", part = "all", life }: {
   orgId: string; projectId: string; projectName: string; uid: string | null; canManage: boolean; noSchedule: boolean; actorEmail?: string;
   /** The project's phases: an item added to a package's bill of materials takes its work order's. */
   phases?: ProjectPhase[];
@@ -82,6 +90,8 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
    *  the list, both, or neither. The package and other dialogs open from
    *  any part, so the header's next-step button always works. */
   part?: "path" | "list" | "all" | "none";
+  /** The work and close-out, after the planning steps (the whole project on one path). */
+  life?: LifeStep[];
 }) {
   const [scope, setScope] = useState<ScopeState | null | undefined>(undefined);
   const [facts, setFacts] = useState<ScheduleFacts | null>(null);
@@ -94,6 +104,8 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const [needPlace, setNeedPlace] = useState(false);
   // "Add a job" under the list opens its boxes (the list is the main job here).
   const [adding, setAdding] = useState(false);
+  // Which note above the list is open (each opens on a tap, in a sheet).
+  const [sheet, setSheet] = useState<null | "sched" | "changes" | "coming">(null);
   const input = useRef<HTMLInputElement>(null);
   const pkgInput = useRef<HTMLInputElement>(null);
   const pkgFor = useRef<string | null>(null);
@@ -448,7 +460,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
 
   // The planning path (lib/planningPath): where each step stands; the
   // first one not done is next. Here, what each step's button does.
-  const path = planningPath(scope, facts);
+  const path = planningPath(scope, facts, pkgs?.packages);
   const nextIdx = path.next;
   // A schedule file to import, or (no file, as on a small job) one made from the jobs.
   const importSched = () => window.dispatchEvent(new Event(OPEN_SCHEDULE_IMPORT));
@@ -484,6 +496,35 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     award: { label: "Open quotes", href: `/projects/${projectId}?tab=costs` },
   };
   const ICON: Record<PathKey, React.ComponentType<{ className?: string }>> = { scope: FileSpreadsheet, pkg: Package, sched: CalendarRange, rfq: FileText, award: Handshake };
+  // Where each step's things are (for anyone): the list for the scope and
+  // the packages, the Tasks part for the schedule. The list opens showing
+  // all of them.
+  const toList = () => { showScopeState(projectId, "all"); goToPlanPart("scope"); };
+  const pkgOff = !!sc.skipped?.includes("pkg");
+  // The schedule against the list, said as one line above the list.
+  const schedOff = !!vs && (vs.missing.length > 0 || vs.extra.length > 0);
+  const schedOk = !!vs && !schedOff && sc.start !== "schedule";
+  const PLACE: Partial<Record<PathKey, { label: string; run: () => void }>> = {
+    scope: n ? { label: `See the ${n} ${jobWord}`, run: toList } : undefined,
+    pkg: n && !pkgOff ? { label: `See all ${groupsByKey.size} package${groupsByKey.size === 1 ? "" : "s"}`, run: toList } : undefined,
+    sched: facts?.steps ? { label: "See the schedule", run: () => showPlanPart("tasks") } : undefined,
+  };
+  type Row = { key: string; name: string; state: string; done: boolean; Icon: React.ComponentType<{ className?: string }>;
+    main?: { label: string; run?: () => void; href?: string }; alt?: { label: string; run: () => void }; place?: { label: string; run: () => void };
+    skip?: { key: PathKey; skipped: boolean }; placeButton?: boolean };
+  const rows: Row[] = [
+    ...path.steps.map((st): Row => ({ key: st.key, name: st.name, state: st.state, done: st.done, Icon: ICON[st.key],
+      main: canManage ? actions[st.key] : undefined, alt: canManage ? actions[st.key]?.alt : undefined, place: PLACE[st.key],
+      skip: canManage && st.key !== "scope" && st.key !== "sched" ? { key: st.key, skipped: !!st.skipped } : undefined })),
+    ...(life ?? []).map((l): Row => ({ key: l.key, name: l.name, state: l.state, done: l.done, Icon: l.key === "work" ? HardHat : ClipboardCheck,
+      // Its place is its button when it's the step you're on (quiet: the page's accent is elsewhere).
+      place: { label: l.place, run: l.go }, placeButton: true })),
+  ];
+  // The step you're on: the work or close-out once under way, else the
+  // first planning step not done, else the first step after planning.
+  const activeLife = (life ?? []).findIndex((l) => l.active && !l.done);
+  const afterPlan = (life ?? []).findIndex((l) => !l.done);
+  const nowRow = activeLife >= 0 ? path.steps.length + activeLife : nextIdx >= 0 ? nextIdx : afterPlan >= 0 ? path.steps.length + afterPlan : -1;
   // The current step's action, for the page's next-step card.
   const nowKey = nextIdx >= 0 ? path.steps[nextIdx].key : null;
   const nowAct = nowKey && canManage ? actions[nowKey] : undefined;
@@ -495,49 +536,56 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
       <input ref={pkgInput} type="file" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} />
 
       {(part === "path" || part === "all") && <>
-      {/* The planning path: the five steps in order. The current one stands
-          out (shaded, its button in it); done ones are checked; later ones
-          sit back. The page's header says the next step in words. */}
-      <section aria-label="Planning path" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 sm:p-4 grid gap-3">
-        {/* Six columns: the current step takes two, so it and its button stand out. */}
-        <ol className="grid gap-2 sm:grid-cols-6 sm:gap-3">
-          {path.steps.map((s, i) => {
-            const Icon = ICON[s.key];
-            const now = i === nextIdx;
-            const act = actions[s.key];
+      {/* The whole project on one path: the planning steps, then the work
+          and close-out. The current one stands out (shaded, its button in
+          it); done ones are checked; later ones sit back. Every step says
+          where its things are, for anyone (Dec 11: "where do I look at all
+          packages? You have to know it's under Scope"). */}
+      <section aria-labelledby="path-title" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 sm:p-4 grid gap-3">
+        <h2 id="path-title" className="px-1 font-display text-section font-semibold text-[var(--color-text)]">Start to finish</h2>
+        {/* Four across (the current step takes two), eight on a wide screen. */}
+        <ol className="grid gap-2 sm:grid-cols-4 2xl:grid-cols-8 sm:gap-3">
+          {rows.map((r, i) => {
+            const now = i === nowRow;
+            const last = i === rows.length - 1;
             return (
               // A phone: one step per row, what's said and its buttons under
               // the name (one left edge); the links share one line.
-              <li key={s.key} className={`rounded-lg p-3 grid gap-1 content-start ${now ? "bg-[var(--color-surface-2)] ring-1 ring-inset ring-[var(--color-border-strong)] sm:col-span-2" : `max-sm:py-2 ${nextIdx < 0 && i === path.steps.length - 1 ? "sm:col-span-2" : ""}`}`}>
+              <li key={r.key} className={`rounded-lg p-3 grid gap-1 content-start ${now ? "bg-[var(--color-surface-2)] ring-1 ring-inset ring-[var(--color-border-strong)] sm:col-span-2" : `max-sm:py-2 ${nowRow < 0 && last ? "sm:col-span-2" : ""}`}`}>
                 <div className="flex items-center gap-2">
-                  <span aria-hidden className={`shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full ${s.done ? "bg-[var(--state-released)] text-white" : now ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "border border-[var(--color-border-strong)] text-[var(--color-text-faint)]"}`}>
-                    {s.done ? <Check className="w-4 h-4" /> : <Icon className="w-3.5 h-3.5" />}
+                  <span aria-hidden className={`shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full ${r.done ? "bg-[var(--state-released)] text-white" : now ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "border border-[var(--color-border-strong)] text-[var(--color-text-faint)]"}`}>
+                    {r.done ? <Check className="w-4 h-4" /> : <r.Icon className="w-3.5 h-3.5" />}
                   </span>
-                  <span className={`text-body ${now ? "font-semibold text-[var(--color-text)]" : s.done ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>
-                    <span className="text-[var(--color-text-faint)] tabular-nums">{i + 1}.</span> {s.name}{s.done ? <span className="sr-only"> (done)</span> : now ? <span className="sr-only"> (next)</span> : null}
+                  <span className={`text-body ${now ? "font-semibold text-[var(--color-text)]" : r.done ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>
+                    <span className="text-[var(--color-text-faint)] tabular-nums">{i + 1}.</span> {r.name}{r.done ? <span className="sr-only"> (done)</span> : now ? <span className="sr-only"> (now)</span> : null}
                   </span>
                 </div>
                 <div className="grid gap-1 content-start max-sm:pl-9">
-                <p className={`text-caption min-w-0 ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>{s.state}</p>
-                {act && canManage && now && (act.href
-                    ? <Link href={act.href} className={`mt-1 inline-flex items-center justify-center gap-1.5 min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg text-body font-semibold ${pathButton === "quiet" ? "justify-self-start border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]" : "bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)]"}`}>{act.label}</Link>
-                    : <Button variant={pathButton === "quiet" ? "secondary" : "primary"} className="mt-1 justify-self-start max-w-full max-sm:!whitespace-normal max-sm:!h-auto max-sm:min-h-11 max-sm:py-2 max-sm:text-left" onClick={act.run} loading={s.key === "pkg" && (!!attaching || drafting)}>{act.label}</Button>)}
+                <p className={`text-caption min-w-0 ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>{r.state}</p>
+                {r.main && now && (r.main.href
+                    ? <Link href={r.main.href} className={`mt-1 inline-flex items-center justify-center gap-1.5 min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg text-body font-semibold ${pathButton === "quiet" ? "justify-self-start border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]" : "bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)]"}`}>{r.main.label}</Link>
+                    : <Button variant={pathButton === "quiet" ? "secondary" : "primary"} className="mt-1 justify-self-start max-w-full max-sm:!whitespace-normal max-sm:!h-auto max-sm:min-h-11 max-sm:py-2 max-sm:text-left" onClick={r.main.run} loading={r.key === "pkg" && (!!attaching || drafting)}>{r.main.label}</Button>)}
+                {/* The work and close-out: the step you're on goes to its tab
+                    (quiet: the page's one accent is its next-step button). */}
+                {r.placeButton && now && r.place && <Button variant="secondary" className="mt-1 justify-self-start" onClick={r.place.run}>{r.place.label}</Button>}
                 <div className="flex flex-wrap items-center gap-x-4 empty:hidden">
-                {act && canManage && !now && !s.done && (act.href
-                    ? <Link href={act.href} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.label}</Link>
-                    : <button type="button" onClick={act.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.label}</button>)}
-                {act?.alt && canManage && now && <button type="button" onClick={act.alt.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{act.alt.label}</button>}
+                {/* Where this step's things are: for everyone, done or not. */}
+                {r.place && !(r.placeButton && now) && <button type="button" onClick={r.place.run} className="inline-flex items-center gap-0.5 min-h-9 pointer-coarse:min-h-11 text-left text-caption font-semibold text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.place.label}<ChevronRight aria-hidden className="w-3.5 h-3.5 shrink-0" /></button>}
+                {r.main && !now && !r.done && (r.main.href
+                    ? <Link href={r.main.href} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.main.label}</Link>
+                    : <button type="button" onClick={r.main.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.main.label}</button>)}
+                {r.alt && now && <button type="button" onClick={r.alt.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.alt.label}</button>}
                 {/* A small job can do without packages, an RFQ or an award. */}
-                {canManage && s.key !== "scope" && s.key !== "sched" && (s.skipped
-                  ? <button type="button" onClick={() => void setSkip(s.key, false)} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Needed after all</button>
-                  : !s.done && <button type="button" onClick={() => void setSkip(s.key, true)} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline underline-offset-2">Not needed for this job</button>)}
+                {r.skip && (r.skip.skipped
+                  ? <button type="button" onClick={() => void setSkip(r.skip!.key, false)} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Needed after all</button>
+                  : !r.done && <button type="button" onClick={() => void setSkip(r.skip!.key, true)} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline underline-offset-2">Not needed for this job</button>)}
                 </div>
                 </div>
               </li>
             );
           })}
         </ol>
-        <p className="px-1 text-caption text-[var(--color-text-muted)]">{nextIdx < 0 ? "Planning is done. " : ""}Then the work (a shift report every shift, on the Shift tab), then close-out. The project takes you to each.</p>
+        {!life && <p className="px-1 text-caption text-[var(--color-text-muted)]">{nextIdx < 0 ? "Planning is done. " : ""}Then the work (a shift report every shift, on the Shift tab), then close-out.</p>}
         {needPlace && home && uid && (
           <div className="rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-2">
             <p className="text-body text-[var(--color-text)]">First, pick where this project&apos;s packages are filed in document control. It&apos;s asked once.</p>
@@ -593,7 +641,17 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           className="px-5 pt-4 pb-3 flex flex-wrap items-start gap-x-4 gap-y-2">
           {/* On a phone the button goes under the title, so neither squeezes. */}
           <div className="min-w-0 flex-1 sm:basis-auto">
-            <h2 id="scope-title" className="font-display text-section font-semibold text-[var(--color-text)]">Scope <span className="font-normal text-[var(--color-text-muted)] tabular-nums">· {n} {jobWord}</span></h2>
+            {/* Named for what people come here for: the packages (one per
+                piece of equipment), with the work orders under them. */}
+            <h2 id="scope-title" className="font-display text-section font-semibold text-[var(--color-text)]">{pkgOff ? "Scope" : "Packages"} <span className="font-normal text-[var(--color-text-muted)] tabular-nums">· {pkgOff ? `${n} ${jobWord}` : `${groupsByKey.size} for ${n} ${jobWord}`}</span></h2>
+            {/* What's in the list, said in one line (it was a block of numbers). */}
+            <p className="text-body text-[var(--color-text-muted)] tabular-nums">{[
+              `${equipment} piece${equipment === 1 ? "" : "s"} of equipment`,
+              conditional ? `${conditional} depend on inspection` : "",
+              many ? `${many} with 2+ ${jobWord.startsWith("work") ? "WOs" : "jobs"}` : "",
+              addedSince ? `${addedSince} added since the RFQ` : "",
+              removedSince ? `${removedSince} removed since the RFQ` : "",
+            ].filter(Boolean).join(" · ")}</p>
             <p className="text-caption text-[var(--color-text-muted)] break-words">{scope.source.sheet ? `From ${scope.source.file}, tab ${scope.source.sheet}${last ? `, imported ${when(last.at, tz)}${last.by ? ` by ${last.by}` : ""}` : ""}` : scope.start === "schedule" ? `From the schedule, ${scope.source.file}` : "Typed in on this page"}</p>
           </div>
           {/* A phone: the two buttons stacked full width, one edge (they
@@ -612,46 +670,51 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           </div>}
         </DropZone>
 
-        <div className="px-5 pb-4 flex flex-wrap gap-x-7 gap-y-2">
-          <Metric label="Equipment" value={String(equipment)} />
-          {conditional > 0 && <Metric label="Depend on inspection" value={String(conditional)} />}
-          {many > 0 && <Metric label={`Pieces with 2+ ${jobWord.startsWith("work") ? "WOs" : "jobs"}`} value={String(many)} />}
-          {scope.coming.length > 0 && <Metric label="Still adding scope" value={String(scope.coming.length)} />}
-          {addedSince > 0 && <Metric label="Added since the RFQ" value={String(addedSince)} />}
-          {removedSince > 0 && <Metric label="Removed since the RFQ" value={String(removedSince)} />}
-        </div>
-
         {preview("mx-5 mb-4")}
 
-        {/* The schedule against the list, once there is a schedule. */}
-        {vs && (vs.missing.length > 0 || vs.extra.length > 0) && (
-          <div className="mx-5 mb-4 rounded-md bg-[color-mix(in_srgb,var(--state-held)_12%,transparent)] px-3 py-2.5 grid gap-1">
-            <div className="text-body font-semibold text-[var(--state-held-text)]">{fromSchedule ? "The schedule changed" : <>The schedule and the list don&apos;t match</>}</div>
-            {vs.missing.length > 0 && <p className="text-body text-[var(--color-text)]"><b>{vs.missing.length}</b> {fromSchedule ? "in the scope, no longer on the schedule" : "in the list, not on the schedule"}: {vs.missing.slice(0, 8).map((x) => x.wo).join(", ")}{vs.missing.length > 8 ? ` + ${vs.missing.length - 8} more` : ""}. {fromSchedule ? (vs.missing.length === 1 ? "Remove it below if it isn't being done." : "Remove them below if they aren't being done.") : vs.missing.length === 1 ? "Add it to the schedule, or remove it below if it isn't being done." : "Add them to the schedule, or remove them below if they aren't being done."}</p>}
-            {vs.extra.length > 0 && <p className="text-body text-[var(--color-text)]"><b>{vs.extra.length}</b> {fromSchedule ? "new on the schedule, not in the scope yet" : "on the schedule, not in the list"}: {vs.extra.slice(0, 8).join(", ")}{vs.extra.length > 8 ? ` + ${vs.extra.length - 8} more` : ""}</p>}
-            {vs.extra.length > 0 && canManage && <Button variant="secondary" className="mt-1 justify-self-start" onClick={() => void addFromSchedule(vs.extra)}><Plus className="w-4 h-4" /> Add {vs.extra.length === 1 ? "it" : `these ${vs.extra.length}`} to the scope</Button>}
+        {/* What needs a look: one line each, opened on a tap (they stood
+            open above the list, two screens on a phone). */}
+        {!incoming && (schedOff || listChanges.length > 0 || scope.coming.length > 0 || schedOk) && (
+          <div className="mx-5 mb-4 grid grid-cols-[minmax(0,1fr)] gap-2">
+            {schedOff && (
+              <NoticeRow tone="warn" onOpen={() => setSheet("sched")}
+                title={fromSchedule ? "The schedule changed" : "The schedule and the list don't match"}
+                said={[vs!.missing.length ? `${vs!.missing.length} ${fromSchedule ? "no longer on the schedule" : "not on the schedule"}` : "", vs!.extra.length ? `${vs!.extra.length} ${fromSchedule ? "new on it" : "not in the list"}` : ""].filter(Boolean).join(" · ")} />
+            )}
+            {listChanges.length > 0 && (
+              <NoticeRow tone="warn" onOpen={() => setSheet("changes")}
+                title={`The list changed ${listChanges.length} package${listChanges.length === 1 ? "" : "s"}`} said={canManage ? "check each" : undefined} />
+            )}
+            {scope.coming.length > 0 && (
+              <NoticeRow tone="info" onOpen={() => setSheet("coming")}
+                title="Scope still coming" said={scope.coming.map((c) => c.what).join(", ")} />
+            )}
+            {/* (A project that started from its schedule: the scope IS the
+                schedule's work orders, so there's nothing to say.) */}
+            {schedOk && (
+              <div className="rounded-md bg-[color-mix(in_srgb,var(--state-released)_10%,transparent)] px-3 py-2 text-body font-medium text-[var(--state-released-text)]">✓ Every work order in the list is on the schedule, and nothing else is.</div>
+            )}
           </div>
         )}
-        {/* (A project that started from its schedule: the scope IS the
-            schedule's work orders, so there's nothing to say.) */}
-        {vs && !vs.missing.length && !vs.extra.length && sc.start !== "schedule" && (
-          <div className="mx-5 mb-4 rounded-md bg-[color-mix(in_srgb,var(--state-released)_10%,transparent)] px-3 py-2 text-body font-medium text-[var(--state-released-text)]">✓ Every work order in the list is on the schedule, and nothing else is.</div>
-        )}
-
-        {!incoming && listChanges.length > 0 && (
-          <ListChanges className="mx-5 mb-4" orgId={orgId} projectId={projectId} changes={listChanges} canManage={canManage} tz={tz}
-            onOpen={(key) => { setWalk({ items: listChanges.filter((c) => c.group).map((c) => ({ key: c.key, label: c.pkg.wos.length ? `WO ${c.pkg.wos.join(", ")}` : c.pkg.equipment })), said: "changed by the list" }); setSoFirst(false); setBuilding(key); }}
+        <FormSheet open={sheet === "sched" && !!schedOff} onClose={() => setSheet(null)} icon={CalendarRange}
+          title={fromSchedule ? "The schedule changed" : "Schedule and list differ"}>
+          {vs && vs.missing.length > 0 && <p className="text-body text-[var(--color-text)]"><b>{vs.missing.length}</b> {fromSchedule ? "in the scope, no longer on the schedule" : "in the list, not on the schedule"}: {vs.missing.map((x) => x.wo).join(", ")}. {fromSchedule ? (vs.missing.length === 1 ? "Remove it from the list if it isn't being done." : "Remove them from the list if they aren't being done.") : vs.missing.length === 1 ? "Add it to the schedule, or remove it from the list if it isn't being done." : "Add them to the schedule, or remove them from the list if they aren't being done."}</p>}
+          {vs && vs.extra.length > 0 && <p className="text-body text-[var(--color-text)]"><b>{vs.extra.length}</b> {fromSchedule ? "new on the schedule, not in the scope yet" : "on the schedule, not in the list"}: {vs.extra.join(", ")}</p>}
+          {vs && vs.extra.length > 0 && canManage && <Button variant="secondary" className="justify-self-start" onClick={() => { setSheet(null); void addFromSchedule(vs.extra); }}><Plus className="w-4 h-4" /> Add {vs.extra.length === 1 ? "it" : `these ${vs.extra.length}`} to the list</Button>}
+        </FormSheet>
+        <FormSheet open={sheet === "changes" && listChanges.length > 0} onClose={() => setSheet(null)} icon={Package} size="lg"
+          title={`The list changed ${listChanges.length} package${listChanges.length === 1 ? "" : "s"}`}
+          subtitle="Since the work order list last came in. Open each to see what to add or take out.">
+          <ListChanges bare orgId={orgId} projectId={projectId} changes={listChanges} canManage={canManage} tz={tz}
+            onOpen={(key) => { setSheet(null); setWalk({ items: listChanges.filter((c) => c.group).map((c) => ({ key: c.key, label: c.pkg.wos.length ? `WO ${c.pkg.wos.join(", ")}` : c.pkg.equipment })), said: "changed by the list" }); setSoFirst(false); setBuilding(key); }}
             onChanged={(next) => setPkgs(next)} />
-        )}
-
-        {scope.coming.length > 0 && (
-          <div className="mx-5 mb-4 rounded-md bg-[var(--color-surface-2)] px-3 py-2.5">
-            <div className="text-body font-semibold text-[var(--color-text)]">Scope still coming</div>
-            <ul className="mt-1 grid gap-0.5 text-body text-[var(--color-text)]">
-              {scope.coming.map((c, i) => <li key={i}>{c.what}{c.owner && <span className="text-[var(--color-text-muted)]"> · {c.owner}</span>}</li>)}
-            </ul>
-          </div>
-        )}
+        </FormSheet>
+        <FormSheet open={sheet === "coming" && scope.coming.length > 0} onClose={() => setSheet(null)} icon={ClipboardList} title="Scope still coming"
+          subtitle="Work someone is still adding to the list, and who.">
+          <ul className="grid gap-1.5 text-body text-[var(--color-text)]">
+            {scope.coming.map((c, i) => <li key={i}>{c.what}{c.owner && <span className="text-[var(--color-text-muted)]"> · {c.owner}</span>}</li>)}
+          </ul>
+        </FormSheet>
 
         {/* Every work order on its own row, with all the list says about it. */}
         <WoRegister projectId={projectId} items={scope.items} canManage={canManage} attaching={attaching} noPkg={!!sc.skipped?.includes("pkg")}
@@ -776,8 +839,20 @@ function NextReporter({ onNext, next }: { onNext: (a: ScopeNext | null) => void;
   return null;
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
-  return <div><div className="text-caption text-[var(--color-text-muted)]">{label}</div><div className="text-reading font-semibold tabular-nums text-[var(--color-text)]">{value}</div></div>;
+/** A note above the list in one line: what it is and how many; a tap opens it. */
+function NoticeRow({ tone, title, said, onOpen }: { tone: "warn" | "info"; title: string; said?: string; onOpen: () => void }) {
+  const warn = tone === "warn";
+  return (
+    <button type="button" onClick={onOpen}
+      className={`w-full flex items-center gap-2.5 min-h-11 px-3 py-2 rounded-md text-left ${warn ? "bg-[color-mix(in_srgb,var(--state-held)_12%,transparent)] hover:bg-[color-mix(in_srgb,var(--state-held)_18%,transparent)]" : "bg-[var(--color-surface-2)] hover:bg-[color-mix(in_srgb,var(--color-text)_5%,var(--color-surface-2))]"}`}>
+      {warn ? <AlertTriangle aria-hidden className="w-4 h-4 shrink-0 text-[var(--state-held-text)]" /> : <Clock aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />}
+      <span className="min-w-0 flex-1 text-body">
+        <span className={`font-semibold ${warn ? "text-[var(--state-held-text)]" : "text-[var(--color-text)]"}`}>{title}</span>
+        {said && <span className="block truncate text-caption text-[var(--color-text-muted)] tabular-nums">{said}</span>}
+      </span>
+      <ChevronRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
+    </button>
+  );
 }
 
 function DiffList({ title, rows, tone }: { title: string; rows: Array<{ wo: string; text: string }>; tone?: "warn" }) {

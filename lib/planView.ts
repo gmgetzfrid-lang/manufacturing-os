@@ -1,5 +1,6 @@
 // The Plan tab shows one part at a time: Overview (where the job stands and
-// the planning path), Scope (the work order list and its packages), Tasks
+// the whole project start to finish), Packages (the work order list and its
+// packages; "scope" in code and links, ?part=packages works too), Tasks
 // (the schedule) and Needs (what the project asks for). A button in one part
 // that leads into another (the path's "Approve the packages" goes to the
 // list) asks for that part first, then does its thing once it is drawn.
@@ -17,4 +18,13 @@ export function showPlanPart(part: PlanPart, then?: () => void): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent<PlanPart>(PLAN_SHOW, { detail: part }));
   if (then) requestAnimationFrame(() => requestAnimationFrame(then));
+}
+
+/** Show a part and bring its top into view (the part switcher, so you see
+ *  where you are), or the element with `id`; under the sticky tabs. */
+export function goToPlanPart(part: PlanPart, id?: string): void {
+  showPlanPart(part, () => {
+    const el = (id ? document.getElementById(id) : null) ?? document.querySelector<HTMLElement>('[aria-label="Part of the plan shown"]');
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
 }

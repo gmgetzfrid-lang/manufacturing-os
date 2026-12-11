@@ -59,3 +59,12 @@ export function writeScopePick(projectId: string, v: ScopePick): void {
   try { window.sessionStorage.setItem(keyOf(projectId), JSON.stringify(v)); } catch { /* a convenience */ }
   window.dispatchEvent(new CustomEvent<{ projectId: string; pick: ScopePick }>(SCOPE_PICK, { detail: { projectId, pick: v } }));
 }
+
+// Which packages the list shows (by where they stand), set from elsewhere:
+// Unit at a glance's "See them in the list", the path's "See all".
+export const SCOPE_STATE = "mfgos:scope-state";
+export const scopeStateKey = (projectId: string) => `mfgos:scope-pkg:${projectId}`;
+export function showScopeState(projectId: string, state: string): void {
+  try { window.sessionStorage.setItem(scopeStateKey(projectId), state); } catch { /* a convenience */ }
+  window.dispatchEvent(new CustomEvent<{ projectId: string; state: string }>(SCOPE_STATE, { detail: { projectId, state } }));
+}

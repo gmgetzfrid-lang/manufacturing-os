@@ -368,7 +368,7 @@ export async function crewGate(a: {
   if (t.project1h + 1 === LIMITS.crewTriesPerProjectHour) {
     await tellTeam(a.orgId, a.projectId, {
       kind: "package_return_abuse", title: "Someone is guessing your crew code",
-      body: `${LIMITS.crewTriesPerProjectHour} wrong crew codes in the last hour. The code is locked for an hour. If it isn't your crews, make a new code (Work order packages, QR security).`,
+      body: `${LIMITS.crewTriesPerProjectHour} wrong crew codes in the last hour. The code is locked for an hour. If it isn't your crews, make a new code (the Plan tab, Packages, then ⋯ and QR security).`,
       link: `/projects/${a.projectId}?tab=plan`, actor: a.sender ?? undefined, origin: a.origin,
     });
   }

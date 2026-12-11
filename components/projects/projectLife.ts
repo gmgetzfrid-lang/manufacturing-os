@@ -15,8 +15,10 @@ import { computeExecutionReport } from "@/lib/executionReport";
 import { listedTypeOf, unitsDown } from "@/lib/projectType";
 import { dayKey } from "@/lib/scheduleTz";
 import { planningPath, NEXT_WORDS, type PathKey } from "@/lib/planningPath";
-import { isTypedItem, packageCounts, type SchedRow } from "@/lib/woIntake";
+import { isTypedItem, type SchedRow } from "@/lib/woIntake";
+import { packageCountsLive } from "@/lib/packageSync";
 import type { ScopeState } from "@/lib/scopeStore";
+import type { WoPackage } from "@/lib/woPackagesCore";
 import type { StackPerson } from "@/components/ui/AvatarStack";
 
 export const DEFAULT_TZ = "America/Los_Angeles";
@@ -81,14 +83,14 @@ export function workFacts(ms: Milestone[], p: Pick<Project, "phases" | "timezone
 }
 
 /** Planning's facts from the scope and what the schedule says of it. */
-export function planFacts(scope: ScopeState | null, facts: { wos: string[]; named?: string[]; steps: number; awarded: number } | null): CardPlan {
-  const p = planningPath(scope, facts);
+export function planFacts(scope: ScopeState | null, facts: { wos: string[]; named?: string[]; steps: number; awarded: number } | null, packages?: Record<string, WoPackage> | null): CardPlan {
+  const p = planningPath(scope, facts, packages);
   const items = scope?.items ?? [];
   const next = p.next >= 0 ? p.steps[p.next] : null;
   return {
     wos: items.length,
     typed: items.length > 0 && items.every((x) => isTypedItem(x.wo)),
-    packages: packageCounts(items),
+    packages: packageCountsLive(items, packages),
     pkgSkipped: !!p.steps[1]?.skipped,
     stepsDone: p.steps.filter((s) => s.done).length,
     next: next?.key ?? null,

@@ -31,7 +31,7 @@ import { byCategory, isTypedItem, packageGroup, type ScopeWO, type WoOnSchedule 
 import { changeWords, groupsWithPackages, type PackageChange } from "@/lib/packageSync";
 import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packageWords, type PackageState, type PackageWalk, type WoPackage } from "@/lib/woPackages";
 import { classChoices, classPasses, scopeClass, unitLabel, NONE } from "@/lib/woClass";
-import { equipmentOf, readScopePick, SCOPE_PICK, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
+import { equipmentOf, readScopePick, SCOPE_PICK, SCOPE_STATE, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
 import { stepOutStarted } from "@/lib/stepOut";
 import type { Codebook } from "@/lib/codebook";
 
@@ -107,6 +107,18 @@ export default function WoRegister(p: RegisterProps) {
     try { const v = window.sessionStorage.getItem(stateKey) as PackageState | null; return v && PACKAGE_STATES.includes(v) ? v : "all"; } catch { return "all"; }
   });
   const setStateShown = (v: PackageState | "all") => { setStateShownState(v); try { window.sessionStorage.setItem(stateKey, v); } catch { /* a convenience */ } };
+  // Set from elsewhere: the path's "See all 58 packages", Unit at a
+  // glance's "See them in the list".
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ projectId: string; state: string }>).detail;
+      if (d?.projectId !== projectId) return;
+      const v = d.state as PackageState | "all";
+      if (v === "all" || PACKAGE_STATES.includes(v)) { setStateShownState(v); if (v === "all") setQ(""); }
+    };
+    window.addEventListener(SCOPE_STATE, on);
+    return () => window.removeEventListener(SCOPE_STATE, on);
+  }, [projectId]);
   // Unit and equipment type, from each equipment number ("2030.39": unit
   // 20, type 30) with the codebook; kept while you're in the app too. One
   // pick with Unit at a glance: an equipment type picked there filters here.
@@ -216,7 +228,7 @@ export default function WoRegister(p: RegisterProps) {
   const soFirst = (p.canManage ? soLeft[0] : undefined) ?? walk.items[0];
 
   return (
-    <div className="@container">
+    <div id="wo-list" className="@container scroll-mt-28">
       {/* Find and group. */}
       <div className="px-5 pb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="relative flex-1 min-w-52 max-w-md max-sm:min-w-0">

@@ -35,8 +35,10 @@ function todo(c: PackageChange): string {
 }
 
 /** On the Plan tab: every package the list changed, to open or delete. */
-export default function ListChanges({ className = "", orgId, projectId, changes, canManage, onOpen, onChanged }: {
+export default function ListChanges({ className = "", orgId, projectId, changes, canManage, onOpen, onChanged, bare = false }: {
   className?: string; orgId: string; projectId: string; changes: PackageChange[]; canManage: boolean; tz?: string;
+  /** In a sheet that already says what this is: no tint, no heading of its own. */
+  bare?: boolean;
   onOpen: (key: string) => void;
   onChanged: (next: ProjectPackages) => void;
 }) {
@@ -65,10 +67,10 @@ export default function ListChanges({ className = "", orgId, projectId, changes,
   };
 
   return (
-    <section aria-labelledby="list-changes" className={`${className} rounded-md bg-[color-mix(in_srgb,var(--state-held)_12%,transparent)] px-3 py-2.5 grid gap-2`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+    <section aria-labelledby="list-changes" className={`${className} grid gap-2 ${bare ? "" : "rounded-md bg-[color-mix(in_srgb,var(--state-held)_12%,transparent)] px-3 py-2.5"}`}>
+      <div className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 ${bare && !(canManage && openable.length > 1) ? "sr-only" : ""}`}>
         {/* On a phone the heading takes the line and the button goes under it. */}
-        <h3 id="list-changes" className="min-w-0 flex-1 basis-56 text-body font-semibold text-[var(--state-held-text)]">
+        <h3 id="list-changes" className={`min-w-0 flex-1 basis-56 text-body font-semibold text-[var(--state-held-text)] ${bare ? "sr-only" : ""}`}>
           The work order list changed {changes.length} {s(changes.length, "package", "packages")}
         </h3>
         {canManage && openable.length > 1 && (
@@ -78,7 +80,7 @@ export default function ListChanges({ className = "", orgId, projectId, changes,
       {error && <ErrorNote title={error} />}
       <ul className="grid gap-1.5">
         {changes.map((c) => (
-          <li key={c.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-[var(--color-surface)] px-3 py-2">
+          <li key={c.key} className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-3 py-2 ${bare ? "border border-[var(--color-border)]" : "bg-[var(--color-surface)]"}`}>
             <span className="min-w-0 flex-1 basis-60">
               <span className="block text-body font-medium text-[var(--color-text)] break-words">
                 {c.pkg.equipment}{c.pkg.wos.length > 0 && <span className="font-normal text-[var(--color-text-muted)]"> · {packageName(c.pkg)}</span>}

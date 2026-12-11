@@ -44,6 +44,21 @@ export function groupsWithPackages(items: ScopeWO[], packages: Record<string, Wo
   return out;
 }
 
+/** Packages built and approved, counted from the packages themselves (the
+ *  marks on the list's rows say it only for packages attached as files).
+ *  One per group in the list: built when it has a package (or the list
+ *  says it has one), approved once that package is past draft. */
+export function packageCountsLive(items: ScopeWO[], packages?: Record<string, WoPackage> | null): { total: number; built: number; approved: number } {
+  const groups = groupsWithPackages(items, packages ?? {});
+  let built = 0, approved = 0;
+  for (const [key, g] of groups) {
+    const p = packages?.[key];
+    if (p || g.some((x) => x.pkg || x.drafted)) built++;
+    if (p ? p.status !== "draft" : g.length > 0 && g.every((x) => x.approved)) approved++;
+  }
+  return { total: groups.size, built, approved };
+}
+
 /** Each work order's package key (see groupsWithPackages). */
 export function packageKeyOf(items: ScopeWO[], packages: Record<string, WoPackage> = {}): Map<string, string> {
   const m = new Map<string, string>();

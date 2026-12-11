@@ -23,6 +23,7 @@ import { supabase } from "@/lib/supabase";
 import { listMilestones } from "@/lib/milestones";
 import { scheduleByWo } from "@/lib/woIntake";
 import type { ScopeState } from "@/lib/scopeStore";
+import { packagesKey, type WoPackage } from "@/lib/woPackagesCore";
 import { listedTypeOf, isDefaultType } from "@/lib/projectType";
 import { PhaseStrip } from "@/components/ui/PhaseStrip";
 import { ProgressRing } from "@/components/ui/Rings";
@@ -169,7 +170,7 @@ function MiniTimeline({ spans, win, today }: { spans: Span[]; win: { a: string; 
 export const WORK_CAP = 30;
 const FRESH_MS = 120_000;
 
-type Meta = { scope: ScopeState | null; awarded: number; crew: StackPerson[] };
+type Meta = { scope: ScopeState | null; awarded: number; crew: StackPerson[]; packages: Record<string, WoPackage> | null };
 const metaCache = new Map<string, { at: number; v: Meta }>();
 const workCache = new Map<string, { at: number; v: Promise<{ work: CardWork | null; path: { wos: string[]; named: string[]; steps: number } | null }> }>();
 
@@ -192,11 +193,20 @@ function crewOf(p: Project, rows: Array<{ user_id?: string; user_name?: string |
 async function readMeta(projects: Project[], live: Set<string>): Promise<Map<string, Meta>> {
   const ids = projects.map((p) => p.id!).filter(Boolean);
   const liveIds = ids.filter((id) => live.has(id));
-  const [sc, mem, par] = await Promise.all([
+  // Each running project's packages, to count them as built and approved
+  // (the list's own marks say it only for packages attached as files).
+  const orgIds = [...new Set(projects.map((p) => p.orgId).filter(Boolean))] as string[];
+  const [sc, mem, par, pk] = await Promise.all([
     liveIds.length ? Promise.resolve(supabase.from("projects").select("id, scope:setup_state->scope").in("id", liveIds)).catch(() => null) : null,
     ids.length ? Promise.resolve(supabase.from("project_members").select("project_id, user_id, user_name, user_email").in("project_id", ids)).catch(() => null) : null,
     liveIds.length ? Promise.resolve(supabase.from("project_parties").select("project_id").in("project_id", liveIds).not("contract_value", "is", null)).catch(() => null) : null,
+    liveIds.length && orgIds.length ? Promise.resolve(supabase.from("org_configurations").select("key, packages:data->packages").in("org_id", orgIds).in("key", liveIds.map(packagesKey))).catch(() => null) : null,
   ]);
+  const pkgsOf = new Map<string, Record<string, WoPackage>>();
+  for (const r of ((pk && !pk.error ? pk.data : null) ?? []) as Array<{ key: string; packages?: Record<string, WoPackage> | null; data?: { packages?: Record<string, WoPackage> | null } | null }>) {
+    const got = r.packages ?? r.data?.packages;
+    if (got && typeof got === "object") pkgsOf.set(r.key.slice(r.key.indexOf(":") + 1), got);
+  }
   const scopes = new Map<string, ScopeState | null>();
   for (const r of ((sc && !sc.error ? sc.data : null) ?? []) as Array<{ id: string; scope?: unknown; setup_state?: { scope?: unknown } | null }>) {
     const s = (r.scope ?? r.setup_state?.scope) as ScopeState | undefined;
@@ -213,7 +223,7 @@ async function readMeta(projects: Project[], live: Set<string>): Promise<Map<str
   const out = new Map<string, Meta>();
   for (const p of projects) {
     if (!p.id) continue;
-    out.set(p.id, { scope: scopes.get(p.id) ?? null, awarded: awarded.get(p.id) ?? 0, crew: crewOf(p, members.get(p.id) ?? []) });
+    out.set(p.id, { scope: scopes.get(p.id) ?? null, awarded: awarded.get(p.id) ?? 0, crew: crewOf(p, members.get(p.id) ?? []), packages: pkgsOf.get(p.id) ?? null });
   }
   return out;
 }
@@ -275,7 +285,7 @@ export function useProjectCardFacts(orgId: string | null | undefined, projects: 
           const m = metaCache.get(id)?.v;
           const r = await readWork(orgId, p).catch(() => null);
           if (!r) { put(id, { read: true }); continue; }
-          put(id, { work: r.work, plan: planFacts(m?.scope ?? null, r.path ? { ...r.path, awarded: m?.awarded ?? 0 } : (m?.awarded ? { wos: [], named: [], steps: 0, awarded: m.awarded } : null)), read: true });
+          put(id, { work: r.work, plan: planFacts(m?.scope ?? null, r.path ? { ...r.path, awarded: m?.awarded ?? 0 } : (m?.awarded ? { wos: [], named: [], steps: 0, awarded: m.awarded } : null), m?.packages), read: true });
         }
       };
       await Promise.all([worker(), worker(), worker()]);
