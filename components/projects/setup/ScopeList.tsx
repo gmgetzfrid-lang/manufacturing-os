@@ -34,6 +34,7 @@ import Timeline, { type TimelineItem, type TimelineTone } from "@/components/ui/
 import UserAvatar from "@/components/ui/UserAvatar";
 import { loadScope, readSheets, saveScope, scheduleFacts, LIST_ACCEPT, OPEN_SCHEDULE_IMPORT, TYPED_SOURCE, type RemovedWO, type ScheduleFacts, type ScopeChange, type ScopeState } from "@/lib/scopeStore";
 import { draftMissing, kitItem, loadKit, loadPackages, navIn, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type PackageWalk, type ProjectPackages } from "@/lib/woPackages";
+import type { PackageState } from "@/lib/woPackagesCore";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import PackagesBar from "@/components/projects/packages/PackagesBar";
 import dynamic from "next/dynamic";
@@ -85,7 +86,10 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   onNext?: (a: ScopeNext | null) => void;
   /** The current step's button in the path: the accent (the default), or
    *  quiet when the page shows the same action as its accent. */
-  pathButton?: "accent" | "quiet";
+  /** The current step's button in the path: the accent, quiet (the page's
+   *  accent is elsewhere), or none (the page's next-step card is this very
+   *  button, so it isn't said twice). */
+  pathButton?: "accent" | "quiet" | "none";
   /** Which part shows (the Plan tab shows one at a time): the planning path,
    *  the list, both, or neither. The package and other dialogs open from
    *  any part, so the header's next-step button always works. */
@@ -472,7 +476,17 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const listChanges = pkgs && !sc.skipped?.includes("pkg") ? packageChanges(pkgs, sc.items, kit) : [];
   const pkgMissing = pkgs ? [...groupsByKey.keys()].filter((k) => !pkgs.packages[k] && !groupsByKey.get(k)!.some((x) => x.pkg)) : [];
   const kitEmpty = !!kit && !kit.forms.length && !kit.cover;
-  const firstDraft = pkgs ? [...groupsByKey.keys()].map((k) => pkgs.packages[k]).find((p) => p?.status === "draft") : undefined;
+  // The first draft as the list shows it, so Next goes on from there (1 of
+  // N, not somewhere in the middle); else the first by key.
+  const firstDraft = pkgs ? (liveWalk.items.map((w) => pkgs.packages[w.key]).find((p) => p?.status === "draft")
+    ?? [...groupsByKey.keys()].map((k) => pkgs.packages[k]).find((p) => p?.status === "draft")) : undefined;
+  const drafts = pkgs ? [...groupsByKey.keys()].filter((k) => pkgs.packages[k]?.status === "draft").length : 0;
+  // The Overview (the path), or the Packages part (the list).
+  const onPath = part === "path";
+  // The list, showing the packages in one state (or all of them). From the
+  // next-step button, the page stays on that card: its button is now the
+  // job's (build, approve), with the list under it.
+  const openList = (state: PackageState | "all", at?: string) => { showScopeState(projectId, state); goToPlanPart("scope", at); };
   const buildAll = async () => {
     if (!kit) return;
     setDrafting(true); setError(null); setPkgNote(null);
@@ -480,13 +494,24 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
       const made = await draftMissing(orgId, projectId, groupsByKey, kit);
       await markScope(made, "drafted"); loadPkgs();
       setPkgNote(`${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"} built from the kit. Open each to add drawings or photos and set the order, then approve it.`);
+      // The list shows the drafts just made, so you see where they went.
+      showScopeState(projectId, "draft");
     } catch (e) { setError(sayError(e)); } finally { setDrafting(false); }
   };
-  const actions: Partial<Record<PathKey, { label: string; run?: () => void; href?: string; alt?: { label: string; run: () => void } }>> = {
+  // go: the button only opens a place (the step's place link says it too).
+  const actions: Partial<Record<PathKey, { label: string; run?: () => void; href?: string; go?: boolean; alt?: { label: string; run: () => void } }>> = {
     scope: n ? undefined : { label: "Add the work", run: () => showPlanPart("scope", () => { document.getElementById("add-work")?.scrollIntoView({ behavior: "smooth", block: "center" }); (document.querySelector("#add-work input") as HTMLInputElement | null)?.focus(); }) },
+    // On the Overview, the packages' button takes you to the packages: the
+    // ones it's about, every one in view, each with its own button. There,
+    // it does the job with the list under it (Dec 11: "the overview only
+    // has an option to review a specific package").
     pkg: pkgMissing.length && kitEmpty ? { label: "Set up the package kit", run: () => setKitOpen(true) }
-      : pkgMissing.length ? { label: pkgMissing.length === groupsByKey.size ? `Build the ${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"} from the kit` : `Build the other ${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"}`, run: () => void buildAll(), alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
+      // It names the place it opens, so you learn where packages live.
+      : onPath && pkgMissing.length ? { label: `Open Packages (${pkgMissing.length} to build)`, run: () => openList("none", "next-step"), go: true, alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
+      : pkgMissing.length ? { label: pkgMissing.length === groupsByKey.size ? `Build all ${pkgMissing.length} from the kit` : `Build the ${pkgMissing.length} from the kit`, run: () => void buildAll(), alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
+      : onPath && drafts ? { label: `Open Packages (${drafts} to approve)`, run: () => openList("draft", "next-step"), go: true }
       : firstDraft ? { label: `Check and approve ${firstDraft.wos[0] ? `WO ${firstDraft.wos[0]}` : firstDraft.equipment}`, run: () => openPackage(firstDraft.key) }
+      : onPath && firstWithout ? { label: `Open Packages (${sc.items.filter((x) => !x.pkg && !x.drafted).length} to attach)`, run: () => openList("none", "next-step"), go: true }
       : firstWithout ? { label: `Attach the package for ${firstWithout.tag || (isTypedItem(firstWithout.wo) ? firstWithout.what.slice(0, 28) : `WO ${firstWithout.wo}`)}`, run: () => { if (home?.place) showPlanPart("scope", () => document.getElementById(`wo-${firstWithout.wo}`)?.scrollIntoView({ behavior: "smooth", block: "center" })); pickPackage(firstWithout.wo); } }
       : approved < n ? { label: "Approve the packages", run: () => showPlanPart("scope", () => document.getElementById("scope-list")?.scrollIntoView({ behavior: "smooth" })) } : undefined,
     sched: !canMake ? { label: facts?.steps ? "Import the schedule again" : "Import the schedule", run: importSched }
@@ -499,7 +524,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   // Where each step's things are (for anyone): the list for the scope and
   // the packages, the Tasks part for the schedule. The list opens showing
   // all of them.
-  const toList = () => { showScopeState(projectId, "all"); goToPlanPart("scope"); };
+  const toList = () => openList("all");
   const pkgOff = !!sc.skipped?.includes("pkg");
   // The schedule against the list, said as one line above the list.
   const schedOff = !!vs && (vs.missing.length > 0 || vs.extra.length > 0);
@@ -510,7 +535,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     sched: facts?.steps ? { label: "See the schedule", run: () => showPlanPart("tasks") } : undefined,
   };
   type Row = { key: string; name: string; state: string; done: boolean; Icon: React.ComponentType<{ className?: string }>;
-    main?: { label: string; run?: () => void; href?: string }; alt?: { label: string; run: () => void }; place?: { label: string; run: () => void };
+    main?: { label: string; run?: () => void; href?: string; go?: boolean }; alt?: { label: string; run: () => void }; place?: { label: string; run: () => void };
     skip?: { key: PathKey; skipped: boolean }; placeButton?: boolean };
   const rows: Row[] = [
     ...path.steps.map((st): Row => ({ key: st.key, name: st.name, state: st.state, done: st.done, Icon: ICON[st.key],
@@ -562,7 +587,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
                 </div>
                 <div className="grid gap-1 content-start max-sm:pl-9">
                 <p className={`text-caption min-w-0 ${now ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>{r.state}</p>
-                {r.main && now && (r.main.href
+                {r.main && now && pathButton !== "none" && (r.main.href
                     ? <Link href={r.main.href} className={`mt-1 inline-flex items-center justify-center gap-1.5 min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg text-body font-semibold ${pathButton === "quiet" ? "justify-self-start border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)]" : "bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)]"}`}>{r.main.label}</Link>
                     : <Button variant={pathButton === "quiet" ? "secondary" : "primary"} className="mt-1 justify-self-start max-w-full max-sm:!whitespace-normal max-sm:!h-auto max-sm:min-h-11 max-sm:py-2 max-sm:text-left" onClick={r.main.run} loading={r.key === "pkg" && (!!attaching || drafting)}>{r.main.label}</Button>)}
                 {/* The work and close-out: the step you're on goes to its tab
@@ -571,7 +596,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
                 <div className="flex flex-wrap items-center gap-x-4 empty:hidden">
                 {/* Where this step's things are: for everyone, done or not. */}
                 {r.place && !(r.placeButton && now) && <button type="button" onClick={r.place.run} className="inline-flex items-center gap-0.5 min-h-9 pointer-coarse:min-h-11 text-left text-caption font-semibold text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.place.label}<ChevronRight aria-hidden className="w-3.5 h-3.5 shrink-0" /></button>}
-                {r.main && !now && !r.done && (r.main.href
+                {r.main && !now && !r.done && !(r.main.go && r.place) && (r.main.href
                     ? <Link href={r.main.href} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.main.label}</Link>
                     : <button type="button" onClick={r.main.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.main.label}</button>)}
                 {r.alt && now && <button type="button" onClick={r.alt.run} className="inline-flex items-center min-h-9 pointer-coarse:min-h-11 text-left text-caption font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">{r.alt.label}</button>}

@@ -54,7 +54,10 @@ export function planningPath(scopeIn: ScopeState | null, facts: PathFacts | null
   const raw: PathStep[] = [
     { key: "scope", name: "Scope", done: n > 0 || noNumbers,
       state: noNumbers ? "The schedule's steps (no work order numbers on it)" : n ? `${n} ${typed ? `job${n === 1 ? "" : "s"}` : `work order${n === 1 ? "" : "s"}${fromSchedule ? ", from the schedule" : ""}`}${scope.coming.length ? `, ${scope.coming.length} still adding scope` : ""}` : "No work added yet" },
-    { key: "pkg", name: "Packages", done: noNumbers || (n > 0 && pk.approved === pk.total), state: noNumbers ? "No work orders on the schedule to package" : n ? `${pk.built} of ${pk.total} built, ${pk.approved} approved` : "After the work is added" },
+    { key: "pkg", name: "Packages", done: noNumbers || (n > 0 && pk.approved === pk.total),
+      // Every one built: what's left is checking and approving them.
+      ...(n > 0 && pk.total > 0 && pk.built === pk.total && pk.approved < pk.total ? { ask: "check and approve the packages" } : {}),
+      state: noNumbers ? "No work orders on the schedule to package" : n ? `${pk.built} of ${pk.total} built, ${pk.approved} approved` : "After the work is added" },
     { key: "sched", name: "Schedule", done: noNumbers || (typed ? !!facts?.steps : !!vs && vs.missing.length === 0), ...(typed && !facts?.steps ? { ask: "make the schedule" } : !typed && !noNumbers && facts?.steps && vs?.missing.length ? { ask: "match the schedule to the list" } : {}),
       state: !facts?.steps ? (typed ? "Not made yet" : "Not imported yet") : noNumbers ? `${facts.steps} steps` : typed ? "On the Schedule tab" : vs ? `${vs.on.length} of ${n} work orders on it${vs.missing.length ? `, ${vs.missing.length} missing` : ""}${vs.extra.length ? `, ${vs.extra.length} not in the list` : ""}` : "Imported, with no work order numbers on it" },
     { key: "rfq", name: "RFQ", done: rfqs.length > 0, state: rfqs.length ? `Written for ${[...new Set(rfqs.flatMap((r) => r.to))].join(", ")} (last ${day(rfqs[rfqs.length - 1].at)})` : "Not written yet" },

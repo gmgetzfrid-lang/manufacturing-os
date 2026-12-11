@@ -1051,7 +1051,7 @@ function ProjectDetail() {
         )}
         {/* The one next step, with its button: the screen's one accent. */}
         {showNext && (
-          <section aria-label="Next step" className="ui-reveal mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center rounded-2xl p-4 border border-[color-mix(in_srgb,var(--color-complement,var(--color-main))_55%,transparent)] bg-[color-mix(in_srgb,var(--color-complement,var(--color-main))_14%,var(--color-surface))]">
+          <section id="next-step" aria-label="Next step" className="ui-reveal mt-5 scroll-mt-28 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center rounded-2xl p-4 border border-[color-mix(in_srgb,var(--color-complement,var(--color-main))_55%,transparent)] bg-[color-mix(in_srgb,var(--color-complement,var(--color-main))_14%,var(--color-surface))]">
             <div className="flex items-start gap-3 min-w-0">
               {nextRing ? (
                 <ProgressRing value={nextRing.value} max={nextRing.max} size={52} stroke={6} color={nextRing.color} track="var(--color-surface)" label={nextRing.label}>{nextRing.center}</ProgressRing>
@@ -1184,7 +1184,7 @@ function ProjectDetail() {
         {tab === "plan" && project.id && (
           <ScopeList orgId={project.orgId} projectId={project.id} projectName={project.name} phases={phases} uid={uid ?? null} canManage={!!canManage} noSchedule={!!noSchedule} actorEmail={userEmail ?? undefined} tz={tz}
             finish={project.targetCompletionDate ? String(project.targetCompletionDate).slice(0, 10) : undefined}
-            onNext={setScopeNext} pathButton={nextBtn || reviewFirst ? "quiet" : "accent"}
+            onNext={setScopeNext} pathButton={reviewFirst ? "quiet" : sn && nextBtn ? "none" : nextBtn ? "quiet" : "accent"}
             part={planPart === "overview" ? "path" : planPart === "scope" ? "list" : "none"} life={lifeSteps} />
         )}
         {/* Every work order as a square, by where its package (or work) stands. */}

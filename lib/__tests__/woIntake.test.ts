@@ -141,7 +141,13 @@ describe("the planning path says the next step", () => {
     expect(NEXT_WORDS[p.steps[p.next].key]).toBe("build the packages");
     // Counted as packages: 4 work orders, 3 packages (two are on X-1).
     expect(p.steps[1].state).toBe("1 of 3 built, 0 approved");
-    const done = { ...scope, items: r.items.map((x) => ({ ...x, drafted: true, approved: true })) };
+    expect(p.steps[1].ask).toBeUndefined();
+    // Every one built, none approved: the next step asks to check and approve them.
+    const built = { ...scope, items: r.items.map((x) => ({ ...x, drafted: true })) };
+    p = planningPath(built, null);
+    expect(p.steps[p.next].key).toBe("pkg");
+    expect(p.steps[1].ask).toBe("check and approve the packages");
+    const done ={ ...scope, items: r.items.map((x) => ({ ...x, drafted: true, approved: true })) };
     p = planningPath(done, { wos: ["400101", "400102", "400103"], steps: 10, awarded: 0 });
     expect(p.steps[p.next].key).toBe("sched");
     expect(p.steps[2].state).toBe("3 of 4 work orders on it, 1 missing");

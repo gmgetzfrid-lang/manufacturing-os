@@ -48,12 +48,20 @@ list": the list opens on that tab.
 
 Who: a manager or planner.
 
-1. Overview, step 2 Packages: the step's button ("Build the other N
-   packages" or "Check and approve WO ...").
-2. In a package: Cover, Step-out, Forms and drawings, Approve and print.
+Follow the green button; each tap leads to the next.
+
+1. Overview, the next-step card: "Open Packages (N to build)". It opens
+   Packages on the "No package" tab, the card still in view.
+2. The card's button there: "Build the N from the kit". The list moves to
+   Draft and says what was made; the card says "check and approve the
+   packages".
+3. "Check and approve WO ...": the first draft as listed opens (1 of N).
+   In a package: Cover, Step-out, Forms and drawings, Approve and print.
    "Approve" is the one accent button; Previous and Next go package by
    package.
-3. Back on Packages, "Printing and forms back": "Print N approved".
+4. Back on Packages, "Printing and forms back": "Print N approved".
+
+From the Overview later: "Open Packages (N to approve)" opens the Draft tab.
 
 ## Planner: review forms sent back
 
