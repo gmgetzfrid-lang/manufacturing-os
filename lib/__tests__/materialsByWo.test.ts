@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { blankMaterial, type Material } from "@/lib/materials";
-import { byWorkOrder, delinquent, missingInfo, woKey } from "@/lib/materialsByWo";
+import { allInHandOn, byWorkOrder, delinquent, findAskedLine, missingInfo, woKey } from "@/lib/materialsByWo";
 
 const line = (id: string, extra: Partial<Material>): Material => ({
   ...blankMaterial(null), id, orgId: "o", projectId: "p", createdByName: null, createdAt: Number(id.replace(/\D/g, "")) || 1, updatedByName: null, updatedAt: 1,
@@ -62,5 +62,23 @@ describe("the register by work order", () => {
     expect(g[2].allInHand).toBe(true);
     // Lines on no work order are last even when one is late.
     expect(g[3].late.length).toBe(1);
+  });
+});
+
+describe("the line a notice asks for", () => {
+  const rows = [
+    line("1", { workOrder: "WO-1001", status: "received" }),
+    line("2", { workOrder: "WO-1001", status: "checked" }),
+    line("3", { workOrder: "WO-1002", status: "ordered" }),
+    line("4", { workOrder: "WO-1002", status: "cancelled" }),
+  ];
+  it("finds the line, its work order's group, and whether that group is folded as all in hand", () => {
+    expect(findAskedLine(rows, "2")).toMatchObject({ line: { id: "2" }, key: woKey("WO-1001"), inHand: true });
+    expect(findAskedLine(rows, "3")).toMatchObject({ line: { id: "3" }, key: woKey("WO-1002"), inHand: false });
+  });
+  it("says so when the line is gone; a group of only cancelled lines isn't in hand", () => {
+    expect(findAskedLine(rows, "9")).toBeNull();
+    expect(allInHandOn(rows, woKey("WO-1001"))).toBe(true);
+    expect(allInHandOn([rows[3]], woKey("WO-1002"))).toBe(false);
   });
 });

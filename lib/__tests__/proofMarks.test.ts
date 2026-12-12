@@ -4,8 +4,8 @@
 
 import { describe, it, expect } from "vitest";
 import {
-  escapeHtml, normalizeText, straddles, quotesByPage, proofLevel,
-  markOccurrences, countHits, FIND_MARK,
+  escapeHtml, normalizeText, straddles, quotesByPage, proofLevel, proofMatch,
+  markOccurrences, countHits, FIND_MARK, PROOF_MARK,
 } from "@/lib/proofMarks";
 
 const QUOTE = "Gaskets for Class 600 flanges shall be spiral wound with inner rings.";
@@ -93,5 +93,45 @@ describe("countHits", () => {
   it("an empty or one-letter search counts nothing", () => {
     expect(countHits("class 600", "")).toBe(0);
     expect(countHits("class 600", "c")).toBe(0);
+  });
+});
+
+describe("the count and the marks agree", () => {
+  const marks = (html: string | null) => (html?.match(/<mark data-find/g) ?? []).length;
+  it("a term typed with other punctuation than the page's is still marked", () => {
+    for (const [line, term] of [
+      ["Pump P-101 feeds E-101; P-101 is spared.", "P 101"],
+      ["Pump P-101 feeds E-101; P-101 is spared.", "p-101"],
+      ["Max. 450 psi (gauge) / 450 psi", "450 PSI"],
+      ["1/8 in. root gap, 1/8 in max", "1/8 in"],
+      ["A.B. c a b", "a b"],
+    ] as const) {
+      const n = countHits(normalizeText(line), normalizeText(term));
+      expect(n).toBeGreaterThan(0);
+      expect(marks(markOccurrences(line, term))).toBe(n);
+    }
+  });
+  it("keeps the page's own letters inside the mark", () => {
+    expect(markOccurrences("Pump P-101 runs", "p 101")).toBe(`Pump ${FIND_MARK("P-101")} runs`);
+  });
+  it("a term that is only punctuation marks nothing", () => {
+    expect(markOccurrences("a - b", "--")).toBeNull();
+  });
+});
+
+describe("proofMatch", () => {
+  it("says which cited passage an item belongs to", () => {
+    const pq = quotesByPage([
+      { page: 3, quote: "Gaskets for Class 600 flanges shall be spiral wound." },
+      { page: 3, quote: "Bolts shall be lubricated before torquing." },
+    ]).get(3);
+    expect(proofMatch("Bolts shall be lubricated", pq)).toEqual({ level: 2, at: 1 });
+    expect(proofMatch("Gaskets for Class 600 flanges", pq)).toEqual({ level: 2, at: 0 });
+    expect(proofMatch("Unrelated words here", pq)).toBeNull();
+    expect(proofLevel("Bolts shall be lubricated", pq)).toBe(2);
+  });
+  it("a proof mark carries its passage's place", () => {
+    expect(PROOF_MARK(2, "x", 1)).toContain('data-proof="1"');
+    expect(PROOF_MARK(1, "x")).toContain('data-proof=""');
   });
 });

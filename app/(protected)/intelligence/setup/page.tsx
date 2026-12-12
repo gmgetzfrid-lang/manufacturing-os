@@ -83,7 +83,7 @@ export default function IntelligenceSetupPage() {
           <div className="py-1.5">
           {isController && (
             <SetupLink href="/admin/ai-instructions"
-              title="AI instructions (playbooks)"
+              title="AI instructions"
               body="Standing instructions added to every AI prompt, like “our drawing types never include vendor codes”." />
           )}
           {isController && (
@@ -98,7 +98,7 @@ export default function IntelligenceSetupPage() {
           )}
           {!isController && (
             <p className="px-4 py-3 text-reading text-[var(--color-text-muted)]">
-              Admin or Doc Control manage the org-level setup (playbooks, codebook).
+              Admin or Doc Control manage the org-level setup (AI instructions, codebook).
             </p>
           )}
           </div>

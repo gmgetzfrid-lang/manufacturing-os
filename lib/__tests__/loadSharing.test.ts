@@ -46,6 +46,88 @@ describe("warmLoads", () => {
     expect(lastLoaded("b")).toBeUndefined();
   });
 
+  describe("how long a load is shared", () => {
+    beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-01-05T08:00:00Z")); });
+    afterEach(() => { vi.useRealTimers(); });
+    const slow = (ms: number, v: string) => vi.fn(() => new Promise<string>((r) => { setTimeout(() => r(v), ms); }));
+
+    it("shares a load that is still on its way, however short its window", async () => {
+      const load = slow(3000, "a");
+      const first = sharedLoad("k", load, { maxAgeMs: 1000 });
+      await vi.advanceTimersByTimeAsync(2500);
+      const second = sharedLoad("k", load, { maxAgeMs: 1000 });
+      expect(load).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await first).toBe("a");
+      expect(await second).toBe("a");
+    });
+
+    it("counts the window from the answer, not from the start", async () => {
+      const load = slow(3000, "a");
+      void sharedLoad("k", load, { maxAgeMs: 1000 });
+      await vi.advanceTimersByTimeAsync(3000);
+      // 900 ms after the answer (3.9 s after the start): still the same load.
+      await vi.advanceTimersByTimeAsync(900);
+      void sharedLoad("k", load, { maxAgeMs: 1000 });
+      expect(load).toHaveBeenCalledTimes(1);
+      // Past the window: read again.
+      await vi.advanceTimersByTimeAsync(200);
+      void sharedLoad("k", load, { maxAgeMs: 1000 });
+      expect(load).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops waiting on a load that never answers", async () => {
+      const never = vi.fn(() => new Promise<string>(() => undefined));
+      void sharedLoad("k", never, { maxAgeMs: 1000 });
+      await vi.advanceTimersByTimeAsync(14_000);
+      void sharedLoad("k", never, { maxAgeMs: 1000 });
+      expect(never).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_500);
+      void sharedLoad("k", never, { maxAgeMs: 1000 });
+      expect(never).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps sharing a slow load with an asker whose window is longer, a minute at most", async () => {
+      const never = vi.fn(() => new Promise<string>(() => undefined));
+      void sharedLoad("k", never, { maxAgeMs: 10 * 60_000 });
+      await vi.advanceTimersByTimeAsync(20_000);
+      void sharedLoad("k", never, { maxAgeMs: 60_000 });
+      expect(never).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(41_000);
+      void sharedLoad("k", never, { maxAgeMs: 10 * 60_000 });
+      expect(never).toHaveBeenCalledTimes(2);
+    });
+
+    it("a catch-up shares only a load started a moment ago", async () => {
+      const load = slow(9000, "a");
+      void sharedLoad("k", load, { maxAgeMs: 1500 });
+      await vi.advanceTimersByTimeAsync(2000);
+      void sharedLoad("k", load, { startedWithinMs: 3000 });
+      expect(load).toHaveBeenCalledTimes(1);
+      // 5 s on its way: read again.
+      await vi.advanceTimersByTimeAsync(3000);
+      void sharedLoad("k", load, { startedWithinMs: 3000 });
+      expect(load).toHaveBeenCalledTimes(2);
+      // The second answered 0.5 s ago but started 9.5 s ago: read again.
+      await vi.advanceTimersByTimeAsync(9500);
+      void sharedLoad("k", load, { startedWithinMs: 3000 });
+      expect(load).toHaveBeenCalledTimes(3);
+    });
+
+    it("a load that failed while another took its place leaves the newer one shared", async () => {
+      let failOld!: (e: Error) => void;
+      const old = sharedLoad("k", () => new Promise<string>((_, rej) => { failOld = rej; }));
+      const load = slow(100, "new");
+      const fresh = sharedLoad("k", load, { fresh: true });
+      failOld(new Error("no"));
+      await expect(old).rejects.toThrow("no");
+      void sharedLoad("k", load);
+      expect(load).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await fresh).toBe("new");
+    });
+  });
+
   it("does not keep a failed load", async () => {
     await expect(sharedLoad("k", async () => { throw new Error("no"); })).rejects.toThrow("no");
     const load = vi.fn(async () => 3);

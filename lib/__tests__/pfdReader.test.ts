@@ -1,11 +1,11 @@
 import { describe, it, expect } from "vitest";
-import type { Prim, Pt } from "@/lib/pfd/vectors";
+import { pagePrims, type Prim, type Pt } from "@/lib/pfd/vectors";
 import type { Word } from "@/lib/pfd/words";
 import { sortParts, layerKind } from "@/lib/pfd/parts";
 import { readPage, asTag, tagsOf, toFrom, streamName } from "@/lib/pfd/read";
 import { mergeBook } from "@/lib/pfd/book";
 import {
-  canVerifyPfd, isPfdDoc, matchThings, flowArcs, pfdProgress, progressWords, checkOrder, claimWords, claimDoubt, bookItems,
+  canVerifyPfd, isPfdDoc, pfdProgress, progressWords, checkOrder, claimWords, claimDoubt, bookItems, sameData, pfdsChecked, carryOver, thingName,
   type UnitPfd, type PfdItemRow,
 } from "@/lib/pfdMaps";
 
@@ -115,6 +115,31 @@ describe("PFD reader on a made-up sheet", () => {
     expect(new Set(items.map((i) => i.key)).size).toBe(items.length);
     expect(items.filter((i) => i.kind === "bypass")).toHaveLength(1);
   });
+
+  it("keeps each sheet's size, so a claim on a big sheet is cut from the right place", () => {
+    const big = { ...page, page: 2, size: [2448, 1584] as [number, number] };
+    const book = mergeBook([page, big]);
+    expect(book.sizes?.[page.page]).toEqual(page.size);
+    expect(book.sizes?.[2]).toEqual([2448, 1584]);
+  });
+});
+
+describe("PFD page points", () => {
+  // One stroke from (10, 20) to (110, 20) in the page's own units, on a
+  // page 200 wide and 100 tall.
+  const OPS = { save: 1, restore: 2, transform: 3, constructPath: 4, stroke: 5, closeStroke: 6, fill: 7, eoFill: 8, fillStroke: 9, eoFillStroke: 10, closeFillStroke: 11, closeEOFillStroke: 12, setStrokeRGBColor: 13, setFillRGBColor: 14, setLineWidth: 15, endPath: 16 };
+  // pdf.js 5 packs a path as [paint op, [draw ops and points], box]: move to 0, line to 1.
+  const ops = { fnArray: [OPS.constructPath], argsArray: [[OPS.stroke, [[0, 10, 20, 1, 110, 20]], null]] };
+  const ends = (upright?: number[]) => pagePrims(ops, OPS, [0, 0, 200, 100], () => null, undefined, upright).flatMap((p) => p.paths.flat());
+  it("places an unturned page's points from its top left, with or without the page's transform", () => {
+    expect(ends()).toEqual([[10, 80], [110, 80]]);
+    expect(ends([1, 0, 0, -1, 0, 100])).toEqual([[10, 80], [110, 80]]);
+  });
+  it("reads a page stored turned 90 degrees upright", () => {
+    // pdf.js gives a /Rotate 90 page of 200 x 100 the transform
+    // [0, 1, 1, 0, 0, 0]: it is looked at 100 wide and 200 tall.
+    expect(ends([0, 1, 1, 0, 0, 0])).toEqual([[20, 10], [20, 110]]);
+  });
 });
 
 describe("PFD words", () => {
@@ -125,6 +150,9 @@ describe("PFD words", () => {
     expect(tagsOf("E-101A/B")).toEqual(["E-101A", "E-101B"]);
     expect(toFrom("OVERHEAD VAPOR FROM V-201")).toEqual({ dir: "from", tags: ["V-201"] });
     expect(toFrom("TO P-104/105")).toEqual({ dir: "to", tags: ["P-104", "P-105"] });
+    // "FM." is how many sheets write FROM.
+    expect(toFrom("REFLUX FM. E-101")).toEqual({ dir: "from", tags: ["E-101"] });
+    expect(toFrom("FM P-110")).toEqual({ dir: "from", tags: ["P-110"] });
   });
   it("names a stream from its CAD layer", () => {
     expect(streamName("400 SIDE DRAW")).toBe("SIDE DRAW");
@@ -166,15 +194,41 @@ describe("PFD map helpers", () => {
     ],
   };
 
-  it("matches the drawing's tags to the registry", () => {
-    const m = matchThings(pfd.map.book.things, [{ id: "A1", tag: "P-1" }, { id: "A2", tag: "x2" }]);
-    expect(m.get("tag:P-1")).toBe("A1");
-    expect(m.get("tag:X-2")).toBe("A2");
-    expect(m.has("tag:V-3")).toBe(false);
+  it("tells the same claim from a changed one whatever order its keys come back in", () => {
+    // The database hands a claim's keys back in its own order.
+    expect(sameData({ key: "a", from: "x", seen: [{ page: 1, box: [1, 2, 3, 4] }], nc: false }, { nc: false, seen: [{ box: [1, 2, 3, 4], page: 1 }], from: "x", key: "a" })).toBe(true);
+    expect(sameData({ a: 1, b: undefined }, { a: 1 })).toBe(true);
+    expect(sameData({ a: [1, 2] }, { a: [2, 1] })).toBe(false);
+    expect(sameData({ a: 1 }, { a: 1, b: 2 })).toBe(false);
   });
-  it("draws only flows between registry equipment that no one said are wrong", () => {
-    const arcs = flowArcs(pfd, new Map([["tag:P-1", "A1"], ["tag:X-2", "A2"], ["tag:V-3", "A3"]]));
-    expect(arcs.map((a) => [a.a, a.b, a.checked])).toEqual([["asset:A1", "asset:A2", true], ["asset:A2", "asset:A3", false]]);
+  it("calls a unit's flow checked only when every claim of every map is", () => {
+    expect(pfdsChecked([])).toBe(false);
+    expect(pfdsChecked([{ items: [] }])).toBe(false);
+    expect(pfdsChecked([pfd])).toBe(false);
+    const done = pfd.items.map((i) => ({ ...i, verdict: i.verdict ?? ("right" as const) }));
+    expect(pfdsChecked([{ items: done }])).toBe(true);
+    // The last open claim of a second map keeps the unit unverified.
+    expect(pfdsChecked([{ items: done }, { items: [pfd.items[1]] }])).toBe(false);
+  });
+  it("moves a check to the claim's new key when a second read names the same line's end another way", () => {
+    const things = (endKey: string) => [
+      { key: "tag:P-1", kind: "equipment" as const, tag: "P-1", name: null, oos: false, drawn: true, seen: [] },
+      { key: endKey, kind: "end" as const, tag: null, name: "PRODUCT TO STORAGE", oos: false, drawn: false, seen: [{ page: 2, box: [0, 0, 1, 1] as [number, number, number, number] }] },
+    ];
+    const link = (key: string, to: string) => ({ key, from: "tag:P-1", to, color: "#000000", stream: null, undirected: false, sure: true, nc: false, oos: false, seen: [{ page: 2, box: [0, 0, 1, 1] }] });
+    const had = [item("tag:P-1>end:2:100007", link("tag:P-1>end:2:100007", "end:2:100007"), "right")];
+    const freshKey = "tag:P-1>end:2:PRODUCT-TO-STORAGE";
+    const fresh = [{ key: freshKey, kind: "link" as const, data: link(freshKey, "end:2:PRODUCT-TO-STORAGE") as never }];
+    const moved = carryOver(had, things("end:2:100007"), fresh, things("end:2:PRODUCT-TO-STORAGE"));
+    expect(moved.map(([o, n]) => [o.key, n.key])).toEqual([["tag:P-1>end:2:100007", freshKey]]);
+    // An unchecked claim is not carried (the new read's own row stands).
+    expect(carryOver([{ ...had[0], verdict: null }], things("end:2:100007"), fresh, things("end:2:PRODUCT-TO-STORAGE"))).toEqual([]);
+    // Two new claims that say the same thing: no guess is made.
+    expect(carryOver(had, things("end:2:100007"), [...fresh, { ...fresh[0], key: `${freshKey}#2` }], things("end:2:PRODUCT-TO-STORAGE"))).toEqual([]);
+  });
+  it("never shows a line end by its raw key", () => {
+    expect(thingName({ things: [] }, "end:2:100007")).toBe("a line end not in the latest read");
+    expect(thingName({ things: [] }, "tag:E-101")).toBe("E-101");
   });
   it("counts what's checked and orders what's next", () => {
     expect(pfdProgress(pfd.items)).toEqual({ total: 4, checked: 2, right: 1, wrong: 1 });

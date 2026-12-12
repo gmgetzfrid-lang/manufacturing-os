@@ -9,9 +9,15 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { DEFAULT_SHIFT_TIMES, readShiftTimes, type ShiftTimes } from "@/lib/shiftReport";
 import { cleanProjectType, projectTypeOf, type ProjectType } from "@/lib/projectType";
+import { forgetLoad, sharedLoad } from "@/lib/warmLoads";
 
 const EVENT = "shifttimes:changed";
 const key = (projectId: string) => `shiftTimes:${projectId}`;
+// The views of one page share one read of the times for a few seconds
+// (lib/warmLoads): a page that mounts a dozen of them reads the row once.
+// A save forgets it.
+const shared = (projectId: string) => `shiftTimes:${projectId}`;
+const SHARE = { maxAgeMs: 4000 };
 
 const hm = (s: string) => {
   const m = /^(\d{1,2}):(\d{2})$/.exec((s || "").trim());
@@ -106,6 +112,7 @@ export async function saveProjectShiftTimes(projectId: string, t: ShiftTimes): P
   }
   // The database saved nothing (not allowed to change this project).
   if (!data || data.length === 0) throw new Error("Not saved - only the project owner or an admin can change the shift times.");
+  forgetLoad(shared(projectId));
   cache(projectId, clean);
 }
 
@@ -127,7 +134,7 @@ export function useShiftTimesState(projectId?: string | null): { times: ShiftTim
   useEffect(() => {
     if (!projectId) return;
     let live = true;
-    loadProjectShiftTimes(projectId).then((x) => { if (live) setT(x); }).catch(() => { if (live) setT(readShiftTimes(projectId)); });
+    sharedLoad(shared(projectId), () => loadProjectShiftTimes(projectId), SHARE).then((x) => { if (live) setT(x); }).catch(() => { if (live) setT(readShiftTimes(projectId)); });
     const on = (e: Event) => {
       if ((e as CustomEvent<{ projectId: string }>).detail?.projectId === projectId) setT(readShiftTimes(projectId));
     };
@@ -180,6 +187,7 @@ export async function saveProjectType(projectId: string, t: ProjectType): Promis
   const { data, error } = await supabase.from("projects").update({ shift_times: next }).eq("id", projectId).select("id");
   if (error) throw new Error(/shift_times/.test(error.message) ? "Not saved - the project's settings column is missing (migration 20261027_project_shift_times.sql)." : `Not saved: ${error.message}`);
   if (!data || data.length === 0) throw new Error("Not saved - only the project owner or an admin can change the project type.");
+  forgetLoad(shared(projectId));
   cache(projectId, { ...readShiftTimes(projectId), projectType: pt });
 }
 

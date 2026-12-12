@@ -50,12 +50,14 @@ export function useSetupSteps() {
 
   const countsKey = activeOrgId && isAdmin ? setupCountsKey(activeOrgId, uid ?? null) : null;
   const [got, setGot] = React.useState<{ key: string; v: SetupCounts } | null>(null);
+  // The key whose read failed: the wait for it is over (no card, no held room).
+  const [countsFailed, setCountsFailed] = React.useState<string | null>(null);
   const counts = got && got.key === countsKey ? got.v : lastLoaded<SetupCounts>(countsKey);
   React.useEffect(() => {
     if (!activeOrgId || !countsKey) return;
     let alive = true;
     void sharedLoad(countsKey, () => loadSetupCounts(activeOrgId), { maxAgeMs: 1500 })
-      .then((v) => { if (alive) setGot({ key: countsKey, v }); }, () => undefined);
+      .then((v) => { if (alive) setGot({ key: countsKey, v }); }, () => { if (alive) setCountsFailed(countsKey); });
     return () => { alive = false; };
   }, [activeOrgId, countsKey]);
 
@@ -72,6 +74,9 @@ export function useSetupSteps() {
 
   return {
     show,
+    // Still reading the counts that decide whether it shows (Today holds
+    // the room the card took last time meanwhile).
+    pending: isAdmin && !dismissed && !steps && !!countsKey && countsFailed !== countsKey,
     steps,
     first,
     setFirst: (f: First | null) => { if (f && activeOrgId) writeLocal(`${FIRST_KEY}.${activeOrgId}`, f); setFirstState(f); },

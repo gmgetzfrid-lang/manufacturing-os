@@ -27,9 +27,9 @@ Who: a crew member or contractor holding the printed package.
    drawings and other pages, each saying what's in now ("Blank", "Signed
    copy in, Dec 10"). Not sure? "Scan it to find out" reads the page's
    code. "None of these: add it as a new document" is at the bottom.
-4. Scan it with the camera or choose a file. The app outlines the page;
-   drag a dot if a corner is off, or an edge's middle dot if the page
-   bends. Color or black and white, it comes out flat on white paper.
+4. Scan it with the camera or choose a file. The app outlines the page:
+   "Drag a dot if a corner is off. Bent edge? Drag its middle dot."
+   Color or black and white, it comes out flat on white paper.
 5. Check it: it says what it goes in place of ("in place of the blank", or
    "in place of the signed copy in now; that one is kept"). Name and
    company, then "Send to the project team".

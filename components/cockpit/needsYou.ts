@@ -62,8 +62,10 @@ const LABELLED_KINDS = new Set([
   "review_due", "review_overdue", "review_requested", "review_invalidated", "review_signed", "review_complete",
   "ack_overdue", "owner_behind", "access_recert_due", "owner_assigned",
   "ack_requested", "deletion_requested", "markup_request", "package_return",
-  // "Seal rings: to be checked by Sun, Dec 14", "Delivered: Seal rings".
+  // "Seal rings: to be checked by Sun, Dec 14", "Received: Seal rings".
   "material_verify", "material_status",
+  // "Print again: WO 1001" reads "WO 1001" over "Print the package again".
+  "package_stale",
 ]);
 
 /** "KE-DDRT-26-0003 do stuff" → ["KE-DDRT-26-0003", "do stuff"]. */

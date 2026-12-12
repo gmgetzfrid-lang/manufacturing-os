@@ -17,7 +17,8 @@
 // download triggers immediately. All client-side (pdf-lib + qrcode).
 
 import { PDFDocument, StandardFonts, rgb, PDFFont, PDFPage } from "pdf-lib";
-import { drawQrPdf, pdfQrLook, qrCode, qrLevelFor } from "@/lib/brandQr";
+import { qrCode, qrLevelFor } from "@/lib/brandQr";
+import { drawQrPdf, pdfQrLook } from "@/lib/brandQrPdf";
 import { workspaceQrStyle } from "@/lib/workspaceQr";
 import { publicOrigin } from "@/lib/publicOrigin";
 import { assetHref } from "@/lib/equipmentIdentity";

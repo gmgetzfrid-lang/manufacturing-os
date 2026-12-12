@@ -25,7 +25,7 @@ import { openReturns, readPackagesAdmin, visiblePackages } from "@/lib/packageRe
 import { buildVerdict, cleanText, clientIp, crewGate, ipHash, networkBlocked, recordEvent, viewAllowed } from "@/lib/returnsGuard";
 import { EMPTY_KIT, KIT_KEY, type PackageKit } from "@/lib/woPackagesCore";
 import { buildPackageCore } from "@/lib/packageBuild";
-import { copyFingerprint, copyLink, keepCopy, keptCopy, serverDeps, viewCopyPath } from "@/lib/packageBuildServer";
+import { copyFingerprint, copyLink, keepCopy, keptCopy, readDrawingRows, serverDeps, viewCopyPath } from "@/lib/packageBuildServer";
 import { projectTypeOf } from "@/lib/projectType";
 import type { ScopeWO } from "@/lib/woIntake";
 
@@ -63,14 +63,15 @@ export async function POST(req: NextRequest) {
   const sender = `${name}, ${company}`;
   const refused = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: pkg.key, crew, code: body.crew, sender, origin: new URL(req.url).origin });
   if (refused) return no(refused.why, refused.status, { field: "crew" });
-  const limited = await buildVerdict(ip, link.id, link.project_id);
-  if (limited) return no(limited.why, limited.status);
-
-  const [{ data: kitRow }, { data: project }, { data: org }] = await Promise.all([
+  // The crew code has passed. The limit on openings and the reads the copy
+  // needs go side by side (nothing of the package is read before the code).
+  const [limited, { data: kitRow }, { data: project }, { data: org }] = await Promise.all([
+    buildVerdict(ip, link.id, link.project_id),
     supabaseAdmin.from("org_configurations").select("data").eq("org_id", link.org_id).eq("key", KIT_KEY).maybeSingle(),
     supabaseAdmin.from("projects").select("name, timezone, shift_times, setup_state").eq("id", link.project_id).eq("org_id", link.org_id).maybeSingle(),
     supabaseAdmin.from("orgs").select("name").eq("id", link.org_id).maybeSingle(),
   ]);
+  if (limited) return no(limited.why, limited.status);
   if (!project) return no("This project isn't there any more. Ask your project contact.", 404);
   const kit = { ...EMPTY_KIT, ...((kitRow?.data as PackageKit | null) ?? {}) } as PackageKit;
   const p = project as { name?: string | null; timezone?: string | null; shift_times?: Record<string, unknown> | null; setup_state?: Record<string, unknown> | null };
@@ -84,12 +85,15 @@ export async function POST(req: NextRequest) {
   const ev = { ip_hash: ip, org_id: link.org_id, project_id: link.project_id, link_id: link.id, package_key: pkg.key, sender };
 
   try {
-    const fp = await copyFingerprint({ orgId: link.org_id, projectId: link.project_id, pkg, kit, drawingIds, withRegister, keptMaterials, day });
+    // The drawings' library rows, read once: the fingerprint and a fresh
+    // build both judge a drawing from them.
+    const drawings = readDrawingRows(link.org_id, drawingIds);
+    const fp = await copyFingerprint({ orgId: link.org_id, projectId: link.project_id, pkg, kit, drawingIds, withRegister, keptMaterials, day, drawings });
     // Nothing in it has changed since the last phone asked: that copy.
     const kept = await keptCopy(path, fp);
     if (kept) {
-      await recordEvent({ ...ev, kind: "view", detail: "kept copy" });
-      return NextResponse.json({ ok: true, url: await copyLink(path, kept.name), name: kept.name, pages: kept.pages, builtAt: kept.builtAt, problems: kept.problems }, { headers: { "cache-control": "no-store" } });
+      const [keptUrl] = await Promise.all([copyLink(path, kept.name), recordEvent({ ...ev, kind: "view", detail: "kept copy" })]);
+      return NextResponse.json({ ok: true, url: keptUrl, name: kept.name, pages: kept.pages, builtAt: kept.builtAt, problems: kept.problems }, { headers: { "cache-control": "no-store" } });
     }
     const scope = (p.setup_state ?? {})["scope"] as { items?: ScopeWO[] } | undefined;
     const group = Array.isArray(scope?.items) ? scope!.items.filter((x) => pkg.wos.includes(x.wo)) : undefined;
@@ -97,12 +101,12 @@ export async function POST(req: NextRequest) {
       orgId: link.org_id, projectId: link.project_id, projectName: String(p.name ?? "Project"), workspace: String(org?.name ?? ""),
       pkg, kit, tz, who: { email: null }, group, projectType: projectTypeOf((p.shift_times ?? {})["projectType"], p.name),
       withQr: false, signed: false, copy: "view",
-    }, serverDeps(link.org_id, keptMaterials));
+    }, serverDeps(link.org_id, keptMaterials, { drawings: await drawings, wos: pkg.wos }));
     const builtAt = new Date().toISOString();
     const name = `${built.fileName.replace(/\.pdf$/i, "")} (view copy).pdf`;
     await keepCopy(path, built.pdf, fp, { pages: built.pages, problems: built.problems, builtAt, name });
-    await recordEvent({ ...ev, kind: "view", bytes: built.pdf.byteLength });
-    return NextResponse.json({ ok: true, url: await copyLink(path, name), name, pages: built.pages, builtAt, problems: built.problems.slice(0, 20) }, { headers: { "cache-control": "no-store" } });
+    const [url] = await Promise.all([copyLink(path, name), recordEvent({ ...ev, kind: "view", bytes: built.pdf.byteLength })]);
+    return NextResponse.json({ ok: true, url, name, pages: built.pages, builtAt, problems: built.problems.slice(0, 20) }, { headers: { "cache-control": "no-store" } });
   } catch (e) {
     console.error("[package-returns/view]", (e as Error).message);
     return no("The package couldn't be put together just now. Try again in a minute, or ask your project contact.", 503);

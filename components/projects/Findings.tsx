@@ -185,21 +185,6 @@ const SAVED_AS_LESSON = "Saved with the close-out's team lessons. It joins the L
 
 // ─── The fields ────────────────────────────────────────────────────
 
-function Chips<T extends string>({ value, options, word, onPick, name }: { value: T; options: readonly T[]; word: (t: T) => string; onPick: (t: T) => void; name: string }) {
-  return (
-    <div role="radiogroup" aria-label={name} className="flex flex-wrap gap-1.5">
-      {options.map((o) => (
-        <button key={o} type="button" role="radio" aria-checked={o === value} onClick={() => onPick(o)}
-          className={`min-h-[32px] rounded-lg border px-2.5 text-caption font-semibold ${o === value
-            ? "border-[var(--color-text)] bg-[var(--color-surface-2)] text-[var(--color-text)]"
-            : "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"}`}>
-          {word(o)}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 /** Type · Applies to (the equipment) · Topic · What happened · Next time. */
 /** What it is about (one or more categories) · What happened · Next time ·
  *  where it is kept: the job it was written on, its equipment, every event

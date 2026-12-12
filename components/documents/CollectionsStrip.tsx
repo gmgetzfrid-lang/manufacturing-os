@@ -60,7 +60,7 @@ export default function CollectionsStrip({
 }: CollectionsStripProps) {
   const [collections, setCollections] = useState<CuratedCollection[]>([]);
   const [itemsMap, setItemsMap] = useState<Record<string, string[]>>({});
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [openCollectionId, setOpenCollectionId] = useState<string | null>(null);

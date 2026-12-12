@@ -71,6 +71,42 @@ export async function seedBuiltinAnswerSkills(orgId: string, userId: string): Pr
   );
 }
 
+// The ask controls, the skill hint and the "how it learns" count all want
+// the same list, on every screen that has a question box. One read per
+// member and workspace serves them all for a few minutes; any change made
+// through this file forgets it, so the menu never shows a stale list.
+const sharedLists = new Map<string, { at: number; p: Promise<AnswerSkill[]> }>();
+const SHARED_FOR_MS = 5 * 60_000;
+
+/** Forget the shared lists (a skill was added, changed or removed). */
+export function forgetAnswerSkills(): void { sharedLists.clear(); }
+
+/** The workspace's skills this member can see, shared between the pieces
+ *  that ask. The built-ins are seeded only when one is missing from the
+ *  list, so the usual open is one read, not three calls in a row. */
+export async function answerSkillsShared(orgId: string): Promise<AnswerSkill[]> {
+  // The session is read from the browser, not asked of the server.
+  const { data } = await supabase.auth.getSession();
+  const uid = data.session?.user.id ?? "";
+  const key = `${orgId}|${uid}`;
+  const hit = sharedLists.get(key);
+  if (hit && Date.now() - hit.at < SHARED_FOR_MS) return hit.p;
+  const p = (async () => {
+    let list = await listAnswerSkills(orgId);
+    if (list && uid && BUILTIN_ANSWER_SKILLS.some((b) => !list!.some((s) => s.builtin_key === b.builtin_key))) {
+      // Seeding is background work: a failure only means the list shows
+      // what is already there.
+      await seedBuiltinAnswerSkills(orgId, uid).catch((e: unknown) => console.warn("[skills] seed failed", e));
+      list = await listAnswerSkills(orgId);
+    }
+    return list ?? [];
+  })();
+  sharedLists.set(key, { at: Date.now(), p });
+  // A read that failed is not kept: the next ask tries again.
+  p.catch(() => { if (sharedLists.get(key)?.p === p) sharedLists.delete(key); });
+  return p;
+}
+
 export async function createAnswerSkill(input: {
   orgId: string;
   name: string;
@@ -95,21 +131,25 @@ export async function createAnswerSkill(input: {
     created_by_name: input.userName ?? null,
   });
   if (error) throw new Error(error.message);
+  forgetAnswerSkills();
 }
 
 export async function setAnswerSkillEnabled(id: string, enabled: boolean): Promise<void> {
   const { error } = await supabase.from("answer_skills")
     .update({ enabled, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) throw new Error(error.message);
+  forgetAnswerSkills();
 }
 
 export async function setAnswerSkillVisibility(id: string, visibility: AnswerSkillVisibility): Promise<void> {
   const { error } = await supabase.from("answer_skills")
     .update({ visibility, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) throw new Error(error.message);
+  forgetAnswerSkills();
 }
 
 export async function deleteAnswerSkill(id: string): Promise<void> {
   const { error } = await supabase.from("answer_skills").delete().eq("id", id);
   if (error) throw new Error(error.message);
+  forgetAnswerSkills();
 }

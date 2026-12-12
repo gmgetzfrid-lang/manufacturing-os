@@ -10,7 +10,7 @@ import type { GraphNode, GraphEdge, GraphNodeType } from "@/lib/orgGraph";
 import type { MapRole } from "@/components/graph/graphTheme";
 import type { LitSev } from "@/components/graph/siteMapTypes";
 import { categoryOf } from "@/lib/estateTree";
-import { gapWhy, rulesFor, type AppliesRule, type Reach } from "@/lib/estate/reach";
+import { gapWhy, rulesFor, rulesByType, type AppliesRule, type Reach } from "@/lib/estate/reach";
 
 export { gapWhy };
 
@@ -491,14 +491,23 @@ export interface ReachFacts {
  *  (a code's section) or a whole library, with where it opens. */
 export interface Standard { subject: string; label: string; href: string; kind: "document" | "folder" | "library" }
 
+/** The folders by id and the rules by equipment type, built once where
+ *  many pieces of equipment are asked about (recordLines asks for every
+ *  piece on the map). */
+export interface StandardsIndex { folders: Map<string, { id: string; name: string; libraryId?: string }>; byType: Map<string, string[]> }
+export function standardsIndex(reach: ReachFacts): StandardsIndex {
+  return { folders: new Map((reach.folders ?? []).map((f) => [f.id, f])), byType: rulesByType(reach.rules ?? []) };
+}
+
 /** The standards that govern a piece of equipment, by its type, the most
  *  specific first (a document, then a section, then a library). A rule
  *  whose subject is gone is left out. */
-export function standardsFor(asset: GraphNode, byId: Map<string, GraphNode>, reach: ReachFacts): Standard[] {
+export function standardsFor(asset: GraphNode, byId: Map<string, GraphNode>, reach: ReachFacts, index?: StandardsIndex): Standard[] {
   if (!reach.rules?.length) return [];
-  const folders = new Map((reach.folders ?? []).map((f) => [f.id, f]));
+  // One card builds its own index; a caller with many pieces passes one.
+  const { folders, byType } = index ?? standardsIndex(reach);
   const out: Standard[] = [];
-  for (const subject of rulesFor(reach.rules, categoryOf(asset.label, asset.sub, asset.category))) {
+  for (const subject of rulesFor(byType, categoryOf(asset.label, asset.sub, asset.category))) {
     if (subject.startsWith("folder:")) {
       const f = folders.get(subject.slice(7));
       if (!f) continue;
@@ -531,6 +540,8 @@ export function reachLines(n: GraphNode, byId: Map<string, GraphNode>, reach: Re
 
 export function recordLines(nodes: GraphNode[], edges: GraphEdge[], facts: SiteFacts, now = Date.now(), reach: ReachFacts = {}): Map<string, string[]> {
   const byId = new Map(nodes.map((n) => [n.id, n]));
+  // Built once: every piece of equipment on the map asks which standards apply.
+  const stdIndex = standardsIndex(reach);
 
   const week = new Set(facts.week), drafts = new Set(facts.drafts), out = new Set(facts.out);
   const add = (m: Map<string, Set<string>>, k: string, v: string) => { const s = m.get(k); if (s) s.add(v); else m.set(k, new Set([v])); };
@@ -583,7 +594,7 @@ export function recordLines(nodes: GraphNode[], edges: GraphEdge[], facts: SiteF
       const area = areaOf.get(n.id);
       if (area) l.push(`In ${area}`);
       l.push(...over(docsOfAsset.get(n.id) ?? [], false));
-      const std = standardsFor(n, byId, reach);
+      const std = standardsFor(n, byId, reach, stdIndex);
       if (std.length) l.push(`${std.length.toLocaleString("en-US")} ${std.length === 1 ? "standard applies" : "standards apply"}`);
     } else if (n.type === "unit") {
       const eq = assetsOfArea.get(n.id) ?? new Set<string>();

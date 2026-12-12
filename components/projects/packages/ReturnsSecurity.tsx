@@ -10,6 +10,7 @@ import React, { useState } from "react";
 import { Check, ChevronRight, Copy, Lock, LockOpen, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import { appConfirm } from "@/components/providers/DialogProvider";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { sayError } from "@/components/projects/sayError";
 import { supabase } from "@/lib/supabase";
@@ -28,7 +29,11 @@ export default function ReturnsSecurity({ projectId, all, onClose }: { projectId
     const { data } = await supabase.auth.getSession();
     const res = await fetch("/api/package-returns/settings", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${data.session?.access_token ?? ""}` }, body: JSON.stringify({ projectId, ...body }) });
     const b = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!res.ok || !b?.ok) throw new Error(String(b?.error ?? `It didn't go through (HTTP ${res.status}).`));
+    if (!res.ok || !b?.ok) {
+      // The server's number is for whoever looks into it (the console), not for the screen.
+      if (!b?.error) console.warn("package-returns/settings answered", res.status);
+      throw new Error(String(b?.error ?? "It didn't go through. Try again."));
+    }
     return b;
   };
   const run = async (words: string, body: Record<string, unknown>, after?: (b: Record<string, unknown>) => void) => {
@@ -40,6 +45,17 @@ export default function ReturnsSecurity({ projectId, all, onClose }: { projectId
   const WORD: Record<string, string> = { send: "sent", bad_code: "bad or made-up codes", bad_crew_code: "wrong crew codes", bad_file: "files refused", limited: "over a limit", blocked: "blocked", bot: "robots" };
   const sum = (c: Record<string, number>) => Object.entries(c).map(([k, n]) => `${n} ${WORD[k] ?? k}`).join(" · ") || "nothing";
   const on = !!r.crew;
+  // A new code locks every crew out until they have it, and turning it off
+  // drops the only gate on a page with no login: both ask first. Turning the
+  // first code on locks nobody out, so it doesn't ask.
+  const newCode = async () => {
+    if (on && !(await appConfirm({ title: "Make a new crew code?", message: "The old one stops working at once. Crews need the new one.", confirmLabel: "Make a new code", tone: "danger" }))) return;
+    await run("code", { action: "crew-new" }, (b) => setShownCode(String(b.code)));
+  };
+  const codeOff = async () => {
+    if (!(await appConfirm({ title: "Turn the crew code off?", message: "Anyone with the printed QR can send without a code.", confirmLabel: "Turn it off", tone: "danger" }))) return;
+    await run("off", { action: "crew-off" }, () => setShownCode(null));
+  };
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     if (!shownCode) return;
@@ -78,8 +94,8 @@ export default function ReturnsSecurity({ projectId, all, onClose }: { projectId
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" loading={busy === "code"} disabled={!!busy} onClick={() => void run("code", { action: "crew-new" }, (b) => setShownCode(String(b.code)))}>{on ? "Make a new code" : "Turn on a crew code"}</Button>
-          {on && <Button variant="ghost" disabled={!!busy} onClick={() => void run("off", { action: "crew-off" }, () => setShownCode(null))}>Turn it off</Button>}
+          <Button variant="secondary" loading={busy === "code"} disabled={!!busy} onClick={() => void newCode()}>{on ? "Make a new code" : "Turn on a crew code"}</Button>
+          {on && <Button variant="ghost" disabled={!!busy} onClick={() => void codeOff()}>Turn it off</Button>}
         </div>
         {on && <p className="text-caption text-[var(--color-text-muted)]">A new code stops the old one at once. The app keeps only a fingerprint of it, so it can&apos;t show you the old one again.</p>}
       </section>

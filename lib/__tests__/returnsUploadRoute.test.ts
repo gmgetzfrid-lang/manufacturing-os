@@ -2,10 +2,14 @@
 // and what a robot, a guesser and a flood get.
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { PDFDocument } from "pdf-lib";
+import type { WoPackage } from "@/lib/woPackagesCore";
 
 type Row = Record<string, unknown>;
 const db: Record<string, Row[]> = {};
 const r2Puts: Array<{ Key: string; Body: Uint8Array; ContentType: string }> = [];
+// What the route leaves for after its answer (next/server's after()): kept
+// here and run by send(), since a test has no request for it to wait on.
+const afters: Array<() => unknown> = [];
 
 // A small stand-in for the database client: the calls the route makes.
 function table(name: string) {
@@ -38,6 +42,7 @@ function table(name: string) {
   return api;
 }
 vi.mock("@/lib/supabaseAdmin", () => ({ supabaseAdmin: { from: (t: string) => table(t), rpc: () => Promise.resolve({ data: null, error: null }) } }));
+vi.mock("next/server", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/server")>()), after: (task: () => unknown) => { afters.push(task); } }));
 vi.mock("@/lib/r2", () => ({ R2_BUCKET: "b", r2: { send: async (cmd: { input: { Key: string; Body: Uint8Array; ContentType: string } }) => { if (cmd.input.Body) r2Puts.push(cmd.input); return {}; } } }));
 
 const ORG = "11111111-1111-1111-1111-111111111111";
@@ -48,6 +53,7 @@ let code = "";
 function seed(returns: Row | undefined = undefined, status = "issued") {
   for (const k of Object.keys(db)) delete db[k];
   r2Puts.length = 0;
+  afters.length = 0;
   db.project_intake_links = [{ id: LINK, org_id: ORG, project_id: PROJECT, company_name: "Printed packages", expires_at: null, revoked_at: null, purpose: "package-returns" }];
   db.org_configurations = [{ org_id: ORG, key: `wo_packages:${PROJECT}`, updated_at: "2026-12-01T00:00:00Z", data: {
     ...(returns ? { returns } : {}),
@@ -60,13 +66,16 @@ async function pdfFile(): Promise<File> {
   const d = await PDFDocument.create(); d.addPage([612, 792]).drawText("Signed");
   return new File([await d.save() as BlobPart], "scan.pdf", { type: "application/pdf" });
 }
-async function send(ip: string, fields: Record<string, string | File | undefined>) {
+async function send(ip: string, fields: Record<string, string | File | undefined>, hold = false) {
   const { POST } = await import("@/app/api/package-returns/upload/route");
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) form.set(k, v);
   const req = new Request("http://test/api/package-returns/upload", { method: "POST", body: form, headers: { "x-real-ip": ip } });
   const res = await POST(req as never);
-  return { status: res.status, body: (await res.json()) as { ok?: boolean; error?: string; message?: string } };
+  const out = { status: res.status, body: (await res.json()) as { ok?: boolean; error?: string; message?: string } };
+  // What the route left for after its answer (the team's notice, the log row) runs now, unless the test holds it.
+  if (!hold) for (const task of afters.splice(0)) await task();
+  return out;
 }
 const pkgNow = () => ((db.org_configurations[0].data as Row).packages as Record<string, Row>)["400101"];
 const base = async () => ({ c: code, key: "400101", itemId: "f1", name: "Mike Ross", company: "Ancon", file: await pdfFile() });
@@ -128,13 +137,13 @@ describe("sending a scan from the QR", () => {
 
   it("a crew code being guessed: wrong codes refused, then that phone waits", async () => {
     const { hashCrewCode } = await import("@/lib/returnsGuard");
-    seed({ crew: { ...hashCrewCode("482913"), setAt: "2026-12-01" } });
+    seed({ crew: { ...hashCrewCode("604218"), setAt: "2026-12-01" } });
     for (let i = 0; i < 5; i++) expect((await send("10.0.0.5", { ...(await base()), crew: String(100000 + i) })).status).toBe(403);
-    const locked = await send("10.0.0.5", { ...(await base()), crew: "482913" });
+    const locked = await send("10.0.0.5", { ...(await base()), crew: "604218" });
     expect(locked.status).toBe(429);
     expect(locked.body.error).toMatch(/15 minutes/);
     // Another phone with the right code still gets through.
-    expect((await send("10.0.0.6", { ...(await base()), crew: "482913" })).status).toBe(200);
+    expect((await send("10.0.0.6", { ...(await base()), crew: "604218" })).status).toBe(200);
   });
 
   it("a flood from one phone is stopped after 10 sends in a few minutes", async () => {
@@ -142,5 +151,57 @@ describe("sending a scan from the QR", () => {
     for (let i = 0; i < 11; i++) last = (await send("10.0.0.7", await base())).status;
     expect(last).toBe(429);
     expect((pkgNow().pending as Row[]).length).toBe(10);
+  });
+
+  // A send as the page makes it now: with the phone's own id for it (one per file, the same on a retry).
+  const alex = async (sendId?: string) => ({ ...(await base()), name: "Alex", company: "Unit 100 crew", sendId });
+
+  it("the same send coming twice (a retry on weak signal) is kept once, and the team is told once", async () => {
+    const one = await alex("00000000-0000-4000-8000-000000000001");
+    expect((await send("10.0.0.8", one)).status).toBe(200);
+    const again = await send("10.0.0.8", one);
+    expect(again.status).toBe(200);
+    expect(again.body.ok).toBe(true);
+    expect(pkgNow().pending).toHaveLength(1);
+    expect((pkgNow().pending as Row[])[0]).toMatchObject({ sendId: one.sendId, from: { name: "Alex", company: "Unit 100 crew" } });
+    expect(r2Puts).toHaveLength(1);
+    // The bell rang for one send: the controller and the project's owner.
+    expect(db.notifications).toHaveLength(2);
+  });
+
+  it("no send id (a page loaded before this), or one that isn't an id: every send is its own, as before", async () => {
+    expect((await send("10.0.0.10", await alex())).status).toBe(200);
+    expect((await send("10.0.0.10", await alex())).status).toBe(200);
+    expect((await send("10.0.0.10", await alex("x"))).status).toBe(200);
+    expect((await send("10.0.0.10", await alex("x"))).status).toBe(200);
+    expect(pkgNow().pending).toHaveLength(4);
+    expect(r2Puts).toHaveLength(4);
+  });
+
+  it("a retry that lands after the team accepted the first one is still kept once", async () => {
+    const one = await alex("00000000-0000-4000-8000-000000000002");
+    expect((await send("10.0.0.11", one)).status).toBe(200);
+    const { acceptPending } = await import("@/lib/woPackagesCore");
+    const packages = (db.org_configurations[0].data as Row).packages as Record<string, Row>;
+    const waiting = (packages["400101"].pending as Row[])[0];
+    packages["400101"] = acceptPending(packages["400101"] as unknown as WoPackage, String(waiting.id), "Alex") as unknown as Row;
+    expect((packages["400101"].items as Row[])[0].signed).toMatchObject({ sendId: one.sendId });
+    const again = await send("10.0.0.11", one);
+    expect(again.status).toBe(200);
+    expect(again.body.ok).toBe(true);
+    expect(pkgNow().pending).toHaveLength(0);
+    expect(r2Puts).toHaveLength(1);
+  });
+
+  it("the phone's answer doesn't wait on the team's notice: the notice is written after it", async () => {
+    const r = await send("10.0.0.12", await alex("00000000-0000-4000-8000-000000000003"), true);
+    expect(r.status).toBe(200);
+    expect(r.body.message).toMatch(/waiting for the project team/);
+    expect(pkgNow().pending).toHaveLength(1);
+    // Answered, and nothing has been written for the team yet.
+    expect(db.notifications ?? []).toHaveLength(0);
+    expect(afters).toHaveLength(1);
+    for (const task of afters.splice(0)) await task();
+    expect(db.notifications).toHaveLength(2);
   });
 });

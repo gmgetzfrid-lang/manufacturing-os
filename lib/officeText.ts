@@ -161,7 +161,7 @@ export function sharedStrings(xml: string): string[] {
 
 /** One worksheet as rows of " | "-separated cells, empty cells kept so the
  *  columns line up under their headers. Exported for tests. */
-export function sheetXmlToRows(xml: string, strings: string[], maxRows = MAX_SHEET_ROWS): string[] {
+export function sheetXmlToRows(xml: string, strings: string[], maxRows = MAX_SHEET_ROWS, formats: CellFormats | null = null): string[] {
   const rows: string[] = [];
   // An empty row can be written <row r="3"/>: matched on its own first, so it
   // never swallows the row after it.
@@ -184,7 +184,13 @@ export function sheetXmlToRows(xml: string, strings: string[], maxRows = MAX_SHE
       if (type === "s") text = v !== undefined ? strings[Number(v)] ?? "" : "";
       else if (type === "inlineStr") text = runText(body);
       else if (type === "b") text = v === "1" ? "TRUE" : v === "0" ? "FALSE" : "";
-      else text = v !== undefined ? decodeXml(v) : "";
+      else {
+        text = v !== undefined ? decodeXml(v) : "";
+        // A date or a percent is stored as a bare number; say it the way
+        // the sheet shows it, so 45992 reads as a date.
+        const kind = formats && type === "n" && text ? formats.kinds[Number(/\bs="(\d+)"/.exec(attrs)?.[1] ?? -1)] : undefined;
+        if (kind) text = shownNumber(text, kind, formats!.date1904);
+      }
       text = text.replace(/\s+/g, " ").trim();
       while (cells.length < col) cells.push("");
       cells[col] = text;
@@ -196,21 +202,115 @@ export function sheetXmlToRows(xml: string, strings: string[], maxRows = MAX_SHE
   return rows;
 }
 
+type NumberKind = "date" | "datetime" | "time" | "percent";
+/** How each cell style shows its number (index = the cell's s="n"). */
+export interface CellFormats { kinds: Array<NumberKind | undefined>; date1904: boolean }
+
+/** A number format as a kind we rewrite, or undefined for a plain number. */
+function numberKind(id: number, code: string | undefined): NumberKind | undefined {
+  if (code === undefined) {
+    if (id === 9 || id === 10) return "percent";
+    if (id >= 14 && id <= 17) return "date";
+    // 46 is [h]:mm:ss, a count of hours and not a time of day: it stays the stored number.
+    if ((id >= 18 && id <= 21) || id === 45 || id === 47) return "time";
+    if (id === 22) return "datetime";
+    return undefined;
+  }
+  // Elapsed time ([h]:mm, [mm]:ss) counts hours or minutes and is not a time
+  // of day: it stays the stored number.
+  if (/\[(?:h+|m+|s+)\]/i.test(code.replace(/"[^"]*"/g, ""))) return undefined;
+  // Quoted words, [colors] and escaped characters are not format letters.
+  const bare = code.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "").replace(/\\./g, "");
+  if (/general/i.test(bare)) return undefined;
+  const day = /[yd]/i.test(bare);
+  const clock = /[hs]|am\/pm/i.test(bare);
+  if (day || /m/i.test(bare)) return day && clock ? "datetime" : day || !clock ? "date" : "time";
+  if (clock) return "time";
+  if (bare.includes("%")) return "percent";
+  return undefined;
+}
+
+/** xl/styles.xml (and the workbook's date system) as a style-to-kind list.
+ *  Exported for tests. */
+export function cellFormats(stylesXml: string, workbookXml = ""): CellFormats {
+  const custom = new Map<number, string>();
+  for (const m of stylesXml.matchAll(/<numFmt\b([^>]*)\/?>/g)) {
+    const id = Number(/\bnumFmtId="(\d+)"/.exec(m[1])?.[1] ?? NaN);
+    const code = /\bformatCode="([^"]*)"/.exec(m[1])?.[1];
+    if (Number.isFinite(id) && code !== undefined) custom.set(id, decodeXml(code));
+  }
+  const xfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml)?.[1] ?? "";
+  const kinds = [...xfs.matchAll(/<xf\b([^>]*)\/?>/g)].map((m) => {
+    const id = Number(/\bnumFmtId="(\d+)"/.exec(m[1])?.[1] ?? 0);
+    return numberKind(id, custom.get(id));
+  });
+  return { kinds, date1904: /<workbookPr\b[^>]*\bdate1904="(?:1|true)"/.test(workbookXml) };
+}
+
+const two = (n: number) => String(n).padStart(2, "0");
+/** A stored number the way its format shows it: a date, a time, a percent. */
+function shownNumber(raw: string, kind: NumberKind, date1904: boolean): string {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return raw;
+  if (kind === "percent") return `${Number((n * 100).toFixed(4))}%`;
+  if (n < 0 || n > 2_958_465) return raw;
+  // Whole seconds since the sheet's day zero (float noise rounded away).
+  const secs = Math.round(n * 86_400);
+  const d = new Date(Date.UTC(date1904 ? 1904 : 1899, date1904 ? 0 : 11, date1904 ? 1 : 30) + secs * 1000);
+  const date = `${d.getUTCFullYear()}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`;
+  const h = d.getUTCHours();
+  const clock = `${h % 12 === 0 ? 12 : h % 12}:${two(d.getUTCMinutes())}${d.getUTCSeconds() ? `:${two(d.getUTCSeconds())}` : ""} ${h < 12 ? "AM" : "PM"}`;
+  if (kind === "time") return n < 1 ? clock : `${date} ${clock}`;
+  if (kind === "date") return secs % 86_400 === 0 || n >= 1 ? date : clock;
+  return secs % 86_400 === 0 ? date : `${date} ${clock}`;
+}
+
 export interface OfficeText {
   text: string;
   /** Pages, slides or sheets the file has. */
   parts: number;
   /** How many of them had words. */
   partsWithText: number;
+  /** What was left out, in plain words, when something was. */
+  cut?: string;
 }
 
-/** Word (.docx): the body, then footnotes if any. */
+/** The numbered parts of one kind ("word/header1.xml", "word/header2.xml"…),
+ *  in number order. */
+function numbered(zip: JSZip, re: RegExp): string[] {
+  return Object.keys(zip.files)
+    .map((n) => re.exec(n))
+    .filter((m): m is RegExpExecArray => !!m)
+    .sort((a, b) => Number(a[1] || 0) - Number(b[1] || 0))
+    .map((m) => m[0]);
+}
+
+/** Word (.docx): the page headers (where the document number and revision
+ *  usually sit), the body, then footnotes, endnotes, page footers and
+ *  comments, each under its own label. */
 export async function readDocx(bytes: Uint8Array): Promise<OfficeText> {
   const zip = await JSZip.loadAsync(bytes);
   const body = await part(zip, "word/document.xml");
   if (body === null) throw new Error("not a Word file");
-  const notes = await part(zip, "word/footnotes.xml");
-  const text = [docxXmlToText(body), notes ? docxXmlToText(notes) : ""].filter(Boolean).join("\n\n--- footnotes ---\n");
+  const read = async (name: string) => { const x = await part(zip, name); return x ? docxXmlToText(x) : ""; };
+  // A file often repeats one header on first, odd and even pages: said once.
+  const each = async (re: RegExp) => {
+    const seen = new Set<string>();
+    for (const name of numbered(zip, re)) { const t = await read(name); if (t) seen.add(t); }
+    return [...seen].join("\n");
+  };
+  const header = await each(/^word\/header(\d*)\.xml$/);
+  const footer = await each(/^word\/footer(\d*)\.xml$/);
+  const sections: Array<[string, string]> = [
+    ["footnotes", await read("word/footnotes.xml")],
+    ["endnotes", await read("word/endnotes.xml")],
+    ["page footer", footer],
+    ["comments", await read("word/comments.xml")],
+  ];
+  const text = [
+    header ? `--- page header ---\n${header}\n\n--- body ---\n${docxXmlToText(body)}` : docxXmlToText(body),
+    ...sections.filter(([, t]) => t).map(([label, t]) => `--- ${label} ---\n${t}`),
+  ].filter(Boolean).join("\n\n");
   return { text, parts: 1, partsWithText: text.trim() ? 1 : 0 };
 }
 
@@ -226,7 +326,14 @@ export async function readPptx(bytes: Uint8Array): Promise<OfficeText> {
   let withText = 0;
   for (const m of slides) {
     const xml = await part(zip, m[0]);
-    const t = xml ? slideXmlToText(xml) : "";
+    let t = xml ? slideXmlToText(xml) : "";
+    // The speaker's notes for this slide, found through the slide's links.
+    const rels = (await part(zip, `ppt/slides/_rels/slide${m[1]}.xml.rels`)) ?? "";
+    const target = /\bTarget="[^"]*?(notesSlides\/notesSlide\d+\.xml)"/.exec(rels)?.[1];
+    const notesXml = target ? await part(zip, `ppt/${target}`) : null;
+    // A notes page repeats the slide number as its own line: not a note.
+    const notes = notesXml ? slideXmlToText(notesXml).split("\n").filter((l) => !/^\d{1,4}$/.test(l.trim())).join("\n").trim() : "";
+    if (notes) t = `${t}${t ? "\n" : ""}[speaker notes]\n${notes}`;
     if (t) { withText++; out.push(`--- slide ${m[1]} ---\n${t}`); }
   }
   return { text: out.join("\n"), parts: slides.length, partsWithText: withText };
@@ -242,6 +349,9 @@ export async function readXlsx(bytes: Uint8Array): Promise<OfficeText> {
   for (const m of rels.matchAll(/<Relationship\b[^>]*?\bId="([^"]+)"[^>]*?\bTarget="([^"]+)"/g)) target.set(m[1], m[2]);
   for (const m of rels.matchAll(/<Relationship\b[^>]*?\bTarget="([^"]+)"[^>]*?\bId="([^"]+)"/g)) if (!target.has(m[2])) target.set(m[2], m[1]);
   const strings = sharedStrings((await part(zip, "xl/sharedStrings.xml")) ?? "");
+  const styles = await part(zip, "xl/styles.xml");
+  const formats = styles ? cellFormats(styles, wb) : null;
+  const cutSheets: string[] = [];
   const sheets = [...wb.matchAll(/<sheet\b([^>]*)\/?>/g)].map((m) => ({
     name: decodeXml(/\bname="([^"]*)"/.exec(m[1])?.[1] ?? "Sheet"),
     rid: /\br:id="([^"]+)"/.exec(m[1])?.[1] ?? "",
@@ -254,12 +364,18 @@ export async function readXlsx(bytes: Uint8Array): Promise<OfficeText> {
     path = path.startsWith("/") ? path.slice(1) : `xl/${path.replace(/^\.\//, "")}`;
     const xml = await part(zip, path);
     if (!xml) continue;
-    const rows = sheetXmlToRows(xml, strings);
+    // One row past the limit tells a sheet that was cut from one that just fits.
+    const rows = sheetXmlToRows(xml, strings, MAX_SHEET_ROWS + 1, formats);
     if (rows.length === 0) continue;
+    const more = rows.length > MAX_SHEET_ROWS;
+    if (more) { rows.pop(); cutSheets.push(s.name); }
     withText++;
-    out.push(`--- sheet ${s.name} ---\n${rows.join("\n")}${rows.length >= MAX_SHEET_ROWS ? "\n[… more rows not read]" : ""}`);
+    out.push(`--- sheet ${s.name} ---\n${rows.join("\n")}${more ? "\n[… more rows not read]" : ""}`);
   }
-  return { text: out.join("\n"), parts: sheets.length, partsWithText: withText };
+  const limit = MAX_SHEET_ROWS.toLocaleString("en-US");
+  const cut = cutSheets.length === 0 ? undefined
+    : `rows after ${limit} not read on ${cutSheets.length === 1 ? `sheet ${cutSheets[0]}` : `${cutSheets.length} sheets (${cutSheets.slice(0, 3).join(", ")}${cutSheets.length > 3 ? ", …" : ""})`}`;
+  return { text: out.join("\n"), parts: sheets.length, partsWithText: withText, ...(cut ? { cut } : {}) };
 }
 
 /** Which reader a file needs, by name and type. null = not one we read. */

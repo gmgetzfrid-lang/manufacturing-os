@@ -6,32 +6,40 @@
 // in the viewer (Accept or Reject there). Read from the packages
 // themselves, so it says what's really waiting, whoever was told.
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PackageCheck } from "lucide-react";
 import { heroPrimary, heroQuiet } from "@/components/ui/PageHero";
-import { loadPackages, PACKAGES_CHANGED, type PendingReturn } from "@/lib/woPackages";
+import { loadPackages, packagesKept, PACKAGES_CHANGED, type PendingReturn, type ProjectPackages } from "@/lib/woPackages";
+import { lastLoaded } from "@/lib/warmLoads";
 
 export interface ScanWaiting { key: string; wos: string[]; equipment: string; x: PendingReturn }
 
 /** Every scan waiting on this project's packages, oldest first (the one
  *  that's waited longest is the one to open). Empty for someone who
  *  can't accept them. */
+function waitingIn(all: ProjectPackages | null | undefined): ScanWaiting[] {
+  const out: ScanWaiting[] = [];
+  for (const p of Object.values(all?.packages ?? {})) {
+    if (!p || p.status === "filed") continue;
+    for (const x of p.pending ?? []) out.push({ key: p.key, wos: p.wos ?? [], equipment: p.equipment ?? "", x });
+  }
+  return out.sort((a, b) => a.x.at.localeCompare(b.x.at));
+}
+
 export function useScansToReview(orgId: string | null | undefined, projectId: string | null | undefined, enabled: boolean): ScanWaiting[] {
-  const [scans, setScans] = useState<ScanWaiting[]>([]);
+  const [got, setGot] = useState<{ key: string; scans: ScanWaiting[] } | null>(null);
+  const key = enabled && orgId && projectId ? packagesKept(orgId, projectId) : null;
+  // The packages read earlier in this sign-in say what was waiting, at once
+  // (the card doesn't land late above the tabs); read afresh below.
+  const before = useMemo(() => (key ? waitingIn(lastLoaded<ProjectPackages>(key)) : []), [key]);
   useEffect(() => {
     if (!enabled || !orgId || !projectId) return;
     let live = true;
+    const k = packagesKept(orgId, projectId);
     const load = () => {
       void loadPackages(orgId, projectId).then((all) => {
-        if (!live) return;
-        const out: ScanWaiting[] = [];
-        for (const p of Object.values(all.packages ?? {})) {
-          if (!p || p.status === "filed") continue;
-          for (const x of p.pending ?? []) out.push({ key: p.key, wos: p.wos ?? [], equipment: p.equipment ?? "", x });
-        }
-        out.sort((a, b) => a.x.at.localeCompare(b.x.at));
-        setScans(out);
+        if (live) setGot({ key: k, scans: waitingIn(all) });
       }, () => undefined);
     };
     load();
@@ -42,7 +50,7 @@ export function useScansToReview(orgId: string | null | undefined, projectId: st
     document.addEventListener("visibilitychange", seen);
     return () => { live = false; window.removeEventListener(PACKAGES_CHANGED, on); document.removeEventListener("visibilitychange", seen); };
   }, [orgId, projectId, enabled]);
-  return enabled ? scans : [];
+  return !key ? [] : got && got.key === key ? got.scans : before;
 }
 
 /** The address that opens one waiting scan in its package. */
@@ -51,7 +59,7 @@ export const scanHref = (projectId: string, s: ScanWaiting) =>
 
 const timeOf = (iso: string, tz?: string) => new Date(iso).toLocaleString("en-US", { timeZone: tz, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const woOf = (s: ScanWaiting) => (s.wos.length ? `WO ${s.wos.join(", ")}` : s.equipment);
-const what = (s: ScanWaiting) => (s.x.itemId === "add" ? `New pages: ${s.x.title}` : `Signed ${s.x.title}`);
+const what = (s: ScanWaiting) => (s.x.itemId === "add" ? `New document: ${s.x.title}` : `Signed ${s.x.title}`);
 
 export default function ScansToReviewCard({ scans, projectId, tz, accent, className = "" }: {
   scans: ScanWaiting[]; projectId: string; tz?: string;

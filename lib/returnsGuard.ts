@@ -26,7 +26,7 @@ import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from 
 import { PDFArray, PDFBool, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef, PDFStream, type PDFPage } from "pdf-lib";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { emailEventFor } from "@/lib/emailPrefs";
-import { emailUrl } from "@/lib/emailUrl";
+import { sendNotices } from "@/lib/notify/sendNotices";
 import type { ReturnsSettings } from "@/lib/woPackagesCore";
 
 export const LIMITS = {
@@ -312,9 +312,9 @@ export interface Refusal { why: string; status: number; kind: "blocked" | "limit
 /** Whether one more send of `bytes` may go in, given the counts. */
 export function sendVerdict(t: Tallies, bytes: number): Refusal | null {
   if (t.ipBad1h >= LIMITS.badPerIpHour) return { why: "Too many failed tries from this network. Try again in an hour.", status: 429, kind: "blocked" };
-  if (t.ipSends10m >= LIMITS.ipSends10m) return { why: "Too many sends from this phone in a few minutes. Wait 10 minutes and try again.", status: 429, kind: "limited" };
-  if (t.ipSendsDay >= LIMITS.ipSendsDay) return { why: "This phone has sent the most it can today. Ask your project contact if more need to come in.", status: 429, kind: "limited" };
-  if (t.ipBytesDay + bytes > LIMITS.ipBytesDay) return { why: "This phone has sent the most it can today (by size). Ask your project contact.", status: 429, kind: "limited" };
+  if (t.ipSends10m >= LIMITS.ipSends10m) return { why: "Too many sends from this network in a few minutes. Wait 10 minutes and try again.", status: 429, kind: "limited" };
+  if (t.ipSendsDay >= LIMITS.ipSendsDay) return { why: "This network has sent the most it can today. Ask your project contact if more need to come in.", status: 429, kind: "limited" };
+  if (t.ipBytesDay + bytes > LIMITS.ipBytesDay) return { why: "This network has sent the most it can today (by size). Ask your project contact.", status: 429, kind: "limited" };
   if (t.linkSends1h >= LIMITS.linkSendsHour || t.linkSendsDay >= LIMITS.linkSendsDay) return { why: "This sheet's QR has had too many sends. It's paused for now; the project team has been told.", status: 429, kind: "limited", flood: true };
   if (t.projectBytesDay + bytes > LIMITS.projectBytesDay) return { why: "This project has taken the most it can today. The project team has been told.", status: 429, kind: "limited", flood: true };
   if (t.pending >= LIMITS.pendingPerPackage) return { why: `This package has ${t.pending} scans waiting for the project team to review. Ask them to review before sending more.`, status: 429, kind: "limited" };
@@ -348,6 +348,55 @@ export async function crewTallies(ip: string, projectId: string): Promise<{ ip15
   return { ip15m: a.n, project1h: b.n };
 }
 
+// ── The crew code's lock ─────────────────────────────────────────────
+// Tries fired together used to all read the same count, so all of them
+// were checked and the lock never closed. With the database function
+// package_crew_try (20261212_package_crew_try.sql) each try is counted and
+// written down in one step, one at a time for a project, before its code is
+// looked at. Until that SQL is run, the older path below still works.
+
+let noCrewFn = false;
+/** When each project's team was last told its code is locked (this server). */
+const crewTold = new Map<string, number>();
+const CREW_TOLD = "crew code locked: team told";
+type CrewAsk = { ip: string; orgId: string; projectId: string; linkId: string; packageKey?: string | null; sender?: string | null; origin?: string };
+interface CrewTry { ok: boolean; id: number | null; why: "ip" | "project" | null; busy: boolean; tell: boolean }
+
+/** One try, counted by the database. Null: the function isn't there (or the
+ *  log's table isn't), so the older path judges it. With `wrongId`: that
+ *  try's code was wrong, and its row is kept as a wrong try. */
+async function crewTry(a: CrewAsk, wrongId?: number): Promise<CrewTry | null> {
+  if (noCrewFn || noTable) return null;
+  try {
+    const { data, error } = await supabaseAdmin.rpc("package_crew_try", {
+      p_ip: a.ip, p_org: a.orgId, p_project: a.projectId, p_link: a.linkId, p_package: a.packageKey ?? null, p_sender: a.sender ?? null,
+      p_ip_limit: LIMITS.crewTriesPerIp15m, p_project_limit: LIMITS.crewTriesPerProjectHour, ...(wrongId != null ? { p_wrong_id: wrongId } : {}),
+    });
+    if (error) {
+      if (error.code === "PGRST202" || error.code === "42883" || /package_crew_try/.test(error.message ?? "")) noCrewFn = true;
+      return null;
+    }
+    const d = data as Partial<CrewTry> | null;
+    if (!d || typeof d.ok !== "boolean") return null;
+    return { ok: d.ok, id: typeof d.id === "number" ? d.id : null, why: d.why === "ip" || d.why === "project" ? d.why : null, busy: d.busy === true, tell: d.tell === true };
+  } catch { return null; }
+}
+
+/** The older path's notice: once an hour for a project, however many tries are refused. */
+async function tellCrewLockOnce(a: CrewAsk): Promise<void> {
+  if (Date.now() - (crewTold.get(a.projectId) ?? 0) < HOUR) return;
+  if (crewTold.size > 5000) crewTold.clear();
+  crewTold.set(a.projectId, Date.now());
+  // Another server may have told them already: the log says so.
+  if (!noTable) {
+    const { count, error } = await supabaseAdmin.from("package_return_events").select("id", { count: "exact", head: true })
+      .eq("project_id", a.projectId).eq("kind", "blocked").eq("detail", CREW_TOLD).gte("created_at", new Date(Date.now() - HOUR).toISOString());
+    if (!error && (count ?? 0) > 0) return;
+  }
+  await recordEvent({ ip_hash: a.ip, org_id: a.orgId, project_id: a.projectId, link_id: a.linkId, package_key: a.packageKey ?? null, kind: "blocked", sender: a.sender ?? null, detail: CREW_TOLD });
+  await tellCrewLock(a);
+}
+
 /** The crew code, when the project asks for one. Every step past the first
  *  look goes through it (the page's Continue, a send, the latest package, a
  *  blank to fill in), and every wrong try counts: 5 from one network waits
@@ -360,19 +409,58 @@ export async function crewGate(a: {
   origin?: string;
 }): Promise<{ why: string; status: number } | null> {
   if (!a.crew) return null;
+  const wrong = { why: "That crew code isn't right. Ask your project contact for it.", status: 403 };
+  // Counted and written down by the database first, one try at a time for
+  // the project, then the code is looked at. A crew all opening at the start
+  // of a shift can meet each other's tries still being checked: those wait
+  // a moment and go again, and are never told to wait 15 minutes.
+  let tried = await crewTry(a);
+  for (let again = 0; tried && !tried.ok && tried.busy && again < 2; again += 1) {
+    await new Promise((r) => setTimeout(r, 350));
+    tried = await crewTry(a);
+  }
+  if (tried) {
+    if (!tried.ok) {
+      if (tried.tell) await tellCrewLock(a);
+      if (tried.busy) return { why: "A lot of people are opening this at once. Wait a few seconds and try again.", status: 429 };
+      const said = tried.why === "project" ? crewVerdict(0, LIMITS.crewTriesPerProjectHour) : crewVerdict(LIMITS.crewTriesPerIp15m, 0);
+      return said ? { why: said.why, status: said.status } : wrong;
+    }
+    if (crewCodeMatches(a.code, a.crew)) {
+      // Right: its row goes, so a crew's own tries never count against it.
+      if (tried.id !== null) await supabaseAdmin.from("package_return_events").delete().eq("id", tried.id).then(() => undefined, () => undefined);
+      return null;
+    }
+    const marked = tried.id !== null ? await crewTry(a, tried.id) : null;
+    // The mark didn't land: the wrong try is still written down.
+    if (!marked) await recordEvent({ ip_hash: a.ip, org_id: a.orgId, project_id: a.projectId, link_id: a.linkId, package_key: a.packageKey ?? null, kind: "bad_crew_code", sender: a.sender ?? null });
+    if (marked?.tell) await tellCrewLock(a);
+    return wrong;
+  }
+  // The older path (the SQL not run yet): count, look, then write it down.
   const t = await crewTallies(a.ip, a.projectId);
   const locked = crewVerdict(t.ip15m, t.project1h);
-  if (locked) return { why: locked.why, status: locked.status };
+  if (locked) {
+    // Refused at the project's lock: the team is told (once an hour), even
+    // when a burst jumped past the count that used to tell them.
+    if (locked.flood) await tellCrewLockOnce(a);
+    return { why: locked.why, status: locked.status };
+  }
   if (crewCodeMatches(a.code, a.crew)) return null;
   await recordEvent({ ip_hash: a.ip, org_id: a.orgId, project_id: a.projectId, link_id: a.linkId, package_key: a.packageKey ?? null, kind: "bad_crew_code", sender: a.sender ?? null });
-  if (t.project1h + 1 === LIMITS.crewTriesPerProjectHour) {
+  if (t.project1h + 1 >= LIMITS.crewTriesPerProjectHour) await tellCrewLockOnce(a);
+  return wrong;
+}
+
+/** The team is told the crew code is locked. The lock holds whether or not this goes out. */
+async function tellCrewLock(a: CrewAsk): Promise<void> {
+  try {
     await tellTeam(a.orgId, a.projectId, {
       kind: "package_return_abuse", title: "Someone is guessing your crew code",
       body: `${LIMITS.crewTriesPerProjectHour} wrong crew codes in the last hour. The code is locked for an hour. If it isn't your crews, make a new code (the Plan tab, Packages, then ⋯ and QR security).`,
       link: `/projects/${a.projectId}?tab=plan`, actor: a.sender ?? undefined, origin: a.origin,
     });
-  }
-  return { why: "That crew code isn't right. Ask your project contact for it.", status: 403 };
+  } catch { /* the lock holds either way; the next hour's refused try tells them */ }
 }
 
 /** Whether the latest package may be built for one more phone now. */
@@ -413,49 +501,40 @@ export async function teamOf(orgId: string, projectId: string): Promise<{ uids: 
 export async function tellTeam(orgId: string, projectId: string, n: { kind: string; title: string; body: string; link: string; actor?: string; metadata?: Record<string, unknown>; origin?: string }): Promise<void> {
   const { uids } = await teamOf(orgId, projectId);
   if (!uids.length) return;
-  await supabaseAdmin.from("notifications").insert(uids.map((uid) => ({
-    org_id: orgId, user_id: uid, kind: n.kind, title: n.title, body: n.body, link: n.link,
-    resource_type: "project", resource_id: projectId, actor_name: n.actor ?? null, metadata: n.metadata ?? {},
-  }))).then(() => undefined, () => undefined);
-  await emailTeam(orgId, projectId, uids, n).catch(() => undefined);
+  // The bell, and email for what needs the team (lib/emailPrefs), through
+  // the one sender (lib/notify/sendNotices): one email per person per
+  // package in PACKAGE_EMAIL_QUIET_MS, sent at once. The email sender
+  // checks each person's own settings.
+  const packageKey = typeof n.metadata?.packageKey === "string" ? n.metadata.packageKey : "";
+  const sent = await sendNotices({
+    db: supabaseAdmin,
+    rows: uids.map((uid) => ({
+      org_id: orgId, user_id: uid, kind: n.kind, title: n.title, body: n.body, link: n.link,
+      resource_type: "project", resource_id: projectId, actor_name: n.actor ?? null, metadata: n.metadata ?? {},
+    })),
+    emailOf: emailEventFor(n.kind) ? teamEmails(orgId, uids) : () => null,
+    mailFor: (_row, plain) => plain && { ...plain, metadata: { packageKey, kind: n.kind } },
+    mailAnyway: true, quietMs: PACKAGE_EMAIL_QUIET_MS, quietBy: "packageKey", origin: n.origin,
+    // Sent now, not at the next maintenance run. Waited for (a few seconds
+    // at most): a call left running is cut off when the function ends.
+    kick: async () => {
+      const secret = process.env.CRON_SECRET;
+      if (secret && n.origin) await fetch(`${n.origin}/api/notifications/send-queued`, { method: "POST", headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(8_000) }).catch(() => undefined);
+    },
+  });
+  await sent.mail;
 }
 
 /** How long one package's emails wait after the last: a crew sending a
  *  stack of forms is one email, not one a page. */
 export const PACKAGE_EMAIL_QUIET_MS = 15 * 60_000;
 
-/** The team hears by email too, for what needs them (lib/emailPrefs): one
- *  email per person per package in PACKAGE_EMAIL_QUIET_MS, sent at once.
- *  The sender checks each person's own settings. */
-async function emailTeam(orgId: string, projectId: string, uids: string[], n: { kind: string; title: string; body: string; link: string; metadata?: Record<string, unknown>; origin?: string }): Promise<void> {
-  const ev = emailEventFor(n.kind);
-  if (!ev) return;
-  const pkg = typeof n.metadata?.packageKey === "string" ? n.metadata.packageKey : "";
-  const [{ data: people }, { data: recent }] = await Promise.all([
-    supabaseAdmin.from("org_members").select("uid, email").eq("org_id", orgId).eq("status", "active").in("uid", uids),
-    supabaseAdmin.from("email_notifications").select("to_user_id, metadata").in("to_user_id", uids).eq("event_type", ev).eq("resource_id", projectId)
-      .gte("created_at", new Date(Date.now() - PACKAGE_EMAIL_QUIET_MS).toISOString()),
-  ]);
-  const told = new Set(((recent ?? []) as Array<{ to_user_id: string; metadata: Record<string, unknown> | null }>)
-    .filter((r) => (r.metadata?.packageKey ?? "") === pkg).map((r) => r.to_user_id));
-  const url = emailLink(n.link, n.origin);
-  const rows = ((people ?? []) as Array<{ uid: string; email: string | null }>)
-    .filter((p) => p.email?.trim() && !told.has(p.uid))
-    .map((p) => ({
-      org_id: orgId, to_user_id: p.uid, to_email: p.email!.trim(), subject: n.title,
-      body_text: `${n.body}\n\nOpen it: ${url}`, resource_type: "project", resource_id: projectId,
-      event_type: ev, status: "queued", metadata: { packageKey: pkg, kind: n.kind },
-    }));
-  if (!rows.length) return;
-  const { error } = await supabaseAdmin.from("email_notifications").insert(rows);
-  if (error) return;
-  // Sent now, not at the next maintenance run.
-  const secret = process.env.CRON_SECRET;
-  if (secret && n.origin) void fetch(`${n.origin}/api/notifications/send-queued`, { method: "POST", headers: { Authorization: `Bearer ${secret}` } }).catch(() => undefined);
+/** The team's email addresses, by person (nobody's when they can't be read). */
+async function teamEmails(orgId: string, uids: string[]): Promise<(uid: string) => string | null> {
+  try {
+    const { data } = await supabaseAdmin.from("org_members").select("uid, email").eq("org_id", orgId).eq("status", "active").in("uid", uids);
+    const by = new Map(((data ?? []) as Array<{ uid: string; email: string | null }>).map((p) => [p.uid, (p.email ?? "").trim()] as const));
+    return (uid) => by.get(uid) || null;
+  } catch { return () => null; }
 }
 
-/** The full address for an email: the site's own, else the request's. */
-function emailLink(path: string, origin?: string): string {
-  const url = emailUrl(path);
-  return /^https?:\/\//i.test(url) || !origin ? url : `${origin.replace(/\/+$/, "")}${url}`;
-}

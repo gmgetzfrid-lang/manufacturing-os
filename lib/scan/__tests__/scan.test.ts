@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { PDFDocument } from "pdf-lib";
 import { applyH, homography, insetQuad, orderQuad, outputSize, type Pt, type Quad } from "../geometry";
 import { findPage } from "../detect";
-import { type ImageDataLike, toColor, toDocument, warp } from "../enhance";
+import { type ImageDataLike, toColor, toDocument, toPhoto, warp } from "../enhance";
 import { pagesToPdf } from "../toPdf";
 
 /** An RGBA image painted by a function of (x, y). */
@@ -174,6 +174,49 @@ describe("toColor", () => {
     expect(Math.abs(g - b)).toBeLessThan(10);
     expect(r).toBeGreaterThan(220);
   });
+});
+
+describe("toPhoto (As shot)", () => {
+  // A white page with a picture set into it: a smooth ramp from dark to
+  // light, with a fine checker texture on top.
+  const W = 400, H = 520;
+  const inPic = (x: number, y: number) => x >= 80 && x < 320 && y >= 120 && y < 320;
+  const page = () => paint(W, H, (x, y) => {
+    if (!inPic(x, y)) return [236, 236, 236];
+    const v = 40 + ((x - 80) * 160) / 240 + (((x >> 2) + (y >> 2)) % 2 ? 8 : -8);
+    return [v, v, v];
+  });
+  /** Mean brightness of the s x s block at (x0, y0). */
+  const block = (img: ImageDataLike, x0: number, y0: number, s = 8) => {
+    let sum = 0;
+    for (let y = y0; y < y0 + s; y++) for (let x = x0; x < x0 + s; x++) sum += img.data[(y * W + x) * 4];
+    return sum / (s * s);
+  };
+
+  it("keeps a picture's tones: the ramp stays even, dark stays dark, the texture stays", () => {
+    const out = toPhoto(page());
+    const a = block(out, 120, 160), b = block(out, 200, 160), c = block(out, 280, 160);
+    // Evenly spaced along the ramp, as in the picture: nothing lifted or flattened.
+    expect(c - a).toBeGreaterThan(100);
+    expect(Math.abs(b - a - (c - b))).toBeLessThan(3);
+    expect(block(out, 80, 160)).toBeLessThan(30);
+    const light = block(out, 312, 160);
+    expect(light).toBeGreaterThan(170);
+    expect(light).toBeLessThan(235);
+    // The checker: a lowered square against the raised one under it.
+    expect(Math.abs(block(out, 200, 160, 4) - block(out, 200, 164, 4))).toBeGreaterThan(14);
+    // The paper around the picture is white.
+    expect(block(out, 20, 20)).toBeGreaterThan(245);
+  });
+
+  it("evens out a yellow light", () => {
+    const out = toPhoto(paint(60, 80, () => [230, 220, 170]));
+    const [r, g, b] = [out.data[0], out.data[1], out.data[2]];
+    expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(4);
+    expect(r).toBeGreaterThan(240);
+  });
+
+  it.todo("Color on the same page: measure what it does to the picture and write it down here");
 });
 
 describe("pagesToPdf", () => {

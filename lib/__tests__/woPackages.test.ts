@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { coverPhotos, draftPackage, navIn, formsFor, joinPath, marksToPages, markedPages, moveItem, packageStage, pagesToMarks, packageState, packageWords, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
+import { coverPhotos, draftGroups, draftPackage, navIn, formsFor, joinPath, marksToPages, markedPages, moveItem, packageStage, pagesToMarks, packageState, packageWords, pageItems, workingPaths, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackagesCore";
 import type { ScopeWO } from "@/lib/woIntake";
 
 const wo = (o: Partial<ScopeWO>): ScopeWO => ({ wo: "400101", what: "Pull and clean bundle", equipment: "E-101", tag: "E-101", equipmentName: "Overhead Exchanger", category: "Exchanger", notes: "", conditional: false, drafted: false, approved: false, ...o });
@@ -175,5 +175,39 @@ describe("navIn (going through packages one by one)", () => {
   it("nothing when it isn't in the list or is the only one", () => {
     expect(navIn(walk, "9", go)).toBeNull();
     expect(navIn({ items: [walk.items[0]], said: "" }, "1", go)).toBeNull();
+  });
+});
+
+describe("draftGroups (build every package still missing, from the kit)", () => {
+  const AT = "2027-01-01T00:00:00Z";
+  const a = wo({});
+  const b = wo({ wo: "400102", what: "Pressure test" });
+  const pump = wo({ wo: "400201", what: "Replace the seal", equipment: "P-101", tag: "P-101", equipmentName: "Feed Pump", category: "Pump" });
+  const file = { documentId: "d1", label: "PACKAGE-0001", href: "/documents/l1?doc=d1", at: AT };
+
+  it("drafts a package for each group and says which work orders it took", () => {
+    const groups = new Map<string, ScopeWO[]>([["400101", [a, b]], ["400201", [pump]]]);
+    const d = draftGroups({}, groups, kit, AT);
+    expect(Object.keys(d.packages)).toEqual(["400101", "400201"]);
+    expect(d.packages["400101"]).toMatchObject({ key: "400101", wos: ["400101", "400102"], status: "draft", updatedAt: AT });
+    expect(d.made).toEqual(["400101", "400102", "400201"]);
+  });
+
+  it("a group with an attached file gets no draft", () => {
+    const groups = new Map<string, ScopeWO[]>([["400101", [{ ...a, pkg: file }, b]], ["400201", [pump]]]);
+    const d = draftGroups({}, groups, kit, AT);
+    expect(Object.keys(d.packages)).toEqual(["400201"]);
+    expect(d.made).toEqual(["400201"]);
+  });
+
+  it("a package already there is left as it is", () => {
+    const mine: WoPackage = { ...draftPackage([a, b], kit, AT), status: "approved" };
+    const before: Record<string, WoPackage> = { "400101": mine };
+    const groups = new Map<string, ScopeWO[]>([["400101", [a, b]], ["400201", [pump]]]);
+    const d = draftGroups(before, groups, kit, AT);
+    expect(d.packages["400101"]).toBe(mine);
+    expect(d.made).toEqual(["400201"]);
+    // The packages handed in are not changed.
+    expect(Object.keys(before)).toEqual(["400101"]);
   });
 });

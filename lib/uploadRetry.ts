@@ -7,7 +7,7 @@
 // Callers still show their own error; onRetried lets them refresh after a
 // retry from the card works.
 
-import { UploadCancelledError } from "@/lib/storage";
+import { UploadCancelledError } from "@/lib/uploadCancelled";
 
 export type UploadRetryEvent =
   | { kind: "failed"; id: string; name: string; error: string; retry: () => void }

@@ -14,6 +14,18 @@ export function escapeStackBusy(): boolean {
   return stack.length > 0;
 }
 
+/** A mark for a layer that opens now: whatever joins the stack after it is
+ *  above it. Taken in an effect placed after the layer's own useEscapeClose. */
+export function layerMark(): number {
+  return ++seq;
+}
+
+/** True when nothing opened after `mark` is still open: the layer that took
+ *  the mark is the one on top (a dialog holds Tab only then). */
+export function nothingAbove(mark: number): boolean {
+  return !stack.length || stack[stack.length - 1] <= mark;
+}
+
 export function useEscapeClose(onClose: () => void, enabled = true) {
   const close = useRef(onClose);
   useEffect(() => { close.current = onClose; });

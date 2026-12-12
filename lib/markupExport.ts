@@ -22,6 +22,19 @@ export async function bakeMarkupIntoPdf(
   pageStates: Record<number, object>,
 ): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.load(pdfBytes);
+  await bakeMarkupIntoDoc(pdfDoc, pageStates);
+  return pdfDoc.save();
+}
+
+/**
+ * The same, onto a PDF that's already open. Nothing is read or saved here:
+ * the caller does each once when more goes on the same copy (a package that
+ * is both filled in and marked up).
+ */
+export async function bakeMarkupIntoDoc(
+  pdfDoc: PDFDocument,
+  pageStates: Record<number, object>,
+): Promise<void> {
   const pages = pdfDoc.getPages();
 
   for (const [k, st] of Object.entries(pageStates)) {
@@ -46,6 +59,4 @@ export async function bakeMarkupIntoPdf(
       sc.dispose();
     }
   }
-
-  return pdfDoc.save();
 }

@@ -24,11 +24,35 @@ import { cleanLetterhead, type Letterhead } from "@/lib/letterhead";
 import { qrInks } from "@/lib/brandColors";
 import { brandOf } from "@/lib/brandServer";
 import { materialFromRow, type Material } from "@/lib/materials";
+import { woNumbers } from "@/lib/bom";
 import type { BuildDeps, DrawingFile } from "@/lib/packageBuild";
 
-/** The register's lines for the project, as the app reads them (the table and the ones kept on the project). */
-export async function registerOf(projectId: string, keptRows: unknown): Promise<Material[]> {
-  const { rows, error } = await fetchAllRows<unknown>((from, to) => supabaseAdmin.from("project_materials").select("*").eq("project_id", projectId).order("created_at").order("id").range(from, to));
+// What a bill of materials prints, and what picks and orders its lines.
+const BOM_COLUMNS = "id, org_id, project_id, kind, item, spec, qty, size, line_no, work_order, status, created_at, updated_at";
+// The rest of a register row, empty: a line read for a bill of materials still has a row's whole shape.
+const BOM_REST = { phase_id: null, spec_missing: null, owner: null, vendor: null, need_by: null, eta: null, eta_note: null, question: null, question_at: null, question_by: null, answer: null, note: null, created_by_name: null, updated_by_name: null };
+
+/** The register's lines for the project, as the app reads them (the table
+ *  and the ones kept on the project). With `wos` (one package's bill of
+ *  materials): only those work orders' lines and only what the sheet prints. */
+export async function registerOf(projectId: string, keptRows: unknown, wos?: string[]): Promise<Material[]> {
+  const whole = () => fetchAllRows<unknown>((from, to) => supabaseAdmin.from("project_materials").select("*").eq("project_id", projectId).order("created_at").order("id").range(from, to));
+  let read: { rows: unknown[]; error: string | null };
+  if (!wos) read = await whole();
+  else {
+    // The numbers in the package's work orders: lines with none of them
+    // can't be on its sheet (bomLinesFor still matches each one exactly).
+    const digits = [...new Set(wos.flatMap((w) => woNumbers(w)))];
+    if (!digits.length) return [];
+    read = await fetchAllRows<unknown>((from, to) => supabaseAdmin.from("project_materials").select(BOM_COLUMNS)
+      .eq("project_id", projectId).eq("kind", "material").neq("status", "cancelled")
+      .or(digits.map((d) => `work_order.ilike.%${d}%`).join(","))
+      .order("created_at").order("id").range(from, to));
+    // A database without the newer columns (size, line No.): the whole read, as before.
+    if (read.error) read = await whole();
+    else read = { rows: read.rows.map((r) => ({ ...BOM_REST, ...(r as object) })), error: null };
+  }
+  const { rows, error } = read;
   if (error) throw new Error(error);
   const kept = Array.isArray(keptRows) ? keptRows.filter((r) => r && typeof (r as { id?: unknown }).id === "string" && typeof (r as { item?: unknown }).item === "string") : [];
   return [...rows, ...kept].map((r) => materialFromRow(r as Parameters<typeof materialFromRow>[0]));
@@ -53,16 +77,41 @@ const denies = (idx: DenyIndex) => {
   return !!d && ((d.users?.download?.length ?? 0) > 0 || (d.roles?.download?.length ?? 0) > 0 || (d.teams?.download?.length ?? 0) > 0);
 };
 
-/** A library drawing's current file, when the field may have it. */
-async function drawingFor(orgId: string, documentId: string): Promise<DrawingFile> {
-  const { data: d } = await supabaseAdmin.from("documents")
-    .select("id, document_number, title, name, current_version_id, visibility, acl_index")
-    .eq("id", documentId).eq("org_id", orgId).maybeSingle();
-  const doc = d as { id: string; document_number: string | null; title: string | null; name: string | null; current_version_id: string | null; visibility: string | null; acl_index: DenyIndex } | null;
+type DocRow = { id: string; document_number: string | null; title: string | null; name: string | null; current_version_id: string | null; visibility: string | null; acl_index: DenyIndex };
+type VersionRow = { id: string; file_url: string | null; revision_label: string | null; archived_at: string | null };
+const DOC_COLUMNS = "id, document_number, title, name, current_version_id, visibility, acl_index";
+const VERSION_COLUMNS = "id, file_url, revision_label, archived_at";
+
+/** A package's drawings as the library has them now: each document and its
+ *  current version, in two reads however many drawings there are. The
+ *  copy's fingerprint and the build both judge a drawing from these rows. */
+export interface DrawingRows { docs: Map<string, DocRow>; versions: Map<string, VersionRow> }
+export async function readDrawingRows(orgId: string, drawingIds: string[]): Promise<DrawingRows> {
+  const out: DrawingRows = { docs: new Map(), versions: new Map() };
+  if (!drawingIds.length) return out;
+  const { data: docs, error } = await supabaseAdmin.from("documents").select(DOC_COLUMNS).eq("org_id", orgId).in("id", drawingIds);
+  // A read that failed is not "no drawings": the copy waits for a try that works.
+  if (error) throw new Error(error.message);
+  for (const d of (docs ?? []) as unknown as DocRow[]) out.docs.set(d.id, d);
+  const versionIds = [...new Set([...out.docs.values()].map((d) => d.current_version_id).filter((id): id is string => !!id))];
+  if (!versionIds.length) return out;
+  const { data: versions, error: versionsError } = await supabaseAdmin.from("document_versions").select(VERSION_COLUMNS).in("id", versionIds);
+  if (versionsError) throw new Error(versionsError.message);
+  for (const v of (versions ?? []) as unknown as VersionRow[]) out.versions.set(v.id, v);
+  return out;
+}
+
+/** A library drawing's current file, when the field may have it. `rows`:
+ *  what readDrawingRows already read (then nothing is read here). */
+async function drawingFor(orgId: string, documentId: string, rows?: DrawingRows): Promise<DrawingFile> {
+  const doc: DocRow | null = rows
+    ? rows.docs.get(documentId) ?? null
+    : ((await supabaseAdmin.from("documents").select(DOC_COLUMNS).eq("id", documentId).eq("org_id", orgId).maybeSingle()).data as DocRow | null);
   if (!doc?.current_version_id) throw new Error("it has no current file in the library.");
   if (doc.visibility === "private" || doc.visibility === "hidden" || denies(doc.acl_index)) throw new Error("it's restricted in the library, so it isn't on this copy. Use the printed one.");
-  const { data: v } = await supabaseAdmin.from("document_versions").select("id, file_url, revision_label, archived_at").eq("id", doc.current_version_id).maybeSingle();
-  const ver = v as { id: string; file_url: string | null; revision_label: string | null; archived_at: string | null } | null;
+  const ver: VersionRow | null = rows
+    ? rows.versions.get(doc.current_version_id) ?? null
+    : ((await supabaseAdmin.from("document_versions").select(VERSION_COLUMNS).eq("id", doc.current_version_id).maybeSingle()).data as VersionRow | null);
   if (!ver?.file_url) throw new Error("it has no current file in the library.");
   if (ver.archived_at) throw new Error("its file is in the archive, so it isn't on this copy. Use the printed one.");
   return { id: doc.id, label: doc.document_number || doc.title || doc.name || "Drawing", versionId: ver.id, rev: ver.revision_label, path: ver.file_url };
@@ -86,13 +135,16 @@ async function letterheadOf(orgId: string, projectId: string): Promise<Letterhea
   return null;
 }
 
-/** How the server reads a package's parts, for one workspace and project. */
-export function serverDeps(orgId: string, keptMaterials: unknown): BuildDeps {
+/** How the server reads a package's parts, for one workspace and project.
+ *  `more.drawings`: the drawings' rows when they're already read (not read
+ *  again); `more.wos`: the package's work orders (its bill of materials
+ *  reads only their lines). */
+export function serverDeps(orgId: string, keptMaterials: unknown, more: { drawings?: DrawingRows; wos?: string[] } = {}): BuildDeps {
   const fetchStored = storedReader(orgId);
   return {
     fetchStored,
-    drawing: (documentId) => drawingFor(orgId, documentId),
-    materials: (projectId) => registerOf(projectId, keptMaterials),
+    drawing: (documentId) => drawingFor(orgId, documentId, more.drawings),
+    materials: (projectId) => registerOf(projectId, keptMaterials, more.wos),
     letterhead: letterheadOf,
     qrStyle: async () => {
       const { data } = await supabaseAdmin.from("org_configurations").select("data").eq("org_id", orgId).eq("key", "branding").maybeSingle();
@@ -125,19 +177,27 @@ export const viewCopyPath = (orgId: string, projectId: string, key: string) =>
   `orgs/${orgId}/packages/${projectId}/${encodeURIComponent(key)}/view-copy.pdf`;
 
 /** What a copy is built from, as one short code: the package, the kit, the
- *  drawings' current files, the register and the day (the letterhead and
- *  colors are read at most a day late). */
-export async function copyFingerprint(a: { orgId: string; projectId: string; pkg: unknown; kit: unknown; drawingIds: string[]; withRegister: boolean; keptMaterials?: unknown; day: string }): Promise<string> {
+ *  drawings as the library has them now (current file, who may have it,
+ *  archived or not), the register and the day (the letterhead and colors
+ *  are read at most a day late). `drawings`: their rows, when the caller
+ *  has read them (readDrawingRows), so they aren't read twice. */
+export async function copyFingerprint(a: { orgId: string; projectId: string; pkg: unknown; kit: unknown; drawingIds: string[]; withRegister: boolean; keptMaterials?: unknown; day: string; drawings?: DrawingRows | Promise<DrawingRows> }): Promise<string> {
   const h = createHash("sha256").update(COPY_FORMAT).update("\n").update(JSON.stringify(a.pkg)).update("\n").update(JSON.stringify(a.kit)).update("\n").update(a.day);
-  if (a.drawingIds.length) {
-    const { data } = await supabaseAdmin.from("documents").select("id, current_version_id, visibility").eq("org_id", a.orgId).in("id", a.drawingIds);
-    for (const d of ((data ?? []) as Array<{ id: string; current_version_id: string | null; visibility: string | null }>).sort((x, y) => x.id.localeCompare(y.id))) {
-      h.update(`\n${d.id}:${d.current_version_id ?? ""}:${d.visibility ?? ""}`);
-    }
+  // The drawings' rows and the register's stamp are read side by side.
+  const [rows, reg] = await Promise.all([
+    a.drawings ?? readDrawingRows(a.orgId, a.drawingIds),
+    a.withRegister ? supabaseAdmin.from("project_materials").select("updated_at", { count: "exact" }).eq("project_id", a.projectId).order("updated_at", { ascending: false }).limit(1) : null,
+  ]);
+  // Everything drawingFor refuses a drawing for is in here, so a drawing
+  // restricted or archived after a copy was kept makes that copy stale.
+  for (const id of [...new Set(a.drawingIds)].sort()) {
+    const d = rows.docs.get(id);
+    if (!d) continue;
+    const v = d.current_version_id ? rows.versions.get(d.current_version_id) : undefined;
+    h.update(`\n${d.id}:${d.current_version_id ?? ""}:${d.visibility ?? ""}:${denies(d.acl_index) ? "deny" : ""}:${v?.archived_at ?? ""}:${v?.file_url ? "" : "nofile"}`);
   }
-  if (a.withRegister) {
-    const { data, count } = await supabaseAdmin.from("project_materials").select("updated_at", { count: "exact" }).eq("project_id", a.projectId).order("updated_at", { ascending: false }).limit(1);
-    h.update(`\nreg:${count ?? 0}:${(data?.[0] as { updated_at?: string } | undefined)?.updated_at ?? ""}:${JSON.stringify(a.keptMaterials ?? null)}`);
+  if (reg) {
+    h.update(`\nreg:${reg.count ?? 0}:${(reg.data?.[0] as { updated_at?: string } | undefined)?.updated_at ?? ""}:${JSON.stringify(a.keptMaterials ?? null)}`);
   }
   return h.digest("hex").slice(0, 32);
 }

@@ -57,11 +57,16 @@ const choiceWords = (x: Choice) => `${x.label} · ${x.n} WO${x.n === 1 ? "" : "s
 
 /** The Unit and Type pickers. Hidden while there's nothing to pick from:
  *  the unit when the work is all on one, the type when none is known. */
-export function WoClassSelects({ c, units, types, onUnits, onTypes, className = "" }: {
+export function WoClassSelects({ c, units, types, onUnits, onTypes, className = "", stacked = false }: {
   /** The choices (a schedule's work orders, or the work order list's); `n`
    *  counts work orders, `eq` (when given) the pieces of equipment. */
   c: { ready: boolean; choices: { units: Choice[]; types: Choice[] } }; units: string[]; types: string[];
   onUnits: (v: string[]) => void; onTypes: (v: string[]) => void; className?: string;
+  /** In a phone's filter sheet, where there is room: each picker's name
+   *  shows above it, like the pickers beside it there. A tight toolbar
+   *  leaves it off (the name is hidden on a phone; the picker reads "All
+   *  units"). Wider screens look the same either way. */
+  stacked?: boolean;
 }) {
   const showUnit = c.choices.units.length > 1 || units.length > 0;
   const showType = c.choices.types.some((t) => t.code !== "-") || types.length > 0;
@@ -70,12 +75,16 @@ export function WoClassSelects({ c, units, types, onUnits, onTypes, className = 
   // units", "All types" or what is picked), so a name is never cut off.
   // Picked, it reads just the name: its counts are in the line under the
   // filters. Quiet on the card (warm fill); picked, it's framed in ink.
-  const sel = (on: boolean) => `h-9 pointer-coarse:h-11 min-w-0 flex-1 sm:flex-none sm:max-w-[14rem] truncate rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${on ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`;
+  // `stacked`, on a phone: the word shows, above its picker (a block, not a
+  // row: a picker in a column of a flex box would lose its height).
+  const row = `flex items-center gap-1.5 min-w-0 max-sm:w-full sm:flex-none ${stacked ? "max-sm:block" : ""}`;
+  const word = `shrink-0 text-body text-[var(--color-text-muted)] ${stacked ? "max-sm:block max-sm:mb-1 max-sm:font-medium" : "max-sm:sr-only"}`;
+  const sel = (on: boolean) => `${stacked ? "max-sm:w-full " : ""}h-9 pointer-coarse:h-11 min-w-0 flex-1 sm:flex-none sm:max-w-[14rem] truncate rounded-lg border px-2 text-body font-medium text-[var(--color-text)] ${on ? "border-[var(--color-text)] bg-[var(--color-surface)]" : "border-transparent bg-[var(--color-surface-2)]"}`;
   return (
-    <span className={`flex max-sm:flex-col sm:inline-flex sm:flex-wrap sm:items-center gap-1.5 min-w-0 max-w-full ${className}`}>
+    <span className={`flex max-sm:flex-col sm:inline-flex sm:flex-wrap sm:items-center gap-1.5 min-w-0 max-w-full ${stacked ? "max-sm:gap-4" : ""} ${className}`}>
       {showUnit && (
-        <label className="flex items-center gap-1.5 min-w-0 max-sm:w-full sm:flex-none">
-          <span className="shrink-0 text-body text-[var(--color-text-muted)] max-sm:sr-only">Unit</span>
+        <label className={row}>
+          <span className={word}>Unit</span>
           <select value={units[0] ?? ""} onChange={(e) => onUnits(e.target.value ? [e.target.value] : [])} className={sel(units.length > 0)}>
             <option value="">All units</option>
             {c.choices.units.map((u) => <option key={u.code} value={u.code}>{units[0] === u.code ? u.label : choiceWords(u)}</option>)}
@@ -83,8 +92,8 @@ export function WoClassSelects({ c, units, types, onUnits, onTypes, className = 
         </label>
       )}
       {showType && (
-        <label className="flex items-center gap-1.5 min-w-0 max-sm:w-full sm:flex-none">
-          <span className="shrink-0 text-body text-[var(--color-text-muted)] max-sm:sr-only">Type</span>
+        <label className={row}>
+          <span className={word}>Type</span>
           <select value={types[0] ?? ""} onChange={(e) => onTypes(e.target.value ? [e.target.value] : [])} className={sel(types.length > 0)}>
             <option value="">All types</option>
             {c.choices.types.map((t) => <option key={t.code} value={t.code}>{types[0] === t.code ? t.label : choiceWords(t)}</option>)}

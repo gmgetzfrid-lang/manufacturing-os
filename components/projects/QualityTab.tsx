@@ -23,7 +23,7 @@
 // taken back, an accepted or waived turnover item reopens, and a punch item
 // can be edited, reopened, or voided (with a confirm and an Undo).
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DropZone from "@/components/ui/DropZone";
 import Link from "next/link";
 import {
@@ -182,6 +182,9 @@ function ChecklistsSection({ orgId, projectId, canManage, actor, checklists, onC
 }) {
   const [showNew, setShowNew] = useState(false);
   const [newErr, setNewErr] = useState<string | null>(null);
+  // One way out for the backdrop, Escape, the X and Cancel: it asks first
+  // when the flow holds work, and an old error never waits for next time.
+  const newFlow = useChecklistFlowClose(() => { setShowNew(false); setNewErr(null); });
   // Open lists first; complete ones after them.
   const live = checklists.filter((c) => c.status !== "void").sort((a, b) => Number(a.status === "complete") - Number(b.status === "complete"));
   const none = live.length === 0;
@@ -202,12 +205,12 @@ function ChecklistsSection({ orgId, projectId, canManage, actor, checklists, onC
       <div className="bg-[var(--color-surface)] rounded-lg border border-[var(--color-border)]">
 
       {showNew && canManage && (
-        <Modal onClose={() => setShowNew(false)} size="lg">
-          <ModalHeader icon={ListChecks} title="New checklist" subtitle="Upload your PSSR or QA/QC checklist. It's read into items you check before anything is kept." onClose={() => setShowNew(false)} />
+        <Modal onClose={() => void newFlow.close()} size="lg" label="New checklist" dismissable={!newFlow.busy}>
+          <ModalHeader icon={ListChecks} title="New checklist" subtitle="Upload your PSSR or QA/QC checklist. It's read into items you check before anything is kept." onClose={() => void newFlow.close()} />
           <ModalBody className="!p-0">
             {newErr && <div role="alert" className="px-4 pt-3 text-body font-medium text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{newErr}</span></div>}
             <NewChecklistFlow orgId={orgId} projectId={projectId} actor={actor}
-              onDone={() => { setShowNew(false); setNewErr(null); onChanged(); }} onCancel={() => { setShowNew(false); setNewErr(null); }} setErr={setNewErr} />
+              onDone={() => { setShowNew(false); setNewErr(null); onChanged(); }} onCancel={() => void newFlow.close()} setErr={setNewErr} onDirty={newFlow.onDirty} />
           </ModalBody>
         </Modal>
       )}
@@ -227,15 +230,55 @@ function ChecklistsSection({ orgId, projectId, canManage, actor, checklists, onC
   );
 }
 
+/** For the dialog around NewChecklistFlow: one way out for the backdrop,
+ *  Escape, the X and Cancel. With a file in hand or items read from it, it
+ *  asks first; with nothing uploaded or read it just closes. `busy`: the
+ *  flow is uploading, reading or saving, so a stray tap outside must not
+ *  close it. `shut` closes the dialog. */
+export function useChecklistFlowClose(shut: () => void) {
+  const [flow, setFlow] = useState({ dirty: false, busy: false });
+  const onDirty = useCallback((dirty: boolean, busy: boolean) => {
+    setFlow((f) => (f.dirty === dirty && f.busy === busy ? f : { dirty, busy }));
+  }, []);
+  // One ask at a time: Escape can reach this dialog again while its own
+  // "Discard this checklist?" is still up.
+  const asking = useRef(false);
+  // While it asks, the dialog under the ask stays off the Escape stack (as
+  // when busy): an upload, read or save that ends meanwhile would put it
+  // back above its own ask, and Escape and Tab would stop working there.
+  const [isAsking, setIsAsking] = useState(false);
+  const close = async () => {
+    if (asking.current) return;
+    if (flow.dirty) {
+      asking.current = true; setIsAsking(true);
+      let ok = false;
+      try {
+        ok = await appConfirm({
+          title: "Discard this checklist?",
+          message: "The items read from the file are not kept. A file already filed stays in Documents.",
+          confirmLabel: "Discard checklist", cancelLabel: "Keep editing", tone: "danger",
+        });
+      } finally { asking.current = false; setIsAsking(false); }
+      if (!ok) return;
+    }
+    shut();
+  };
+  return { busy: flow.busy || isAsking, onDirty, close };
+}
+
 /** A new checklist: upload the file right here (it goes into the project's
  *  documents) or find one already in document control; the AI reads it
  *  into items; you check them and save. */
-export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone, onCancel, setErr, kindDefault = "pssr", part }: {
+export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone, onCancel, setErr, kindDefault = "pssr", part, onDirty }: {
   orgId: string; projectId: string; projectName?: string; actor: Actor;
   onDone: () => void; onCancel: () => void; setErr: (m: string | null) => void;
   kindDefault?: ChecklistKind;
   /** The phase it is for, when there is one: it goes in the file's number. */
   part?: string | null;
+  /** Told as it changes: whether it holds work a close would lose (a file
+   *  picked or uploaded, the items read from it), and whether it is
+   *  uploading, reading or saving (useChecklistFlowClose). */
+  onDirty?: (dirty: boolean, busy: boolean) => void;
 }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Array<{ id: string; label: string }>>([]);
@@ -278,6 +321,13 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
   const [proposed, setProposed] = useState<SegmentedItem[] | null>(null);
   const [title, setTitle] = useState("");
   const [saving, setSaving] = useState(false);
+  // Said to the dialog around it: a file in hand or the items read from it
+  // are work a stray close would lose; mid-flight, the dialog stays put.
+  const dirty = !!doc || !!proposed || !!uploading || !!failed;
+  const busy = reading || saving || !!uploading;
+  useEffect(() => { onDirty?.(dirty, busy); }, [onDirty, dirty, busy]);
+  // Gone (saved or closed): it holds nothing any more.
+  useEffect(() => () => onDirty?.(false, false), [onDirty]);
 
   useEffect(() => {
     const q = query.trim();
@@ -394,7 +444,7 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
             <ul className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)] overflow-hidden">
               {results.map((d) => (
                 <li key={d.id}>
-                  <button onClick={() => setDoc(d)} className="w-full px-3 py-1.5 text-left text-caption font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center gap-2">
+                  <button onClick={() => setDoc(d)} className="w-full min-h-10 pointer-coarse:min-h-11 px-3 py-1.5 text-left text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] flex items-center gap-2">
                     <FileText className="w-3.5 h-3.5 text-[var(--color-text-faint)]" /> {d.label}
                   </button>
                 </li>
@@ -769,12 +819,19 @@ function TurnoverSection({ orgId, projectId, canManage, actor, items, jobKind, p
     onChanged();
   };
 
+  // What "Add the usual list" is doing and what it did, said in a line under
+  // the heading: its menu closes on the tap, so a spinner there is never seen.
+  const [seeded, setSeeded] = useState<string | null>(null);
   const seed = async () => {
-    setBusy("seed");
-    const res = await seedTurnoverItems({ orgId, projectId, jobKind, actor });
-    setBusy(null);
-    if (!res.ok) { setErr(res.error ?? "Couldn't seed."); return; }
-    onChanged();
+    setBusy("seed"); setSeeded(null); setErr(null);
+    try {
+      const res = await seedTurnoverItems({ orgId, projectId, jobKind, actor });
+      if (!res.ok) { setErr(sayError(res.error, "The usual list wasn't added. Try again.")); return; }
+      setSeeded(res.added ? `Added ${res.added} document${res.added === 1 ? "" : "s"}.` : "Nothing added: the usual list is already here.");
+      onChanged();
+    } catch (e) {
+      setErr(sayError(e, "The usual list wasn't added. Try again."));
+    } finally { setBusy(null); }
   };
 
   const review = async (item: TurnoverItem, status: TurnoverItem["status"]) => {
@@ -903,11 +960,20 @@ function TurnoverSection({ orgId, projectId, canManage, actor, items, jobKind, p
           </span>
         )}
       </div>
+      {/* Always on the page, so a screen reader hears it change. */}
+      <div role="status">
+        {(busy === "seed" || seeded) && (
+          <p className="mb-2 flex items-center gap-1.5 text-body text-[var(--color-text-muted)]">
+            {busy === "seed"
+              ? <><Loader2 aria-hidden className="w-4 h-4 shrink-0 animate-spin" /> Adding the usual list</>
+              : <><Check aria-hidden className="w-4 h-4 shrink-0 text-[var(--state-released-text)]" /> {seeded}</>}
+          </p>
+        )}
+      </div>
       {/* No clipping here: the document picker has a "?" popover. */}
       <div className="bg-[var(--color-surface)] rounded-lg border border-[var(--color-border)]">
-        <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add a required document"
-          subtitle="Enter adds it. Rows copied from Excel are added all at once.">
-          <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="document" />
+        <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add a required document">
+          <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="document" draftKey={`turnover-add:${projectId}`} addLabel="Add the document" />
         </FormSheet>
         {items.length === 0 ? (
           <p className="px-4 py-3 text-body text-[var(--color-text-muted)]">
@@ -1170,9 +1236,8 @@ function PunchSection({ orgId, projectId, canManage, actor, items, parties, peop
         {canManage && <button type="button" onClick={() => setAdding(true)} className={`ml-auto ${headBtn}`}><Plus aria-hidden className="w-4 h-4" /> Add a snag</button>}
       </div>
       <div className="bg-[var(--color-surface)] rounded-lg overflow-hidden border border-[var(--color-border)]">
-        <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add to the punch list"
-          subtitle="Enter adds it. Rows copied from Excel are added all at once.">
-          <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="punch item" draftKey={`punch-add:${projectId}`} />
+        <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add to the punch list">
+          <InlineAddRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="punch item" addLabel="Add to the punch list" draftKey={`punch-add:${projectId}`} />
         </FormSheet>
         {items.length === 0 ? (
           <p className="px-4 py-3 text-body text-[var(--color-text-muted)]">Nothing on the punch list.</p>

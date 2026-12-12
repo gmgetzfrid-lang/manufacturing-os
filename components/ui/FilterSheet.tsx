@@ -33,7 +33,7 @@ export default function FilterSheet({ on, title, said, onClear, children, button
       <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog"
         className={`sm:hidden shrink-0 inline-flex items-center justify-center gap-1.5 h-11 px-3 rounded-lg border text-body font-medium transition-colors ${on ? "border-[var(--color-text)] bg-[var(--color-surface)] text-[var(--color-text)]" : "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)]"} ${buttonClass}`}>
         <SlidersHorizontal aria-hidden className="w-4 h-4" />Filter
-        {on > 0 && <span className="inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-[var(--color-text)] text-[var(--color-surface)] text-caption font-semibold tabular-nums">{on}</span>}
+        {on > 0 && <span className="inline-flex items-center justify-center min-w-5 h-5 px-1 rounded-full bg-[var(--color-accent-soft)] text-[var(--color-accent-text)] text-caption font-semibold tabular-nums">{on}</span>}
       </button>
       {open && (
         <Modal onClose={() => setOpen(false)} size="sm" label={title}>

@@ -8,7 +8,7 @@
 import React from "react";
 import { ChevronDown } from "lucide-react";
 import { useTheme } from "@/components/providers/ThemeProvider";
-import { useEscapeClose } from "@/hooks/useEscapeClose";
+import { mapMenuBox, useMapMenu } from "@/components/graph/useMapMenu";
 import { EQUIP, KIND, ROLE, TYPE_ROLE, type MapRole, type EquipKind } from "@/components/graph/graphTheme";
 import { KindMark } from "@/components/graph/KindMark";
 import { SYMBOLS } from "@/components/graph/mapSymbols";
@@ -117,40 +117,25 @@ export function keyFromNodes(nodes: GraphNode[]): KeyData {
   };
 }
 
-/** How tall a key opened under a button may be: down to just above the
- *  phone's bottom tabs (--tabbar-h), never past 60% of the screen, so no
- *  row hides under the tabs; the rest scrolls. */
-export const keyRoom = (top: number) => `min(60vh, max(140px, calc(100dvh - ${Math.round(top) + 18}px - var(--tabbar-h, 0px))))`;
-
 /** The Full map's Key: a button beside Settings, the key under it. */
 export function GraphKey({ nodes }: { nodes: GraphNode[] }) {
-  const [open, setOpen] = React.useState(false);
-  const [top, setTop] = React.useState(0);
-  const box = React.useRef<HTMLDivElement | null>(null);
+  const { open, box, toggle, maxHeight } = useMapMenu();
   const data = React.useMemo(() => keyFromNodes(nodes), [nodes]);
-  React.useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent | TouchEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener("mousedown", away);
-    document.addEventListener("touchstart", away);
-    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("touchstart", away); };
-  }, [open]);
-  useEscapeClose(() => setOpen(false), open);
   if (!data.kinds.length && !data.equip.length) return null;
   return (
     <div ref={box} className="relative">
-      <button type="button" aria-expanded={open} onClick={() => { setTop(box.current?.getBoundingClientRect().bottom ?? 0); setOpen((o) => !o); }} title="What each color and symbol is"
+      <button type="button" aria-expanded={open} onClick={toggle} title="What each color and symbol is"
         className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11 rounded-full border text-body font-semibold shadow-sm ${
           open ? "border-[var(--color-text)] text-[var(--color-text)] bg-[var(--color-surface)]"
                : "border-[var(--color-border-strong)] text-[var(--color-text)] bg-[var(--color-surface)]/90 backdrop-blur"}`}>
         <KeyDots data={data} />
         Key
-        <ChevronDown aria-hidden className={`w-3.5 h-3.5 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
+        <ChevronDown aria-hidden className={`max-sm:hidden w-3.5 h-3.5 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
         <div role="region" aria-label="Color key"
-          style={{ maxHeight: keyRoom(top) }}
-          className="ui-float ui-float-in absolute right-0 top-full mt-1.5 z-30 w-60 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain origin-top-right rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-left">
+          style={{ maxHeight }}
+          className={`${mapMenuBox} z-30 w-60 max-w-[calc(100vw-1.5rem)] overflow-y-auto overscroll-contain p-3 text-left`}>
           <MapKeyBody data={data} />
         </div>
       )}

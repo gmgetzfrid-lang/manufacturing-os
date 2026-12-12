@@ -57,10 +57,25 @@ export interface AttachedFile {
   whole: boolean;
   /** Why it couldn't be read, when it couldn't. */
   note?: string;
+  /** What was left out however it was read, in plain words ("pages 151 to
+   *  180 not read"). `whole` stays "sent to the model as a document". */
+  cut?: string;
+}
+
+/** How one file really reached the model for an answer. */
+export interface FileReadReport {
+  /** It went as a document the model read itself. */
+  whole: boolean;
+  /** What was left out, in plain words, when something was. */
+  cut?: string;
 }
 
 export interface PreparedAttachments {
   files: AttachedFile[];
+  /** How each file was really read, in the order of `files`. readWhole:
+   *  the model took the documents itself (false for a model that can't,
+   *  and after it refused them). */
+  report(readWhole: boolean): FileReadReport[];
   /** Every file's words (PDF rows and form fields, documents' paragraphs,
    *  sheets' rows), file by file. For the search-query writer and for
    *  models that don't read documents themselves. */
@@ -188,10 +203,21 @@ export function formFieldLines(annotations: Widget[]): string[] {
   return rows.map((r) => r.line).filter((l) => (seen.has(l) ? false : (seen.add(l), true)));
 }
 
-async function readBytes(path: string): Promise<Uint8Array> {
+/** Bigger than we read: thrown before the body is loaded into memory. */
+class TooBig extends Error {}
+
+/** The file's bytes. The size the browser sent is only a claim: the store's
+ *  own size is checked before the body is read. */
+async function readBytes(path: string, limit: number): Promise<Uint8Array> {
   const obj = await r2.send(new GetObjectCommand({ Bucket: R2_BUCKET, Key: path }));
+  if (typeof obj.ContentLength === "number" && obj.ContentLength > limit) {
+    try { (obj.Body as { destroy?: () => void } | undefined)?.destroy?.(); } catch { /* nothing to close */ }
+    throw new TooBig();
+  }
   return new Uint8Array(await new Response(obj.Body as ReadableStream).arrayBuffer());
 }
+
+const count = (n: number) => n.toLocaleString("en-US");
 
 /** How many pictures each file gets: shared evenly, in page order, any
  *  file's unused share passed on to the files with more pages. */
@@ -282,12 +308,12 @@ async function openOne(a: AttachmentRef & { carried?: boolean }): Promise<Opened
   try {
     if (a.kind === "image") {
       if (a.size > MAX_IMAGE_BYTES) { info.note = "too big to read (pictures up to 8 MB)"; return o; }
-      o.bytes = await readBytes(a.path);
+      o.bytes = await readBytes(a.path, MAX_IMAGE_BYTES);
       info.pages = 1;
       return o;
     }
     if (a.size > MAX_FILE_BYTES) { info.note = "too big to read (files up to 32 MB)"; return o; }
-    const bytes = await readBytes(a.path);
+    const bytes = await readBytes(a.path, MAX_FILE_BYTES);
     o.bytes = bytes;
     if (a.kind === "pdf") {
       ensurePdfPolyfills();
@@ -319,7 +345,10 @@ async function openOne(a: AttachmentRef & { carried?: boolean }): Promise<Opened
           o.wordless.push(p);
         }
       }
-      if (pdf.numPages > MAX_PDF_PAGES_READ) texts.push(`[pages ${MAX_PDF_PAGES_READ + 1}-${pdf.numPages} not read]`);
+      if (pdf.numPages > MAX_PDF_PAGES_READ) {
+        texts.push(`[pages ${MAX_PDF_PAGES_READ + 1}-${pdf.numPages} not read]`);
+        info.cut = `pages ${MAX_PDF_PAGES_READ + 1} to ${pdf.numPages} not read`;
+      }
       o.text = texts.join("\n");
       o.forms = forms.join("\n");
       return o;
@@ -338,13 +367,16 @@ async function openOne(a: AttachmentRef & { carried?: boolean }): Promise<Opened
       o.text = r.text;
       info.pages = r.parts;
       info.textPages = r.partsWithText;
+      if (r.cut) info.cut = r.cut;
       if (!r.text.trim()) info.note = "no words found in it";
       return o;
     }
     info.note = "a kind of file that isn't read (save it as PDF, Word, Excel or text)";
     return o;
-  } catch {
-    info.note = info.note ?? "couldn't be opened";
+  } catch (e) {
+    info.note = info.note ?? (e instanceof TooBig
+      ? `too big to read (${a.kind === "image" ? "pictures up to 8 MB" : "files up to 32 MB"})`
+      : "couldn't be opened");
     return o;
   }
 }
@@ -362,11 +394,13 @@ export async function prepareAttachments(
   // Whole files for Claude, within the page and byte budget, in order.
   const documents: PreparedAttachments["documents"] = [];
   const formParts: string[] = [];
+  // What the whole-file hand-over left out of a file, by its place in the list.
+  const wholeCut = new Map<number, string>();
   {
     let pages = 0;
     let bytes = 0;
     let words = 0;
-    for (const o of opened) {
+    for (const [i, o] of opened.entries()) {
       if (!o.bytes || o.info.note) continue;
       if (o.a.kind === "pdf" && o.pdf) {
         if (looksEncrypted(o.bytes)) continue;
@@ -377,8 +411,10 @@ export async function prepareAttachments(
         o.info.whole = true;
         if (o.forms) formParts.push(`=== ${o.a.name} ===\n${o.forms}`);
       } else if (o.a.kind === "file" && o.text.trim()) {
-        const t = o.text.length > WHOLE_TEXT_PER_FILE ? `${o.text.slice(0, WHOLE_TEXT_PER_FILE)}\n[… rest of the file not read]` : o.text;
+        const over = o.text.length > WHOLE_TEXT_PER_FILE;
+        const t = over ? `${o.text.slice(0, WHOLE_TEXT_PER_FILE)}\n[… rest of the file not read]` : o.text;
         if (words + t.length > WHOLE_TEXT_TOTAL) continue;
+        if (over) wholeCut.set(i, `only the first ${count(WHOLE_TEXT_PER_FILE)} characters read`);
         words += t.length;
         documents.push({ kind: "text", title: o.a.name, text: t, path: o.a.path });
         o.info.whole = true;
@@ -388,21 +424,42 @@ export async function prepareAttachments(
 
   // Every file's words, for the query writer and for other models; and
   // the words of the files not handed over whole.
-  const wordsOf = (list: Opened[]): string => {
+  const wordsOf = (list: Opened[]): { text: string; cut: Map<Opened, string> } => {
     let total = 0;
     const blocks: string[] = [];
+    const cut = new Map<Opened, string>();
     for (const o of list) {
       if (!o.text) continue;
       const room = MAX_TEXT_TOTAL - total;
-      if (room <= 200) { blocks.push(`=== ${o.a.name} === [words left out for length; read its pictures]`); continue; }
+      if (room <= 200) {
+        blocks.push(`=== ${o.a.name} === [words left out for length; read its pictures]`);
+        cut.set(o, "its words were left out for length");
+        continue;
+      }
       let t = o.text.length > MAX_TEXT_PER_FILE ? `${o.text.slice(0, MAX_TEXT_PER_FILE)}\n[… rest of the file's words cut for length]` : o.text;
       if (t.length > room) t = `${t.slice(0, room)}\n[… cut for length]`;
+      if (t !== o.text) cut.set(o, `only the first ${count(Math.min(o.text.length, MAX_TEXT_PER_FILE, room))} characters of its words read`);
       total += t.length;
       const size = o.a.kind === "pdf" ? ` (${o.info.pages} page${o.info.pages === 1 ? "" : "s"})` : "";
       blocks.push(`=== ${o.a.name}${size} ===\n${t}`);
     }
-    return blocks.join("\n\n");
+    return { text: blocks.join("\n\n"), cut };
   };
+  const all = wordsOf(opened);
+  const rest = wordsOf(opened.filter((o) => !o.info.whole));
+  const report: PreparedAttachments["report"] = (readWhole) => opened.map((o, i) => {
+    const whole = readWhole && o.info.whole;
+    // Read as a document: what the hand-over itself left out, and for a
+    // Word, Excel or PowerPoint file (handed over as its words) what its
+    // reader skipped. A PDF goes as the file itself, so its reader's page
+    // limit doesn't count. Read as words: what the reader skipped, and what
+    // the length limit cut.
+    const cuts = whole
+      ? [o.a.kind === "file" ? o.info.cut : undefined, wholeCut.get(i)]
+      : [o.info.cut, (readWhole ? rest : all).cut.get(o)];
+    const said = cuts.filter(Boolean).join("; ");
+    return { whole, ...(said ? { cut: said } : {}) };
+  });
 
   const drawn = new Map<boolean, Promise<{ images: AiCallImage[]; labels: string[] }>>();
   const pictures: PreparedAttachments["pictures"] = (opts) => {
@@ -468,7 +525,7 @@ export async function prepareAttachments(
   };
 
   return {
-    files, text: wordsOf(opened), restText: wordsOf(opened.filter((o) => !o.info.whole)),
+    files, report, text: all.text, restText: rest.text,
     formText: formParts.join("\n\n"), documents, pictures,
   };
 }

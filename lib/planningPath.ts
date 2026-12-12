@@ -67,3 +67,42 @@ export function planningPath(scopeIn: ScopeState | null, facts: PathFacts | null
   const steps = raw.map((x) => (skip.has(x.key) && !x.done ? { ...x, done: true, skipped: true, state: "Not needed for this job" } : x));
   return { steps, next: steps.findIndex((s) => !s.done) };
 }
+
+/** Where the packages' next-step button is drawn: the Overview's path
+ *  ("path"), the Packages list ("list"), both on one screen ("all"), or a
+ *  part that shows neither ("none"). */
+export type ScopePart = "path" | "list" | "all" | "none";
+
+/** What that button does. The "open-" ones only open the Packages list. */
+export type PackageStepDo = "kit" | "open-build" | "build" | "open-approve" | "check" | "open-attach" | "attach" | "approve";
+
+/** The ones that do the job itself: build the drafts, open a package to
+ *  check and approve, attach a file. */
+export const PACKAGE_STEP_JOBS: readonly PackageStepDo[] = ["build", "check", "attach"];
+
+export interface PackageStepFacts {
+  /** Groups with no package and no file attached. */
+  missing: number;
+  /** The kit has no cover and no forms yet. */
+  kitEmpty: boolean;
+  /** Packages still drafts. */
+  drafts: number;
+  /** A work order has no package and no file. */
+  without: boolean;
+  /** Work orders marked approved, of the `n` in the list. */
+  approved: number;
+  n: number;
+}
+
+/** The packages' next-step button, by where it is drawn. The rule: only
+ *  the Packages list ("list", "all") does a job. Anywhere else the button
+ *  opens the list, so nothing is built or attached out of sight. Null when
+ *  there is nothing left to do. */
+export function packageStepDo(part: ScopePart, f: PackageStepFacts): PackageStepDo | null {
+  const away = part === "path" || part === "none";
+  if (f.missing && f.kitEmpty) return "kit";
+  if (f.missing) return away ? "open-build" : "build";
+  if (f.drafts) return away ? "open-approve" : "check";
+  if (f.without) return away ? "open-attach" : "attach";
+  return f.approved < f.n ? "approve" : null;
+}

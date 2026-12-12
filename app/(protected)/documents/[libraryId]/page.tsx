@@ -64,6 +64,7 @@ import { forceReleaseDocument } from "@/lib/checkoutEpisodes";
 import { appAlert, appConfirm } from "@/components/providers/DialogProvider";
 import { tryUpload } from "@/lib/uploadRetry";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { roomLastTime, keepRoomPart } from "@/lib/roomLastTime";
 import quietTags from "@/components/documents/quietTags.module.css";
 import { PageHero, PageBody, Card, heroPrimary, heroQuiet } from "@/components/ui/PageHero";
 import { bandInput, bandInputIcon, bandSeg, bandSegItem } from "@/components/admin/band";
@@ -74,6 +75,7 @@ import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Moda
 import { Button } from "@/components/ui/Button";
 import WatchButton from "@/components/ui/WatchButton";
 import DropZone from "@/components/ui/DropZone";
+import ErrorNote from "@/components/ui/ErrorNote";
 import { letGoWords } from "@/lib/fileDrop";
 import CommandPalette from "@/components/documents/CommandPalette";
 import StatusFooter from "@/components/documents/StatusFooter";
@@ -220,7 +222,6 @@ import {
   RotateCcw,
   LogIn,
   CircleAlert,
-  Globe2,
 } from "lucide-react";
 import ReachSheet, { ReachLine, useReachSettings, reachWorldOf, REACH_EDITORS, type ReachTarget } from "@/components/documents/ReachSheet";
 
@@ -301,6 +302,9 @@ const tagTokens = (hay: string) => new Set(hay.split(/[\s,;:"'()[\]{}/]+/).filte
 // paints its folders and the folder's files at once, then refreshes.
 const FOLDERS_SEEN = new Map<string, LibraryCollection[]>();
 const FOLDER_DOCS_SEEN = new Map<string, DocumentRecord[]>();
+/** How many documents sit straight in each folder, and each folder's newest change. */
+type DocTally = { direct: Map<string | null, number>; newest: Map<string | null, number> };
+const DOC_TALLY_SEEN = new Map<string, DocTally>();
 const docsKeyOf = (libraryId: string, folderId: string | null, archived: boolean) => `${libraryId}|${folderId ?? "root"}|${archived}`;
 
 export default function LibraryExplorerPage() {
@@ -314,6 +318,9 @@ export default function LibraryExplorerPage() {
 
   const [library, setLibrary] = useState<LibraryConfig | null>(null);
   const [folders, setFolders] = useState<LibraryCollection[]>(() => FOLDERS_SEEN.get(libraryId) ?? []);
+  // The library whose folders read failed. The room held for them is let go
+  // then: the read is not tried again by itself, and must not leave a gap.
+  const [foldersFailedFor, setFoldersFailedFor] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentRecord[]>(() => FOLDER_DOCS_SEEN.get(docsKeyOf(libraryId, searchParams.get("folderId"), false)) ?? []);
   // Which folder's files `documents` holds right now. Opening another folder
   // keeps the last list until the new one lands; the map (and anything
@@ -1942,10 +1949,10 @@ export default function LibraryExplorerPage() {
     if (seen) setFolders(seen);
     const unsub = listenLibraryFolders(
       libraryId,
-      (list) => { FOLDERS_SEEN.set(libraryId, list); setFolders(list); },
+      (list) => { FOLDERS_SEEN.set(libraryId, list); setFolders(list); setFoldersFailedFor(null); },
       { 
         orgId: activeOrgId, 
-        onError: (msg) => setError(`The folders didn't load: ${msg}`),
+        onError: (msg) => { setFoldersFailedFor(libraryId); setError(`The folders didn't load: ${msg}`); },
         hideHidden: !isControllerRole(activeRole)
       }
     );
@@ -1993,23 +2000,39 @@ export default function LibraryExplorerPage() {
   }, [libraryId]);
 
   // ── File counts on every level ─────────────────────────────────────
-  // One light read of every document's folder (ids only, all pages), rolled
-  // up the tree: each folder shows its total INCLUDING everything beneath
-  // it, and the library shows its grand total. Re-counted when documents or
-  // folders change (the realtime refresh is already debounced).
-  const [folderCounts, setFolderCounts] = useState<{ totals: Map<string, number>; direct: Map<string | null, number>; libraryTotal: number; latest: Map<string, number> } | null>(null);
-  const folderShape = useMemo(() => folders.map((f) => `${f.id}:${f.parentId ?? ""}`).join(","), [folders]);
+  // One light read of every document's folder id and updated_at (all
+  // pages), rolled up the tree: each folder shows its total INCLUDING
+  // everything beneath it and its newest change, and the library shows its
+  // grand total. Read again when documents change (the realtime refresh is
+  // already debounced), never because a folder changed: that only rolls
+  // the same read up again.
+  // The read (every document's folder and date) is one thing; rolling it up
+  // the tree is another. They were one effect keyed on the folders too, so a
+  // cold open read every row twice (the folders land after the first run
+  // starts), and every folder add, move or delete read them all again.
+  const tallyKey = `${libraryId}|${showArchivedDocs}|${isControllerRole(activeRole)}`;
+  const [docTally, setDocTally] = useState<DocTally | null>(() => DOC_TALLY_SEEN.get(tallyKey) ?? null);
+  // A count that failed, kept with what it was counting: said above the
+  // folders with Try again, never left as zeros, and never carried over to
+  // another library.
+  const [tallyErr, setTallyErr] = useState<{ key: string; msg: string } | null>(null);
+  const tallyFailed = tallyErr?.key === tallyKey;
   useEffect(() => {
     if (!libraryId || !activeOrgId) return;
     let alive = true;
+    // Back on a library seen before: its last counts at once, then fresh.
+    setDocTally(DOC_TALLY_SEEN.get(tallyKey) ?? null);
     void (async () => {
       const { rows, error: cErr } = await fetchAllRows<{ collection_id: string | null; updated_at: string | null }>((from, to) => {
+        // A run nobody is waiting for stops at its next page.
+        if (!alive) return Promise.resolve({ data: [], error: null });
         let q = supabase.from("documents").select("collection_id, updated_at").eq("org_id", activeOrgId).eq("library_id", libraryId);
         if (!showArchivedDocs) q = q.neq("status", "Archived");
         if (!isControllerRole(activeRole)) q = q.eq("visibility", "normal");
         return q.order("id").range(from, to);
       });
-      if (!alive || cErr) return;
+      if (!alive) return;
+      if (cErr) { setTallyErr({ key: tallyKey, msg: cErr }); return; }
       const direct = new Map<string | null, number>();
       // The newest change filed straight in each folder (its "Last changed"
       // counts everything beneath it).
@@ -2020,12 +2043,19 @@ export default function LibraryExplorerPage() {
         const t = r.updated_at ? Date.parse(r.updated_at) : NaN;
         if (Number.isFinite(t) && (newest.get(k) ?? -Infinity) < t) newest.set(k, t);
       }
-      const shape = folderShape ? folderShape.split(",").map((x) => { const [id, parentId] = x.split(":"); return { id, parentId: parentId || null }; }) : [];
-      const { totals, libraryTotal } = rollupFolderCounts(shape, direct);
-      setFolderCounts({ totals, direct, libraryTotal, latest: rollupFolderLatest(shape, newest) });
+      const tally = { direct, newest };
+      DOC_TALLY_SEEN.set(tallyKey, tally);
+      setTallyErr(null);
+      setDocTally(tally);
     })();
     return () => { alive = false; };
-  }, [libraryId, activeOrgId, activeRole, showArchivedDocs, docsRefreshTick, folderShape]);
+  }, [libraryId, activeOrgId, activeRole, showArchivedDocs, docsRefreshTick, tallyKey]);
+  const folderCounts = useMemo(() => {
+    if (!docTally) return null;
+    const shape = folders.flatMap((f) => (f.id ? [{ id: f.id, parentId: f.parentId ?? null }] : []));
+    const { totals, libraryTotal } = rollupFolderCounts(shape, docTally.direct);
+    return { totals, direct: docTally.direct, libraryTotal, latest: rollupFolderLatest(shape, docTally.newest) };
+  }, [docTally, folders]);
 
   useEffect(() => {
     if (!libraryId || !activeOrgId) return;
@@ -2141,7 +2171,7 @@ export default function LibraryExplorerPage() {
   // What this library, a folder or a document covers (lib/estate/reach):
   // the whole site, one unit, equipment, or another facility's for
   // comparison. Shown above the folders; changed in a sheet.
-  const reachSet = useReachSettings(activeOrgId);
+  const reachSet = useReachSettings(activeOrgId, uid);
   const [reachTarget, setReachTarget] = useState<ReachTarget | null>(null);
   const reachWorld = useMemo(() => (library ? reachWorldOf(libraryId, library.name, folders.filter((f) => !!f.id).map((f) => ({ id: f.id!, parentId: f.parentId ?? null })), reachSet.data) : null), [library, libraryId, folders, reachSet.data]);
   const reachFolderName = useCallback((id: string) => folderMap.get(id)?.name, [folderMap]);
@@ -2284,6 +2314,29 @@ export default function LibraryExplorerPage() {
       })
     );
   }, [visibleFolders, principal, buildFolderChain]);
+
+  // The library's first screen (not a folder's): the room its folders took
+  // last time on this device is held while they are read (lib/roomLastTime).
+  // The documents under them are read first, and the folders used to land
+  // above them and push them down the screen.
+  const roomKey = libraryId && !currentFolderId ? `lib-room:${libraryId}` : null;
+  const heldFolders = useMemo(() => roomLastTime(roomKey)?.folders ?? 0, [roomKey]);
+  const foldersNav = useRef<HTMLElement | null>(null);
+  const foldersRead = FOLDERS_SEEN.has(libraryId);
+  const folderRows = filteredFolders.length;
+  useEffect(() => {
+    if (!roomKey || !foldersRead) return;
+    if (!folderRows) { keepRoomPart(roomKey, { folders: 0 }); return; }
+    const nav = foldersNav.current;
+    if (!nav) return;
+    // Kept as it settles (its counts land later); a hidden list (a search
+    // is open) has no height and teaches nothing.
+    const keep = () => { const h = nav.offsetHeight; if (h) keepRoomPart(roomKey, { folders: h }); };
+    keep();
+    const ro = new ResizeObserver(keep);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [roomKey, foldersRead, folderRows]);
 
   // useDeferredValue lets typing in the search box stay responsive on
   // large libraries — React keeps the input snappy and re-runs the
@@ -4138,9 +4191,6 @@ export default function LibraryExplorerPage() {
       ] : []),
       { key: "collection", icon: <FolderKanban />, label: "New collection", title: "Combine related documents into one named book you can read end to end", onClick: () => setNewCollection((n) => n + 1) },
     ] },
-    { label: "Map", items: [
-      { key: "covers", icon: <Globe2 />, label: currentFolder ? "What this folder covers" : "What this library covers", title: "The whole site, one unit, equipment, or another facility's for comparison: how its documents tie on the map and whether they can be gaps", onClick: () => { if (hereReach) setReachTarget(hereReach); } },
-    ] },
     ...(isController ? [
       { label: "Rules", items: [
         { key: "numbering", icon: <Hash />, label: "Auto-numbering…", onClick: () => setNumberingOpen(true) },
@@ -4388,7 +4438,8 @@ export default function LibraryExplorerPage() {
           isController={isController}
           onNavigate={setCurrentFolderId}
           onCreateFolder={openCreateFolder}
-          loading={!FOLDERS_SEEN.has(libraryId)}
+          loading={!FOLDERS_SEEN.has(libraryId) && foldersFailedFor !== libraryId}
+          failed={foldersFailedFor === libraryId}
           onDropItems={isController ? (targetId, payload) => {
             if (payload.folderIds?.length) void dropMoveFolders(payload.folderIds, targetId);
             else if (payload.folderId) void dropMoveFolder(payload.folderId, targetId);
@@ -4436,6 +4487,10 @@ export default function LibraryExplorerPage() {
               sub={answerSub}
               facts={answerFacts}
               factsHero="none"
+              // The short line and the counts land after the documents are
+              // read: their room from last time is held, so the Upload
+              // button and the tabs don't step down when they do.
+              room={{ key: libraryId && !currentFolderId ? `lib-top:${libraryId}` : null, settled: answerStats !== null, answerOnly: true }}
               tools={libTools}
               primary={uploadPrimary}
             >
@@ -4528,21 +4583,32 @@ export default function LibraryExplorerPage() {
 
               {/* What everything here covers: the whole site, a unit,
                   equipment, or another facility's (never a gap if site-wide). */}
-              {hereReach && <ReachLine world={reachWorld} target={hereReach} folderName={reachFolderName} canEdit={canSetReach} onOpen={() => setReachTarget(hereReach)} />}
+              {hereReach && <ReachLine world={reachWorld} target={hereReach} folderName={reachFolderName} canEdit={canSetReach} error={reachSet.error} onRetry={reachSet.reload} onOpen={() => setReachTarget(hereReach)} roomKey={roomKey} />}
 
               {/* FOLDERS: a compact table, one row per folder with its counts. */}
+              {filteredFolders.length === 0 && !foldersRead && foldersFailedFor !== libraryId && heldFolders > 0 && (
+                <div aria-hidden className="ui-skeleton rounded-xl" style={{ height: heldFolders }} />
+              )}
               {filteredFolders.length > 0 && (
-                <nav aria-labelledby="lib-folders-h">
+                <nav ref={foldersNav} aria-labelledby="lib-folders-h">
                   <h2 id="lib-folders-h" className="flex items-baseline gap-2 font-display text-section leading-tight font-semibold text-[var(--color-heading)] mb-3">
                     Folders
                     <span className="font-sans text-body font-normal tabular-nums text-[var(--color-text-muted)]">{filteredFolders.length.toLocaleString()}</span>
                   </h2>
+                  {/* The count didn't come in: said here, with a way to try
+                      again; the table reads "-" in place of a made-up 0. */}
+                  {tallyFailed && (
+                    <ErrorNote compact className="mb-3" error={tallyErr?.msg} title="Couldn't count the files."
+                      next={folderCounts ? "The counts here may be out of date." : undefined}
+                      onRetry={() => { setTallyErr(null); setDocsRefreshTick((t) => t + 1); }} />
+                  )}
                   <FolderGrid
                     layout="list"
                     folders={filteredFolders}
                     allFolders={folders}
                     docTotals={folderCounts?.totals}
                     lastChanged={folderCounts?.latest}
+                    countsFailed={tallyFailed}
                     onOpen={(id) => setCurrentFolderId(id)}
                     onRename={isController ? (id) => { setFolderErr(null); setRenameFolderId(id); setRenameValue(folderMap.get(id)?.name || ""); } : undefined}
                     onMove={isController ? (id) => { setRenameFolderId(id); setShowMoveModal(true); } : undefined}
@@ -5454,7 +5520,7 @@ export default function LibraryExplorerPage() {
             orgId={activeOrgId ?? undefined}
             customColumns={library?.customColumns ?? []}
             coversSlot={selectedDoc.id && library ? (
-              <ReachLine world={reachWorld} folderName={reachFolderName} canEdit={canSetReach}
+              <ReachLine world={reachWorld} folderName={reachFolderName} canEdit={canSetReach} error={reachSet.error} onRetry={reachSet.reload}
                 target={{ kind: "document", id: selectedDoc.id, name: selectedDoc.documentNumber || selectedDoc.title || "This document", libraryId, folderId: selectedDoc.collectionId ?? null }}
                 onOpen={() => setReachTarget({ kind: "document", id: selectedDoc.id!, name: selectedDoc.documentNumber || selectedDoc.title || "This document", libraryId, folderId: selectedDoc.collectionId ?? null })} />
             ) : null}
@@ -5755,10 +5821,10 @@ export default function LibraryExplorerPage() {
       )}
 
       {/* What a library, folder or document covers. */}
-      {reachTarget && activeOrgId && reachWorld && reachSet.data && (
-        <ReachSheet orgId={activeOrgId} target={reachTarget} world={reachWorld} settings={reachSet.data} canEdit={canSetReach}
+      {reachTarget && activeOrgId && (
+        <ReachSheet orgId={activeOrgId} target={reachTarget} world={reachSet.fresh ? reachWorld : null} settings={reachSet.fresh} loadError={reachSet.fresh ? null : reachSet.refreshError} onRetry={reachSet.reload} canEdit={canSetReach}
           actor={{ userId: uid ?? null, name: userEmail ?? null }} folderName={reachFolderName}
-          onClose={() => setReachTarget(null)} onSaved={(said) => { reachSet.reload(); setNotice(said); }} />
+          onClose={() => setReachTarget(null)} onSaved={(said, after) => { reachSet.put(after); reachSet.reload(); setNotice(said); }} onReread={reachSet.reload} />
       )}
 
       {/* Phase 5: drag-reorder library order */}

@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { PDFDocument, PDFName, PDFRawStream, PDFString, decodePDFRawStream } from "pdf-lib";
-import { drawFields, formBoxesOf, readFormBoxes, isSignature, sameValue, type FormBox } from "@/lib/formFields";
+import { drawFields, drawFieldsOnDoc, formBoxesOf, readFormBoxes, isSignature, sameValue, SIGNATURE_AIM, type FormBox } from "@/lib/formFields";
 import { assemblePackage, formPdfWithFields, type PackMeta, type PackPart } from "@/lib/packagePdf";
-import { pagesToMarks, setFills, type WoPackage } from "@/lib/woPackagesCore";
+import { FILL_MAX, pagesToMarks, setFills, type WoPackage } from "@/lib/woPackagesCore";
 
 // A 1 by 1 PNG, standing in for a drawn signature.
 const SIG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -152,6 +152,24 @@ describe("drawing on a flat copy (filled in on a phone)", () => {
     expect(allStreams(done)).toContain(hex("Torqued to spec"));
   });
 
+  it("draws the same on a file that's already open, read once and saved once with more on it", async () => {
+    const { pdf, fields } = await formPdfWithFields(meta, { id: "it_a1b2c3d", title: "Closure check", kind: "form", bytes: await makeForm(), mime: "application/pdf", fill: { Inspector: "Alex" } });
+    const values = { Inspector: "Alex at Unit 100", Remarks: "All good", Passed: true, Result: "Pass", InspectorSignature: SIG };
+    // Opened the way drawFields opens it, the two give the same file.
+    const open = await PDFDocument.load(pdf, { ignoreEncryption: true, updateMetadata: false });
+    await drawFieldsOnDoc(open, fields, values);
+    expect(Buffer.from(await open.save()).equals(Buffer.from(await drawFields(pdf, fields, values)))).toBe(true);
+    // Nothing is saved in between: more drawn on the same open copy (as the
+    // viewer's marks are) is in the one file with what was typed.
+    const both = await PDFDocument.load(pdf);
+    await drawFieldsOnDoc(both, fields, values);
+    both.getPage(0).drawText("MARKED", { x: 40, y: 40, size: 12 });
+    const ink = allStreams(await PDFDocument.load(await both.save()));
+    expect(ink).toContain(hex("Alex at Unit 100"));
+    expect(ink).toContain(hex("All good"));
+    expect(ink).toContain(hex("MARKED"));
+  });
+
   it("knows a drawn signature from anything else", () => {
     expect(isSignature(SIG)).toBe(true);
     expect(isSignature("data:image/jpeg;base64,AAAA")).toBe(false);
@@ -181,6 +199,21 @@ describe("keeping what was typed on the package", () => {
     expect(setFills(p, { it_e4f5g6h: { A: "b" } }, "x", "t")).toBe(p);
     const odd = setFills(p, { it_a1b2c3d: { Big: "x".repeat(5000), Pic: SIG, Obj: {} as unknown as string } }, "x", "t");
     expect(odd.items[0].fill).toEqual({ Inspector: "Jane Doe", Pic: SIG });
+  });
+
+  it("says which form was too big to keep (two full-size signatures), and keeps one that fits", () => {
+    const p = pkg();
+    const big = `data:image/png;base64,${"A".repeat(100_000)}`;
+    expect(isSignature(big)).toBe(true);
+    const refused: string[] = [];
+    expect(setFills(p, { it_a1b2c3d: { One: big, Two: big } }, "x", "t", refused)).toBe(p);
+    expect(refused).toEqual(["Closure check"]);
+    const none: string[] = [];
+    const kept = setFills(p, { it_a1b2c3d: { One: big } }, "x", "t", none);
+    expect(kept.items[0].fill).toMatchObject({ One: big });
+    expect(none).toEqual([]);
+    // A new signature is cut small enough for three on one form.
+    expect(SIGNATURE_AIM * 3).toBeLessThan(FILL_MAX);
   });
 
   it("keeps marks drawn on the step-out's pages", () => {

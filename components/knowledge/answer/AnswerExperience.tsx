@@ -10,7 +10,10 @@
 // need rounds, the floating proof card, the thumbs that teach retrieval,
 // and the card that fills in while an answer streams.
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { glide } from "@/lib/motion";
+import { ATTACHMENT_ACCEPT, ATTACHMENT_KINDS, ATTACHMENT_STAYS } from "@/lib/attachmentKinds";
+import { useToast } from "@/components/providers/ToastProvider";
 import {
   ListChecks, Send, AlertTriangle, ExternalLink, History, Globe,
   ChevronRight, ChevronDown, Copy, Check, PenLine, Eye,
@@ -36,6 +39,7 @@ import AnswerTestEditor from "@/components/knowledge/AnswerTestEditor";
 import CandidateTablePanel from "@/components/knowledge/answer/CandidateTablePanel";
 import { Modal, ModalHeader } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import { sayError } from "@/components/projects/sayError";
 import { HowItLearnsButton } from "@/components/knowledge/answer/HowItLearns";
 import { Segmented } from "@/components/ui/Segmented";
 import DropZone from "@/components/ui/DropZone";
@@ -380,7 +384,7 @@ export function InlineAnswer({ text, citations, onCite }: {
                 // Minimal superscript anchor, not a filled badge: a solid
                 // chip on every line cluttered the reading flow (design
                 // review). p-1.5/-m-1 keeps a real tap target.
-                className="align-super font-display text-caption font-semibold text-[var(--color-accent-text)] underline decoration-dotted decoration-[var(--color-text-faint)] underline-offset-2 hover:decoration-solid hover:decoration-[var(--color-accent-text)] p-1.5 -m-1 cursor-pointer">
+                className="ui-hit-y align-super font-display text-caption font-semibold text-[var(--color-accent-text)] underline decoration-dotted decoration-[var(--color-text-faint)] underline-offset-2 hover:decoration-solid hover:decoration-[var(--color-accent-text)] p-1.5 -m-1 cursor-pointer">
                 {cite[1]}
               </button>
             );
@@ -391,7 +395,7 @@ export function InlineAnswer({ text, citations, onCite }: {
             return (
               <button key={i} onClick={(e) => { if (showProof) showProof(c, text, e.currentTarget.getBoundingClientRect()); }}
                 title={c.url.startsWith("/") ? `From a past job: ${c.title ?? ""}` : `From the web: ${c.title ?? c.url}`}
-                className="align-super font-display text-caption font-semibold text-[var(--color-accent-text)] underline decoration-dotted decoration-[var(--color-text-faint)] underline-offset-2 hover:decoration-solid hover:decoration-[var(--color-accent-text)] p-1.5 -m-1 cursor-pointer">
+                className="ui-hit-y align-super font-display text-caption font-semibold text-[var(--color-accent-text)] underline decoration-dotted decoration-[var(--color-text-faint)] underline-offset-2 hover:decoration-solid hover:decoration-[var(--color-accent-text)] p-1.5 -m-1 cursor-pointer">
                 {cite[1]}
               </button>
             );
@@ -518,7 +522,7 @@ function FactCard({ n, text, citations, onCite }: {
                 onClick={() => onCite(c)}
                 title={`Open ${c.documentName ?? "the document"} at page ${c.page} - passage highlighted`}
                 className="ui-id inline-flex items-center gap-1.5 text-body">
-                <span className={`${COUNT} !bg-[var(--color-main)] !text-white`}>{c.n}</span>
+                <span className={NUM_TAB}>{c.n}</span>
                 {(c.documentName ?? "Source").replace(/\.pdf$/i, "").slice(0, 32)}, p. {c.page}
               </button>
             ))}
@@ -1219,9 +1223,9 @@ function SettleBox({ items, inline, onAttach, onRethink, primary }: {
         <div key={i} className="text-reading leading-relaxed text-[var(--color-text-muted)]">{inline(b.text)}</div>
       ))}
       {onAttach && (
-        <DropZone variant="compact" multiple inputId="settle-drop" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
-          kinds="PDF or image" what="the document, or a photo of the page" photos={{ title: "Photo of the page" }}
-          hint={added > 0 ? "Added to the question box below, where its X takes it out. It goes with the next ask." : "PDF or image, read for this question, not added to the library"}
+        <DropZone variant="compact" multiple inputId="settle-drop" accept={ATTACHMENT_ACCEPT}
+          kinds={ATTACHMENT_KINDS} what="the document, or a photo of the page" photos={{ title: "Photo of the page" }}
+          hint={added > 0 ? "Added to the question box below, where its X takes it out. It goes with the next ask." : `${ATTACHMENT_KINDS}. ${ATTACHMENT_STAYS}`}
           onFiles={take} />
       )}
       {onRethink && (
@@ -1331,8 +1335,10 @@ function ModeRow({ mode, onRethink }: { mode: AnswerMode; onRethink?: (m: Answer
   if (!onRethink) return <span className={LABEL}>{label}</span>;
   return (
     // Five shapes don't fit 320 px: the row scrolls, the next one showing.
-    <div className="min-w-0 -mx-1 px-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-      <Segmented fit="scroll" manual label="Answer as" value={mode}
+    // The lead says what a tap does: another shape asks the question again.
+    <div className="min-w-0 -mx-1 px-1 flex items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <span className="shrink-0 text-body text-[var(--color-text-muted)]">Ask again as</span>
+      <Segmented fit="scroll" manual label="Ask again as" value={mode}
         onChange={(m) => { if (m !== mode) onRethink(m); }}
         options={MODES.map((m) => ({ value: m.id, label: m.short, title: m.id === mode ? `${m.label}: ${m.hint}` : `Ask again as ${m.label.toLowerCase()}: ${m.hint}` }))} />
     </div>
@@ -1372,11 +1378,14 @@ const STEPS_OPEN_KEY = "answer.stepsOpen";
 /** On a narrow screen the sources come after the whole answer: the proof
  *  that decides it comes up here, right under the answer line, so answer
  *  and proof read together. Wide, the sources column beside it does this. */
-function ProofStrip({ citations, onOpen, onWhole, onAll }: {
+function ProofStrip({ citations, onOpen, onWhole, onAll, idPrefix, flashN }: {
   citations: KnowledgeCitation[];
   onOpen: (c: KnowledgeCitation) => void;
   onWhole?: (c: KnowledgeCitation) => void;
   onAll: () => void;
+  /** Each card can be found and lit by a tap on its number in the answer. */
+  idPrefix: string;
+  flashN: number | null;
 }) {
   const ranked = citations.some((c) => c.role)
     ? [...citations.filter((c) => c.role === "decides"), ...citations.filter((c) => c.role === "limits")]
@@ -1397,7 +1406,10 @@ function ProofStrip({ citations, onOpen, onWhole, onAll }: {
         {lead.map((c) => (
           // The whole card opens the page (the name's box covers it); the
           // pointer's light and a small lift say so.
-          <li key={c.n} className="ui-spot ui-lift rounded-xl border border-[var(--color-border)] hover:border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 pt-2.5 pb-1 space-y-1.5">
+          <li key={c.n} id={`${idPrefix}-strip-${c.n}`}
+            className={`ui-spot ui-lift scroll-mt-24 rounded-xl border hover:border-[var(--color-border-strong)] px-3 pt-2.5 pb-1 space-y-1.5 transition-colors duration-500 motion-reduce:transition-none ${flashN === c.n
+              ? "border-[var(--color-border-strong)] bg-[var(--color-accent-soft)]"
+              : "border-[var(--color-border)] bg-[var(--color-surface)]"}`}>
             <div className="flex items-center gap-2 min-w-0">
               <span className={NUM_TAB}>{c.n}</span>
               <button type="button" onClick={() => onOpen(c)} title={c.attachment ? "Open it" : `Open page ${c.page}`}
@@ -1424,15 +1436,28 @@ function ProofStrip({ citations, onOpen, onWhole, onAll }: {
   );
 }
 
-/** How a file was read, in a few words. */
-function readWords(f: NonNullable<KnowledgeAnswer["filesRead"]>[number]): string {
+type FileReadRow = NonNullable<KnowledgeAnswer["filesRead"]>[number];
+/** How a file was read, in a few words. A file that couldn't be read says
+ *  why and nothing else; a cut is said in full. */
+function readWords(f: FileReadRow): string {
+  if (f.note) return `Not read: ${f.note}`;
   const parts = [
-    f.pages ? `${f.pages} page${f.pages === 1 ? "" : "s"}` : null,
+    f.pages && f.kind === "pdf" ? `${f.pages} page${f.pages === 1 ? "" : "s"}` : null,
     f.formFields ? `${f.formFields} filled-in field${f.formFields === 1 ? "" : "s"}` : null,
-    f.whole ? "read whole" : "words read",
+    f.kind === "image" ? "the picture" : f.whole ? (f.cut ? "read as a document" : "read whole") : "words read",
     f.carried ? "from earlier in this conversation" : null,
   ].filter(Boolean);
-  return `${f.name}: ${parts.join(", ")}${f.note ? `. ${f.note}` : ""}`;
+  const said = parts.join(", ");
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}${f.cut ? `. Left out: ${f.cut}` : ""}`;
+}
+/** The chip's words: never "whole" when something was cut, never "read"
+ *  for a file that couldn't be opened. */
+export function filesReadLabel(files: FileReadRow[]): string {
+  const read = files.filter((f) => !f.note);
+  if (read.length < files.length) return `Read ${read.length} of your ${files.length} file${files.length === 1 ? "" : "s"}`;
+  const whole = files.every((f) => f.whole && !f.cut);
+  const cut = files.some((f) => f.cut);
+  return `${files.length === 1 ? "Read your file" : `Read your ${files.length} files`}${whole ? " whole" : cut ? ", part left out" : ""}`;
 }
 
 /** The full answer, laid out like a document: what kind of answer it is,
@@ -1511,6 +1536,7 @@ export function AnswerExperience({ question, answer, onCite, onOpenWhole, onOpen
   }, [flashN]);
 
   const [showTaught, setShowTaught] = useState(false);
+  const [showFiles, setShowFiles] = useState(false);
 
   // ── The steps load folded; "Open all" is remembered on this device ──
   const [openSteps, setOpenSteps] = useState<Set<StepId>>(() => new Set());
@@ -1531,6 +1557,14 @@ export function AnswerExperience({ question, answer, onCite, onOpenWhole, onOpen
       // A cited library passage: open its proof row in the trail and bring
       // it into view. Anything else gets the floating proof card.
       if (!c.url && libraryCitations.some((x) => x.n === c.n)) {
+        // On a narrow answer the proof card sits right under the answer:
+        // light it there, not the Sources list a screen further down.
+        const card = document.getElementById(`${idPrefix}-strip-${c.n}`);
+        if (card && card.offsetParent !== null) {
+          setFlashN(c.n);
+          card.scrollIntoView({ behavior: glide(), block: "nearest" });
+          return;
+        }
         setOpenSet((prev) => new Set(prev).add(c.n));
         if (hasRoles && c.role !== "decides" && c.role !== "limits") setShowRelated(true);
         setFlashN(c.n);
@@ -1565,12 +1599,14 @@ export function AnswerExperience({ question, answer, onCite, onOpenWhole, onOpen
   };
 
   const inline = (text: string) => <InlineAnswer text={text} citations={answer.citations} onCite={onCite} />;
+  // Words about "the form" are a source only when a file really was read.
+  const attached = (answer.filesRead ?? []).length > 0;
   // Provenance you can see: a claim with no citation — and not something
   // the user told it — is tagged, so nothing unsourced passes for fact.
   const sourced = (text: string) => (
     <>
       {inline(text)}
-      {!hasSource(text) && (
+      {!hasSource(text, { attached }) && (
         <span title="No citation - this line isn't tied to a page in your documents. Don't rely on it without checking."
           className="ml-2 ui-pill is-bad !h-5 !px-2 !text-caption align-[1px]">
           No source
@@ -1757,10 +1793,11 @@ export function AnswerExperience({ question, answer, onCite, onOpenWhole, onOpen
               )}
               {/* The files it was given, and how each was read. */}
               {(answer.filesRead ?? []).length > 0 && (
-                <span className="ui-tag" title={answer.filesRead!.map(readWords).join("\n")}>
-                  <FileText className="w-3.5 h-3.5" />
-                  {answer.filesRead!.length === 1 ? "Read your file" : `Read your ${answer.filesRead!.length} files`}{answer.filesRead!.every((f) => f.whole) ? " whole" : ""}
-                </span>
+                <button type="button" onClick={() => setShowFiles((v) => !v)} aria-expanded={showFiles}
+                  title="How each of your files was read"
+                  className={`ui-tag ${answer.filesRead!.some((f) => f.note || f.cut) ? "!border-[var(--state-held)]" : ""}`}>
+                  <FileText className="w-3.5 h-3.5" /> {filesReadLabel(answer.filesRead!)}
+                </button>
               )}
               {/* What the team taught it on similar questions, when this
                   answer was given some: training you can see at work. */}
@@ -1782,6 +1819,20 @@ export function AnswerExperience({ question, answer, onCite, onOpenWhole, onOpen
             </span>
             <ExportButtons question={question} answer={answer} />
           </div>
+
+          {showFiles && (answer.filesRead ?? []).length > 0 && (
+            <EdgeRow tone={answer.filesRead!.some((f) => f.note || f.cut) ? "held" : "released"} className="space-y-1.5">
+              <p className="text-body text-[var(--color-text-muted)]">How each of your files was read for this answer.</p>
+              <ul className="space-y-1.5">
+                {answer.filesRead!.map((f, i) => (
+                  <li key={`${f.name}-${i}`} className="text-body leading-relaxed">
+                    <span className="font-medium text-[var(--color-text)] break-words">{f.name}</span>
+                    <span className={`block ${f.note || f.cut ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>{readWords(f)}</span>
+                  </li>
+                ))}
+              </ul>
+            </EdgeRow>
+          )}
 
           {showTaught && (answer.teachings ?? []).length > 0 && (
             <EdgeRow tone="released" className="space-y-1.5">
@@ -1821,7 +1872,7 @@ export function AnswerExperience({ question, answer, onCite, onOpenWhole, onOpen
           )}
 
           {/* The proof, right under the answer on a narrow screen. */}
-          <ProofStrip citations={libraryCitations} onOpen={onCite} onWhole={onOpenWhole}
+          <ProofStrip citations={libraryCitations} onOpen={onCite} onWhole={onOpenWhole} idPrefix={idPrefix} flashN={flashN}
             onAll={() => document.getElementById(`${idPrefix}-sources`)?.scrollIntoView({
               behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start",
             })} />
@@ -2021,9 +2072,25 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
   const [testSaved, setTestSaved] = useState(false);
   // A rating shows at once; if it doesn't save, it's put back and said so.
   const [rateError, setRateError] = useState<string | null>(null);
+  const { showToast } = useToast();
+  // What was saved on this answer before (a reload, another visit): the
+  // thumb, the reasons and what was taught show again instead of a blank box.
+  const touched = useRef(false);
+  useEffect(() => {
+    let live = true;
+    void import("@/lib/answerRatings").then(({ savedRating }) => savedRating(questionId)).then((r) => {
+      if (!live || !r || touched.current) return;
+      setState(r.rating);
+      if (r.rating === -1) { setReasons(r.reasons); setReasonsSent(r.reasons.length > 0); setTaught(r.note || null); }
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [questionId]);
   const rate = async (r: 1 | -1) => {
+    touched.current = true;
     const prev = state;
     const next = state === r ? 0 : r;    // clicking again clears the rating
+    // What this tap takes back, kept so one tap on Undo puts it back.
+    const was = { reasons, reasonsSent, teach, taught };
     setState(next);
     setReasons([]); setReasonsSent(false); setRateError(null); setTeach(""); setTaught(null);
     try {
@@ -2031,12 +2098,26 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
       // Anything but a thumbs-down takes back what was taught on it.
       await rateKnowledgeAnswer(questionId, next, next === -1 ? undefined : { reasons: [], note: "" });
       onRated?.(next);
+      if (prev === -1 && was.taught) {
+        const words = was.taught;
+        showToast({
+          type: "info", title: "What you taught was taken back", message: "Similar questions no longer get your words.", duration: 10_000,
+          action: { label: "Undo", onClick: () => {
+            void rateKnowledgeAnswer(questionId, -1, { reasons: was.reasons, note: words }).then(() => {
+              setState(-1); setReasons(was.reasons); setReasonsSent(was.reasonsSent); setTaught(words); setRateError(null);
+              onRated?.(-1);
+            }).catch((e) => setRateError(`It wasn't put back: ${sayError(e)}`));
+          } },
+        });
+      }
     } catch (e) {
       setState(prev);
-      setRateError(`Your rating wasn't saved: ${e instanceof Error ? e.message : String(e)}`);
+      setReasons(was.reasons); setReasonsSent(was.reasonsSent); setTeach(was.teach); setTaught(was.taught);
+      setRateError(`Your rating wasn't saved: ${sayError(e)}`);
     }
   };
   const sendReasons = async (list: string[]) => {
+    touched.current = true;
     const prev = reasons;
     setReasons(list); setRateError(null);
     try {
@@ -2045,19 +2126,20 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
       setReasonsSent(true);
     } catch (e) {
       setReasons(prev);
-      setRateError(`That wasn't saved: ${e instanceof Error ? e.message : String(e)}`);
+      setRateError(`That wasn't saved: ${sayError(e)}`);
     }
   };
   const sendTeach = async () => {
     const note = teach.trim();
     if (!note || teaching) return;
+    touched.current = true;
     setTeaching(true); setRateError(null);
     try {
       const { rateKnowledgeAnswer } = await import("@/lib/knowledge");
       await rateKnowledgeAnswer(questionId, -1, { note });
       setTaught(note);
     } catch (e) {
-      setRateError(`What you taught wasn't saved: ${e instanceof Error ? e.message : String(e)}`);
+      setRateError(`What you taught wasn't saved: ${sayError(e)}`);
     } finally {
       setTeaching(false);
     }
@@ -2113,9 +2195,12 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
             <EdgeRow tone="released" className="space-y-1">
               <p className="text-body leading-relaxed text-[var(--color-text)]">&ldquo;{taught}&rdquo;</p>
               <p className="text-body text-[var(--color-text-muted)]">
-                From now on this goes to the AI with similar questions in this library, and the answer says when it used it. Tap the thumbs down again to take it back.
+                From now on this goes to the AI with similar questions in this library, and the answer says when it used it.
               </p>
-              <button type="button" onClick={() => { setTeach(taught); setTaught(null); }} className={LINK}>Change it</button>
+              <span className="flex flex-wrap gap-x-4 gap-y-1">
+                <button type="button" onClick={() => { setTeach(taught); setTaught(null); }} className={LINK}>Change it</button>
+                <button type="button" onClick={() => void rate(-1)} className={LINK}>Take it back</button>
+              </span>
             </EdgeRow>
           ) : (
             <>
@@ -2124,9 +2209,7 @@ export function AnswerFeedback({ questionId, onRated, question, citations }: {
                 className="ui-field block w-full rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 py-2 text-reading leading-6 text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] min-h-11 resize-y" />
               <div className="flex items-center justify-end gap-3 flex-wrap">
                 <span className="mr-auto text-body text-[var(--color-text-muted)]">Your words go to the AI with similar questions. The documents still decide.</span>
-                <Button variant="secondary" size="sm" disabled={!teach.trim() || teaching} onClick={() => void sendTeach()}>
-                  {teaching ? "Saving…" : "Teach it"}
-                </Button>
+                <Button variant="secondary" size="sm" loading={teaching} disabled={!teach.trim()} onClick={() => void sendTeach()}>Teach it</Button>
               </div>
             </>
           )}
@@ -2389,8 +2472,10 @@ export function StreamingAnswer({ status, draft }: { status: string; draft: stri
                 <div className="pb-1"><span className={LABEL}>The steps</span></div>
                 <div className="border-b border-[var(--color-border)]">
                   {steps.map((st) => (
-                    <div key={st.id} style={reveal} className="border-t border-[var(--color-border)] py-1.5">
-                      <div className="flex items-center gap-2 min-h-11">
+                    <div key={st.id} style={reveal} className="border-t border-[var(--color-border)]">
+                      {/* The finished row's own height (StepFold's summary), so the steps
+                          don't each drop 12 px when the answer lands. */}
+                      <div className="flex items-center gap-2 min-h-11 py-1.5">
                         <ChevronRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)]" />
                         <span className="min-w-0 truncate text-reading font-medium text-[var(--color-text)]">{st.title}</span>
                         <span className="ml-auto shrink-0 inline-flex items-center gap-2">

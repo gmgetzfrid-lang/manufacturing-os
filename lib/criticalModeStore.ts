@@ -8,9 +8,15 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import type { CriticalMode } from "@/lib/criticalPath";
+import { forgetLoad, sharedLoad } from "@/lib/warmLoads";
 
 const EVENT = "criticalmode:changed";
 const key = (projectId: string) => `criticalMode:${projectId}`;
+// The views of one page share one read of the choice for a few seconds
+// (lib/warmLoads): a page that mounts a dozen of them reads the row once.
+// A save forgets it.
+const shared = (projectId: string) => `criticalMode:${projectId}`;
+const SHARE = { maxAgeMs: 4000 };
 const MODES: CriticalMode[] = ["links", "file", "estimate", "none"];
 const valid = (v: unknown): CriticalMode | null => (MODES.includes(v as CriticalMode) ? (v as CriticalMode) : null);
 
@@ -45,6 +51,7 @@ export async function saveCriticalMode(projectId: string, mode: CriticalMode): P
     throw new Error(`Not saved: ${error.message}`);
   }
   if (!data || data.length === 0) throw new Error("Not saved - only the project owner or an admin can change this.");
+  forgetLoad(shared(projectId));
   cache(projectId, mode);
 }
 
@@ -56,7 +63,7 @@ export function useCriticalMode(projectId?: string | null): CriticalMode | null 
   useEffect(() => {
     if (!projectId) return;
     let live = true;
-    loadCriticalMode(projectId).then((m) => { if (live) setState({ projectId, mode: m }); }).catch(() => undefined);
+    sharedLoad(shared(projectId), () => loadCriticalMode(projectId), SHARE).then((m) => { if (live) setState({ projectId, mode: m }); }).catch(() => undefined);
     const on = (e: Event) => {
       if ((e as CustomEvent<{ projectId: string }>).detail?.projectId === projectId) setState({ projectId, mode: readCached(projectId) });
     };
@@ -74,7 +81,7 @@ export function useCriticalModeLoaded(projectId?: string | null): boolean {
   useEffect(() => {
     if (!projectId) return;
     let live = true;
-    loadCriticalMode(projectId).then(() => { if (live) setLoaded({ projectId, ok: true }); }).catch(() => undefined);
+    sharedLoad(shared(projectId), () => loadCriticalMode(projectId), SHARE).then(() => { if (live) setLoaded({ projectId, ok: true }); }).catch(() => undefined);
     return () => { live = false; };
   }, [projectId]);
   return loaded.projectId === projectId && loaded.ok;

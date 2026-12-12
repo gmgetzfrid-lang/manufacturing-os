@@ -15,11 +15,13 @@
 // section with nothing in it isn't drawn. The customizable widgets are one
 // tap away (Widgets).
 
-import React, { useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { LayoutGrid } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import { heroQuiet } from "@/components/ui/PageHero";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { keepRoomPart, roomLastTime } from "@/lib/roomLastTime";
 import { useTodayNeeds } from "./useTodayNeeds";
 import NeedsHero from "./NeedsHero";
 import NeedsDeck from "./NeedsDeck";
@@ -28,9 +30,20 @@ import SetupCard, { useSetupSteps } from "./SetupCard";
 import HomeProjects, { useMyProjects } from "./HomeProjects";
 import { useTeamActivity } from "./TeamActivity";
 import JumpBackIn from "./JumpBackIn";
-import SiteShowcase from "./SiteShowcase";
+import SiteLoading from "./SiteLoading";
+import { NotLoaded, orNotLoaded } from "@/components/ui/NotLoaded";
 import { jumpKey, loadJumpBackIn, type JumpDoc } from "./homeData";
 import { useKept } from "./useKept";
+
+// The map panel is the biggest piece of Home (the map's menus, Find, the
+// flow code): its code comes after Home's first script, so what needs you
+// doesn't wait on it. Its outline (SiteLoading) holds the room meanwhile.
+// Its code didn't come (no signal): said in its place, the rest of Home stays up.
+// Marked, so the note's height is never kept as the map's room (the keeper below).
+function SiteNotLoaded() {
+  return <div data-not-loaded><NotLoaded /></div>;
+}
+const SiteShowcase = React.lazy(orNotLoaded(() => import("./SiteShowcase"), SiteNotLoaded));
 
 // The date is local time: read in the browser, never baked in on the
 // server (the same hydration-safe read as the widgets page).
@@ -57,7 +70,52 @@ export default function TodayHome() {
   const starredIds = React.useMemo(() => (jump.data ?? []).filter((d) => d.starred).map((d) => `doc:${d.id}`), [jump.data]);
   const docs = jump.data ?? [];
   const hasDeck = needs.next.length > 0;
-  const hasSide = !limited || setup.show;
+  // What needs you loads a moment after the page. The room it took last
+  // time (on this device, at this width) is held while it loads, so the map
+  // and everything under it don't jump down when it lands.
+  const roomKey = uid && activeOrgId ? `today:${activeOrgId}:${uid}` : null;
+  const room = useMemo(() => roomLastTime(roomKey), [roomKey]);
+  const heroBox = useRef<HTMLDivElement>(null);
+  const deckBox = useRef<HTMLDivElement>(null);
+  const setupBox = useRef<HTMLDivElement>(null);
+  const siteBox = useRef<HTMLDivElement>(null);
+  const waiting = needs.loading && needs.total === 0 && !needs.loadError;
+  const hold = waiting ? room : null;
+  const settled = !needs.loading && !needs.loadError;
+  const firstKey = needs.first?.key ?? "";
+  const nextCount = needs.next.length;
+  // The setup card reads its counts on its own clock: its room is held the
+  // same way (it is tall, and beside what needs you on a wide screen).
+  const setupHold = setup.pending && room?.setup ? room.setup : 0;
+  useEffect(() => {
+    if (!settled || setup.pending || !roomKey) return;
+    const id = requestAnimationFrame(() => keepRoomPart(roomKey, {
+      hero: heroBox.current?.offsetHeight ?? 0,
+      deck: deckBox.current?.offsetHeight ?? 0,
+      first: firstKey ? 1 : 0,
+      setup: setupBox.current?.offsetHeight ?? 0,
+    }));
+    return () => cancelAnimationFrame(id);
+  }, [settled, roomKey, firstKey, nextCount, setup.pending, setup.show]);
+  // The site map reads on its own clock too, and is the tallest thing on the
+  // page: its drawn height is kept whenever it changes (never its outline's),
+  // and its outline takes that height next time, so what is under it (your
+  // projects, Jump back in) doesn't drop a screen when the map lands.
+  useEffect(() => {
+    const box = siteBox.current;
+    if (!box || !roomKey || typeof ResizeObserver === "undefined") return;
+    let id = 0;
+    const keep = () => {
+      cancelAnimationFrame(id);
+      id = requestAnimationFrame(() => {
+        if (box.offsetHeight && !box.querySelector(':scope > [aria-busy="true"], :scope > [data-not-loaded]')) keepRoomPart(roomKey, { site: box.offsetHeight });
+      });
+    };
+    const ro = new ResizeObserver(keep);
+    ro.observe(box);
+    return () => { cancelAnimationFrame(id); ro.disconnect(); };
+  }, [roomKey]);
+  const hasSide = !limited || setup.show || setupHold > 0;
   // Each section settles in as it appears (a section that loads later
   // arrives the same way); still with reduced motion.
   const arrive = "min-w-0 animate-[settle_.24s_var(--ease-fluid)_backwards] motion-reduce:animate-none";
@@ -84,19 +142,35 @@ export default function TodayHome() {
           ? "flex flex-col gap-8 @min-[60rem]/today:grid @min-[60rem]/today:grid-cols-[minmax(0,1fr)_340px] @min-[60rem]/today:gap-x-6 @min-[60rem]/today:gap-y-8 @min-[60rem]/today:items-start"
           : "flex flex-col gap-8"}>
           <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-8 @min-[60rem]/today:min-w-0 @min-[60rem]/today:col-start-1 @min-[60rem]/today:row-start-1">
-            <div className={`${arrive} order-1`}><NeedsHero needs={needs} /></div>
-            {hasDeck && <div className={`${arrive} order-2`}><NeedsDeck needs={needs} /></div>}
+            {/* Held at exactly last time's height while it loads (the
+                outline is a little taller than the loaded card). */}
+            <div ref={heroBox} className={`${arrive} order-1 grid [&>*]:min-w-0`} style={hold?.hero ? { height: hold.hero, overflow: "hidden" } : undefined}>
+              <NeedsHero needs={needs} holdFirst={!!hold?.first} />
+            </div>
+            {hasDeck ? <div ref={deckBox} className={`${arrive} order-2`}><NeedsDeck needs={needs} /></div>
+              : hold?.deck ? (
+                // The row of cards that was here last time, as its outline.
+                <div aria-hidden className="order-2 min-w-0 grid grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-hidden" style={{ height: hold.deck }}>
+                  <Skeleton className="w-40 h-6" />
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <Skeleton className="h-full rounded-panel" />
+                    <Skeleton className="h-full rounded-panel max-sm:hidden" />
+                    <Skeleton className="h-full rounded-panel max-sm:hidden" />
+                  </div>
+                </div>
+              ) : null}
           </div>
           {hasSide && (
             <div className="contents @min-[60rem]/today:flex @min-[60rem]/today:flex-col @min-[60rem]/today:gap-6 @min-[60rem]/today:min-w-0 @min-[60rem]/today:col-start-2 @min-[60rem]/today:row-start-1">
               {!limited && <div className={`${arrive} order-4`}><AskCard /></div>}
-              {setup.show && <div className={`${arrive} order-5`}><SetupCard setup={setup} /></div>}
+              {setup.show ? <div ref={setupBox} className={`${arrive} order-5`}><SetupCard setup={setup} /></div>
+                : setupHold ? <div aria-hidden className="order-5 min-w-0" style={{ height: setupHold }}><Skeleton className="h-full rounded-panel" /></div> : null}
             </div>
           )}
           {/* Your site, right after what needs you, across the full width:
               the team's work lives in it (its Team view). It draws nothing
               without a workspace; the box then folds away. */}
-          <div className="min-w-0 order-3 empty:hidden @min-[60rem]/today:col-span-2"><SiteShowcase needs={needs} team={teamRows} starred={starredIds} /></div>
+          <div ref={siteBox} className="min-w-0 order-3 empty:hidden @min-[60rem]/today:col-span-2">{activeOrgId ? <React.Suspense fallback={<SiteLoading holdHeight={room?.site || undefined} />}><SiteShowcase needs={needs} team={teamRows} starred={starredIds} holdHeight={room?.site || undefined} /></React.Suspense> : null}</div>
           {proj && <div className={`${arrive} order-6 @min-[60rem]/today:col-span-2`}><HomeProjects orgId={activeOrgId} projects={proj} /></div>}
           {docs.length > 0 && <div className={`${arrive} order-8 @min-[60rem]/today:col-span-2`}><JumpBackIn docs={docs} /></div>}
         </div>

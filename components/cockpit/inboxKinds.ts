@@ -6,7 +6,7 @@
 import {
   MailPlus, MessageSquare, AtSign, FileCheck2, BookOpenCheck, FileText, FilePlus2, PenLine, Hand, Lock,
   GitBranch, ShieldCheck, Briefcase, ListTodo, Wrench, Trash2, Archive, Download, Bell, CalendarClock,
-  Users, Eye, Send, Flag, PackageCheck,
+  Users, Eye, Send, Flag, PackageCheck, Package, Printer,
 } from "lucide-react";
 
 type Icon = typeof Bell;
@@ -65,6 +65,10 @@ const BY_KIND: Record<string, Icon> = {
   security_export: Download,
   package_return: PackageCheck,
   package_return_abuse: ShieldCheck,
+  material_verify: Package,
+  material_status: Package,
+  material_assigned: Package,
+  package_stale: Printer,
 };
 
 export function kindIcon(kind: string): Icon {

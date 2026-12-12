@@ -72,6 +72,15 @@
   /* The brand at full strength (charts, progress). */
   --color-main: #2262e6;
   --color-main-hover: #0a4bce;
+  /* A mark the app draws on a white sheet (the line it read on a drawing):
+     the same in light and dark, because the paper is white in both. Not
+     the accent, which is a button's fill and can't be seen on white. */
+  --mark-on-paper: #1d4ed8;
+  /* Proof yellow: the chip number, the dot on a page that holds proof and
+     the ring that flashes around it. A yellow is light in both themes, so
+     its text is one dark ink in both (about 12 to 1). */
+  --proof-mark: #facc15;
+  --proof-mark-text: #1f1300;
   /* Section headings are text, not color. */
   --color-heading: var(--color-text);
   /* Where you are: the current tab's underline, the menu marker. */
@@ -578,6 +587,13 @@ body {
 .page-top:has(> .page-top-kids > :last-child.border-b, > .page-top-kids > :last-child > :last-child.border-b) { padding-bottom: 0; }
 .page-top:has(> .page-top-kids > :last-child.border-b, > .page-top-kids > :last-child > :last-child.border-b) > .page-top-sheet { bottom: 1px; }
 .page-top-kids > :last-child.border-b, .page-top-kids > :last-child > :last-child.border-b { margin-bottom: 0; }
+/* A header holding last time's height while its late pieces load (PageHero
+   `room`): the last row (the tabs) stays at the bottom of the held room, so
+   it and the page under it don't move when a card lands above it. */
+.page-top[data-hold] > .page-top-kids { display: flex; flex-direction: column; }
+.page-top[data-hold] > .page-top-kids > * { flex: none; }
+.page-top[data-hold] > .page-top-kids > :last-child { order: 2; }
+.page-top[data-hold] > .page-top-kids::after { content: ""; order: 1; flex: 1 1 0; }
 /* A header whose tab row stays in sight (PageHero stick): on a phone or a
    tablet the header slides up with the page until only that row is left,
    then stays at the top while the content scrolls under it. The page's own
@@ -585,6 +601,33 @@ body {
    sideways counts too (a short touch screen). */
 @media (max-width: 767px), (max-height: 500px) and (pointer: coarse) {
   .page-top[data-stick] { position: sticky; top: var(--stick-top, 0px); z-index: 30; }
+}
+
+/* The document scanner on a short, wide screen (a phone held sideways).
+   The dialog's desk size left the photo about 120 px tall there. So it
+   takes the whole screen: the photo fills the left at full height, and the
+   title, what is said and the buttons stand in a column on the right, clear
+   of the notch (components/scan/DocScanner). Unlayered, so it wins over the
+   utilities it replaces. An upright phone is narrower than this asks for. */
+@media (max-height: 500px) and (min-width: 540px) {
+  .scan-layer { padding: 0; }
+  .scan-sheet {
+    display: grid; grid-template-columns: minmax(0, 1fr) clamp(18rem, 36%, 20rem); grid-template-rows: auto minmax(0, 1fr);
+    width: 100%; max-width: none; height: 100%; max-height: none; border: 0; border-radius: 0;
+    padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);
+  }
+  .scan-sheet > .scan-body { grid-column: 1; grid-row: 1 / span 2; min-width: 0; min-height: 0; }
+  .scan-sheet > .scan-head { grid-column: 2; grid-row: 1; border-left: 1px solid var(--color-border); }
+  .scan-sheet > .scan-head h2 { -webkit-line-clamp: 1; line-clamp: 1; }
+  /* The buttons stay in sight at the foot of the column, one under the
+     other; what is said above them scrolls when it runs long. */
+  .scan-sheet > .scan-foot {
+    grid-column: 2; grid-row: 2; display: grid; grid-template-rows: minmax(0, 1fr) auto;
+    overflow-y: auto; border-top-width: 0; border-left: 1px solid var(--color-border);
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .scan-foot > :first-child { align-self: end; max-height: 100%; overflow-y: auto; }
+  .scan-foot > :last-child, .scan-foot > :last-child > div:last-child { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; }
 }
 
 /* ── Icons, counts, tags, statuses ────────────────────────────────
@@ -915,9 +958,13 @@ html[data-density="compact"] tbody tr {
 /* Honor reduced-motion: entrances and decorative loops collapse to a
    single instant frame; content still appears. */
 @media (prefers-reduced-motion: reduce) {
+  /* Classes, and an animation written straight onto an element's style
+     (the answer's rows rise in that way): both stop. */
   .animate-in,
-  [class*="animate-"] {
+  [class*="animate-"],
+  [style*="animation"] {
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
   }
 }
@@ -1235,6 +1282,21 @@ html.vt-on .side-marker { view-transition-name: side-marker; }
   .ui-hit { position: relative; }
   @media (pointer: coarse) {
     .ui-hit::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+    /* A tab in a row that scrolls sideways: the row cuts off whatever lies
+       past its own edges, so the first tab's area starts at the tab's left
+       edge and the last one's ends at its right edge, each growing into
+       the gap beside it and no further. Past the row's end the area only
+       made the row scroll and fade with nothing more to show. */
+    .ui-hit-tab:first-of-type::after { left: 0; width: max(100%, min(44px, calc(100% + 20px))); transform: translateY(-50%); }
+    .ui-hit-tab:last-of-type::after { left: auto; right: 0; width: max(100%, min(44px, calc(100% + 20px))); transform: translateY(-50%); }
+    /* A raised mark inside a line of text (a source number in an answer):
+       its area grows downward only, to the bottom of its own line. Wider,
+       it would lie over the mark next to it; reaching into the line above
+       or below, it would take taps meant for a value, a document name or
+       the source number there. 44 px does not fit between lines 26 px
+       apart. */
+    .ui-hit-y { position: relative; }
+    .ui-hit-y::after { content: ""; position: absolute; left: 0; top: 0; width: 100%; height: max(100%, 32px); }
     /* A tag you press (a stage filter, "+3 more"): 26 px to see, 44 to tap. */
     :is(button, a).ui-tag { position: relative; }
     :is(button, a).ui-tag::after { content: ""; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
@@ -1255,6 +1317,10 @@ html.vt-on .side-marker { view-transition-name: side-marker; }
     /* A line shorter than 20 px (14 px text at 1.375) still adds up to 44. */
     @supports (padding-block: 1lh) {
       :is(a, button)[class*="hover:underline"]:not([class*="pointer-coarse:min-h-"]) { padding-block: max(12px, calc(22px - 0.5lh)); margin-block: min(-12px, calc(0.5lh - 22px)); }
+      /* Only a link flowing inside a line of text is as tall as its letters
+         (about 1.15 of the text size); a button, or a link that is a box,
+         is as tall as its line. */
+      a[class*="hover:underline"]:not([class*="pointer-coarse:min-h-"]):not([class*="flex"]):not([class*="block"]):not([class*="grid"]) { padding-block: max(12px, calc(22px - 0.5lh), calc(22px - 0.57em)); margin-block: min(-12px, calc(0.5lh - 22px), calc(0.57em - 22px)); }
     }
     /* Document numbers and IDs drawn as links (.ui-id), the same way. */
     a.ui-id, button.ui-id { padding-block: 10px; margin-block: -10px; }

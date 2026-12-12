@@ -154,7 +154,7 @@ export default function BudgetTable({ orgId, projectId, accounts, numbers, entri
     if (!r.ok) throw new Error(r.error ?? `${l.name} wasn't added. Try again.`);
   };
   const addRow = (
-    <InlineAddRow what="budget line" addLabel="Add line"
+    <InlineAddRow what="budget line" draftKey={`budget-add:${projectId}`} addLabel="Add the budget line"
       fields={[
         { key: "name", label: "Budget line", placeholder: "New budget line", required: true },
         { key: "budget", label: `Budget (${cur})`, type: "number", width: "w-full sm:w-36" },
@@ -225,8 +225,7 @@ export default function BudgetTable({ orgId, projectId, accounts, numbers, entri
         )}
       </div>
 
-      <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add a budget line"
-        subtitle="Enter adds it. Rows copied from Excel are added all at once.">
+      <FormSheet open={adding && canManage} onClose={() => setAdding(false)} icon={Plus} title="Add a budget line">
         {addRow}
       </FormSheet>
 

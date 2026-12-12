@@ -23,7 +23,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useScheduleTz } from "@/components/projects/ScheduleTzContext";
 import { fmtInTz } from "@/lib/scheduleTz";
 import {
-  Upload, FileUp, X, Loader2, CheckCircle2, AlertTriangle,
+  Upload, FileUp, Loader2, CheckCircle2, AlertTriangle,
   FileText, Calendar as CalIcon,
   Columns3, ArrowRight, Link2,
 } from "lucide-react";
@@ -35,6 +35,8 @@ import { Select } from "@/components/ui/Field";
 import StepPath from "@/components/ui/StepPath";
 import FileThumb from "@/components/ui/FileThumb";
 import DropZone from "@/components/ui/DropZone";
+import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
+import { Button } from "@/components/ui/Button";
 import { tryUpload } from "@/lib/uploadRetry";
 import { sayError } from "@/components/projects/sayError";
 import { SCHEDULE_ACCEPT } from "@/lib/scheduleScope";
@@ -326,28 +328,28 @@ export default function ScheduleImportModal({
     finally { setImporting(false); }
   }, [parseResult, orgId, projectId, userId, userName, userEmail, userRole, applyColConfig, tz, replaceExisting, existingCount, phased, target, ownKeys, filename]);
 
-  // Escape or the X closes (not while the import is writing).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !importing) (importResult ? onDone : onClose)(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [importing, importResult, onDone, onClose]);
+  // Closing after an import (or its undo) refreshes the schedule. Escape, the
+  // X, a tap outside and the pull-down come from the shared dialog.
+  const close = importResult ? onDone : onClose;
+  // What a stray close would lose: a file read with its column choices, or,
+  // after the import, the copy behind "Undo this import" (kept only here).
+  const holds = !!parseResult && parseResult.rows.length > 0 && undoing !== "done";
 
   const canSubmit = !!parseResult && parseResult.rows.length > 0 && !importing;
   const previewRows = parseResult?.rows.slice(0, 8) ?? [];
   const moreCount = (parseResult?.rows.length ?? 0) - previewRows.length;
 
   return (
-    <div className="fixed inset-0 z-[200] bg-[var(--color-ink)]/55 backdrop-blur-sm animate-in fade-in flex items-start sm:items-center justify-center overflow-y-auto p-4">
-      <div className="w-full max-w-3xl bg-[var(--color-surface)] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] animate-in fade-in zoom-in-95">
-        <div className="px-5 py-4 max-sm:px-4 border-b border-[var(--color-border)] flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1 flex items-center gap-3">
-            <div className="max-sm:hidden shrink-0 w-10 h-10 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center">
-              <Upload className="w-5 h-5 text-[var(--color-text-muted)]" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-reading font-medium text-[var(--color-text)]">Import schedule</h2>
-              <div className="text-caption text-[var(--color-text-muted)] flex min-w-0 items-center gap-1.5">
+    // The shared dialog: on a phone a sheet that comes up from the bottom,
+    // in the same Escape stack as every other dialog. Escape, a tap outside
+    // and the pull-down don't close it while the import is writing, while it
+    // holds a checked file or the import's Undo, or while this window holds
+    // the only copy of the schedule from before (putting it back failed):
+    // then only its own X and Close / Done do.
+    <Modal onClose={close} size="xl" dismissable={!importing && failed?.back !== false && !holds} label="Import schedule">
+      <ModalHeader icon={Upload} title="Import schedule" onClose={importing ? undefined : close}
+        subtitle={<>
+              <span className="text-caption text-[var(--color-text-muted)] flex min-w-0 items-center gap-1.5">
                 <span className="shrink-0">Importing into</span>
                 <span className="min-w-0 font-medium text-[var(--color-text)] truncate sm:max-w-[200px]">{projectName ?? `Project ${projectId.slice(0,8)}`}</span>
                 {projectStatus && projectStatus !== "active" && (
@@ -355,7 +357,7 @@ export default function ScheduleImportModal({
                     <AlertTriangle className="w-2.5 h-2.5" /> {projectStatus}
                   </span>
                 )}
-              </div>
+              </span>
               {phases.length > 0 && (
                 <label className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-[var(--color-text)]">
                   <span className="font-medium">Phase</span>
@@ -366,14 +368,9 @@ export default function ScheduleImportModal({
                   <span className="text-caption text-[var(--color-text-muted)]">{existingCount ? `${existingCount} task${existingCount === 1 ? "" : "s"} there now: the file is merged into them` : "no schedule yet"}; other phases aren&apos;t touched.</span>
                 </label>
               )}
-            </div>
-          </div>
-          <button onClick={importResult ? onDone : onClose} disabled={importing} aria-label="Close" className="ui-hit shrink-0 p-1.5 rounded hover:bg-[var(--color-surface)] text-[var(--color-text-muted)] transition-colors disabled:opacity-40">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        </>} />
 
-        <div className="p-5 space-y-4 overflow-y-auto">
+        <ModalBody className="space-y-4">
           <StepPath steps={["Pick the file", "Check it", "Import"]} current={!parseResult ? 0 : importResult ? 3 : 1} />
           {/* Drop zone OR results */}
           {!parseResult ? (
@@ -600,7 +597,7 @@ export default function ScheduleImportModal({
           <div className="text-caption text-[var(--color-text-muted)] italic">
             Nothing is written back to your scheduling tool. Importing the same file again updates the tasks it made.
           </div>
-        </div>
+        </ModalBody>
 
         {failed && (
           <div role="alert" className="px-5 py-3 border-t border-[var(--color-border)] text-body text-[var(--color-text)]">
@@ -610,22 +607,17 @@ export default function ScheduleImportModal({
               : "Nothing was changed. Your file is still here: press Try again."}
           </div>
         )}
-        <div className="px-5 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface-2)] flex items-center justify-end gap-2 shrink-0">
+        <ModalFooter>
           {/* After an import (or its undo) closing refreshes the schedule. */}
-          <button onClick={importResult ? onDone : onClose} className="text-body text-[var(--color-text-muted)] hover:text-[var(--color-text)] px-3 py-1.5 transition-colors">{importResult ? "Done" : "Close"}</button>
+          <Button variant="secondary" onClick={close} disabled={importing}>{importResult ? "Done" : "Close"}</Button>
           {parseResult && parseResult.rows.length > 0 && !importResult && (
-            <button
-              onClick={submit}
-              disabled={!canSubmit}
-              className="inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-accent-fg)] bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] px-4 py-2 rounded-lg shadow-sm disabled:opacity-40 transition-colors"
-            >
-              {importing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+            <Button onClick={() => void submit()} loading={importing} disabled={!canSubmit}>
+              {!importing && <Upload aria-hidden className="w-4 h-4" />}
               {failed && failed.back !== false ? "Try again" : `Import ${parseResult.rows.length} task${parseResult.rows.length === 1 ? "" : "s"}`}
-            </button>
+            </Button>
           )}
-        </div>
-      </div>
-    </div>
+        </ModalFooter>
+    </Modal>
   );
 }
 

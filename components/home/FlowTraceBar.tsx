@@ -51,15 +51,18 @@ export function FlowTraceBar({ now, label, checked, playing, reduced, onPlay, on
   const w = traceWords(now, label);
   return (
     <div data-avoid role="group" aria-label="Process flow trace"
-      className={`pointer-events-auto flex items-center gap-1 max-w-[calc(100%-24px)] pl-1 pr-2 py-1 rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_92%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] ${className}`}>
+      className={`pointer-events-auto flex items-center gap-1 w-[min(22rem,calc(100%-24px))] pl-1 pr-2 py-1 rounded-xl border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_92%,transparent)] backdrop-blur-sm shadow-[var(--shadow-xs)] ${className}`}>
       {!reduced && (
         <button type="button" onClick={() => onPlay(!playing)} className={tap}
           aria-label={playing ? "Pause the trace" : "Play the trace"} title={playing ? "Pause the trace" : "Play the trace"}>
           {playing ? <Pause aria-hidden className="w-4 h-4" /> : <Play aria-hidden className="w-4 h-4" />}
         </button>
       )}
-      <div className="min-w-0 px-1">
-        <p className="text-body font-medium text-[var(--color-text)] line-clamp-2" aria-live="polite">{w.head}</p>
+      {/* One width and two lines for the head, so Play and Run again stay
+          put under the thumb as the words change. The trace loops, so the
+          head is not read out each time round (the buttons say what they did). */}
+      <div className="min-w-0 flex-1 px-1">
+        <p className="text-body font-medium text-[var(--color-text)] line-clamp-2 min-h-[2lh]">{w.head}</p>
         {/* Wraps rather than cutting words off on a 320 phone. */}
         <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-[var(--color-text-muted)] min-w-0">
           <span className="tabular-nums">{reduced && !now.none ? "Motion is off: every line shown" : w.sub}</span>

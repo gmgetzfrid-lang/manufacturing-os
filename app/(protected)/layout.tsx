@@ -79,8 +79,11 @@ const ProtectedContent = ({ children }: { children: React.ReactNode }) => {
   if (loading) {
     // The app's shape while the workspace loads (the side menu, a header
     // and a list), not a spinner over the whole screen.
+    // Its own key: the app below is a different tree. Without one React
+    // re-used this outline's boxes for the app's, so the page area counted
+    // as sliding 256 px sideways the moment the workspace loaded.
     return (
-      <div className="h-dvh w-full flex bg-[var(--color-canvas)]" aria-busy="true">
+      <div key="loading" className="h-dvh w-full flex bg-[var(--color-canvas)]" aria-busy="true">
         <div className="surface-side max-md:hidden w-64 shrink-0" aria-hidden />
         <div className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 pt-20">
           <p role="status" className="text-body text-[var(--color-text-muted)]">Loading your workspace</p>
@@ -102,7 +105,7 @@ const ProtectedContent = ({ children }: { children: React.ReactNode }) => {
   if (uid && membershipState === "error") return <MembershipErrorScreen />;
 
   return (
-    <div className="flex h-dvh bg-[var(--color-canvas)] text-[var(--color-text)] flex-col">
+    <div key="app" className="flex h-dvh bg-[var(--color-canvas)] text-[var(--color-text)] flex-col">
       <TrialBanner />
       <div className="flex flex-1 overflow-hidden">
         <Sidebar mobileOpen={mobileNavOpen} onMobileClose={closeMobileNav} />

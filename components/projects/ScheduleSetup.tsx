@@ -146,7 +146,6 @@ export function ScheduleSetup(p: Props) {
     if (!listen) return;
     // Asked for from another tab (Close-out, the header) before this was on the page.
     const asked = takePendingSetup();
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens once, at the step asked for
     if (asked) setOpen(asked === "first" ? missing[0]?.id ?? "type" : asked);
     const on = (e: Event) => { takePendingSetup(); setOpen((e as CustomEvent<SetupItemId>).detail ?? missing[0]?.id ?? "type"); };
     window.addEventListener(OPEN_SETUP_EVENT, on);
@@ -161,7 +160,6 @@ export function ScheduleSetup(p: Props) {
       if (localStorage.getItem(SHOWN_KEY(p.projectId)) === "1") return;
       localStorage.setItem(SHOWN_KEY(p.projectId), "1");
     } catch { /* private mode: the banner still shouts */ }
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- opens once, after the settings have loaded
     setOpen(first);
   }, [first, p.projectId]);
 

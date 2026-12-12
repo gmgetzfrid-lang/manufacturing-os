@@ -12,14 +12,22 @@
 // header, on the same white. Below, on the page color, sections are a
 // heading and their content on a white sheet, full width.
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 import { CountUp } from "@/components/ui/CountUp";
+import { keepRoom, roomLastTime } from "@/lib/roomLastTime";
 
+// The quiet button's classes on either side of its side padding: the
+// compact one differs only there.
+const quietHead = "ui-quiet ui-press inline-flex items-center justify-center gap-1.5 whitespace-nowrap h-10 pointer-coarse:h-11";
+const quietTail = "rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] shadow-[var(--shadow-control)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] hover:border-[var(--color-border-control)] active:shadow-none disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed transition-[color,background-color,border-color,box-shadow,transform]";
 /** A secondary button: white, a hairline edge, text color, a faint shadow. */
-export const heroQuiet =
-  "ui-quiet ui-press inline-flex items-center justify-center gap-1.5 whitespace-nowrap h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] shadow-[var(--shadow-control)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] hover:border-[var(--color-border-control)] active:shadow-none disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed transition-[color,background-color,border-color,box-shadow,transform]";
+export const heroQuiet = `${quietHead} px-3.5 ${quietTail}`;
+/** The same button with narrower sides, for a tight row (the map's phone
+ *  corner: Shape, Layers and Key side by side at 320 px). Still 44 px tall
+ *  on touch. */
+export const heroQuietCompact = `${quietHead} px-2.5 ${quietTail}`;
 
 /** The page's one main action: the only filled accent on the screen,
  *  top-lit so it reads as something to press. */
@@ -72,6 +80,7 @@ export function PageHero({
   slim = false,
   slimOnPhone = false,
   stick = false,
+  room,
   className = "",
 }: {
   /** Where you are (e.g. "Documents / Drawings"). */
@@ -108,6 +117,16 @@ export function PageHero({
    *  tabs) stays at the top of the screen while the page scrolls under it;
    *  the rest of the header scrolls away. */
   stick?: boolean;
+  /** For a header whose pieces load on their own clocks (a card that lands
+   *  above the tabs, facts that land under the answer): the height it had
+   *  last time on this device is held until the page says it has `settled`,
+   *  with the last row of `children` (the tabs) kept at the bottom, so the
+   *  main button, the tabs and the page under them don't jump down as each
+   *  piece lands. `key` names the screen. */
+  room?: { key: string | null; settled: boolean;
+    /** Hold only the answer block's own room (its short line and facts),
+     *  for a header with nothing late above its tabs. */
+    answerOnly?: boolean };
   /** Kept for older callers; the header never overlaps content now. */
   overlap?: boolean;
   className?: string;
@@ -124,6 +143,42 @@ export function PageHero({
   // (globals.css .page-top[data-stick]); the page's own sticky rows sit
   // under it (--page-stick-h).
   const topRef = useRef<HTMLDivElement | null>(null);
+  // The room held from last time (lib/roomLastTime), and kept for next time
+  // once the page has settled. Never held long: a read that fails must not
+  // leave a gap.
+  const roomKey = room?.key ?? null;
+  const settled = room?.settled ?? true;
+  const held = useMemo(() => roomLastTime(roomKey), [roomKey]);
+  const [gaveUp, setGaveUp] = useState<string | null>(null);
+  useEffect(() => {
+    if (!roomKey || settled) return;
+    const t = window.setTimeout(() => setGaveUp(roomKey), 6000);
+    return () => window.clearTimeout(t);
+  }, [roomKey, settled]);
+  const hold = roomKey && !settled && gaveUp !== roomKey ? held : null;
+  const holdAll = room?.answerOnly ? null : hold;
+  useEffect(() => {
+    const top = topRef.current;
+    if (!roomKey || !settled || !top) return;
+    let id = 0;
+    const keep = () => {
+      cancelAnimationFrame(id);
+      id = requestAnimationFrame(() => {
+        if (!top.offsetHeight) return;
+        keepRoom(roomKey, {
+          top: top.offsetHeight,
+          // The answer block itself: its short line and its facts land late on
+          // some pages, beside or above the main button and above the tabs.
+          answer: top.querySelector<HTMLElement>(":scope > .page-head .page-answer")?.offsetHeight ?? 0,
+          kids: top.querySelector<HTMLElement>(":scope > .page-top-kids")?.offsetHeight ?? 0,
+        });
+      });
+    };
+    keep();
+    const ro = new ResizeObserver(keep);
+    ro.observe(top);
+    return () => { cancelAnimationFrame(id); ro.disconnect(); };
+  }, [roomKey, settled]);
   useEffect(() => {
     const top = topRef.current;
     if (!stick || !top) return;
@@ -157,7 +212,7 @@ export function PageHero({
     <>
       {/* The header's own white surface: an empty layer behind it, spread
           to the column's edges and up to the top bar (globals.css). */}
-      <div ref={topRef} className="page-top" data-stick={stick ? "" : undefined}>
+      <div ref={topRef} className="page-top" data-stick={stick ? "" : undefined} data-hold={holdAll?.top ? "" : undefined} style={holdAll?.top ? { minHeight: holdAll.top } : undefined}>
       <div aria-hidden className="page-top-sheet" />
       <header className={`page-head relative -mt-2 ${className}`}>
         {(back || kicker || tools) && (
@@ -176,7 +231,7 @@ export function PageHero({
           </div>
         )}
         <div className="flex flex-wrap items-end gap-x-6 gap-y-4">
-          <div className="min-w-0 flex-1 basis-[300px]">
+          <div className="page-answer min-w-0 flex-1 basis-[300px]" style={hold?.answer ? { minHeight: hold.answer } : undefined}>
             <h1 className={`font-display ${big} leading-[1.2] font-semibold tracking-[-0.005em] text-[var(--color-text)] [overflow-wrap:anywhere]`}>{title}</h1>
             {sub && (slim
               // A phone keeps the answer and its facts; the long line is on the overview.
@@ -210,7 +265,7 @@ export function PageHero({
           bottom of the screen belongs to the tabs (BottomTabs). `relative`
           keeps it above the header's white layer (.page-top-sheet). */}
       {primary && <div className="sm:hidden relative mt-4 [&>*]:w-full">{primary}</div>}
-      {children && <div className={`page-top-kids relative mt-4 ${compactOnPhone ? "max-sm:mt-2" : ""}`}>{children}</div>}
+      {children && <div className={`page-top-kids relative mt-4 ${compactOnPhone ? "max-sm:mt-2" : ""}`} style={holdAll?.kids ? { minHeight: holdAll.kids } : undefined}>{children}</div>}
       </div>
     </>
   );

@@ -12,6 +12,9 @@ interface Toast {
   title: string;
   message?: string;
   duration?: number;
+  /** A notice pop-up: the title stops at two lines and the message at three
+   *  (the whole notice is on the bell). An error or a result stays whole. */
+  clamp?: boolean;
   /** One button on the toast, such as Undo: it runs, then the toast closes. */
   action?: { label: string; onClick: () => void };
 }
@@ -39,9 +42,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const showToast = useCallback(({ type, title, message, duration = 5000, action }: Omit<Toast, "id">) => {
+  const showToast = useCallback(({ type, title, message, duration = 5000, action, clamp }: Omit<Toast, "id">) => {
     const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => [...prev, { id, type, title, message, duration, action }]);
+    setToasts((prev) => [...prev, { id, type, title, message, duration, action, clamp }]);
 
     if (duration > 0) {
       setTimeout(() => {
@@ -55,15 +58,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       
       {/* Toast Container — stacks with the other corner widgets in the
-          shared dock; falls back to its own corner on public pages. */}
+          shared dock; falls back to its own corner on public pages. The list
+          is a live region, so a screen reader says a toast when it arrives.
+          Under 400 px the toast's button goes on a line of its own, so the
+          words keep the width. */}
       <CornerPortal>
-      <div className="flex flex-col gap-2 pointer-events-none">
+      <div role="status" aria-live="polite" aria-atomic="false" className="flex flex-col gap-2 pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}
             className="
  pointer-events-auto w-80 max-w-full p-4 rounded-xl shadow-lg border animate-in slide-in-from-right-full fade-in duration-300
-              flex items-start gap-3 bg-[var(--color-surface)] border-[var(--color-border)] text-[var(--color-text)]
+              flex items-start gap-3 max-[399px]:flex-wrap bg-[var(--color-surface)] border-[var(--color-border)] text-[var(--color-text)]
             "
           >
             <div className={`mt-0.5 shrink-0 
@@ -79,11 +85,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             </div>
             
             <div className="flex-1 min-w-0">
-              <h4 className="text-body font-medium text-[var(--color-text)]">
+              <h4 className={`text-body font-medium text-[var(--color-text)] break-words ${toast.clamp ? "line-clamp-2" : ""}`}>
                 {toast.title}
               </h4>
               {toast.message && (
-                <p className="text-caption text-[var(--color-text-muted)] mt-1 leading-relaxed">
+                <p className={`text-caption text-[var(--color-text-muted)] mt-1 leading-relaxed break-words ${toast.clamp ? "line-clamp-3" : ""}`}>
                   {toast.message}
                 </p>
               )}
@@ -93,7 +99,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => { toast.action?.onClick(); removeToast(toast.id); }}
-                className="shrink-0 -my-1 h-9 pointer-coarse:h-11 px-3 rounded-lg text-body font-semibold text-[var(--color-link)] hover:bg-[var(--color-surface-2)] transition-colors"
+                className="shrink-0 max-[399px]:order-last max-[399px]:basis-full max-[399px]:text-right -my-1 h-9 pointer-coarse:h-11 px-3 rounded-lg text-body font-semibold text-[var(--color-link)] hover:bg-[var(--color-surface-2)] transition-colors"
               >
                 {toast.action.label}
               </button>

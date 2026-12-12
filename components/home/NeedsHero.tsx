@@ -35,7 +35,12 @@ function groupInk(g: NeedGroup, deep: boolean): string {
 
 const quietOnPanel = "ui-press inline-flex items-center justify-center gap-1.5 whitespace-nowrap h-10 pointer-coarse:h-11 px-4 rounded-lg border border-[var(--color-border-strong)] text-reading font-medium text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_8%,transparent)] transition-colors";
 
-export default function NeedsHero({ needs }: { needs: TodayNeeds }) {
+export default function NeedsHero({ needs, holdFirst = false }: {
+  needs: TodayNeeds;
+  /** While it loads: First up was here last time, so its room is held (the
+   *  card doesn't grow, and push the page down, when it lands). */
+  holdFirst?: boolean;
+}) {
   const { mode } = useTheme();
   // Deep only where the page is dark too, so the card never jumps from
   // white to dark.
@@ -45,6 +50,7 @@ export default function NeedsHero({ needs }: { needs: TodayNeeds }) {
   const waiting = loading && total === 0 && !failed;
   const allClear = !waiting && !failed && total === 0;
   const onlyNews = !first && !waiting && !failed && total > 0;
+  const holding = waiting && holdFirst;
   const size = 112;
 
   const parts = GROUPS.map((g) => ({ value: counts[g], color: groupColor(g, deep), label: GROUP_LABEL[g] }));
@@ -61,7 +67,7 @@ export default function NeedsHero({ needs }: { needs: TodayNeeds }) {
       className={`@container/hero ${deep ? "surface-side side-panel" : "hero-soft"} ui-spot relative rounded-panel border border-[var(--color-border)] p-4 sm:p-5 shadow-[var(--shadow-card)] after:[background:radial-gradient(360px_circle_at_var(--mx,50%)_var(--my,50%),color-mix(in_srgb,var(--color-text)_9%,transparent),transparent_60%)]`}>
       <h2 id="today-needs-h" className="sr-only">What needs you</h2>
       {/* Narrow: the ring over First up. Wide: side by side. */}
-      <div className={`grid gap-4 ${first || onlyNews ? "@min-[40rem]/hero:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @min-[40rem]/hero:items-center @min-[40rem]/hero:gap-6" : ""}`}>
+      <div className={`grid gap-4 content-start ${first || onlyNews || holding ? "@min-[40rem]/hero:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @min-[40rem]/hero:items-center @min-[40rem]/hero:gap-6" : ""}`}>
       <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-4 sm:gap-6">
         {/* The ring and its total. Parts fill as it appears; a change
             (one marked read) rolls the number. */}
@@ -121,6 +127,13 @@ export default function NeedsHero({ needs }: { needs: TodayNeeds }) {
         <FirstUp key={first.key} r={first} deep={deep} who={who(first)} leaving={needs.leaving.has(first.key)} onOpen={() => needs.opened(first)} onLater={() => needs.later(first)} />
       ) : onlyNews ? (
         <p className="text-reading text-[var(--color-text-muted)]">Nothing waits on your decision. The updates are below.</p>
+      ) : holding ? (
+        <div aria-hidden className="rounded-panel border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-text)_6%,transparent)] p-4 grid content-start gap-2.5 min-h-[11rem]">
+          <Skeleton className="w-20 h-4" />
+          <Skeleton className="w-4/5 h-6" />
+          <Skeleton className="w-3/5 h-4" />
+          <Skeleton className="mt-3 w-full h-11 rounded-lg" />
+        </div>
       ) : null}
       </div>
     </section>

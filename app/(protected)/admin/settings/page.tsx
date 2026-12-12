@@ -16,7 +16,7 @@ import { RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useRole } from "@/components/providers/RoleContext";
 import { supabase } from "@/lib/supabase";
-import { kickEmailDrain } from "@/lib/notifications";
+import { drainEmailsNow } from "@/lib/notifications";
 import { formatTicketNumber, getTicketNumberConfig, TICKET_NUMBER_DEFAULTS, type TicketNumberConfig } from "@/lib/ticketNumber";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody } from "@/components/ui/PageHero";
@@ -88,7 +88,7 @@ export default function WorkspaceSettingsPage() {
 
         // Probe the queue endpoint
         try {
-          const res = await kickEmailDrain();
+          const res = await drainEmailsNow();
           if (res?.ok) {
             const j = await res.json();
             setEmailQueueStatus(j?.configured === false ? "no-key" : "ok");
@@ -109,7 +109,7 @@ export default function WorkspaceSettingsPage() {
         .update({ status: "queued", attempt_count: 0 })
         .eq("org_id", activeOrgId).eq("status", "failed").gte("attempt_count", 5);
       if (upErr) throw upErr;
-      await kickEmailDrain();
+      await drainEmailsNow();
       const { count: dead } = await supabase.from("email_notifications")
         .select("id", { count: "exact", head: true })
         .eq("org_id", activeOrgId).eq("status", "failed").gte("attempt_count", 5);

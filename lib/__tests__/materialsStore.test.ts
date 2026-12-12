@@ -18,7 +18,17 @@ vi.mock("@/lib/supabase", () => {
     let sent: Record<string, unknown> = {};
     const q: Record<string, unknown> = {};
     for (const k of ["select", "eq", "order", "delete"]) q[k] = () => q;
-    q.insert = (r: Record<string, unknown>) => { sent = r; return q; };
+    let many: Array<Record<string, unknown>> | null = null;
+    q.insert = (r: Record<string, unknown> | Array<Record<string, unknown>>) => { if (Array.isArray(r)) many = r; else sent = r; return q; };
+    // Many lines in one insert (saveMaterials): answered when it is awaited.
+    q.then = (ok: (v: unknown) => unknown) => {
+      if (db.table === "missing") return ok({ data: null, error: missing });
+      const rows = many ?? [];
+      db.sent.push(...rows.map((r) => ({ ...r })));
+      if (rows.some((r) => "crew_owner" in r)) return ok({ data: null, error: noColumn });
+      if (rows.some((r) => r.status === "used")) return ok({ data: null, error: noUsed });
+      return ok({ data: rows.map((r, i) => ({ id: `t${i + 1}`, org_id: "o1", project_id: "p1", ...r })), error: null });
+    };
     q.update = (r: Record<string, unknown>) => { sent = r; return q; };
     q.range = async () => (db.table === "missing" ? { data: null, error: missing } : { data: [], error: null });
     q.single = async () => {
@@ -43,7 +53,7 @@ vi.mock("@/lib/supabase", () => {
   return { supabase: { from: (t: string) => (t === "projects" ? projects() : table()) } };
 });
 
-import { blankMaterial, deleteMaterial, listMaterials, saveMaterial } from "@/lib/materials";
+import { blankMaterial, deleteMaterial, listMaterials, saveMaterial, saveMaterials } from "@/lib/materials";
 
 const actor = { id: "u1", name: "eng@kern.test" };
 beforeEach(() => { db.project.shift_times = { review: { all: { items: {} } } }; db.updates = 0; db.table = "missing"; db.sent = []; });
@@ -93,5 +103,34 @@ describe("materials register before the two-owner update", () => {
     db.table = "old";
     const a = await saveMaterial({ orgId: "o1", projectId: "p1", fields: { ...blankMaterial(null), item: "Stud bolts", spec: "B7, 7/8 in" }, actor });
     expect(a.heldBack).toEqual([]);
+  });
+});
+
+describe("many lines in one save (a paste, a bill of materials read in)", () => {
+  const three = () => ["Gaskets", "Stud bolts", "Blinds"].map((item) => ({ ...blankMaterial(null), item, spec: "Per task sheet", workOrder: "WO-1001" }));
+  it("without the table: one write to the project's settings, in the order given", async () => {
+    const out = await saveMaterials({ orgId: "o1", projectId: "p1", lines: three(), actor });
+    expect(out.map((m) => m.item)).toEqual(["Gaskets", "Stud bolts", "Blinds"]);
+    expect(out.every((m) => m.id.startsWith("s-") && m.heldBack.length === 0)).toBe(true);
+    expect(db.updates).toBe(1);
+    expect((await listMaterials("p1")).rows.map((r) => r.item)).toEqual(["Gaskets", "Stud bolts", "Blinds"]);
+  });
+  it("with the table: one insert, and an older database holds back per line what it can't take", async () => {
+    db.table = "old";
+    const lines = three();
+    lines[1] = { ...lines[1], crewOwner: "Alex" };
+    const out = await saveMaterials({ orgId: "o1", projectId: "p1", lines, actor });
+    expect(out.map((m) => [m.item, m.heldBack])).toEqual([["Gaskets", []], ["Stud bolts", ["crewOwner"]], ["Blinds", []]]);
+    expect(db.updates).toBe(0);
+    // Two tries of three lines each: with the crew owner column, then without.
+    expect(db.sent).toHaveLength(6);
+    expect(db.sent.at(-1)).not.toHaveProperty("crew_owner");
+  });
+  it("a line with no item stops it before anything is saved", async () => {
+    db.table = "old";
+    const lines = three();
+    lines[2] = { ...lines[2], item: " " };
+    await expect(saveMaterials({ orgId: "o1", projectId: "p1", lines, actor })).rejects.toThrow("Name the item.");
+    expect(db.sent).toEqual([]);
   });
 });

@@ -104,3 +104,22 @@ export function byWorkOrder(rows: Material[], now: number): WoMaterials[] {
     || (a.needBy ?? "9").localeCompare(b.needBy ?? "9")
     || a.wo.localeCompare(b.wo, undefined, { numeric: true }));
 }
+
+/** Every live line on this work order is in hand (and there is one), so its
+ *  group folds with the others at the end of the list. Worked out from all
+ *  the lines: the groups on screen may still be narrowed to one phase. */
+export function allInHandOn(all: Material[], key: string): boolean {
+  const live = all.filter((r) => r.status !== "cancelled" && woKey(r.workOrder) === key);
+  return live.length > 0 && live.every((r) => arrived(r.status));
+}
+
+/** A notice's link names a line (?line=): the line it asks for, its work
+ *  order's group, and whether that group sits in the "everything in hand"
+ *  fold, so the register can clear the way to it. Null when the line is no
+ *  longer on the register. */
+export function findAskedLine(rows: Material[], lineId: string): { line: Material; key: string; inHand: boolean } | null {
+  const line = rows.find((r) => r.id === lineId);
+  if (!line) return null;
+  const key = woKey(line.workOrder);
+  return { line, key, inHand: allInHandOn(rows, key) };
+}

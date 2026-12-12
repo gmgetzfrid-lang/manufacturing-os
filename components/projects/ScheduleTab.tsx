@@ -19,8 +19,9 @@
 // All mutations route through lib/milestones.ts → audit_logs →
 // Phase 3 timeline. We don't reach into supabase directly here.
 
-import { OPEN_SCHEDULE_IMPORT } from "@/lib/scopeStore";
-import { sharedLoad, lastLoaded } from "@/lib/warmLoads";
+import { OPEN_SCHEDULE_IMPORT, takeScheduleImport } from "@/lib/scopeStore";
+import { lastLoaded } from "@/lib/warmLoads";
+import { loadSchedule, scheduleKey } from "@/lib/scheduleLoad";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isPhoneNow } from "@/hooks/useIsMobile";
 import { createPortal } from "react-dom";
@@ -28,7 +29,7 @@ import { Flag, Plus, Loader2, Check, Calendar, ChevronRight, Upload, Eye, EyeOff
 import DiscoveryTag from "@/components/projects/DiscoveryTag";
 import { discoveryOf } from "@/lib/discovery";
 import {
-  listMilestones, createMilestone, setMilestoneStatus, setMilestoneProgress, restoreMilestoneStates, deleteMilestone, clearProjectSchedule, resetProjectProgress,
+  createMilestone, setMilestoneStatus, setMilestoneProgress, restoreMilestoneStates, deleteMilestone, clearProjectSchedule, resetProjectProgress,
   applyMilestoneMoves, computeScheduleMetrics, setBaseline, addMilestoneNote, creditProgressTo,
   snapshotSchedule, restoreClearedSchedule, undoProgressReset, type ScheduleSnapshot,
 } from "@/lib/milestones";
@@ -123,14 +124,6 @@ interface ScheduleTabProps {
   bandAction?: boolean;
 }
 
-/** A project's whole schedule as one shared load (lib/warmLoads): the
- *  project page starts it with its own reads, this tab picks it up, and
- *  the project opened again shows the schedule as last read at once. */
-export const scheduleKey = (orgId: string, projectId: string, uid: string | null | undefined) => `schedule:${orgId}|${projectId}|${uid ?? ""}`;
-export function loadSchedule(orgId: string, projectId: string, uid: string | null | undefined, opts: { fresh?: boolean } = {}): Promise<Milestone[]> {
-  return sharedLoad(scheduleKey(orgId, projectId, uid), () => listMilestones({ orgId, projectId, includeGhost: true }), opts.fresh ? { fresh: true } : { maxAgeMs: 1500 });
-}
-
 export default function ScheduleTab({ orgId, projectId, projectName, projectStatus, userId, userName, userEmail, userRole, isProjectOwner, canEditSchedule, timezone, canManage, onProjectChanged, mode, onMode, phases = NO_PHASES, phase = null, onPickPhase, bandAction = false }: ScheduleTabProps) {
   const view = mode === "plan" ? "planning" : "execution";
   // One orange per screen: on Plan and Work it's the band's (the page's
@@ -171,10 +164,14 @@ export default function ScheduleTab({ orgId, projectId, projectName, projectStat
   const [importOpen, setImportOpen] = useState(false);
   // The planning path's "Import the schedule" opens it from the scope.
   useEffect(() => {
-    const on = () => { onMode("plan"); setImportOpen(true); };
+    // Asked for before this tab was on the page (its code was still on its way).
+    // Only on Plan, where it was asked: an ask left behind (the person moved on
+    // before the code came) is dropped, never acted on from Shift, Work or Reports.
+    if (takeScheduleImport(projectId) && mode === "plan") setImportOpen(true);
+    const on = () => { takeScheduleImport(projectId); onMode("plan"); setImportOpen(true); };
     window.addEventListener(OPEN_SCHEDULE_IMPORT, on);
     return () => window.removeEventListener(OPEN_SCHEDULE_IMPORT, on);
-  }, [onMode]);
+  }, [onMode, projectId, mode]);
   const [rebaseOpen, setRebaseOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 

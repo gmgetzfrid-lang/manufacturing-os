@@ -134,6 +134,8 @@ export interface AnswerContext {
   parts: { files: number; library: number; instructions: number; conversation: number };
   /** The attached files went to the AI whole (it read them itself). */
   filesWhole: boolean;
+  /** Part of a file was left out (too long, too many pages or rows). */
+  filesCut?: boolean;
 }
 
 /** One attached file as the server read it for this answer. */
@@ -143,9 +145,13 @@ export interface FileRead {
   pages?: number;
   textPages?: number;
   formFields?: number;
+  /** It went to the AI as a document it read itself. */
   whole?: boolean;
   carried?: boolean;
+  /** Why it couldn't be read at all. */
   note?: string;
+  /** What was left out of it, in plain words. */
+  cut?: string;
 }
 
 export type AskMode = "library" | "internet";

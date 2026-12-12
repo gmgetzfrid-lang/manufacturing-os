@@ -8,8 +8,9 @@ import { findPage } from "../detect";
 import { toColor, toDocument, type ImageDataLike } from "../enhance";
 import { type Pt, type Quad, homography, applyH } from "../geometry";
 import { warp } from "../enhance";
-import { BOW_N, STRAIGHT, type Bows, bowAt, bowFromPoints, carryBows, curvedOutputSize, dragBow, sidePoint, straighten, tidyBows, warpCurved } from "../bend";
+import { BOW_N, STRAIGHT, type Bows, bowAt, bowFromPoints, carryBows, curvedOutputSize, dragBow, holdEdges, moveCorner, sidePoint, straighten, tidyBows, warpCurved } from "../bend";
 import { orderQuad } from "../geometry";
+import { pageLongSide } from "../bend";
 
 function paint(w: number, h: number, fn: (x: number, y: number) => [number, number, number]): ImageDataLike {
   const data = new Uint8ClampedArray(w * h * 4);
@@ -98,6 +99,16 @@ describe("findPage with shadows and bends", () => {
     for (let i = 0; i < 4; i++) expect(near(found.quad[i], truth[i])).toBeLessThan(diag * 0.03);
   });
 
+  // Not run yet (skipped): the same page with a hard-edged shadow, on a gray
+  // desk. The finder makes the same bet as the light map, that a shadow's
+  // edge is soft. Take `.skip` off to see what it does today.
+  it.skip("keeps a corner under a hard-edged shadow on a gray desk", () => {
+    const hard = (u: number, v: number) => ((u / pw) * 0.8 + (v / ph) * 0.6 - 0.45 > 0 ? 0.45 : 1);
+    const found = findPage(photo([140, 140, 140], hard));
+    expect(found.confident).toBe(true);
+    for (let i = 0; i < 4; i++) expect(near(found.quad[i], truth[i])).toBeLessThan(diag * 0.03);
+  });
+
   it("follows a bowed top edge", () => {
     // A page from (100, 100) to (500, 700) whose top edge bows up 25 px.
     const top = (x: number) => 100 - 25 * Math.sin((Math.PI * (x - 100)) / 400);
@@ -137,7 +148,19 @@ describe("bend", () => {
     expect(sidePoint(q, bows, 1, 1)).toEqual(q[2]);
     // Dragged along the edge only: no bend.
     expect(dragBow(q, STRAIGHT, 1, { x: 450, y: 120 })[1]).toBeNull();
-    expect(tidyBows(q, [[0.5, 1, 1.5, 1, 0.5, 0, 0], null, null, null])).toEqual(STRAIGHT);
+    expect(tidyBows([[0.5, 1, 1.5, 1, 0.5, 0, 0], null, null, null])).toEqual(STRAIGHT);
+  });
+
+  it("takes a bend off, whatever its shape, when its middle is dragged back onto the line", () => {
+    // A lopsided bend, as the finder can give: most of it near one corner.
+    const lop: Bows = [[14, 22, 18, 9, 4, 2, 1], null, null, null];
+    expect(dragBow(q, lop, 0, { x: 250, y: 60 })).toEqual(STRAIGHT);
+    // The editor passes a wider snap (a few px on screen): 8 px off the line is still straight.
+    expect(dragBow(q, lop, 0, { x: 250, y: 52 }, 10)[0]).toBeNull();
+    // Dragged clear of the snap, the bend stays and its middle sits where it was put.
+    const kept = dragBow(q, lop, 0, { x: 250, y: 52 });
+    expect(kept[0]).not.toBeNull();
+    expect(Math.abs(sidePoint(q, kept, 0, 0.5).y - 52)).toBeLessThan(0.01);
   });
 
   it("keeps the bends when the corners are put back in order (copied, or turned round), drops them when crossed", () => {
@@ -151,6 +174,56 @@ describe("bend", () => {
     // Two corners swapped (dragged past each other): the bends go.
     const crossed = [q[0], q[2], q[1], q[3]] as Quad;
     expect(carryBows(crossed, bows, orderQuad(crossed))).toEqual(STRAIGHT);
+  });
+
+  it("keeps a bent edge on the paper when one of its corners is moved", () => {
+    // The top edge bows up 30 px; the other three are straight.
+    const pts = Array.from({ length: 81 }, (_, i) => ({ x: 50 + 5 * i, y: 60 - 30 * Math.sin((Math.PI * i) / 80) }));
+    const bows: Bows = [bowFromPoints(q, 0, pts), null, null, null];
+    /** How far the top edge as first drawn (on the paper), at t along it, is from the top edge of `quad` and `bw`. */
+    const off = (quad: Quad, bw: Bows, t: number) => {
+      const p = sidePoint(q, bows, 0, t);
+      let best = Infinity;
+      for (let j = 0; j <= 1000; j++) best = Math.min(best, near(p, sidePoint(quad, bw, 0, j / 1000)));
+      return best;
+    };
+    // The top right corner is moved 40 px (24 right, 32 up).
+    const to = { x: 474, y: 28 };
+    const moved = moveCorner(q, bows, 1, to);
+    expect(moved.quad[1]).toEqual(to);
+    for (const t of [0.125, 0.25, 0.375, 0.5, 0.625]) expect(off(moved.quad, moved.bows, t)).toBeLessThan(2);
+    // Only carried along with the corner (the old way), the middle of the edge leaves the paper.
+    const carried = q.slice() as Quad;
+    carried[1] = to;
+    expect(off(carried, bows, 0.5)).toBeGreaterThan(10);
+    // The straight edge at that corner stays straight, and a page with no bends gets none.
+    expect(moved.bows[1]).toBeNull();
+    expect(moveCorner(q, STRAIGHT, 1, to).bows).toEqual(STRAIGHT);
+    // A drag is many small moves, each fitted from the edges as they were
+    // when it began: it ends exactly where one move ends.
+    const held = holdEdges(q, bows, 1);
+    let drag = { quad: q, bows };
+    for (let s = 1; s <= 8; s++) drag = moveCorner(drag.quad, drag.bows, 1, { x: 450 + 3 * s, y: 60 - 4 * s }, held);
+    expect(drag).toEqual(moved);
+    // Arrow keys fit from the edge as last drawn: forty presses on, it is still on the paper.
+    let keys = { quad: q, bows };
+    for (let s = 1; s <= 40; s++) keys = moveCorner(keys.quad, keys.bows, 1, { x: 450 + s, y: 60 - s });
+    for (const t of [0.125, 0.25, 0.375, 0.5]) expect(off(keys.quad, keys.bows, t)).toBeLessThan(2);
+  });
+
+  it("sizes a page by the pixels it covers in the photo, between 1400 and 2200 on its long side", () => {
+    // A small page (400 x 280 px in the photo) is not blown up to 2200.
+    expect(pageLongSide(q, STRAIGHT)).toBe(1400);
+    expect(curvedOutputSize(q, STRAIGHT, pageLongSide(q, STRAIGHT))).toEqual({ w: 1400, h: 980 });
+    // In between, the long side is the page's own longest edge, measured along a bend.
+    const mid: Quad = [{ x: 100, y: 100 }, { x: 1400, y: 100 }, { x: 1400, y: 1900 }, { x: 100, y: 1900 }];
+    expect(pageLongSide(mid, STRAIGHT)).toBe(1800);
+    const bowed = pageLongSide(mid, [null, [20, 40, 55, 60, 55, 40, 20], null, null]);
+    expect(bowed).toBeGreaterThan(1800);
+    expect(bowed).toBeLessThan(1830);
+    // A page that fills the frame still comes out at 2200.
+    const full: Quad = [{ x: 0, y: 0 }, { x: 2000, y: 0 }, { x: 2000, y: 2600 }, { x: 0, y: 2600 }];
+    expect(pageLongSide(full, STRAIGHT)).toBe(2200);
   });
 
   it("with straight edges, flattens exactly like the plain perspective warp", () => {
@@ -350,6 +423,129 @@ describe("shadows out, print kept", () => {
       expect(paper.dirty).toBeLessThan(0.02);
       const ink = stats(out, (x, y) => x > 980 && x < 1120 && y > 500 && y % 100 >= 52 && y % 100 < 55 && !(y >= 1280 && y < 1520)).mean;
       expect(ink[0]).toBeLessThan(90);
+    });
+  });
+
+  // A shadow with a hard edge (something near the paper under the sun or a
+  // single LED) and the step at a fold in slanted light. A step that sharp
+  // looks like print, so the light map tells the two apart by where the
+  // darker part ends: shade and a folded panel run out to the page's
+  // border, print is closed in by paper. Full size, so the light map works
+  // at its real cell size.
+  describe("a hard shadow edge and a fold", () => {
+    const HW = 1250, HH = 1625;
+    const hInk = (x: number, y: number) => x >= 100 && x < 1150 && y % 100 >= 50 && y % 100 < 57 && y > 500;
+    const hGray = (x: number, y: number) => x >= 150 && x < 1100 && y >= 200 && y < 375;
+    /** A page with a gray header, ruled lines and a little grain; `light`
+     *  dims it (1 = lit); `more` adds print (a brightness, or null). */
+    const sheet = (light: (x: number, y: number) => number, more?: (x: number, y: number) => number | null) => {
+      const rand = rng(17);
+      return paint(HW, HH, (x, y) => {
+        const extra = more ? more(x, y) : null;
+        const base = extra !== null ? extra : hInk(x, y) ? 35 : hGray(x, y) ? 150 : 240;
+        const v = base * light(x, y) + (rand() - 0.5) * 6;
+        return [v, v, v];
+      });
+    };
+    const lit = () => 1;
+    const ramp = (d: number, wide: number) => Math.min(1, Math.max(0, d / wide + 0.5));
+    // Shade to 55% past a slanted line, the edge 2 px wide.
+    const hardShadow = (x: number, y: number) => 1 - 0.45 * ramp(x - 0.5 * y - 400, 2);
+    // The same, the edge 6 px wide: what a phone's lens makes of a hard edge.
+    const blurredEdge = (x: number, y: number) => 1 - 0.45 * ramp(x - 0.5 * y - 400, 6);
+    // Hard at the top, soft by the bottom (the thing casting it lifts off the page).
+    const hardToSoft = (x: number, y: number) => 1 - 0.45 * ramp(x - 0.5 * y - 400, 2 + 50 * Math.min(1, Math.max(0, (y - 500) / 1000)));
+    // Folded across the middle: the lower panel leans away from the light, at 80%.
+    const fold = (_x: number, y: number) => (y >= 820 ? 0.8 : 1);
+    /** Mean brightness where `pick` says, on a 5 px grid. */
+    const meanOf = (img: ImageDataLike, pick: (x: number, y: number) => boolean) => {
+      const v: number[] = [];
+      for (let y = 30; y < HH - 30; y += 5) {
+        for (let x = 30; x < HW - 30; x += 5) {
+          if (!pick(x, y)) continue;
+          const p = (y * HW + x) * 4;
+          v.push(0.299 * img.data[p] + 0.587 * img.data[p + 1] + 0.114 * img.data[p + 2]);
+        }
+      }
+      return mean(v);
+    };
+    /** Mean brightness of plain paper where `pick` says, clear of the print. */
+    const paperMean = (img: ImageDataLike, pick: (x: number, y: number) => boolean) =>
+      meanOf(img, (x, y) => !((y >= 180 && y < 395) || (y > 480 && y % 100 >= 36 && y % 100 < 71)) && pick(x, y));
+    // Well inside the shade, away from its edge.
+    const inShadow = (x: number, y: number) => x - 0.5 * y > 460;
+    const lowerPanel = (_x: number, y: number) => y > 880;
+
+    it("color: paper under a hard-edged shadow comes out white", () => {
+      expect(paperMean(toColor(sheet(hardShadow)), inShadow)).toBeGreaterThan(238);
+    });
+
+    it("black and white: paper under a hard-edged shadow comes out white", () => {
+      expect(paperMean(toDocument(sheet(hardShadow)), inShadow)).toBeGreaterThan(238);
+    });
+
+    it("color: the darker panel of a folded page comes out white", () => {
+      expect(paperMean(toColor(sheet(fold)), lowerPanel)).toBeGreaterThan(238);
+    });
+
+    it("black and white: the darker panel of a folded page comes out white", () => {
+      expect(paperMean(toDocument(sheet(fold)), lowerPanel)).toBeGreaterThan(238);
+    });
+
+    it("the gray header reads one gray on both sides of a hard shadow", () => {
+      const out = toColor(sheet(hardShadow));
+      // The edge crosses the header near x = 545.
+      const inLight = meanOf(out, (x, y) => y >= 230 && y < 345 && x >= 200 && x < 440);
+      const inShade = meanOf(out, (x, y) => y >= 230 && y < 345 && x >= 660 && x < 1050);
+      for (const v of [inLight, inShade]) {
+        expect(v).toBeGreaterThan(120);
+        expect(v).toBeLessThan(200);
+      }
+      expect(Math.abs(inLight - inShade)).toBeLessThan(14);
+    });
+
+    it("no gray line is left along the hard edge", () => {
+      const out = toColor(sheet(hardShadow));
+      // Paper within 8 px of the edge, clear of the print.
+      let seen = 0, gray = 0;
+      for (let y = 420; y < HH - 30; y++) {
+        if (y > 480 && y % 100 >= 36 && y % 100 < 71) continue;
+        const at = Math.round(0.5 * y + 400);
+        for (let x = at - 8; x <= at + 8; x++) {
+          const p = (y * HW + x) * 4;
+          seen++;
+          if (out.data[p] < 225) gray++;
+        }
+      }
+      expect(gray / seen).toBeLessThan(0.06);
+    });
+
+    it("a shadow edge a few pixels soft comes out white too", () => {
+      expect(paperMean(toColor(sheet(blurredEdge)), inShadow)).toBeGreaterThan(238);
+    });
+
+    it("a shadow hard at one end and soft at the other comes out white", () => {
+      expect(paperMean(toColor(sheet(hardToSoft)), (x, y) => x - 0.5 * y > 500)).toBeGreaterThan(238);
+    });
+
+    // What must not be taken for shade.
+    it("a gray band printed right across the page stays gray", () => {
+      const out = toColor(sheet(lit, (_x, y) => (y >= 1000 && y < 1080 ? 172 : null)));
+      const band = meanOf(out, (_x, y) => y >= 1015 && y < 1065);
+      expect(band).toBeGreaterThan(140);
+      expect(band).toBeLessThan(215);
+    });
+
+    it("a black bar at the page's bottom edge stays dark", () => {
+      const out = toColor(sheet(lit, (_x, y) => (y >= HH - 70 ? 45 : null)));
+      expect(meanOf(out, (_x, y) => y >= HH - 60 && y < HH - 32)).toBeLessThan(100);
+    });
+
+    it("a picture at the page's edge keeps its shades", () => {
+      const picture = (x: number, y: number) =>
+        x >= 880 && y >= 400 && y < 800 ? 100 + 45 * Math.sin(x / 23) * Math.cos(y / 31) + 20 * Math.sin((x + y) / 7) : null;
+      const out = toColor(sheet(lit, picture));
+      expect(meanOf(out, (x, y) => x >= 900 && y >= 420 && y < 780)).toBeLessThan(140);
     });
   });
 

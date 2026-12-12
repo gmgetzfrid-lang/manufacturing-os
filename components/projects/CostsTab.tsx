@@ -859,7 +859,7 @@ function PartiesPanel({ orgId, projectId, actor, parties, canManage, onChanged }
     <div className="px-4 pb-4 space-y-2 border-t border-[var(--color-border)]">
       {canManage && (() => {
         const addRow = (
-          <InlineAddRow what="company" addLabel="Add"
+          <InlineAddRow what="company" draftKey={`party-add:${projectId}`} addLabel="Add the company"
             fields={[
               { key: "name", label: "Company name", required: true },
               { key: "trade", label: "Trade", placeholder: "Trade (piping, E&I…)", width: "w-full sm:w-44" },

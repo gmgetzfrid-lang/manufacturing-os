@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeWords, groupsWithPackages, packageChanges, packageKeyOf, printedCopyChange, syncPackages } from "@/lib/packageSync";
+import { changeWords, groupsWithPackages, packageChanges, packageCountsLive, packageKeyOf, printedCopyChange, syncPackages } from "@/lib/packageSync";
 import { draftPackage, type PackageKit, type ProjectPackages, type WoPackage } from "@/lib/woPackagesCore";
 import type { ScopeWO } from "@/lib/woIntake";
 
@@ -124,5 +124,41 @@ describe("a printed copy against the list", () => {
   it("not printed: no copy to be behind", () => {
     const ch = packageChanges(built, [a, b, d, c]).find((x) => x.key === "400101");
     expect(printedCopyChange(built.packages["400101"], ch)).toBeNull();
+  });
+});
+
+describe("packageCountsLive (built and approved, counted from the packages themselves)", () => {
+  const file = { documentId: "d1", label: "PACKAGE-0001", href: "/documents/l1?doc=d1", at: AT };
+  // E-101's two work orders with a package file attached and marked
+  // approved; E-102 with nothing.
+  const filed: ScopeWO[] = [{ ...a, pkg: file, drafted: true, approved: true }, { ...b, pkg: file, drafted: true, approved: true }, c];
+
+  it("an empty list counts nothing", () => {
+    expect(packageCountsLive([], {})).toEqual({ total: 0, built: 0, approved: 0 });
+    expect(packageCountsLive([], null)).toEqual({ total: 0, built: 0, approved: 0 });
+    // Packages left from a list that is gone are not counted.
+    expect(packageCountsLive([], built.packages)).toEqual({ total: 0, built: 0, approved: 0 });
+  });
+
+  it("a package record wins over the marks on the list", () => {
+    // The rows say nothing (not drafted, not approved); the packages do.
+    const one = pkgs({ ...built.packages["400101"], status: "approved" }, built.packages["400201"]);
+    expect(packageCountsLive(list, one.packages)).toEqual({ total: 2, built: 2, approved: 1 });
+    const both = pkgs({ ...built.packages["400101"], status: "issued" }, { ...built.packages["400201"], status: "filed" });
+    expect(packageCountsLive(list, both.packages)).toEqual({ total: 2, built: 2, approved: 2 });
+  });
+
+  it("a file attached with no record is built, and approved by its marks", () => {
+    expect(packageCountsLive(filed, {})).toEqual({ total: 2, built: 1, approved: 1 });
+    // The same before the packages are read.
+    expect(packageCountsLive(filed)).toEqual({ total: 2, built: 1, approved: 1 });
+    // One of its work orders not marked approved: not approved yet.
+    const half: ScopeWO[] = [filed[0], { ...b, pkg: file, drafted: true }, c];
+    expect(packageCountsLive(half, {})).toEqual({ total: 2, built: 1, approved: 0 });
+  });
+
+  it("a draft record counts as a draft, even over approved marks", () => {
+    const drafts = pkgs(draftPackage([a, b], kit, AT));
+    expect(packageCountsLive(filed, drafts.packages)).toEqual({ total: 2, built: 1, approved: 0 });
   });
 });

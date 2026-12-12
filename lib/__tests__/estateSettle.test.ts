@@ -64,6 +64,23 @@ describe("settleStored", () => {
     const plan = settleStored(stored, [], new Set(), new Set(["folder:dead", "doc:dead"]));
     expect(plan.gone.sort()).toEqual(["1", "2", "3"]);
   });
+  it("takes the machine's unit and equipment ties off what a person set to Whole site or For comparison", () => {
+    const stored = [
+      edge({ id: "1", a: "doc:ep", b: "asset:e101", type: "tagged_to", origin: "vision" }),
+      edge({ id: "2", a: "folder:s8", b: "asset:e101", type: "about_asset" }),
+      edge({ id: "3", a: "doc:ep", b: "asset:p101", type: "tagged_to", status: "pending" }),
+      edge({ id: "4", a: "doc:ep", b: "cbunit:100" }),
+      edge({ id: "5", a: "doc:ep", b: "proj:p1", type: "in_project" }),                       // a project link stays
+      edge({ id: "6", a: "doc:ep", b: "asset:e102", type: "tagged_to", origin: "human" }),    // a person's stays
+      edge({ id: "7", a: "doc:pid", b: "asset:e101", type: "tagged_to", origin: "vision" }),  // a unit's drawing keeps its tags
+    ];
+    const resolved = new Set(["doc:ep", "folder:s8", "doc:pid"]);
+    const plan = settleStored(stored, [], resolved, new Set(), new Set(["doc:ep", "folder:s8"]));
+    expect(plan.remove.sort()).toEqual(["1", "2", "3", "4"]);
+    expect(plan.gone).toEqual([]);
+    // Set only by a guess from the library's name: the tags are left alone.
+    expect(settleStored(stored, [], resolved).remove).toEqual(["4"]);
+  });
   it("a nickname proposed from a folder goes when that folder no longer suggests it", () => {
     const stored = [edge({ id: "1", a: "term:STANDARD", b: "cbunit:10", type: "alias_of", status: "pending", evidence: { folder: "folder:sd" } })];
     expect(settleStored(stored, [], new Set(["folder:sd"])).remove).toEqual(["1"]);

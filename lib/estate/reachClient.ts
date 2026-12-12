@@ -49,14 +49,21 @@ const stamp = (actor: Actor) => ({
 /** Say what a library, folder or document covers; null goes back to what
  *  it takes from above. One setting per thing. */
 export async function setReach(orgId: string, subject: string, reach: Reach | null, actor: Actor, label: string): Promise<void> {
-  const { error: delErr } = await supabase.from("estate_edges").delete().eq("org_id", orgId).eq("a", subject).eq("type", COVERS);
-  if (delErr) throw new Error(delErr.message);
-  if (!reach) return;
-  const { error } = await supabase.from("estate_edges").insert({
+  if (!reach) {
+    const { error } = await supabase.from("estate_edges").delete().eq("org_id", orgId).eq("a", subject).eq("type", COVERS);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  // The new setting goes in first, then the old one comes off. It used to
+  // delete first: when the insert then failed, the thing was left with no
+  // setting and fell back to its guess.
+  const { error } = await supabase.from("estate_edges").upsert({
     org_id: orgId, a: subject, b: reachNode(reach), type: COVERS, ...stamp(actor),
     summary: `${actor.name ?? "Someone"} said ${label} covers: ${REACH_INFO[reach].label.toLowerCase()}`, evidence: {},
-  });
+  }, { onConflict: "org_id,a,b,type" });
   if (error) throw new Error(error.message);
+  const { error: delErr } = await supabase.from("estate_edges").delete().eq("org_id", orgId).eq("a", subject).eq("type", COVERS).neq("b", reachNode(reach));
+  if (delErr) throw new Error(delErr.message);
 }
 
 /** Say which equipment types a section, document or library governs:

@@ -16,8 +16,8 @@ import type { ProjectPhase } from "@/lib/projectPhases";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, ClipboardList, ClipboardCheck, Clock, FileSpreadsheet, FileText, Upload, Package, CalendarRange, Handshake, HardHat, RotateCcw, Plus } from "lucide-react";
-import { planningPath, scheduleMatch, type PathKey } from "@/lib/planningPath";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, ClipboardList, ClipboardCheck, Clock, FileSpreadsheet, FileText, Upload, Package, CalendarRange, Handshake, HardHat, RotateCcw, Plus, Loader2 } from "lucide-react";
+import { packageStepDo, planningPath, scheduleMatch, type PathKey } from "@/lib/planningPath";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import DropZone from "@/components/ui/DropZone";
@@ -32,21 +32,23 @@ import { applyScope, diffScope, isTypedItem, packageGroup, pickSheet, readScope,
 import { InlineAddRow, type AddField } from "@/components/ui/InlineAddRow";
 import Timeline, { type TimelineItem, type TimelineTone } from "@/components/ui/Timeline";
 import UserAvatar from "@/components/ui/UserAvatar";
-import { loadScope, readSheets, saveScope, scheduleFacts, LIST_ACCEPT, OPEN_SCHEDULE_IMPORT, TYPED_SOURCE, type RemovedWO, type ScheduleFacts, type ScopeChange, type ScopeState } from "@/lib/scopeStore";
-import { draftMissing, kitItem, loadKit, loadPackages, navIn, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type PackageWalk, type ProjectPackages } from "@/lib/woPackages";
+import { loadScope, readSheets, saveScope, scheduleFacts, scheduleFactsKey, scopeKey, LIST_ACCEPT, askScheduleImport, TYPED_SOURCE, type RemovedWO, type ScheduleFacts, type ScopeChange, type ScopeState } from "@/lib/scopeStore";
+import { draftMissing, kitItem, loadKit, loadPackages, navIn, packagesKept, sayPackagesChanged, updatePackages, PACKAGES_CHANGED, EMPTY_KIT, type PackageKit, type PackageWalk, type ProjectPackages } from "@/lib/woPackages";
 import type { PackageState } from "@/lib/woPackagesCore";
-import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
+import { codebookKey, sharedCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
+import { lastLoaded } from "@/lib/warmLoads";
 import PackagesBar from "@/components/projects/packages/PackagesBar";
 import dynamic from "next/dynamic";
+import { orNotLoaded, OverlayNotLoaded } from "@/components/ui/NotLoaded";
 // The builder and the kit load when one is opened (with them came the PDF
 // code, on every tab of the project page).
-const PackageBuilder = dynamic(() => import("@/components/projects/packages/PackageBuilder"), { ssr: false });
-const PackageKitDialog = dynamic(() => import("@/components/projects/packages/PackageKitDialog"), { ssr: false });
+const PackageBuilder = dynamic(orNotLoaded(() => import("@/components/projects/packages/PackageBuilder"), OverlayNotLoaded), { ssr: false });
+const PackageKitDialog = dynamic(orNotLoaded(() => import("@/components/projects/packages/PackageKitDialog"), OverlayNotLoaded), { ssr: false });
 import ListChanges, { ListChangesPreview } from "@/components/projects/packages/ListChanges";
 import { groupsWithPackages, packageChanges, syncPackages } from "@/lib/packageSync";
 import WoRegister from "@/components/projects/setup/WoRegister";
-import { goToPlanPart, showPlanPart } from "@/lib/planView";
-import { showScopeState } from "@/lib/scopeTally";
+import { goToPlanPart, scrollToEl, showPlanPart } from "@/lib/planView";
+import { showScopeState, writeScopePick } from "@/lib/scopeTally";
 import MoreMenu from "@/components/ui/MoreMenu";
 import FormSheet from "@/components/ui/FormSheet";
 import { useOrgBranding } from "@/components/providers/OrgBrandingProvider";
@@ -63,7 +65,9 @@ const KIND: Record<ScopeChange["kind"], { word: string; tone: TimelineTone }> = 
 
 /** The planning path's current step's main action, handed to the page
  *  (its next-step card carries it as the screen's one accent button). */
-export interface ScopeNext { key: PathKey; label: string; run?: () => void; href?: string; busy: boolean }
+export interface ScopeNext { key: PathKey; label: string; run?: () => void; href?: string; busy: boolean;
+  /** What the button says while it works ("Building the packages"). */
+  busyLabel?: string }
 
 /** The steps after planning, from the page: the work, then close-out. Each
  *  says where it stands and goes to its tab. `active`: it's under way now
@@ -97,8 +101,14 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   /** The work and close-out, after the planning steps (the whole project on one path). */
   life?: LifeStep[];
 }) {
-  const [scope, setScope] = useState<ScopeState | null | undefined>(undefined);
-  const [facts, setFacts] = useState<ScheduleFacts | null>(null);
+  // Drawn at once from what this project showed last time (lib/warmLoads)
+  // while it is read again. `fresh` turns true once this visit's own reads
+  // are in: the two effects that write on their own (packages synced to the
+  // list, the schedule's work orders added) wait for it, so nothing is
+  // written from a kept copy.
+  const [scope, setScope] = useState<ScopeState | null | undefined>(() => lastLoaded<ScopeState | null>(scopeKey(projectId)));
+  const [facts, setFacts] = useState<ScheduleFacts | null>(() => lastLoaded<ScheduleFacts>(scheduleFactsKey(projectId)) ?? null);
+  const [fresh, setFresh] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [incoming, setIncoming] = useState<{ file: File; read: ScopeRead; diff: ScopeDiff } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -106,6 +116,8 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const [rfqOpen, setRfqOpen] = useState(false);
   const [makeOpen, setMakeOpen] = useState(false);
   const [needPlace, setNeedPlace] = useState(false);
+  // The work order whose package file is waiting on the filing place.
+  const [placeWo, setPlaceWo] = useState<string | null>(null);
   // "Add a job" under the list opens its boxes (the list is the main job here).
   const [adding, setAdding] = useState(false);
   // Which note above the list is open (each opens on a tap, in a sheet).
@@ -116,7 +128,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const { home, setHome } = useProjectFileHome(orgId, projectId);
   // Work order packages: the workspace's kit and this project's packages.
   const [kit, setKit] = useState<PackageKit | null>(null);
-  const [pkgs, setPkgs] = useState<ProjectPackages | null>(null);
+  const [pkgs, setPkgs] = useState<ProjectPackages | null>(() => lastLoaded<ProjectPackages>(packagesKept(orgId, projectId)) ?? null);
   const [building, setBuilding] = useState<string | null>(null);
   // Going through packages one by one: the list's order as it's filtered
   // (kept from when a package opened, so one that moves to another tab as
@@ -134,7 +146,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const [reviewing, setReviewing] = useState<string | null>(null);
   const closePackage = () => { setBuilding(null); setWalk(null); setSoFirst(false); setReviewing(null); };
   // The site codebook: each work order's unit and equipment type.
-  const [book, setBook] = useState<Codebook | null>(null);
+  const [book, setBook] = useState<Codebook | null>(() => lastLoaded<Codebook>(codebookKey(orgId)) ?? null);
   const [kitOpen, setKitOpen] = useState(false);
   // Opened for one part of the kit (the bill of materials), from a package.
   const [kitFocus, setKitFocus] = useState<"bom" | undefined>(undefined);
@@ -148,10 +160,12 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     loadPackages(orgId, projectId).then(setPkgs, () => setPkgs({ packages: {} }));
   }, [orgId, projectId]);
   const load = useCallback(() => {
-    loadScope(projectId).then(setScope, () => setScope(null));
-    scheduleFacts(projectId).then(setFacts, () => setFacts(null));
+    const s = loadScope(projectId).then(setScope, () => setScope(null));
+    const f = scheduleFacts(projectId).then(setFacts, () => setFacts(null));
+    // Both of this visit's reads are in (or failed): see `fresh` above.
+    void Promise.all([s, f]).then(() => setFresh(true));
     loadKit(orgId).then(setKit, () => setKit(EMPTY_KIT));
-    loadCodebook(orgId).then(setBook, () => setBook(EMPTY_CODEBOOK));
+    sharedCodebook(orgId).then(setBook, () => setBook(EMPTY_CODEBOOK));
     loadPkgs();
   }, [projectId, orgId, loadPkgs]);
   useEffect(() => { load(); }, [load]);
@@ -169,14 +183,14 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   // what changed stays marked on them (lib/packageSync).
   const syncing = useRef(false);
   useEffect(() => {
-    if (!scope || !pkgs || !canManage || syncing.current) return;
+    if (!fresh || !scope || !pkgs || !canManage || syncing.current) return;
     if (!syncPackages(pkgs, scope.items).changed.length) return;
     syncing.current = true;
     const items = scope.items;
     void updatePackages(orgId, projectId, (all) => syncPackages(all, items).next)
       .then((next) => { setPkgs(next); sayPackagesChanged(projectId); }, () => undefined)
       .finally(() => { syncing.current = false; });
-  }, [scope, pkgs, canManage, orgId, projectId]);
+  }, [fresh, scope, pkgs, canManage, orgId, projectId]);
   // Opened from a notification ("Signed form back") or the "to review"
   // card: straight to that package, and to the scan when it names one.
   // Read whenever the address changes, not only on the first load (a
@@ -210,17 +224,24 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const vs = useMemo(() => (scope ? scheduleMatch(scope.items, facts) : null), [scope, facts]);
 
   const save = async (next: ScopeState) => { await saveScope(projectId, next); setScope(next); };
+  // What a change made by hand is built on: this visit's read of the list,
+  // never the kept copy drawn while that read is on its way (`fresh` above).
+  // The save replaces the whole list, so a copy from an earlier visit would
+  // write over what someone else changed since. Tapped before the read is
+  // in: the list is read again first.
+  const listNow = async (): Promise<ScopeState | null> => (fresh ? scope ?? null : loadScope(projectId, { fresh: true }));
 
   const apply = async (file: File, read: ScopeRead, diff?: ScopeDiff) => {
     const at = new Date().toISOString();
+    const base = await listNow();
     await save({
       // Everything else stays: steps marked not needed, removed work, changes.
-      ...(scope ?? {}),
+      ...(base ?? {}),
       // Removed here stays removed; work added here stays; new work is dated.
-      items: applyScope(scope?.items ?? [], read.items, (scope?.removed ?? []).map((r) => r.wo), at), coming: read.coming,
+      items: applyScope(base?.items ?? [], read.items, (base?.removed ?? []).map((r) => r.wo), at), coming: read.coming,
       source: { file: file.name, sheet: read.sheet, headers: read.headers, map: read.map },
-      imports: [...(scope?.imports ?? []), { at, by: actorEmail, file: file.name, sheet: read.sheet, added: diff?.added.length ?? read.items.length, changed: diff?.changed.length ?? 0, dropped: diff?.dropped.length ?? 0 }],
-      rfqs: scope?.rfqs ?? [],
+      imports: [...(base?.imports ?? []), { at, by: actorEmail, file: file.name, sheet: read.sheet, added: diff?.added.length ?? read.items.length, changed: diff?.changed.length ?? 0, dropped: diff?.dropped.length ?? 0 }],
+      rfqs: base?.rfqs ?? [],
     });
     setIncoming(null);
   };
@@ -253,9 +274,11 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
 
   // ── Packages ──
   const pickPackage = (wo: string) => {
-    // Where packages are filed is asked once, at the top: go there to ask it.
-    if (!home?.place) { setNeedPlace(true); setError(null); document.querySelector("[aria-label='Planning path']")?.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
-    pkgFor.current = wo; pkgInput.current?.click();
+    // Where packages are filed is asked once, right here in a sheet: the
+    // question comes to him, with the file picker one tap after it.
+    pkgFor.current = wo;
+    if (!home?.place) { setNeedPlace(true); setPlaceWo(wo); setError(null); return; }
+    pkgInput.current?.click();
   };
   const attach = async (file: File | undefined) => {
     const wo = pkgFor.current;
@@ -271,21 +294,25 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
       });
       const pkg = { documentId: d.documentId, label: d.label, href: `/documents/${home?.place?.libraryId ?? ""}?doc=${d.documentId}`, at: new Date().toISOString(), by: actorEmail };
       const ids = new Set(group.map((x) => x.wo));
-      await save({ ...scope, items: scope.items.map((x) => (ids.has(x.wo) ? { ...x, pkg, drafted: true } : x)) });
+      const base = (await listNow()) ?? scope;
+      await save({ ...base, items: base.items.map((x) => (ids.has(x.wo) ? { ...x, pkg, drafted: true } : x)) });
     } catch (e) { setError(sayError(e)); } finally { setAttaching(null); pkgFor.current = null; }
   };
   const approve = async (wo: string) => {
     if (!scope) return;
-    const ids = new Set(packageGroup(scope.items, wo).map((x) => x.wo));
     try {
-      await save({ ...scope, items: scope.items.map((x) => (ids.has(x.wo) ? { ...x, approved: true, approvedBy: actorEmail, approvedAt: new Date().toISOString() } : x)) });
+      const base = await listNow();
+      if (!base) return;
+      const ids = new Set(packageGroup(base.items, wo).map((x) => x.wo));
+      await save({ ...base, items: base.items.map((x) => (ids.has(x.wo) ? { ...x, approved: true, approvedBy: actorEmail, approvedAt: new Date().toISOString() } : x)) });
     } catch (e) { setError(sayError(e)); }
   };
 
   // A package built or approved: its work orders say so on the scope (the
   // planning path counts them).
   const markScope = async (wos: string[], what: "drafted" | "approved" | "unapproved") => {
-    const base = await loadScope(projectId);
+    // Read again, not the shared copy: the change is built on it.
+    const base = await loadScope(projectId, { fresh: true });
     if (!base || !wos.length) return;
     const ids = new Set(wos);
     const at = new Date().toISOString();
@@ -307,7 +334,8 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     return [...(base.changes ?? []), ...c.map((x) => ({ ...x, at, by: actorEmail }))];
   };
   const addTyped = async (vals: Array<{ what: string; equipment?: string; wo?: string; group?: string }>, why?: string) => {
-    const base = scope ?? blankScope();
+    let base: ScopeState;
+    try { base = (await listNow()) ?? blankScope(); } catch (e) { return { ok: false, text: sayError(e) }; }
     const at = new Date().toISOString();
     let items = base.items;
     const skipped: string[] = [];
@@ -351,9 +379,12 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     if (!why.trim()) { setError("Say why it's removed: it's kept with the scope's changes."); return; }
     setError(null);
     try {
+      const base = await listNow();
+      // Off the list already (someone else removed it): show the list as it is now.
+      if (!base || !base.items.some((y) => y.wo === x.wo)) { setScope(base); return; }
       for (const id of cancel) await cancelMilestone({ id, note: `Removed from the scope: ${why.trim()}`, movedTo: "", actorUserId: uid, actorUserEmail: actorEmail });
       const gone: RemovedWO = { ...x, removedAt: new Date().toISOString(), removedBy: actorEmail, why: why.trim(), ...(cancel.length ? { cancelledIds: cancel } : {}) };
-      await save({ ...scope, items: scope.items.filter((y) => y.wo !== x.wo), removed: [...(scope.removed ?? []), gone], changes: log(scope, { kind: "removed", wo: x.wo, what: x.what, why: why.trim() }) });
+      await save({ ...base, items: base.items.filter((y) => y.wo !== x.wo), removed: [...(base.removed ?? []), gone], changes: log(base, { kind: "removed", wo: x.wo, what: x.what, why: why.trim() }) });
       if (cancel.length) { window.dispatchEvent(new CustomEvent("schedule:changed")); load(); }
     } catch (e) { setError(sayError(e)); }
   };
@@ -361,26 +392,32 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     if (!scope || !uid) return;
     setError(null);
     try {
+      const base = await listNow();
+      // Back on the list already (someone else put it back): show the list as it is now.
+      if (!base || !(base.removed ?? []).some((y) => y.wo === r.wo)) { setScope(base); return; }
       for (const id of r.cancelledIds ?? []) await restoreCancelledMilestone({ id, actorUserId: uid, actorUserEmail: actorEmail });
       const { removedAt, removedBy, why, cancelledIds, ...item } = r;
-      await save({ ...scope, items: [...scope.items, item], removed: (scope.removed ?? []).filter((y) => y.wo !== r.wo), changes: log(scope, { kind: "put back", wo: r.wo, what: r.what }) });
+      await save({ ...base, items: [...base.items, item], removed: (base.removed ?? []).filter((y) => y.wo !== r.wo), changes: log(base, { kind: "put back", wo: r.wo, what: r.what }) });
       if (r.cancelledIds?.length) { window.dispatchEvent(new CustomEvent("schedule:changed")); load(); }
     } catch (e) { setError(sayError(e)); }
   };
   const saveEdit = async (x: ScopeWO, v: { what: string; equipment: string; wo: string }): Promise<string | null> => {
     if (!scope) return "The scope isn't loaded.";
     if (!v.what.trim()) return "Say what the work is.";
+    let base: ScopeState | null;
+    try { base = await listNow(); } catch (e) { return sayError(e); }
+    if (!base || !base.items.some((y) => y.wo === x.wo)) return "That job is no longer on the list. Close this and look at the list again.";
     // A job typed in without a number can be given its work order number.
     const k = woKey(v.wo);
     const wo = isTypedItem(x.wo) && k ? k : x.wo;
-    if (wo !== x.wo && (scope.items.some((y) => y.wo === wo) || (scope.removed ?? []).some((y) => y.wo === wo))) return `WO ${wo} is already on the scope's record.`;
+    if (wo !== x.wo && (base.items.some((y) => y.wo === wo) || (base.removed ?? []).some((y) => y.wo === wo))) return `WO ${wo} is already on the scope's record.`;
     const eqChanged = v.equipment.trim() !== x.equipment;
     const t = typedItem({ what: v.what, equipment: v.equipment }, []);
     const next: ScopeWO = { ...x, wo, what: t.what, ...(eqChanged ? { equipment: t.equipment, tag: t.tag, equipmentName: t.equipmentName } : {}) };
     const fields = [next.what !== x.what ? "description" : "", eqChanged ? "equipment" : "", wo !== x.wo ? "WO number" : ""].filter(Boolean);
     if (!fields.length) return null;
     try {
-      await save({ ...scope, items: scope.items.map((y) => (y.wo === x.wo ? next : y)), changes: log(scope, { kind: "edited", wo, what: next.what, why: `${fields.join(", ")} changed` }) });
+      await save({ ...base, items: base.items.map((y) => (y.wo === x.wo ? next : y)), changes: log(base, { kind: "edited", wo, what: next.what, why: `${fields.join(", ")} changed` }) });
       return null;
     } catch (e) { return sayError(e); }
   };
@@ -395,12 +432,12 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const fromSchedule = scope?.start === "schedule";
   const synced = useRef("");
   useEffect(() => {
-    if (!canManage || !fromSchedule || !vs?.extra.length) return;
+    if (!fresh || !canManage || !fromSchedule || !vs?.extra.length) return;
     const key = vs.extra.join(",");
     if (synced.current === key) return;
     synced.current = key;
     void addFromSchedule(vs.extra, "New on the schedule");
-  }, [vs, canManage, fromSchedule]); // eslint-disable-line react-hooks/exhaustive-deps -- adds what the schedule brought, once
+  }, [vs, canManage, fromSchedule, fresh]); // eslint-disable-line react-hooks/exhaustive-deps -- adds what the schedule brought, once
   const ADD_FIELDS: AddField[] = [
     { key: "what", label: "What the work is", placeholder: "e.g. Replace the 6\" gate valve", required: true },
     { key: "equipment", label: "Equipment", placeholder: "e.g. P-60" },
@@ -408,10 +445,12 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   ];
   // A planning step this job doesn't need (or does after all).
   const setSkip = async (key: PathKey, on: boolean) => {
-    const base = scope ?? blankScope();
-    const now = new Set(base.skipped ?? []);
-    if (on) now.add(key); else now.delete(key);
-    try { await save({ ...base, skipped: [...now] }); } catch (e) { setError(sayError(e)); }
+    try {
+      const base = (await listNow()) ?? blankScope();
+      const now = new Set(base.skipped ?? []);
+      if (on) now.add(key); else now.delete(key);
+      await save({ ...base, skipped: [...now] });
+    } catch (e) { setError(sayError(e)); }
   };
 
   if (scope === undefined) return null;
@@ -467,7 +506,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const path = planningPath(scope, facts, pkgs?.packages);
   const nextIdx = path.next;
   // A schedule file to import, or (no file, as on a small job) one made from the jobs.
-  const importSched = () => window.dispatchEvent(new Event(OPEN_SCHEDULE_IMPORT));
+  const importSched = () => askScheduleImport(projectId);
   const canMake = !facts?.steps && n > 0 && !!uid;
   const typedOnly = n > 0 && sc.items.every((x) => isTypedItem(x.wo));
   // Packages: one per piece of equipment, built from the workspace's kit.
@@ -482,38 +521,50 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     ?? [...groupsByKey.keys()].map((k) => pkgs.packages[k]).find((p) => p?.status === "draft")) : undefined;
   const drafts = pkgs ? [...groupsByKey.keys()].filter((k) => pkgs.packages[k]?.status === "draft").length : 0;
   // The Overview (the path), or the Packages part (the list).
-  const onPath = part === "path";
+  // Anywhere but the Packages list (Overview, Tasks, Needs), the packages'
+  // button takes him to the packages instead of doing the job out of sight.
+  // The rule itself is packageStepDo (lib/planningPath), with its tests.
+  const pkgDo = packageStepDo(part, { missing: pkgMissing.length, kitEmpty, drafts, without: !!firstWithout, approved, n });
   // The list, showing the packages in one state (or all of them). From the
   // next-step button, the page stays on that card: its button is now the
   // job's (build, approve), with the list under it.
-  const openList = (state: PackageState | "all", at?: string) => { showScopeState(projectId, state); goToPlanPart("scope", at); };
+  // The button's number counts the whole project, so the list it opens is
+  // not left narrowed to a unit or type picked earlier.
+  const openList = (state: PackageState | "all", at?: string) => { writeScopePick(projectId, { units: [], types: [] }); showScopeState(projectId, state); goToPlanPart("scope", at); };
   const buildAll = async () => {
     if (!kit) return;
     setDrafting(true); setError(null); setPkgNote(null);
     try {
-      const made = await draftMissing(orgId, projectId, groupsByKey, kit);
+      // Only the ones the button counted: a group that has a package, or a
+      // file attached, is not built over.
+      const missing = new Map<string, ScopeWO[]>(pkgMissing.map((k) => [k, groupsByKey.get(k)!]));
+      const made = await draftMissing(orgId, projectId, missing, kit);
       await markScope(made, "drafted"); loadPkgs();
-      setPkgNote(`${pkgMissing.length} package${pkgMissing.length === 1 ? "" : "s"} built from the kit. Open each to add drawings or photos and set the order, then approve it.`);
+      // The number is what was really built (someone else may have built
+      // some in the meantime), not what the button counted.
+      const got = new Set(made);
+      const built = [...missing.values()].filter((g) => g.some((x) => got.has(x.wo))).length;
+      setPkgNote(built ? `${built} package${built === 1 ? "" : "s"} built from the kit. Open each to add drawings or photos and set the order, then approve it.` : "No new package was built. They were all there already.");
       // The list shows the drafts just made, so you see where they went.
       showScopeState(projectId, "draft");
     } catch (e) { setError(sayError(e)); } finally { setDrafting(false); }
   };
   // go: the button only opens a place (the step's place link says it too).
   const actions: Partial<Record<PathKey, { label: string; run?: () => void; href?: string; go?: boolean; alt?: { label: string; run: () => void } }>> = {
-    scope: n ? undefined : { label: "Add the work", run: () => showPlanPart("scope", () => { document.getElementById("add-work")?.scrollIntoView({ behavior: "smooth", block: "center" }); (document.querySelector("#add-work input") as HTMLInputElement | null)?.focus(); }) },
+    scope: n ? undefined : { label: "Add the work", run: () => showPlanPart("scope", () => { scrollToEl(document.getElementById("add-work"), "center"); (document.querySelector("#add-work input") as HTMLInputElement | null)?.focus(); }) },
     // On the Overview, the packages' button takes you to the packages: the
     // ones it's about, every one in view, each with its own button. There,
     // it does the job with the list under it (Dec 11: "the overview only
     // has an option to review a specific package").
-    pkg: pkgMissing.length && kitEmpty ? { label: "Set up the package kit", run: () => setKitOpen(true) }
+    pkg: pkgDo === "kit" ? { label: "Set up the package kit", run: () => setKitOpen(true) }
       // It names the place it opens, so you learn where packages live.
-      : onPath && pkgMissing.length ? { label: `Open Packages (${pkgMissing.length} to build)`, run: () => openList("none", "next-step"), go: true, alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
-      : pkgMissing.length ? { label: pkgMissing.length === groupsByKey.size ? `Build all ${pkgMissing.length} from the kit` : `Build the ${pkgMissing.length} from the kit`, run: () => void buildAll(), alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
-      : onPath && drafts ? { label: `Open Packages (${drafts} to approve)`, run: () => openList("draft", "next-step"), go: true }
-      : firstDraft ? { label: `Check and approve ${firstDraft.wos[0] ? `WO ${firstDraft.wos[0]}` : firstDraft.equipment}`, run: () => openPackage(firstDraft.key) }
-      : onPath && firstWithout ? { label: `Open Packages (${sc.items.filter((x) => !x.pkg && !x.drafted).length} to attach)`, run: () => openList("none", "next-step"), go: true }
-      : firstWithout ? { label: `Attach the package for ${firstWithout.tag || (isTypedItem(firstWithout.wo) ? firstWithout.what.slice(0, 28) : `WO ${firstWithout.wo}`)}`, run: () => { if (home?.place) showPlanPart("scope", () => document.getElementById(`wo-${firstWithout.wo}`)?.scrollIntoView({ behavior: "smooth", block: "center" })); pickPackage(firstWithout.wo); } }
-      : approved < n ? { label: "Approve the packages", run: () => showPlanPart("scope", () => document.getElementById("scope-list")?.scrollIntoView({ behavior: "smooth" })) } : undefined,
+      : pkgDo === "open-build" ? { label: `Open Packages (${pkgMissing.length} to build)`, run: () => openList("none", "next-step"), go: true, alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
+      : pkgDo === "build" ? { label: pkgMissing.length === groupsByKey.size ? `Build all ${pkgMissing.length} from the kit` : `Build the ${pkgMissing.length} from the kit`, run: () => void buildAll(), alt: { label: "Check the kit first", run: () => setKitOpen(true) } }
+      : pkgDo === "open-approve" ? { label: `Open Packages (${drafts} to approve)`, run: () => openList("draft", "next-step"), go: true }
+      : pkgDo === "check" && firstDraft ? { label: `Check and approve ${firstDraft.wos[0] ? `WO ${firstDraft.wos[0]}` : firstDraft.equipment}`, run: () => openPackage(firstDraft.key) }
+      : pkgDo === "open-attach" ? { label: `Open Packages (${sc.items.filter((x) => !x.pkg && !x.drafted).length} to attach)`, run: () => openList("none", "next-step"), go: true }
+      : pkgDo === "attach" && firstWithout ? { label: `Attach the package for ${firstWithout.tag || (isTypedItem(firstWithout.wo) ? firstWithout.what.slice(0, 28) : `WO ${firstWithout.wo}`)}`, run: () => { if (home?.place) showPlanPart("scope", () => scrollToEl(document.getElementById(`wo-${firstWithout.wo}`), "center")); pickPackage(firstWithout.wo); } }
+      : pkgDo === "approve" ? { label: "Approve the packages", run: () => showPlanPart("scope", () => scrollToEl(document.getElementById("scope-list"))) } : undefined,
     sched: !canMake ? { label: facts?.steps ? "Import the schedule again" : "Import the schedule", run: importSched }
       : typedOnly ? { label: "Make the schedule from the jobs", run: () => setMakeOpen(true), alt: { label: "Or import a schedule file", run: importSched } }
       : { label: "Import the schedule", run: importSched, alt: { label: "No schedule file? Make it from the jobs", run: () => setMakeOpen(true) } },
@@ -553,12 +604,24 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   // The current step's action, for the page's next-step card.
   const nowKey = nextIdx >= 0 ? path.steps[nextIdx].key : null;
   const nowAct = nowKey && canManage ? actions[nowKey] : undefined;
-  const nowNext: ScopeNext | null = nowKey && nowAct ? { key: nowKey, label: nowAct.label, href: nowAct.href, run: nowAct.run, busy: nowKey === "pkg" && (!!attaching || drafting) } : null;
+  const nowNext: ScopeNext | null = nowKey && nowAct ? { key: nowKey, label: nowAct.label, href: nowAct.href, run: nowAct.run, busy: nowKey === "pkg" && (!!attaching || drafting), busyLabel: drafting ? "Building the packages" : attaching ? "Attaching the file" : undefined } : null;
 
   return (
     <div className="grid gap-4">
       {onNext && <NextReporter onNext={onNext} next={nowNext} />}
       <input ref={pkgInput} type="file" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} />
+      {/* Where packages are filed, asked once, where he tapped. */}
+      <FormSheet open={needPlace} onClose={() => { setNeedPlace(false); setPlaceWo(null); pkgFor.current = null; }} icon={Package} title="Where packages are filed"
+        subtitle="Pick the place in document control once. Every package file for this project goes there.">
+        {home && uid
+          ? <ProjectFilePlace orgId={orgId} projectId={projectId} uid={uid} canManage={canManage} home={home} onChange={setHome} what="the packages" />
+          : <p role="status" className="text-body text-[var(--color-text-muted)]">Reading where this project&apos;s files go…</p>}
+        {home?.place && placeWo && (
+          <Button variant="primary" className="justify-self-start" onClick={() => { setNeedPlace(false); pkgFor.current = placeWo; setPlaceWo(null); pkgInput.current?.click(); }}>
+            Attach the file for {isTypedItem(placeWo) ? "this job" : `WO ${placeWo}`}
+          </Button>
+        )}
+      </FormSheet>
 
       {(part === "path" || part === "all") && <>
       {/* The whole project on one path: the planning steps, then the work
@@ -578,7 +641,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
               // the name (one left edge); the links share one line.
               <li key={r.key} className={`rounded-lg p-3 grid gap-1 content-start ${now ? "bg-[var(--color-surface-2)] ring-1 ring-inset ring-[var(--color-border-strong)] sm:col-span-2" : `max-sm:py-2 ${nowRow < 0 && last ? "sm:col-span-2" : ""}`}`}>
                 <div className="flex items-center gap-2">
-                  <span aria-hidden className={`shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full ${r.done ? "bg-[var(--state-released)] text-white" : now ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "border border-[var(--color-border-strong)] text-[var(--color-text-faint)]"}`}>
+                  <span aria-hidden className={`shrink-0 inline-flex items-center justify-center w-7 h-7 rounded-full ${r.done ? "bg-[var(--state-released)] text-white" : now ? "bg-[var(--color-accent-soft)] text-[var(--color-current)] ring-1 ring-inset ring-[var(--color-current)]" : "border border-[var(--color-border-strong)] text-[var(--color-text-faint)]"}`}>
                     {r.done ? <Check className="w-4 h-4" /> : <r.Icon className="w-3.5 h-3.5" />}
                   </span>
                   <span className={`text-body ${now ? "font-semibold text-[var(--color-text)]" : r.done ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>
@@ -611,24 +674,12 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           })}
         </ol>
         {!life && <p className="px-1 text-caption text-[var(--color-text-muted)]">{nextIdx < 0 ? "Planning is done. " : ""}Then the work (a shift report every shift, on the Shift tab), then close-out.</p>}
-        {needPlace && home && uid && (
-          <div className="rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-2">
-            <p className="text-body text-[var(--color-text)]">First, pick where this project&apos;s packages are filed in document control. It&apos;s asked once.</p>
-            <ProjectFilePlace orgId={orgId} projectId={projectId} uid={uid} canManage={canManage} home={home} onChange={(h) => { setHome(h); if (h.place) setNeedPlace(false); }} what="the packages" />
-          </div>
-        )}
         {pkgNote && <p role="status" className="px-1 text-body text-[var(--color-text)]">{pkgNote}</p>}
         {error && <ErrorNote title={error} />}
       </section>
       </>}
       {/* The path's note and errors, said in the list too (they come from its buttons). */}
-      {part === "list" && (pkgNote || error || (needPlace && home && uid)) && <div className="grid gap-2">
-        {needPlace && home && uid && (
-          <div className="rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 grid gap-2">
-            <p className="text-body text-[var(--color-text)]">First, pick where this project&apos;s packages are filed in document control. It&apos;s asked once.</p>
-            <ProjectFilePlace orgId={orgId} projectId={projectId} uid={uid} canManage={canManage} home={home} onChange={(h) => { setHome(h); if (h.place) setNeedPlace(false); }} what="the packages" />
-          </div>
-        )}
+      {(part === "list" || part === "none") && (pkgNote || error) && <div className="grid gap-2">
         {pkgNote && <p role="status" className="px-1 text-body text-[var(--color-text)]">{pkgNote}</p>}
         {error && <ErrorNote title={error} />}
       </div>}
@@ -678,12 +729,15 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
               removedSince ? `${removedSince} removed since the RFQ` : "",
             ].filter(Boolean).join(" · ")}</p>
             <p className="text-caption text-[var(--color-text-muted)] break-words">{scope.source.sheet ? `From ${scope.source.file}, tab ${scope.source.sheet}${last ? `, imported ${when(last.at, tz)}${last.by ? ` by ${last.by}` : ""}` : ""}` : scope.start === "schedule" ? `From the schedule, ${scope.source.file}` : "Typed in on this page"}</p>
+            {/* A phone: the buttons that show the busy sign are in the ⋯
+                menu, which shuts on the tap. Said here while the file is read. */}
+            {busy && !incoming && <p role="status" className="sm:hidden mt-1 flex items-center gap-1.5 text-body text-[var(--color-text-muted)]"><Loader2 aria-hidden className="w-4 h-4 animate-spin" />Reading the list</p>}
           </div>
           {/* A phone: the two buttons stacked full width, one edge (they
               wrapped to two ragged widths). */}
           {/* A phone: the two in one ⋯ menu beside the title (they were two
               full-width buttons stacked over the list). */}
-          {canManage && <MoreMenu iconOnly label="Scope: more" boxClass="sm:hidden"
+          {canManage && <MoreMenu iconOnly label={`${pkgOff ? "Scope" : "Packages"}: more`} boxClass="sm:hidden"
             items={[
               ...(kit ? [{ icon: <ClipboardList className="w-4 h-4" />, label: "Package kit", onClick: () => openKit() }] : []),
               { icon: <Upload className="w-4 h-4" />, label: scope.source.sheet ? "Import the list again" : "Import a work order list", onClick: () => input.current?.click() },
@@ -722,7 +776,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           </div>
         )}
         <FormSheet open={sheet === "sched" && !!schedOff} onClose={() => setSheet(null)} icon={CalendarRange}
-          title={fromSchedule ? "The schedule changed" : "Schedule and list differ"}>
+          title={fromSchedule ? "The schedule changed" : "The schedule and the list don't match"}>
           {vs && vs.missing.length > 0 && <p className="text-body text-[var(--color-text)]"><b>{vs.missing.length}</b> {fromSchedule ? "in the scope, no longer on the schedule" : "in the list, not on the schedule"}: {vs.missing.map((x) => x.wo).join(", ")}. {fromSchedule ? (vs.missing.length === 1 ? "Remove it from the list if it isn't being done." : "Remove them from the list if they aren't being done.") : vs.missing.length === 1 ? "Add it to the schedule, or remove it from the list if it isn't being done." : "Add them to the schedule, or remove them from the list if they aren't being done."}</p>}
           {vs && vs.extra.length > 0 && <p className="text-body text-[var(--color-text)]"><b>{vs.extra.length}</b> {fromSchedule ? "new on the schedule, not in the scope yet" : "on the schedule, not in the list"}: {vs.extra.join(", ")}</p>}
           {vs && vs.extra.length > 0 && canManage && <Button variant="secondary" className="justify-self-start" onClick={() => { setSheet(null); void addFromSchedule(vs.extra); }}><Plus className="w-4 h-4" /> Add {vs.extra.length === 1 ? "it" : `these ${vs.extra.length}`} to the list</Button>}
@@ -843,7 +897,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
       {rfqOpen && scope && (
         <RfqDialog projectName={projectName} projectId={projectId} scope={scope} crews={facts?.crews ?? []} actorEmail={actorEmail} finish={finish}
           onClose={() => setRfqOpen(false)}
-          onMade={(r) => { setRfqOpen(false); void save({ ...scope, rfqs: [...rfqs, { at: new Date().toISOString(), by: actorEmail, service: r.service, to: [r.to] }] }).catch((e) => setError(sayError(e))); }} />
+          onMade={(r) => { setRfqOpen(false); void listNow().then((b) => { const base = b ?? scope; return save({ ...base, rfqs: [...(base.rfqs ?? []), { at: new Date().toISOString(), by: actorEmail, service: r.service, to: [r.to] }] }); }).catch((e) => setError(sayError(e))); }} />
       )}
     </div>
   );
@@ -856,10 +910,10 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
 function NextReporter({ onNext, next }: { onNext: (a: ScopeNext | null) => void; next: ScopeNext | null }) {
   const run = useRef(next?.run);
   useEffect(() => { run.current = next?.run; });
-  const key = next?.key, label = next?.label, href = next?.href, busy = !!next?.busy, has = !!next?.run;
+  const key = next?.key, label = next?.label, href = next?.href, busy = !!next?.busy, busyLabel = next?.busyLabel, has = !!next?.run;
   useEffect(() => {
-    onNext(key && label ? { key, label, href, busy, run: has ? () => run.current?.() : undefined } : null);
-  }, [onNext, key, label, href, busy, has]);
+    onNext(key && label ? { key, label, href, busy, busyLabel, run: has ? () => run.current?.() : undefined } : null);
+  }, [onNext, key, label, href, busy, busyLabel, has]);
   useEffect(() => () => onNext(null), [onNext]);
   return null;
 }

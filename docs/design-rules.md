@@ -96,7 +96,7 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 ## 5. Touch and phone
 
-**T1. Tap targets are at least 44 px on touch screens** (`pointer: coarse`); a mouse keeps the compact size. Nothing anywhere is under 24 px. Why: thumbs miss 28 px buttons. Check: crawl on a phone for controls under 44 px. (DdxddtWBsl_, Deq_kvJBI3g, Df4WVGIBO2k)
+**T1. Tap targets are at least 44 px on touch screens** (`pointer: coarse`); a mouse keeps the compact size. Nothing anywhere is under 24 px. Why: thumbs miss 28 px buttons. Settled: a raised source number inside answer text takes taps over 32 px tall and as wide as the number (`.ui-hit-y`): the lines are 26 px apart, and a taller or wider area takes taps meant for the line above or below or for the number beside it. Check: crawl on a phone for controls under 44 px. (DdxddtWBsl_, Deq_kvJBI3g, Df4WVGIBO2k)
 
 **T2. Every screen works at 320 px wide** (the owner's iPhone shows pages 320 wide; 375 and 390 are common too); the page is never wider than the screen. Check: `scrollWidth` equals the window width on every page. (Deq_kvJBI3g)
 

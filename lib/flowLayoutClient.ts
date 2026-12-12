@@ -10,6 +10,8 @@ const STORE = "mos.flowLayout.";
 /** Layouts kept in the browser, newest last. */
 const INDEX = "mos.flowLayout.index";
 const KEEP = 12;
+/** How long the worker gets before the wait is given up. */
+const LIMIT_MS = 20_000;
 
 let worker: Worker | null | undefined;
 const waiting = new Map<string, Array<(r: { layout?: TraceLayout; error?: string }) => void>>();
@@ -62,15 +64,37 @@ export function layTraceAsync(input: TraceInput, key = traceKey(input)): Promise
   if (ready) return Promise.resolve(ready);
   const going = asked.get(key);
   if (going) return going;
-  const here = () => new Promise<TraceLayout>((ok) => setTimeout(() => ok(layTrace(input)), 0));
-  const p = new Promise<TraceLayout>((ok) => {
+  // On this thread, when there is no worker or it failed: a throw here is a
+  // failure the caller hears (the wait used to never end).
+  const here = () => new Promise<TraceLayout>((ok, no) => setTimeout(() => { try { ok(layTrace(input)); } catch (e) { no(e); } }, 0));
+  const p = new Promise<TraceLayout>((ok, no) => {
     const w = theWorker();
-    if (!w) { void here().then(ok); return; }
+    if (!w) { here().then(ok, no); return; }
+    let done = false;
+    const end = (r: { layout?: TraceLayout; error?: string }) => {
+      if (done) {
+        // An answer after the wait ran out is still kept: the next ask has it.
+        if (r.layout) { kept.set(key, r.layout); store(key, r.layout); }
+        return;
+      }
+      done = true;
+      clearTimeout(limit);
+      if (r.layout) ok(r.layout);
+      else if (r.error === "slow") no(new Error("The layout took too long."));
+      else here().then(ok, no);
+    };
+    // A worker that hasn't answered in a while: say so (the caller offers
+    // Try again) rather than freeze the page doing the same work here.
+    const limit = setTimeout(() => end({ error: "slow" }), LIMIT_MS);
     const fs = waiting.get(key) ?? [];
-    fs.push((r) => { if (r.layout) ok(r.layout); else void here().then(ok); });
+    fs.push(end);
     waiting.set(key, fs);
     if (fs.length === 1) w.postMessage({ key, input });
-  }).then((L) => { kept.set(key, L); store(key, L); asked.delete(key); return L; });
+  }).then(
+    (L) => { kept.set(key, L); store(key, L); asked.delete(key); return L; },
+    // Not kept: the next ask tries again.
+    (e) => { asked.delete(key); throw e; },
+  );
   asked.set(key, p);
   return p;
 }

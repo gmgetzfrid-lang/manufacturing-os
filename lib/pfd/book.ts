@@ -48,7 +48,10 @@ export interface PfdBookBypass { key: string; tag: string; seen: PfdSeen[] }
 
 export interface PfdBook {
   reader: string;
+  /** Sheets read. */
   pages: number;
+  /** Sheets in the file, when it has more than were read. */
+  sheetsInFile?: number;
   /** Each sheet's size in points, by sheet number. */
   sizes?: Record<number, [number, number]>;
   things: PfdBookThing[];
@@ -130,5 +133,7 @@ export function mergeBook(pages: PfdPage[]): PfdBook {
     bypasses: [...bypasses.values()],
     parallel: [...groups.values()].filter((g) => g.length > 1),
     legend: Object.assign({}, ...pages.map((p) => p.legend)),
+    // Each sheet's size: the check panel cuts a claim's piece of the drawing inside it.
+    sizes: Object.fromEntries(pages.map((p) => [p.page, p.size])),
   };
 }

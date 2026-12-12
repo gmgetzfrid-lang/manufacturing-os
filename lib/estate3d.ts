@@ -105,35 +105,6 @@ export function wedgeAround(lo: number, hi: number): [number, number] {
   return [w0, w1];
 }
 
-/** Each point's room: the distance to its nearest neighbour, at least 12
- *  (on a grid of cells, so a big site stays quick). The map never draws a
- *  point wider than its room allows. */
-export function roomOf(pos: Record<string, V3>, ids: Iterable<string>): Map<string, number> {
-  const CELL = 80, ROOM_MAX = 240;
-  const grid = new Map<string, string[]>();
-  const cellOf = (p: V3) => [Math.floor(p[0] / CELL), Math.floor(p[1] / CELL), Math.floor(p[2] / CELL)];
-  for (const id of Object.keys(pos)) { const k = cellOf(pos[id]).join(","); const l = grid.get(k); if (l) l.push(id); else grid.set(k, [id]); }
-  const out = new Map<string, number>();
-  for (const id of ids) {
-    const p = pos[id];
-    if (!p) continue;
-    const [cx, cy, cz] = cellOf(p);
-    let best = ROOM_MAX * ROOM_MAX;
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      for (const o of grid.get(`${cx + dx},${cy + dy},${cz + dz}`) ?? []) {
-        if (o === id) continue;
-        const q = pos[o];
-        const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2 + (q[2] - p[2]) ** 2;
-        if (d < best) best = d;
-      }
-    }
-    // Two points in one spot (a lone document under its owner's ring) don't
-    // squash each other to nothing.
-    out.set(id, Math.max(12, Math.sqrt(best)));
-  }
-  return out;
-}
-
 export type GlobeKind = "site" | "area" | "category" | "asset" | "project" | "group" | "library" | "document" | "docgroup";
 
 /** What the hover card and the side panel say about a node. */
@@ -159,10 +130,6 @@ export interface GlobeInfo {
   /** Its symbol: a unit, a pump, a column, a document… (a group shows the
    *  symbol of what it holds inside its ring). */
   icon?: MapIcon | null;
-  /** How far its nearest neighbour is, in map units: the map never draws
-   *  it wider than this allows, so close up nothing piles into anything
-   *  (owner, Dec 6: "we cant cramp it"). */
-  room?: number;
 }
 
 /** One floor of the map: a ring at a height, with what's on it. */
@@ -720,8 +687,6 @@ export function estateGlobe(
     while (up && !pos[up]) up = treeById.get(up) ? parentOf(treeById.get(up)!) : null;
     if (up) where.set(key, up);
   }
-  // Each point's room: the distance to its nearest neighbour.
-  for (const [id, r] of roomOf(pos, info.keys())) info.get(id)!.room = r;
   return {
     nodes: outNodes, edges: outEdges, pos, info, place: where, floors, sectors,
     ground: { y: minY - 0.35 * S, R: Math.max(200, maxR * 1.12) },

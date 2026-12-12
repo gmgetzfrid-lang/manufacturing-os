@@ -145,7 +145,7 @@ function EquipRow({ e, on, onPick }: { e: FindEquip; on: boolean; onPick: () => 
   );
 }
 
-export default function FindPanel({ orgId, f, unit, compact, onOpenFolder, onOpenHref, hideMap, onSearchAsset, onUnit, folder, onFolder }: Props) {
+export default function FindPanel({ orgId, f, unit, compact, onOpenFolder, hideMap, onSearchAsset, onUnit, folder, onFolder }: Props) {
   const quick = f.quick;
   const picked = f.picked;
   const ask = whichOneLine(f.exact[0]?.tag ?? f.q, f.exact);

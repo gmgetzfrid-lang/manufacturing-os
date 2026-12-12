@@ -75,6 +75,13 @@ export function orderQuad(pts: Pt[]): Quad {
 export function outputSize(q: Quad, longSide = 2200): { w: number; h: number } {
   const w = (dist(q[0], q[1]) + dist(q[3], q[2])) / 2;
   const h = (dist(q[0], q[3]) + dist(q[1], q[2])) / 2;
+  return sizeFor(w, h, longSide);
+}
+
+/** A page measured w by h (in any unit), sized so its long side is
+ *  `longSide` px and snapped to US letter as outputSize says. One copy,
+ *  shared with the bent page's size (bend.ts), so the two can't drift. */
+export function sizeFor(w: number, h: number, longSide: number): { w: number; h: number } {
   if (!(w > 0 && h > 0)) return { w: Math.round(longSide * LETTER_RATIO), h: longSide };
   let ratio = Math.min(w, h) / Math.max(w, h);
   if (Math.abs(ratio - LETTER_RATIO) / LETTER_RATIO <= 0.06) ratio = LETTER_RATIO;

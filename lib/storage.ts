@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { UploadCancelledError } from "@/lib/uploadCancelled";
 
 export type UploadProgress = {
   bytesTransferred: number;
@@ -61,14 +62,9 @@ async function getAuthToken(): Promise<string> {
   return session.access_token;
 }
 
-/** Thrown when the caller cancelled. Distinguished from a failure so callers
- *  can report "you stopped this" instead of "this broke". */
-export class UploadCancelledError extends Error {
-  constructor() {
-    super("cancelled");
-    this.name = "UploadCancelledError";
-  }
-}
+// Thrown when the caller cancelled (lib/uploadCancelled has the class, so
+// pieces that only need to recognize it don't load this file).
+export { UploadCancelledError };
 
 /** The caller's cancel signal ANDed with a bound, so neither one can be
  *  forgotten. AbortSignal.any is recent enough to be worth a guard. */

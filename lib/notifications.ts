@@ -36,8 +36,33 @@ export type QueueEmailInput = {
 /** Kick the email drain from the browser, authenticated with the current
  *  user's session so the (auth-gated) send-queued route accepts it. Best-
  *  effort and browser-only: a failure just defers delivery to the cron. */
-export async function kickEmailDrain(): Promise<Response | null> {
-  if (typeof window === "undefined") return null;
+export function kickEmailDrain(): Promise<Response | null> {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  // One send request for a burst: a save that emails four people asked the
+  // sender four times, each a sign-in check and a read of the queue. Asks
+  // within a second of the first share the one request made at its end.
+  return new Promise((done) => {
+    kickWaiters.push(done);
+    if (kickTimer) return;
+    kickTimer = setTimeout(() => {
+      kickTimer = null;
+      const waiters = kickWaiters;
+      kickWaiters = [];
+      void drainEmailsNow().then((r) => {
+        // A response's body reads once: each asker after the first gets a copy.
+        waiters.forEach((tell, i) => tell(r && i > 0 ? r.clone() : r));
+      });
+    }, KICK_WAIT_MS);
+  });
+}
+const KICK_WAIT_MS = 1_000;
+let kickTimer: ReturnType<typeof setTimeout> | null = null;
+let kickWaiters: Array<(r: Response | null) => void> = [];
+
+/** The send request, made at once: for a caller that waits on the answer
+ *  (the settings page's check, "send them again"), where there is no burst
+ *  to gather and the second's wait would only hold the screen. */
+export async function drainEmailsNow(): Promise<Response | null> {
   try {
     const { data: { session } } = await supabase.auth.getSession();
     const headers: Record<string, string> = {};

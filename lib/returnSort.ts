@@ -17,8 +17,6 @@
 // Nothing is sent from here: the sorted files wait to be checked, and the
 // project team still checks each one before it goes in the package.
 
-import { PDFDocument } from "pdf-lib";
-
 export interface SortForm { id: string; title: string }
 export interface Sorted {
   file: File;
@@ -141,6 +139,9 @@ async function pdfCodes(bytes: Uint8Array, ids: string[]): Promise<{ pages: Arra
 
 /** Some of a PDF's pages as a file of their own (typed-in fields and marks kept). */
 async function piece(bytes: Uint8Array, pages: number[], name: string): Promise<File> {
+  // The PDF library comes only now, when a file really has to be split: the
+  // page a crew opens on a phone never pays for it.
+  const { PDFDocument } = await import("pdf-lib");
   const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
   // Typed-in values live in the form's fields, which don't come along with
   // the pages: drawn onto the pages first.

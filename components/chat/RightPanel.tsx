@@ -11,6 +11,7 @@ import React, { useEffect, useState } from "react";
 import { friendlyError } from "@/lib/friendlyError";
 import Link from "next/link";
 import dynamic from "next/dynamic";
+import { orNotLoaded, OverlayNotLoaded } from "@/components/ui/NotLoaded";
 import {
   X, AlertTriangle, Redo2, Save, ArrowUpToLine, Loader2, CircleAlert,
 } from "lucide-react";
@@ -25,7 +26,7 @@ import { AttachmentCard } from "./Turns";
 import { fmtBytes } from "./shared";
 
 const CitedPageViewer = dynamic(() => import("@/components/knowledge/CitedPageViewer"), { ssr: false });
-const WholeDocumentViewer = dynamic(() => import("@/components/knowledge/WholeDocumentViewer"), { ssr: false });
+const WholeDocumentViewer = dynamic(orNotLoaded(() => import("@/components/knowledge/WholeDocumentViewer"), OverlayNotLoaded), { ssr: false });
 
 export interface ViewerTarget {
   fileKey: string;
@@ -44,7 +45,9 @@ export type PanelState =
   /** The whole proof document: every page, searchable, every proof marked. */
   | { kind: "document"; target: WholeTarget }
   | { kind: "review"; past: PastAnswer; changed: string[] | null }
-  | { kind: "attachment"; att: ChatAttachment }
+  /** quoted: the words an answer cited from this file, when it was opened
+   *  from a proof (a Word or Excel file can't be shown here; its words can). */
+  | { kind: "attachment"; att: ChatAttachment; quoted?: Array<{ n: number; quote: string; label?: string | null }> }
   | { kind: "instructions" };
 
 export default function RightPanel({
@@ -117,7 +120,9 @@ export default function RightPanel({
     if (popped) return <WholeDocumentViewer target={t} onClose={() => setPopped(false)} />;
     return (
       <div className="h-full">
-        <WholeDocumentViewer key={`${t.fileKey}:${t.page}`} embedded target={t} onClose={onClose} onExpand={() => setPopped(true)} />
+        {/* One viewer per file: another proof in the same file moves to
+            its page without opening the file again. */}
+        <WholeDocumentViewer key={t.fileKey} embedded target={t} onClose={onClose} onExpand={() => setPopped(true)} />
       </div>
     );
   }
@@ -166,7 +171,7 @@ export default function RightPanel({
   }
 
   if (state.kind === "attachment") {
-    return <AttachmentPane att={state.att} header={header} />;
+    return <AttachmentPane att={state.att} quoted={state.quoted} header={header} />;
   }
 
   return (
@@ -181,8 +186,9 @@ export default function RightPanel({
 /** Where you are, the thing's name (big), and one line of its state. */
 type PaneHeader = (kicker: React.ReactNode, title: React.ReactNode, sub?: React.ReactNode) => React.ReactNode;
 
-function AttachmentPane({ att, header }: {
+function AttachmentPane({ att, quoted, header }: {
   att: ChatAttachment;
+  quoted?: Array<{ n: number; quote: string; label?: string | null }>;
   header: PaneHeader;
 }) {
   const [url, setUrl] = useState<string | null>(null);
@@ -195,14 +201,32 @@ function AttachmentPane({ att, header }: {
   return (
     <div className="h-full flex flex-col">
       {header(`Attachment · ${att.kind === "image" ? "Image" : att.kind === "pdf" ? "PDF" : "File"}`, att.name,
-        `${fmtBytes(att.size)} · for that question only. Not indexed, not a controlled document.`)}
+        `${att.size > 0 ? `${fmtBytes(att.size)} · ` : ""}Kept with this conversation. Not indexed, not a controlled document.`)}
       <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
         {att.kind === "image" ? (
           <AttachmentCard a={att} onOpen={() => { if (url) window.open(url, "_blank", "noopener"); }} large />
         ) : att.kind === "file" ? (
           // A Word, Excel, PowerPoint or text file: the AI read its words;
           // the browser can't show it here, so it opens in its own app.
-          <p className="text-body text-[var(--color-text-muted)]">The AI read every word of this file. Open it to read it yourself.</p>
+          quoted && quoted.length > 0 ? (
+            <section aria-label="What this answer quoted from it" className="space-y-2">
+              <p className="text-body font-medium text-[var(--color-text-muted)]">What this answer quoted from it</p>
+              <ol className="space-y-3">
+                {quoted.map((q, i) => (
+                  <li key={`${q.n}-${i}`} className="flex items-start gap-2">
+                    <span className="mt-0.5 inline-grid place-items-center shrink-0 min-w-5 h-5 px-1 rounded-md bg-[var(--color-accent-soft)] text-caption font-semibold tabular-nums leading-none text-[var(--color-accent-text)]">{q.n}</span>
+                    <div className="min-w-0 space-y-0.5">
+                      {q.label && <p className="text-body font-medium text-[var(--color-text)] break-words">{q.label}</p>}
+                      <p className="text-body leading-relaxed text-[var(--color-text)] break-words">&ldquo;{q.quote}&rdquo;</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <p className="text-body text-[var(--color-text-muted)]">This kind of file can&apos;t be shown here. Open it to read the rest.</p>
+            </section>
+          ) : (
+            <p className="text-body text-[var(--color-text-muted)]">The AI read this file&apos;s words. This kind of file can&apos;t be shown here: open it to read it yourself.</p>
+          )
         ) : url ? (
           <iframe src={url} title={att.name} className="w-full h-[70vh] rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]" />
         ) : failed ? (
@@ -259,7 +283,7 @@ function InstructionsPane({
     <div className="h-full flex flex-col">
       {header("Instructions",
         total === 0 ? "None yet." : `${total} ${total === 1 ? "applies" : "apply"} here.`,
-        `${own ? "This conversation has its own" : "Nothing set for this conversation"} · ${standingCount} from the org playbook`)}
+        `${own ? "This conversation has its own" : "Nothing set for this conversation"} · ${standingCount} from AI instructions`)}
       {/* Three groups split by space, not ruled lines. */}
       <div className="flex-1 overflow-y-auto px-5 py-2">
         <section className="py-4">
@@ -278,10 +302,10 @@ function InstructionsPane({
             </button>
             {canPromote && text.trim() && (
               <button disabled={saving !== null}
-                title="Make this a standing instruction for everyone's library answers (Org Playbook)"
+                title="Add this to AI instructions: it then applies to everyone's library answers"
                 onClick={() => void run("promote", () => onPromote(text.trim()))}
                 className={quiet}>
-                {saving === "promote" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpToLine className="w-3.5 h-3.5" />} Promote to playbook
+                {saving === "promote" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpToLine className="w-3.5 h-3.5" />} Add to AI instructions
               </button>
             )}
             {saved && saved !== "profile" && savedTag}
@@ -290,12 +314,12 @@ function InstructionsPane({
         </section>
 
         <section className="py-4">
-          <div className={`${label} flex items-center gap-2`}>Standing instructions <span className={`ui-count ${standingCount > 0 ? "is-solid" : ""}`}>{standingCount}</span></div>
+          <div className={`${label} flex items-center gap-2`}>AI instructions <span className={`ui-count ${standingCount > 0 ? "is-solid" : ""}`}>{standingCount}</span></div>
           <p className="text-body text-[var(--color-text-muted)]">
             {standingCount > 0
-              ? <>{standingCount} org playbook instruction{standingCount === 1 ? "" : "s"} appl{standingCount === 1 ? "ies" : "y"} to every library answer. </>
-              : <>No org playbook instructions yet. </>}
-            <Link href="/admin/ai-instructions" className="text-[var(--color-accent-text)] hover:underline">Open playbooks</Link>
+              ? <>{standingCount} AI instruction{standingCount === 1 ? "" : "s"} appl{standingCount === 1 ? "ies" : "y"} to every library answer. </>
+              : <>No AI instructions yet. </>}
+            <Link href="/admin/ai-instructions" className="text-[var(--color-accent-text)] hover:underline">Open AI instructions</Link>
           </p>
         </section>
 

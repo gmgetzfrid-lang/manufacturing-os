@@ -2,7 +2,7 @@
 // 2), with a folder's hand-set place first.
 
 import { describe, it, expect } from "vitest";
-import { compareFolders, naturalCompare, nextFolderSort, sortFolders } from "@/lib/folderOrder";
+import { FOLDER_SORT_CHOICES, compareFolders, naturalCompare, nextFolderSort, sortFolders } from "@/lib/folderOrder";
 
 describe("folder order", () => {
   it("counts numbers as numbers", () => {
@@ -49,5 +49,19 @@ describe("the library's folder table sort", () => {
     expect(b).toEqual({ key: "changed", dir: "asc" });
     expect(nextFolderSort(b, "changed")).toBeNull();
     expect(nextFolderSort(b, "name")).toEqual({ key: "name", dir: "asc" });
+  });
+  it("the Sort picker can name every order a column header sets", () => {
+    const choice = (s: { key: string; dir: string }) => FOLDER_SORT_CHOICES.find((c) => c.v === `${s.key}-${s.dir}`);
+    expect(FOLDER_SORT_CHOICES.find((c) => c.v === "")?.sort).toBeNull();
+    for (const key of ["name", "files", "subfolders", "changed", "created"] as const) {
+      // A header's clicks: its first way, the other way, then as filed.
+      const first = nextFolderSort(null, key)!;
+      const second = nextFolderSort(first, key)!;
+      expect(nextFolderSort(second, key)).toBeNull();
+      for (const s of [first, second]) expect(choice(s)?.sort, `${s.key} ${s.dir}`).toEqual(s);
+    }
+    // No two choices share a value or their words.
+    expect(new Set(FOLDER_SORT_CHOICES.map((c) => c.v)).size).toBe(FOLDER_SORT_CHOICES.length);
+    expect(new Set(FOLDER_SORT_CHOICES.map((c) => c.label)).size).toBe(FOLDER_SORT_CHOICES.length);
   });
 });

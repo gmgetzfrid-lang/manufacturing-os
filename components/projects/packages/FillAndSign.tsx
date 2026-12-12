@@ -14,13 +14,16 @@
 // phone keeps it), so Back, a phone call or a locked screen loses nothing.
 // Loaded only in the browser (next/dynamic, ssr: false).
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
-import { ArrowLeft, ArrowRight, FileText, ListChecks, Loader2, Minus, PenLine, Plus, Type } from "lucide-react";
+import { ArrowLeft, ArrowRight, Loader2, Minus, PenLine, Plus, Type } from "lucide-react";
 import { PDF_DOC_OPTIONS } from "@/lib/pdfjsConfig";
+import { pageCanvasRatio } from "@/lib/pageCanvas";
 import { Button } from "@/components/ui/Button";
+import { Segmented } from "@/components/ui/Segmented";
 import { BoxLayer, FillBar, FillList, changedIn, useAboveKeyboard, useFormFill, type FillBox, type PageView } from "@/components/forms/FormFill";
 import { drawFields, isBlankValue, type FillValues, type FormBox } from "@/lib/formFields";
+import { useFullScreenLayer } from "@/hooks/useFullScreenLayer";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
@@ -36,7 +39,6 @@ const viewAt = (p: PageProxy, width: number): PageView => {
   return p.getViewport({ scale: width / (base.width || 1) });
 };
 const ZOOMS = [1, 1.5, 2, 3];
-const MAX_CANVAS_PX = 4096;
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 /** The filled-in copy's first pages as pictures, so the next step shows
@@ -64,7 +66,9 @@ async function pictures(pdf: Uint8Array, max = 4, width = 720): Promise<string[]
 }
 
 /** One page with its boxes; while placing, a press puts the box there. */
-function FillPage({ n, width, boxes, fill, placing, onPlace, onMove }: {
+function FillPage({ n, width, boxes, fill, placing, onPlace, onMove, root }: {
+  /** The box the pages scroll in: only the pages near what it shows are drawn. */
+  root?: React.RefObject<HTMLDivElement | null>;
   n: number; width: number; boxes: FillBox[]; fill: ReturnType<typeof useFormFill>;
   placing: "text" | "signature" | null;
   onPlace: (page: number, x: number, y: number, edge: { x0: number; y0: number; x1: number; y1: number }) => void;
@@ -72,10 +76,26 @@ function FillPage({ n, width, boxes, fill, placing, onPlace, onMove }: {
 }) {
   const [proxy, setProxy] = useState<PageProxy | null>(null);
   const view = useMemo(() => (proxy ? viewAt(proxy, width) : null), [proxy, width]);
-  const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, MAX_CANVAS_PX / Math.max(width, 1)) : 1;
+  // Only the pages near what's in view are drawn: every page of a long form
+  // at the top zoom is more picture than a phone holds. The rest keep their
+  // place and their boxes, and are drawn as they come near.
+  const holder = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+  useEffect(() => {
+    const el = holder.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((seen) => {
+      const last = seen[seen.length - 1];
+      if (last) setNear(last.isIntersecting);
+    }, { root: root?.current ?? null, rootMargin: "800px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [root]);
+  // As sharp as the screen, but never a bigger picture than a phone can draw.
+  const dpr = view && typeof window !== "undefined" ? pageCanvasRatio(view.width, view.height, window.devicePixelRatio) : 1;
   return (
-    <div data-page={n} className="relative bg-[#fff] shadow-md mx-auto" style={{ width }}>
-      <Page pageNumber={n} width={width} devicePixelRatio={dpr} renderAnnotationLayer={false} renderTextLayer={false}
+    <div ref={holder} data-page={n} className="relative bg-[#fff] shadow-md mx-auto" style={{ width, minHeight: view ? Math.floor(view.height) : undefined }}>
+      <Page pageNumber={n} width={width} devicePixelRatio={dpr} renderMode={near && view ? "canvas" : "none"} renderAnnotationLayer={false} renderTextLayer={false}
         onLoadSuccess={(p) => setProxy(p as unknown as PageProxy)}
         loading={<div style={{ width, height: Math.round(width * 1.29) }} className="grid place-items-center"><Loader2 aria-hidden className="w-5 h-5 animate-spin text-[var(--color-text-faint)]" /></div>} />
       {view && <BoxLayer boxes={boxes} view={view} fill={fill} active={!placing} onMove={onMove} />}
@@ -94,7 +114,10 @@ function FillPage({ n, width, boxes, fill, placing, onPlace, onMove }: {
   );
 }
 
-export default function FillAndSign({ title, getBlank, signer, draft, onDraft, onBack, onDone }: {
+export default function FillAndSign({ title, stepN, stepOf, getBlank, signer, draft, onDraft, onBack, onDone }: {
+  /** Where this screen is in the job ("Step 1 of 2"): the page that opens it knows. */
+  stepN?: number;
+  stepOf?: number;
   /** The form's name ("Hydro test record"). */
   title: string;
   getBlank: () => Promise<Blank>;
@@ -123,17 +146,61 @@ export default function FillAndSign({ title, getBlank, signer, draft, onDraft, o
   const fields = useMemo<FillBox[]>(() => (blank?.fields ?? []).map((f) => ({ ...f, key: f.name })), [blank]);
   const [placed, setPlaced] = useState<FillBox[]>(() => draft?.placed ?? []);
   const boxes = useMemo(() => [...fields, ...placed], [fields, placed]);
-  const fill = useFormFill(boxes, { initial: draft?.vals });
+  const fill = useFormFill(boxes, { initial: draft?.vals, signer: signer ?? null });
   const [restored] = useState(() => (draft && (Object.keys(draft.vals).length || draft.placed.length) ? draft.at : null));
   const [startedOver, setStartedOver] = useState(false);
+  // Start over can be taken back for 10 seconds: what was on the form is held
+  // here, and the kept copy isn't thrown away until that time is up.
+  const [cleared, setCleared] = useState<{ vals: FillValues; placed: FillBox[] } | null>(null);
+  useEffect(() => {
+    if (!cleared) return;
+    const t = window.setTimeout(() => setCleared(null), 10_000);
+    return () => window.clearTimeout(t);
+  }, [cleared]);
 
-  // Kept as it's typed.
-  const said = useRef(onDraft);
-  useEffect(() => { said.current = onDraft; });
+  // Kept as it's typed: a moment after the last key, not a save on every
+  // key, and at once when this screen is left (Back, Next, another app, a
+  // locked phone), so nothing typed is lost.
+  const tell = useRef(onDraft);
+  useEffect(() => { tell.current = onDraft; });
+  const waiting = useRef<{ d: FillDraft | null; t: number } | null>(null);
+  const tellNow = useCallback(() => {
+    const w = waiting.current;
+    if (!w) return;
+    waiting.current = null;
+    window.clearTimeout(w.t);
+    tell.current(w.d);
+  }, []);
+  const said = useRef((d: FillDraft | null) => {
+    if (waiting.current) window.clearTimeout(waiting.current.t);
+    waiting.current = { d, t: window.setTimeout(tellNow, 400) };
+  });
+  // Empty after Start over, with Undo still offered: the kept copy is still
+  // there. Leaving the screen now (Back, Next, a closed tab) throws it away,
+  // or everything just cleared would be back the next time the form opens.
+  const emptied = useRef(false);
+  const leave = useCallback(() => {
+    if (!emptied.current) { tellNow(); return; }
+    if (waiting.current) { window.clearTimeout(waiting.current.t); waiting.current = null; }
+    tell.current(null);
+  }, [tellNow]);
+  useEffect(() => {
+    const hidden = () => { if (document.visibilityState === "hidden") tellNow(); };
+    window.addEventListener("pagehide", leave);
+    document.addEventListener("visibilitychange", hidden);
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      document.removeEventListener("visibilitychange", hidden);
+      leave();
+    };
+  }, [tellNow, leave]);
   useEffect(() => {
     const any = Object.keys(fill.vals).length > 0 || placed.length > 0;
+    emptied.current = !any && !!cleared;
+    // Just cleared by Start over: the kept copy stays until Undo's time is up.
+    if (!any && cleared) return;
     said.current(any ? { vals: fill.vals, placed, at: new Date().toISOString() } : null);
-  }, [fill.vals, placed]);
+  }, [fill.vals, placed, cleared]);
 
   // The page fits the screen's width; + and - zoom from there.
   const scroller = useRef<HTMLDivElement>(null);
@@ -210,43 +277,52 @@ export default function FillAndSign({ title, getBlank, signer, draft, onDraft, o
   };
 
   const lift = useAboveKeyboard(true);
+  // Escape steps out one thing at a time, and at the last it is Back (what's
+  // typed is kept). Focus starts on the form's name and Tab stays on this screen.
+  const layer = useRef<HTMLDivElement>(null);
+  const trapTab = useFullScreenLayer(layer, () => {
+    if (placing) setPlacing(null);
+    else if (fill.open) fill.go(null);
+    else if (asked) setAsked(false);
+    else onBack();
+  });
   const empties = fill.groups.filter((g) => g.kind !== "check" && isBlankValue(fill.vals[g.key] ?? g.boxes[0].value));
 
   // The keyboard up on a phone: the list gets the room (Next on the keyboard goes box to box).
   const typingNow = !!lift && shown === "list";
-  const restoredNote = restored && !startedOver ? (
+  // Just cleared and nothing new typed yet: Undo puts it all back.
+  const undo = cleared && Object.keys(fill.vals).length === 0 && placed.length === 0 ? cleared : null;
+  const restoredNote = undo ? (
+    <p role="status" className="text-body text-[var(--color-text)]">
+      Cleared.{" "}
+      <button type="button" className="min-h-11 min-w-11 font-medium text-[var(--color-accent-text)] hover:underline"
+        onClick={() => { setPlaced(undo.placed); fill.reset(undo.vals); setCleared(null); setStartedOver(false); }}>Undo</button>
+    </p>
+  ) : restored && !startedOver ? (
     <p className="text-body text-[var(--color-text)]">
       Picked up where you left off ({clock(restored)}).{" "}
       <button type="button" className="min-h-11 font-medium text-[var(--color-accent-text)] hover:underline"
-        onClick={() => { setStartedOver(true); setPlaced([]); fill.reset({}); }}>Start over</button>
+        onClick={() => { setCleared({ vals: fill.vals, placed }); setStartedOver(true); setPlaced([]); fill.reset({}); }}>Start over</button>
     </p>
   ) : null;
-  const tab = (on: boolean) => `inline-flex items-center justify-center gap-1.5 min-h-11 px-2 rounded-md text-body font-semibold transition-colors ${on
-    ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm"
-    : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col text-left bg-[var(--color-canvas)]" style={lift} role="dialog" aria-modal="true" aria-label={`Fill in the ${title}`}>
+    <div ref={layer} onKeyDown={trapTab} className="fixed inset-0 z-50 flex flex-col text-left bg-[var(--color-canvas)]" style={lift} role="dialog" aria-modal="true" aria-label={`Fill in the ${title}`}>
       <header className="shrink-0 flex items-center gap-2 px-2 sm:px-4 min-h-14 py-1.5 bg-[var(--color-surface)] border-b border-[var(--color-border)]">
         <button type="button" onClick={onBack} aria-label="Back" title="Back (what you typed is kept)"
           className="w-11 h-11 shrink-0 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]">
           <ArrowLeft aria-hidden className="w-5 h-5" />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="text-caption text-[var(--color-text-muted)]">Step 2 of 3 · Fill in and sign</div>
-          <h2 className="text-reading font-semibold text-[var(--color-text)] truncate">{title}</h2>
+          <div className="text-caption text-[var(--color-text-muted)]">{stepN && stepOf ? `Step ${stepN} of ${stepOf} · ` : ""}Fill in and sign</div>
+          <h2 tabIndex={-1} data-autofocus className="text-reading font-semibold text-[var(--color-text)] truncate outline-none">{title}</h2>
         </div>
       </header>
 
       {blank && !err && fields.length > 0 && !typingNow && (
-        <div role="tablist" aria-label="How to see the form" className="shrink-0 grid grid-cols-2 gap-1 mx-3 mt-2 p-1 rounded-lg bg-[var(--color-surface-2)] max-w-2xl sm:mx-auto sm:w-full">
-          <button type="button" role="tab" aria-selected={shown === "list"} className={tab(shown === "list")} onClick={() => { fill.go(null); setPlacing(null); setMode("list"); }}>
-            <ListChecks aria-hidden className="w-4 h-4" />Fill-in list
-          </button>
-          <button type="button" role="tab" aria-selected={shown === "page"} className={tab(shown === "page")} onClick={() => toPage()}>
-            <FileText aria-hidden className="w-4 h-4" />On the form
-          </button>
-        </div>
+        <Segmented label="How to see the form" value={shown} className="shrink-0 mx-3 mt-2 sm:mx-auto"
+          onChange={(v) => { if (v === "list") { fill.go(null); setPlacing(null); setMode("list"); } else toPage(); }}
+          options={[{ value: "list", label: "Fill-in list" }, { value: "page", label: "On the form" }]} />
       )}
 
       <div className="relative flex-1 min-h-0">
@@ -276,7 +352,7 @@ export default function FillAndSign({ title, getBlank, signer, draft, onDraft, o
               <div className="py-3 sm:py-6 flex flex-col gap-3 sm:gap-5" style={{ minWidth: width + 16 }}>
                 {Array.from({ length: pages }, (_, i) => (
                   <FillPage key={i} n={i + 1} width={width} boxes={boxes.filter((b) => b.page === i)} fill={fill}
-                    placing={placing} onPlace={place} onMove={move} />
+                    placing={placing} onPlace={place} onMove={move} root={scroller} />
                 ))}
               </div>
             </Document>

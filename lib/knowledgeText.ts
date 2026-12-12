@@ -663,19 +663,25 @@ export function referencedQuote(c: {
 }
 
 /** Does this line carry its provenance — a [n] citation, or an explicit
- *  "you said / you told me / per your …" for a fact the user supplied? */
-export function hasSource(text: string): boolean {
+ *  "you said / you told me" for a fact the user supplied? Words about "the
+ *  form" or "your WPS" count only when the answer really read a file the
+ *  asker attached (`attached`): with nothing attached there is no form, so
+ *  "Found nothing that forbids it" is a claim like any other. */
+export function hasSource(text: string, opts: { attached?: boolean } = {}): boolean {
   if (/\[\d{1,3}\]/.test(text)) return true;
-  if (/\b(you said|you told|you mentioned|you stated|per your|from your (?:question|photo|attachment|form|forms|documents?|files?)|from your attachment)\b/i.test(text)) return true;
+  if (/\b(you said|you told|you mentioned|you stated|from your question)\b/i.test(text)) return true;
   const t = text.replace(/\*\*/g, "").trim();
-  // What was read off the asker's own documents is sourced by them, not by
-  // the library ("Found: 1/8 in on WPS-101").
-  if (/^(found|on the form|on your|your (?:form|wps|pqr|procedure|document))\b/i.test(t)) return true;
-  if (/\b(on|in) (?:the|your) (?:attached )?(?:form|forms|wps|pqr|procedure|attachment|document)s?\b/i.test(t)) return true;
-  // A short lead-in or heading ("Root gap:", "Checked and OK") states no
-  // fact. A short line WITH a number ("Max 450 psi") does: it needs its
-  // source like any other.
-  if (t.length <= 80 && (/:$/.test(t) || !/\s/.test(t) || (t.split(/\s+/).length <= 4 && !/\d/.test(t)))) return true;
+  if (opts.attached) {
+    if (/\b(per your|from your (?:photo|attachment|form|forms|documents?|files?))\b/i.test(t)) return true;
+    // What was read off the asker's own documents is sourced by them, not
+    // by the library ("Found: 1/8 in on WPS-101").
+    if (/^(found|on the form|on your|your (?:form|wps|pqr|procedure|document))\b/i.test(t)) return true;
+    if (/\b(on|in) (?:the|your) (?:attached )?(?:form|forms|wps|pqr|procedure|attachment|document)s?\b/i.test(t)) return true;
+  }
+  // A label states no fact: a lead-in that ends with a colon ("Root gap:"),
+  // one word ("Yes."), or the form check's own heading. Any other short
+  // line ("PWHT is not required", "Max 450 psi") needs its source.
+  if (t.length <= 80 && (/:$/.test(t) || !/\s/.test(t) || /^checked and ok\.?$/i.test(t))) return true;
   return false;
 }
 
@@ -938,9 +944,16 @@ export function parseAnswerBlocks(answer: string): AnswerBlock[] {
   // off the top, and then no hero was found and the whole stepped answer
   // (Why, Before you act, Watch out for) fell back to one flat block. Short
   // chatter before the answer line goes; anything longer stays, after it.
+  // A short opening before the Answer line is dropped only when it is
+  // plainly filler ("I read your file in full.", "Sure, here is…") and says
+  // nothing about what was NOT read or known. "I could only read pages 1 to
+  // 40." is a caveat the person needs: it stays, after the answer.
+  const FILLER = /^(sure|certainly|of course|ok(ay)?\b|here(['’]s| is| are)|i(['’]ve| have)? (read|reviewed|looked|checked|went|gone|searched)|based on|according to|looking at|let me|thanks|thank you|got it|understood|great question)/i;
+  const CAVEAT = /\b(not|no|only|cannot|unable|missing|except|but|however|without|partly|partial|unreadable|blurry|truncated|unclear|unsure|left out|cut off|could ?n['’]?t|can['’]?t|did ?n['’]?t|was ?n['’]?t|is ?n['’]?t|does ?n['’]?t)\b/i;
   const setHero = (text: string) => {
     const before = blocks.splice(0, blocks.length);
-    const chatter = before.every((b) => b.type === "text") && before.reduce((n, b) => n + b.text.length, 0) <= 400;
+    const chatter = before.every((b) => b.type === "text") && before.reduce((n, b) => n + b.text.length, 0) <= 400
+      && (before.length === 0 || FILLER.test(before[0].text.replace(/^[*_\s]+/, ""))) && !before.some((b) => CAVEAT.test(b.text));
     blocks.push({ type: "hero", text });
     if (!chatter) blocks.push(...before);
   };

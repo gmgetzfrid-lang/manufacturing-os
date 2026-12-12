@@ -60,8 +60,8 @@ function inlineHtml(text: string): string {
 
 /** A claim with no citation is marked on the page it's sent on, too. */
 const NO_SOURCE_HTML = ` <span style="background-color:#fef3f1;color:#c42323;font-size:12px;font-weight:bold;padding:0 6px;border-radius:6px">No source</span>`;
-const claimHtml = (text: string) => inlineHtml(text) + (hasSource(text) ? "" : NO_SOURCE_HTML);
-const claimText = (text: string) => inlineText(text) + (hasSource(text) ? "" : " [NO SOURCE]");
+const claimHtml = (text: string, attached: boolean) => inlineHtml(text) + (hasSource(text, { attached }) ? "" : NO_SOURCE_HTML);
+const claimText = (text: string, attached: boolean) => inlineText(text) + (hasSource(text, { attached }) ? "" : " [NO SOURCE]");
 
 /** Answer markup → plain text: markers kept as [n], emphasis dropped. */
 function inlineText(text: string): string {
@@ -75,7 +75,7 @@ const heading = (title: string) =>
   `</tr></table></td></tr>`;
 
 /** Numbered steps: a filled circle per step, the step beside it. */
-function stepsHtml(blocks: AnswerBlock[], color = "#334155"): string {
+function stepsHtml(blocks: AnswerBlock[], attached: boolean, color = "#334155"): string {
   let n = 0;
   const rows = blocks.map((b) => {
     if (b.type === "label") {
@@ -84,26 +84,26 @@ function stepsHtml(blocks: AnswerBlock[], color = "#334155"): string {
     n += 1;
     return `<tr><td valign="top" style="width:30px;padding:3px 0">` +
       `<div style="width:22px;height:22px;line-height:22px;border-radius:11px;background:${color};color:#fff;text-align:center;${FONT};font-size:12px;font-weight:bold">${n}</div></td>` +
-      `<td style="padding:3px 0 7px;${FONT};font-size:14px;line-height:1.5;color:${INK}">${claimHtml(b.text)}</td></tr>`;
+      `<td style="padding:3px 0 7px;${FONT};font-size:14px;line-height:1.5;color:${INK}">${claimHtml(b.text, attached)}</td></tr>`;
   });
   return `<tr><td><table role="presentation" cellpadding="0" cellspacing="0" width="100%">${rows.join("")}</table></td></tr>`;
 }
 
 /** Checklist rows: a box per item; "!" MUSTs in red. */
-function checklistHtml(blocks: AnswerBlock[]): string {
+function checklistHtml(blocks: AnswerBlock[], attached: boolean): string {
   const rows = blocks.filter((b) => b.type !== "label").map((b) => {
     const must = b.type === "important";
     return `<tr><td valign="top" style="width:26px;padding:3px 0;${FONT};font-size:16px;color:${must ? "#b91c1c" : "#475569"}">${must ? "&#9888;" : "&#9744;"}</td>` +
-      `<td style="padding:3px 0 7px;${FONT};font-size:14px;line-height:1.5;color:${must ? "#7f1d1d" : INK};${must ? "font-weight:bold" : ""}">${claimHtml(b.text)}</td></tr>`;
+      `<td style="padding:3px 0 7px;${FONT};font-size:14px;line-height:1.5;color:${must ? "#7f1d1d" : INK};${must ? "font-weight:bold" : ""}">${claimHtml(b.text, attached)}</td></tr>`;
   });
   return `<tr><td><table role="presentation" cellpadding="0" cellspacing="0" width="100%">${rows.join("")}</table></td></tr>`;
 }
 
 /** A tinted callout box (settle-this, don't-miss). */
-function calloutHtml(title: string, blocks: AnswerBlock[], tone: { bg: string; border: string; ink: string }, claims = false): string {
+function calloutHtml(title: string, blocks: AnswerBlock[], tone: { bg: string; border: string; ink: string }, claims: boolean | null = null): string {
   const rows = blocks.filter((b) => b.type !== "label").map((b) =>
     `<tr><td valign="top" style="width:16px;padding:3px 0;${FONT};font-size:14px;color:${tone.ink}">&#8226;</td>` +
-    `<td style="padding:3px 0 6px;${FONT};font-size:14px;line-height:1.5;color:${INK}">${claims ? claimHtml(b.text) : inlineHtml(b.text)}</td></tr>`);
+    `<td style="padding:3px 0 6px;${FONT};font-size:14px;line-height:1.5;color:${INK}">${claims === null ? inlineHtml(b.text) : claimHtml(b.text, claims)}</td></tr>`);
   return `<tr><td style="padding-top:16px"><table role="presentation" cellpadding="0" cellspacing="0" width="100%" bgcolor="${tone.bg}" style="border-collapse:separate;background-color:${tone.bg};border:1px solid ${tone.border};border-left:4px solid ${tone.ink};border-radius:8px">` +
     `<tr><td style="padding:12px 16px">` +
     `<div style="${FONT};font-size:16px;font-weight:bold;color:${tone.ink};padding-bottom:6px">${esc(title)}</div>` +
@@ -171,6 +171,8 @@ export function buildAnswerExport(question: string, answer: KnowledgeAnswer): An
   const hero = parts.hero !== null ? splitVerdict(parts.hero) : null;
   const v = hero?.verdict ? VERDICT_LABEL[hero.verdict] : null;
   const compliance = answer.answerMode === "compliance";
+  // Words about "the form" are a source only when a file really was read.
+  const attached = (answer.filesRead ?? []).length > 0;
 
   // The proof, in the order the reader needs it.
   const lib = answer.citations.filter((c) => !c.url);
@@ -222,7 +224,7 @@ export function buildAnswerExport(question: string, answer: KnowledgeAnswer): An
     const items = blocks.filter((b) => b.type !== "label");
     if (items.length === 0) return;
     text.push(title.toUpperCase());
-    items.forEach((b, i) => text.push(`${numbered ? `${i + 1}.` : "-"} ${b.type === "important" ? "MUST: " : ""}${claims ? claimText(b.text) : inlineText(b.text)}`));
+    items.forEach((b, i) => text.push(`${numbered ? `${i + 1}.` : "-"} ${b.type === "important" ? "MUST: " : ""}${claims ? claimText(b.text, attached) : inlineText(b.text)}`));
     text.push("");
   };
 
@@ -232,26 +234,26 @@ export function buildAnswerExport(question: string, answer: KnowledgeAnswer): An
   }
   if (parts.why.length > 0) {
     rows.push(heading(compliance ? "Findings" : "Why"));
-    rows.push(stepsHtml(parts.why));
+    rows.push(stepsHtml(parts.why, attached));
     listText(compliance ? "Findings" : "Why", parts.why, true);
   }
   if (parts.trail.length > 0) {
     rows.push(heading("Engineering trail"));
-    rows.push(stepsHtml(parts.trail, "#64748b"));
+    rows.push(stepsHtml(parts.trail, attached, "#64748b"));
     listText("Engineering trail", parts.trail, true);
   }
   if (parts.ties.length > 0) {
     rows.push(heading("How it ties together"));
-    rows.push(stepsHtml(parts.ties, "#64748b"));
+    rows.push(stepsHtml(parts.ties, attached, "#64748b"));
     listText("How it ties together", parts.ties, false);
   }
   if (parts.before.length > 0) {
     rows.push(heading(compliance ? "Required corrections" : "Before you act"));
-    rows.push(checklistHtml(parts.before));
+    rows.push(checklistHtml(parts.before, attached));
     listText(compliance ? "Required corrections" : "Before you act", parts.before, false);
   }
   if (parts.dontMiss.length > 0) {
-    rows.push(calloutHtml("Watch out for", parts.dontMiss, { bg: "#fef2f2", border: "#fecaca", ink: "#b91c1c" }, true));
+    rows.push(calloutHtml("Watch out for", parts.dontMiss, { bg: "#fef2f2", border: "#fecaca", ink: "#b91c1c" }, attached));
     listText("Watch out for", parts.dontMiss, false);
   }
   if (parts.extra.length > 0) {

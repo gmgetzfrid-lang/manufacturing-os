@@ -13,8 +13,8 @@ import Link from "next/link";
 import { Factory, Cpu, FileText, Plus, X, Loader2, Link2, CircleAlert } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import FormSheet from "@/components/ui/FormSheet";
+import { Button } from "@/components/ui/Button";
 import { controlClass } from "@/components/ui/Field";
-import { supabase } from "@/lib/supabase";
 import { loadCodebook } from "@/lib/codebook";
 import { findAssetsByTag } from "@/lib/assets";
 import { listEdgesFor, declareEdge, removeEdge, decideEdge } from "@/lib/estate/client";
@@ -118,7 +118,7 @@ export default function ProjectScopePanel({ orgId, projectId, projectName, canMa
             )}
             {canManage && (
               <div className="pt-2 border-t border-[var(--color-border)]">
-                <button type="button" onClick={() => { setErr(null); setSaid(null); setAdding(true); }} className="inline-flex items-center justify-center gap-1 h-10 pointer-coarse:h-11 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"><Plus aria-hidden className="w-4 h-4" /> Add a unit or equipment</button>
+                <Button type="button" variant="secondary" onClick={() => { setErr(null); setSaid(null); setAdding(true); }}><Plus aria-hidden className="w-4 h-4" /> Add a unit or equipment</Button>
               </div>
             )}
             <FormSheet open={adding && canManage} onClose={() => setAdding(false)} size="sm" icon={Plus} title="Add to the scope"
@@ -127,19 +127,20 @@ export default function ProjectScopePanel({ orgId, projectId, projectName, canMa
               {said && <p role="status" className="text-body font-medium text-[var(--state-released-text)]">{said}</p>}
               <div className="grid gap-1">
                 <label htmlFor="scope-unit" className="text-body font-medium text-[var(--color-text)]">Unit</label>
-                <div className="flex gap-2">
-                  <select id="scope-unit" value={unitPick} onChange={(e) => setUnitPick(e.target.value)} className={`${controlClass} min-w-0 flex-1`}>
+                {/* Each button drops under its box when the two don't fit (a 320 px phone). */}
+                <div className="flex flex-wrap gap-2">
+                  <select id="scope-unit" value={unitPick} onChange={(e) => setUnitPick(e.target.value)} className={`${controlClass} min-w-40 flex-1`}>
                     <option value="">Pick a unit</option>
                     {units.map((u) => <option key={u.code} value={u.code}>{u.label} ({u.code})</option>)}
                   </select>
-                  <button type="button" onClick={addUnit} disabled={busy || !unitPick} className="inline-flex items-center justify-center gap-1 h-10 pointer-coarse:h-11 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 shrink-0">Add</button>
+                  <Button type="button" variant="secondary" className="shrink-0" onClick={addUnit} disabled={busy || !unitPick}>Add the unit</Button>
                 </div>
               </div>
               <div className="grid gap-1">
                 <label htmlFor="scope-tag" className="text-body font-medium text-[var(--color-text)]">Equipment</label>
-                <div className="flex gap-2">
-                  <input id="scope-tag" value={tagInput} onChange={(e) => setTagInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void addAsset(); }} placeholder="Tag or ID, e.g. E-101" className={`${controlClass} min-w-0 flex-1`} />
-                  <button type="button" onClick={addAsset} disabled={busy || !tagInput.trim()} className="inline-flex items-center justify-center gap-1 h-10 pointer-coarse:h-11 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 shrink-0">Add</button>
+                <div className="flex flex-wrap gap-2">
+                  <input id="scope-tag" value={tagInput} onChange={(e) => setTagInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void addAsset(); }} placeholder="Tag or ID, e.g. E-101" className={`${controlClass} min-w-40 flex-1`} />
+                  <Button type="button" variant="secondary" className="shrink-0" onClick={addAsset} disabled={busy || !tagInput.trim()}>Add the equipment</Button>
                 </div>
               </div>
             </FormSheet>

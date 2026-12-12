@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { MoreHorizontal } from "lucide-react";
 import { useEscapeClose } from "@/hooks/useEscapeClose";
 import { isPhone } from "@/components/ui/Modal";
+import { useSheetPull } from "@/hooks/useSheetPull";
 
 export type MoreItem = { icon: React.ReactNode; label: string; onClick: () => void | Promise<void>; tone?: "good" | "bad"; line?: boolean; current?: boolean };
 
@@ -67,11 +68,15 @@ export default function MoreMenu({ items, label = "More", triggerClass, iconOnly
   }, [open, sheet]);
   // Escape closes the open menu first, not the screen or dialog under it.
   useEscapeClose(() => setOpen(false), open);
+  // The phone sheet closes on a pull down, like a dialog's sheet. From its
+  // handle only: the sheet itself scrolls.
+  const sheetEl = React.useRef<HTMLDivElement | null>(null);
+  const pull = useSheetPull(sheetEl, () => setOpen(false));
   return (
     <div ref={box} className={`relative ${boxClass ?? ""}`}>
       <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label={iconOnly || trigger ? label : undefined} onClick={(e) => { place(e.currentTarget.getBoundingClientRect()); setSheet(isPhone()); setOpen((o) => !o); }}
         title={iconOnly ? label : undefined}
-        className={triggerClass ?? "inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border text-body font-medium transition-colors border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)] hover:border-[var(--color-border-control)]"}>
+        className={triggerClass ?? "inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 pointer-coarse:min-w-11 px-3 rounded-lg border text-body font-medium transition-colors border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text)] hover:bg-[var(--color-surface-2)] hover:border-[var(--color-border-control)]"}>
         {trigger ?? <><MoreHorizontal className="w-4 h-4" />{!iconOnly && <span>{label}</span>}</>}
       </button>
       {open && typeof document !== "undefined" && createPortal(
@@ -80,9 +85,9 @@ export default function MoreMenu({ items, label = "More", triggerClass, iconOnly
           // bottom. A tap on the dim closes it (and lands on nothing below).
           <div ref={menu} className="fixed inset-0 z-[650]">
             <div className="absolute inset-0 bg-[var(--color-ink)]/45 animate-in fade-in" onClick={() => setOpen(false)} />
-            <div role="menu" aria-label={label}
+            <div ref={sheetEl} role="menu" aria-label={label}
               className="on-sheet ui-float ui-sheet absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-[var(--color-border)] bg-[var(--color-surface)] pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
-              <div aria-hidden className="flex justify-center pt-2 pb-1"><span className="h-1 w-10 rounded-full bg-[var(--color-border-strong)]" /></div>
+              <div aria-hidden {...pull} className="flex h-6 items-center justify-center touch-none cursor-grab"><span className="h-1 w-10 rounded-full bg-[var(--color-border-strong)]" /></div>
               <p className="px-5 pb-1 text-caption font-semibold text-[var(--color-text-muted)] truncate">{label}</p>
               {items.map((it, i) => (
                 <React.Fragment key={it.label}>

@@ -21,9 +21,9 @@
 // role for the run (as the other daily scans).
 
 import { supabase } from "@/lib/supabase";
+import { fetchAllRows } from "@/lib/fetchAllRows";
+import { sendNotices, type NoticeRow } from "@/lib/notify/sendNotices";
 import { verifyDate, type MaterialStatus } from "@/lib/materials";
-import { emailEventFor } from "@/lib/emailPrefs";
-import { emailUrl } from "@/lib/emailUrl";
 
 /** Days before the verify-by date the reminders start. */
 export const REMIND_DAYS = 3;
@@ -54,7 +54,8 @@ export function dayIn(at: number, tz?: string | null): string {
 export const readingDay = (now: number, tz?: string | null) => dayIn(now + 12 * 3_600_000, tz);
 /** A "YYYY-MM-DD" day moved by whole days. */
 export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T12:00:00Z`) + n * DAY).toISOString().slice(0, 10);
-const dayWord = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+/** "2026-12-14" as "Mon, Dec 14": a day said in a sentence (the notices, a line's panel). */
+export const dayWord = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 
 /** The reminder's words for a line, or null when none is due. `today` is
  *  the day it's read ("YYYY-MM-DD"; UTC today when not given). */
@@ -120,30 +121,40 @@ export function personFinder(
 const STAGE_KINDS = ["material_verify", "material_assigned", "material_status"];
 
 export async function scanMaterialReminders(orgId: string, now = Date.now()): Promise<number> {
-  const { data, error } = await supabase.from("project_materials").select("*").eq("org_id", orgId).not("status", "in", "(checked,used,cancelled)");
+  // Every open line, not the first 1,000 (one request stops there and says
+  // nothing): a line past it would never get its reminder.
+  const { rows: lines, error } = await fetchAllRows<Line>((from, to) =>
+    supabase.from("project_materials").select("*").eq("org_id", orgId).not("status", "in", "(checked,used,cancelled)").order("id").range(from, to));
   if (error) {
     // No register table in this workspace's database yet: nothing to remind.
-    if (/does not exist|schema cache|could not find the table/i.test(error.message)) return 0;
-    throw new Error(error.message);
+    if (/does not exist|schema cache|could not find the table/i.test(error)) return 0;
+    throw new Error(error);
   }
-  const lines = (data ?? []) as Line[];
   const projectIds = [...new Set(lines.map((l) => l.project_id))];
   if (!projectIds.length) return 0;
 
   // Each project's name and time zone (a database without the time zone
   // column still names them).
-  let projects: Array<{ id: string; name: string | null; timezone?: string | null }> = [];
+  let projects: Array<{ id: string; name: string | null; status?: string | null; timezone?: string | null }> = [];
   {
-    const withTz = await supabase.from("projects").select("id, name, timezone").in("id", projectIds);
+    const withTz = await supabase.from("projects").select("id, name, status, timezone").in("id", projectIds);
     if (!withTz.error) projects = (withTz.data ?? []) as typeof projects;
     else {
-      const plain = await supabase.from("projects").select("id, name").in("id", projectIds);
+      const plain = await supabase.from("projects").select("id, name, status").in("id", projectIds);
+      // Neither read answered: nothing tonight, and the run's report says why.
+      if (plain.error) throw new Error(`The projects couldn't be read: ${plain.error.message}`);
       projects = (plain.data ?? []) as typeof projects;
     }
   }
   const projectOf = new Map(projects.map((p) => [p.id, p]));
 
-  const due = lines.flatMap((l) => {
+  // A job that is over reminds nobody: lines on a completed, cancelled or
+  // archived project are left out, and so are lines whose project is gone.
+  // A paused project still reminds, on purpose: its material is still due.
+  const OVER = ["completed", "cancelled", "archived"];
+  const live = lines.filter((l) => { const p = projectOf.get(l.project_id); return !!p && !OVER.includes(p.status ?? ""); });
+
+  const due = live.flatMap((l) => {
     const today = readingDay(now, projectOf.get(l.project_id)?.timezone);
     const d = verifyDate({ verifyBy: l.verify_by ?? null, needBy: l.need_by });
     if (!d) return [];
@@ -154,20 +165,32 @@ export async function scanMaterialReminders(orgId: string, now = Date.now()): Pr
   if (!due.length) return 0;
 
   // Who each line's owner is: the project's people, then the workspace's.
-  const [{ data: members }, { data: orgPeople }] = await Promise.all([
+  const [pm, om] = await Promise.all([
     supabase.from("project_members").select("project_id, user_id, user_name, user_email").in("project_id", projectIds),
     supabase.from("org_members").select("uid, email, display_name").eq("org_id", orgId).eq("status", "active"),
   ]);
+  // A read that failed is not an empty team: with nobody found, every
+  // reminder would go to whoever added the line, saying nobody goes by the
+  // owner's name. Nothing is sent tonight; the run's report says why, and
+  // tomorrow's run sends.
+  if (pm.error || om.error) throw new Error(`The people couldn't be read: ${(pm.error ?? om.error)?.message ?? "no answer"}`);
+  const members = pm.data, orgPeople = om.data;
   const find = personFinder(
     (members ?? []) as Array<{ project_id: string; user_id: string; user_name: string | null; user_email: string | null }>,
     (orgPeople ?? []) as Array<{ uid: string; email: string | null; display_name: string | null }>,
   );
 
   // What each person was already told about each line (this stage once).
-  const { data: sent } = await supabase.from("notifications").select("user_id, resource_id, metadata")
-    .eq("org_id", orgId).in("kind", STAGE_KINDS).gte("created_at", new Date(now - 120 * DAY).toISOString());
+  // Read whole, in a fixed order: past the first 1,000 the "already told"
+  // list was cut short and the same reminder went out again every night.
+  // A failed read sends nothing tonight (better late than twice).
+  const since = new Date(now - 120 * DAY).toISOString();
+  const { rows: sent, error: sentError } = await fetchAllRows<{ user_id: string; resource_id: string | null; metadata: Record<string, unknown> | null }>((from, to) =>
+    supabase.from("notifications").select("user_id, resource_id, metadata")
+      .eq("org_id", orgId).in("kind", STAGE_KINDS).gte("created_at", since).order("id").range(from, to));
+  if (sentError) throw new Error(sentError);
   const done = new Set<string>();
-  for (const s of (sent ?? []) as Array<{ user_id: string; resource_id: string | null; metadata: Record<string, unknown> | null }>) {
+  for (const s of sent) {
     const st = s.metadata?.stage;
     if (typeof st === "string" && s.resource_id) done.add(`${s.user_id}|${s.resource_id}|${st}`);
     const many = s.metadata?.stages;
@@ -176,6 +199,10 @@ export async function scanMaterialReminders(orgId: string, now = Date.now()): Pr
 
   type Due = { l: Line; stage: string; r: { title: string; body: string }; uid: string; note: string };
   const toSend: Due[] = [];
+  // Everything due for each person on each project, already told or not: a
+  // grouped notice counts all of it (the bell keeps only the newest group
+  // for a project, so one that counted only tonight's would undercount).
+  const waiting = new Map<string, Array<{ stage: string }>>();
   for (const x of due) {
     const owner = x.l.owner?.trim() ?? "";
     let uid = find(x.l.project_id, owner);
@@ -186,7 +213,10 @@ export async function scanMaterialReminders(orgId: string, now = Date.now()): Pr
         ? ` Nobody here goes by "${owner}", so this comes to you: you put it on the register.`
         : " No warehouse owner is named on it, so this comes to you: you put it on the register.";
     }
-    if (!uid || done.has(`${uid}|${x.l.id}|${x.stage}`)) continue;
+    if (!uid) continue;
+    const mine = `${uid}|${x.l.project_id}`;
+    waiting.set(mine, [...(waiting.get(mine) ?? []), { stage: x.stage }]);
+    if (done.has(`${uid}|${x.l.id}|${x.stage}`)) continue;
     toSend.push({ ...x, uid, note });
   }
   if (!toSend.length) return 0;
@@ -197,7 +227,7 @@ export async function scanMaterialReminders(orgId: string, now = Date.now()): Pr
     const k = `${x.uid}|${x.l.project_id}`;
     groups.set(k, [...(groups.get(k) ?? []), x]);
   }
-  const rows: Array<Record<string, unknown>> = [];
+  const rows: NoticeRow[] = [];
   for (const list of groups.values()) {
     const { uid, l: first } = list[0];
     if (list.length <= MAX_SINGLE) {
@@ -208,37 +238,37 @@ export async function scanMaterialReminders(orgId: string, now = Date.now()): Pr
       });
       continue;
     }
-    const late = list.filter((x) => x.stage.includes(":late")).length;
-    const today = list.filter((x) => x.stage.endsWith(":today")).length;
-    const soon = list.length - late - today;
+    // Counted from everything waiting on this person here; `stages` below
+    // records only what is newly sent tonight.
+    const all: Array<{ stage: string }> = waiting.get(`${uid}|${first.project_id}`) ?? list;
+    const late = all.filter((x) => x.stage.includes(":late")).length;
+    const today = all.filter((x) => x.stage.endsWith(":today")).length;
+    const soon = all.length - late - today;
     const parts = [late ? `${late} late` : "", today ? `${today} due today` : "", soon ? `${soon} due in the next ${REMIND_DAYS} days` : ""].filter(Boolean);
     const name = projectOf.get(first.project_id)?.name?.trim();
     rows.push({
       org_id: orgId, user_id: uid, kind: "material_verify",
-      title: `${list.length} materials to check${name ? ` on ${name}` : ""}`,
+      title: `${all.length} materials to check${name ? ` on ${name}` : ""}`,
       body: `${parts.join(", ")}. Each shows on the register with its date; mark them "Received, checked" once they are.`,
       link: `/projects/${first.project_id}?tab=materials`, resource_type: "project", resource_id: first.project_id,
-      metadata: { count: list.length, stages: Object.fromEntries(list.map((x) => [x.l.id, x.stage])), due: list.map((x) => x.stage.slice(0, 10)).sort()[0] },
+      metadata: { count: all.length, stages: Object.fromEntries(list.map((x) => [x.l.id, x.stage])), due: all.map((x) => x.stage.slice(0, 10)).sort()[0] },
     });
   }
-  const { error: insErr } = await supabase.from("notifications").insert(rows);
-  if (insErr) throw new Error(insErr.message);
-  // By email too when it's due today or late (3 days ahead stays on the
-  // bell: lib/emailPrefs). The sender checks each person's settings; the
-  // maintenance run sends the queue right after this.
+  // On the bell, and by email too when it's due today or late (3 days
+  // ahead stays on the bell: lib/emailPrefs), through the one sender
+  // (lib/notify/sendNotices). The email sender checks each person's
+  // settings; the maintenance run sends the queue right after this.
   const emailOf = new Map<string, string>();
   for (const m of (members ?? []) as Array<{ user_id: string; user_email: string | null }>) if (m.user_email?.trim()) emailOf.set(m.user_id, m.user_email.trim());
   for (const o of (orgPeople ?? []) as Array<{ uid: string; email: string | null }>) if (o.email?.trim()) emailOf.set(o.uid, o.email.trim());
-  const mail = rows.flatMap((r) => {
-    const uid = String(r.user_id), to = emailOf.get(uid);
-    const ev = emailEventFor(String(r.kind), r.metadata as Record<string, unknown>);
-    return ev && to ? [{
-      org_id: orgId, to_user_id: uid, to_email: to, subject: String(r.title),
-      body_text: `${String(r.body)}\n\nOpen it: ${emailUrl(String(r.link))}`,
-      resource_type: null, resource_id: r.resource_id, event_type: ev, status: "queued",
-      metadata: { materials: true },
-    }] : [];
+  const told = await sendNotices({
+    db: supabase, rows, emailOf: (uid: string) => emailOf.get(uid),
+    mailFor: (_row, plain) => plain && { ...plain, resourceType: null, metadata: { materials: true } },
   });
-  if (mail.length) await supabase.from("email_notifications").insert(mail).then(() => undefined, () => undefined);
+  if (told.error) throw new Error(told.error);
+  // A queue that didn't take the emails is said in the run's report (the
+  // bell notices are in, so tomorrow's run won't send these again).
+  const mailed = await told.mail;
+  if (mailed.error) throw new Error(`${rows.length} reminder${rows.length === 1 ? "" : "s"} went on the bell, but the emails weren't queued: ${mailed.error}`);
   return rows.length;
 }

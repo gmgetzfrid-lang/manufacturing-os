@@ -106,6 +106,17 @@ export const blankMaterial = (phaseId: string | null): MaterialFields => ({
   needBy: null, verifyBy: null, eta: null, etaNote: "", question: "", questionAt: null, questionBy: null, answer: "", note: "", phaseId,
 });
 
+/** What a form changed: the fields of `now` that differ from `base` (the
+ *  line as it was when the form opened). A save sends these over the line
+ *  as it is now, so a field the form never touched (a status moved since by
+ *  a one-tap step, or by someone else) isn't put back. */
+export function changedSince(base: MaterialFields, now: MaterialFields): Partial<MaterialFields> {
+  const out: Partial<MaterialFields> = {};
+  const take = <K extends keyof MaterialFields>(k: K) => { if (now[k] !== base[k]) out[k] = now[k]; };
+  for (const k of Object.keys(now) as Array<keyof MaterialFields>) take(k);
+  return out;
+}
+
 /** Days before the need-by date a line is to be in hand and checked, when
  *  no verify-by date is set. A default until the turnaround book's own
  *  number is put in (the book isn't in the app yet). */
@@ -394,7 +405,11 @@ export async function saveMaterial(input: Parameters<typeof saveLine>[0]): Promi
   return out;
 }
 
-async function saveLine(input: { id?: string; orgId: string; projectId: string; fields: MaterialFields; was?: MaterialFields | null; actor: { id: string | null; name: string | null } }): Promise<SavedMaterial> {
+type SaveInput = { id?: string; orgId: string; projectId: string; fields: MaterialFields; was?: MaterialFields | null; actor: { id: string | null; name: string | null } };
+
+/** A line as the table takes it, checked: what a save of one line and a
+ *  save of many both send. */
+function rowFor(input: SaveInput): { f: MaterialFields; row: Record<string, unknown> } {
   const f = settle(input.fields);
   if (f.status === "used" && !f.crewOwner.trim()) throw new Error("Name the crew owner before marking it used on the job.");
   const now = new Date().toISOString();
@@ -410,6 +425,11 @@ async function saveLine(input: { id?: string; orgId: string; projectId: string; 
     ...(answered ? { answered_at: now } : !f.answer.trim() ? { answered_at: null } : {}),
   };
   if (!String(row.item)) throw new Error("Name the item.");
+  return { f, row };
+}
+
+async function saveLine(input: SaveInput): Promise<SavedMaterial> {
+  const { f, row } = rowFor(input);
   // A line kept in the project's settings is changed there (both owners and
   // every status are kept there as they are).
   if (input.id && inSettings(input.id)) return { ...(await saveInSettings(input.projectId, input.id, row, input.actor)), heldBack: [] };
@@ -462,6 +482,64 @@ async function saveInSettings(projectId: string, id: string | null, row: Record<
   const out = at >= 0 ? rows.map((r, i) => (i === at ? next : r)) : [...rows, next];
   await writeSettings(projectId, st, out);
   return materialFromRow(next);
+}
+
+/** Many new lines in one save (a paste, a bill of materials read in): one
+ *  insert, not one a line, and the register says "changed" once. All or
+ *  none: a line that can't be saved stops it before anything is. They come
+ *  back in the order given. What an older database can't take is held back
+ *  on each line that had it, as saveMaterial does. */
+export async function saveMaterials(input: { orgId: string; projectId: string; lines: MaterialFields[]; actor: { id: string | null; name: string | null } }): Promise<SavedMaterial[]> {
+  if (!input.lines.length) return [];
+  const made = input.lines.map((fields) => rowFor({ orgId: input.orgId, projectId: input.projectId, fields, actor: input.actor }));
+  // The register lists lines in the order they were made: each is stamped a
+  // moment after the one before, so the lot keeps the order it came in.
+  const t0 = Date.now();
+  const rows: Array<Record<string, unknown>> = made.map(({ row }, i) => ({ ...row, created_by: input.actor.id, created_by_name: input.actor.name, created_at: new Date(t0 + i).toISOString() }));
+  const held: HeldBack[] = made.map((): HeldBack => []);
+  const hold = (what: HeldBack[number], had: (f: MaterialFields) => boolean) => made.forEach(({ f }, i) => { if (had(f)) held[i].push(what); });
+  const drop = (col: string) => { for (const r of rows) delete r[col]; };
+  const noColumn = (e: DbError, col: string) => new RegExp(`\\b${col}\\b`, "i").test(words(e)) && (e.code === "PGRST204" || e.code === "42703" || /column/i.test(words(e)));
+  const newCols: Array<[string, HeldBack[number], (f: MaterialFields) => boolean]> = [
+    ["size", "size", (f) => !!f.size?.trim()], ["line_no", "lineNo", (f) => f.lineNo != null],
+    ["corrections", "corrections", (f) => !!f.corrections?.length], ["verify_by", "verifyBy", (f) => !!f.verifyBy],
+  ];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const { data, error } = await supabase.from("project_materials").insert(rows).select("*");
+    if (!error) {
+      const back = (data ?? []) as Row[];
+      // Nothing came back: the database kept none of them.
+      if (!back.length) throw new Error("The lines weren't saved. Try again.");
+      const place = new Map(rows.map((r, i) => [Date.parse(String(r.created_at)), i]));
+      const got = back.map(materialFromRow).map((m, i) => ({ m, at: place.get(m.createdAt) ?? i })).sort((a, b) => a.at - b.at);
+      sayMaterialsChanged(input.projectId);
+      return got.map(({ m, at }) => ({ ...m, heldBack: held[at] ?? [] }));
+    }
+    // An older database: the lot goes in without what it can't take, and
+    // each line that had it says so.
+    const col = newCols.find(([c]) => c in rows[0] && noColumn(error, c));
+    if (col) { drop(col[0]); hold(col[1], col[2]); continue; }
+    if ("crew_owner" in rows[0] && noCrewColumn(error)) { drop("crew_owner"); hold("crewOwner", (f) => !!f.crewOwner.trim()); continue; }
+    if (rows.some((r) => r.status === "used") && noUsedStatus(error)) {
+      rows.forEach((r, i) => { if (r.status === "used") { r.status = "checked"; held[i].push("used"); } });
+      continue;
+    }
+    // No table yet: the lines go to the project's settings, in one write.
+    if (missingTable(error)) {
+      const kept = await saveManyInSettings(input.projectId, rows);
+      sayMaterialsChanged(input.projectId);
+      return kept.map((m) => ({ ...m, heldBack: [] }));
+    }
+    throw new Error(error.message);
+  }
+  throw new Error("The lines weren't saved. Try again.");
+}
+
+async function saveManyInSettings(projectId: string, add: Array<Record<string, unknown>>): Promise<Material[]> {
+  const { st, rows } = await readSettings(projectId);
+  const next = add.map((row) => ({ ...row, id: newId() }) as unknown as Row);
+  await writeSettings(projectId, st, [...rows, ...next]);
+  return next.map(materialFromRow);
 }
 
 export async function deleteMaterial(id: string, projectId: string): Promise<void> {

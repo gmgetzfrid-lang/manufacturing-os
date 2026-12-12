@@ -43,6 +43,7 @@ import { KIND, MAP_BG, ROLE, SHEET_EDGE_LIGHT, ACCENT, themeColor, brandNeedsGua
 import { HUB, type GlobeInfo } from "@/lib/estate3d";
 import { GATHER_PITCH, type FlowIsland } from "@/lib/mapGather";
 import { T, ease, chase, motionScale, rippleStarts, buildLength, flightLength, flightLift, traceLength } from "@/lib/graphMotion";
+import { BADGE_DRAWN, BADGE_H, badgeRank, badgeText, badgeSpots as spotBadges } from "@/lib/mapBadges";
 import { KindMark } from "@/components/graph/KindMark";
 import { ICONS, ICON_INDEX, ICON_MODE, ROLE_ICON, SYMBOLS, drawSymbol, type MapIcon } from "@/components/graph/mapSymbols";
 
@@ -723,10 +724,6 @@ export default function SiteMap3D(props: SiteMapProps) {
       let linkPos = new Float32Array(0), linkCol = new Float32Array(0);
       /** The link each drawn segment belongs to (a header's trunk: none). */
       let drawnEdges: Array<GraphEdge | null> = [];
-      const arcGeo = new THREE.BufferGeometry();
-      const arcs = new THREE.LineSegments(arcGeo, lineMat());
-      arcs.frustumCulled = false; arcs.renderOrder = 0;
-      scene.add(arcs);
       // Links you follow: firm lines over the hairlines, under the points.
       const RIB_MAX = 6000;
       const ribGeo = new THREE.InstancedBufferGeometry();
@@ -1071,13 +1068,17 @@ export default function SiteMap3D(props: SiteMapProps) {
       const dark = () => live.current.tone !== "light";
       // A point's own color: a pump in the pump's color, an exchanger in the
       // exchanger's (graphTheme EQUIP); anything else in its kind's.
-      const markRgb = { light: new Map<string, [number, number, number]>(), dark: new Map<string, [number, number, number]>() };
+      // Each kind-and-symbol pair gets a number once (rebuild gives every
+      // point its pair's number), so the frame loop finds a color by number
+      // and builds no text to look it up. Number 0 is a plain document.
+      const markIds = new Map<string, number>([["document|", 0]]);
+      const markKinds: Array<[MapRole, string | null]> = [["document", null]];
+      let markOf = new Int32Array(0);
+      const markRgb: { light: Array<[number, number, number] | undefined>; dark: Array<[number, number, number] | undefined> } = { light: [], dark: [] };
       const pointRgb = (i: number, dk: boolean): [number, number, number] => {
-        const inf = infoArr[i];
-        const role = inf?.role ?? "document", icon = inf?.icon ?? null;
-        const key = `${role}|${icon ?? ""}`, m = dk ? markRgb.dark : markRgb.light;
-        let c = m.get(key);
-        if (!c) { c = hexLin(markHex(role, icon, dk)); m.set(key, c); }
+        const k = markOf[i] ?? 0, m = dk ? markRgb.dark : markRgb.light;
+        let c = m[k];
+        if (!c) { const [role, icon] = markKinds[k]; c = hexLin(markHex(role, icon, dk)); m[k] = c; }
         return c;
       };
 
@@ -1090,8 +1091,19 @@ export default function SiteMap3D(props: SiteMapProps) {
         const prev = new Set(ids);
         ids = g.nodes.map((n) => n.id);
         nodeArr = g.nodes;
+        nameText = g.nodes.map((nd) => nd.label.slice(0, 44));
         idx = new Map(ids.map((id, i) => [id, i]));
         infoArr = ids.map((id) => g.info.get(id));
+        // Each point's color number (pointRgb reads it).
+        markOf = new Int32Array(ids.length);
+        for (let i = 0; i < ids.length; i++) {
+          const inf = infoArr[i];
+          const role: MapRole = inf?.role ?? "document", icon: string | null = inf?.icon ?? null;
+          const key = `${role}|${icon ?? ""}`;
+          let k = markIds.get(key);
+          if (k === undefined) { k = markKinds.length; markIds.set(key, k); markKinds.push([role, icon]); }
+          markOf[i] = k;
+        }
         parentIdx = new Int32Array(ids.length);
         maxLevel = 0;
         ids.forEach((id, i) => { const p = infoArr[i]?.parentId; parentIdx[i] = p ? idx.get(p) ?? -1 : -1; maxLevel = Math.max(maxLevel, infoArr[i]?.level ?? 0); });
@@ -1118,6 +1130,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           linkS = new Float32Array(ids.length);
           ids.forEach((_, i) => { linkS[i] = Math.min(1, Math.log(load(i)) / Math.log(Math.max(2, most))); });
         }
+        depthOf = new Float32Array(ids.length); viewZ = new Float32Array(ids.length);
         sx = new Float32Array(ids.length); sy = new Float32Array(ids.length); sr = new Float32Array(ids.length); sd = new Float32Array(ids.length); sk = new Float32Array(ids.length);
         sOn = new Uint8Array(ids.length); sCap = new Float32Array(ids.length).fill(1e6); sWant = new Float32Array(ids.length); sRest = new Float32Array(ids.length); foldTo = new Uint8Array(ids.length); standIn = new Uint8Array(ids.length);
         // Where each point claims room, and the order it claims it in (a
@@ -1338,6 +1351,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         buildFloors(g);
         labelsDirty = true;
         litKey = "\u0000"; // the lights refer to new indices (never the "" of no lights)
+        litRef = null; // and are read again, whatever Maps come
         // (Never the null a cleared Find sends: clearing a Find that had
         // gathered an island rebuilds the map, and the matches must go.)
         foundRef = undefined;
@@ -1523,6 +1537,10 @@ export default function SiteMap3D(props: SiteMapProps) {
 
       // ── Lights, finds and badges, by index ─────────────────────────────
       let litKey = "";
+      /** The lights as last read (the two Maps, and how many are lit): the
+       *  same ones again means nothing changed, so the key above is built
+       *  only when a new Map comes. null: read them again whatever comes. */
+      let litRef: Map<string, string> | null | undefined = null, litSevRef: Map<string, LitSev> | null | undefined = null, litN = -1;
       let litSev = new Int8Array(0);          // 0 none, 1 late, 2 turn, 3 gap, 4 changed, 5 out, 6 draft
       let litCol = new Float32Array(0);
       let anyLit = false;
@@ -1534,6 +1552,11 @@ export default function SiteMap3D(props: SiteMapProps) {
       let rippleLens = "";
       const syncLights = (now: number) => {
         const lt = live.current.lights, sev = live.current.lightSev;
+        // This runs on every tick, asleep or not. A caller hands over new
+        // Maps when the lit set changes, so the same Maps at the same size
+        // mean there is nothing to do, and no key is built.
+        if (lt === litRef && sev === litSevRef && (lt?.size ?? 0) === litN) return;
+        litRef = lt; litSevRef = sev; litN = lt?.size ?? 0;
         const key = lt ? [...lt.entries()].map(([k, v]) => `${k}:${v}:${sev?.get(k) ?? ""}`).sort().join("|") : "";
         if (key === litKey) return;
         litKey = key;
@@ -1758,26 +1781,20 @@ export default function SiteMap3D(props: SiteMapProps) {
 
       /** Where each bubble goes now: the most urgent first, beside its
        *  point, never on another, and only the few most urgent on a phone
-       *  so the names stay readable (the list under the map has them all). */
-      const badgeSpots = (badges: Map<string, { n: number; sev: LitSev }> | undefined, W: number) => {
-        const out = new Map<string, [number, number, number]>();
-        if (!badges?.size) return out;
-        const cap = W < 560 ? 4 : W < 900 ? 6 : 30;
-        const taken: number[][] = [];
-        for (const [id, b] of [...badges].sort((a, c) => badgeRank(a[1]) - badgeRank(c[1]))) {
-          if (out.size >= cap) break;
-          const i = idx.get(id);
-          if (i === undefined || sr[i] < 4 || sk[i] <= 0.3) continue;
-          // A search is the question now: only its matches keep a bubble.
-          if (anyFound && !foundArr[i]) continue;
-          const w = badgeWidth(b.n, b.sev);
-          const x0 = Math.round(sx[i] + sr[i] + 3), y0 = Math.round(sy[i] - BADGE_H / 2);
-          if (x0 + w > W - 2 || y0 < 0 || taken.some((r) => x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y0 + BADGE_H > r[1])) continue;
-          taken.push([x0 - 3, y0 - 2, x0 + w + 3, y0 + BADGE_H + 2]);
-          out.set(id, [x0, y0, w]);
-        }
-        return out;
+       *  so the names stay readable (the list under the map has them all).
+       *  The rules are in lib/mapBadges, with a test. Only a bubble that
+       *  has an element can show, so only those are given a spot. */
+      const badgeDrawn = (id: string) => badgeEls.current.has(id);
+      const badgePoint = (id: string) => {
+        const i = idx.get(id);
+        if (i === undefined || sr[i] < 4 || sk[i] <= 0.3) return -1;
+        // A search is the question now: only its matches keep a bubble.
+        return anyFound && !foundArr[i] ? -1 : i;
       };
+      const badgeSpots = (badges: Map<string, { n: number; sev: LitSev }> | undefined, W: number) => spotBadges(badges, W, badgeDrawn, badgePoint, sx, sy, sr);
+      /** Where each bubble was last put ("" for hidden), so a frame writes
+       *  a style only when that changes. */
+      const badgeWas = new WeakMap<HTMLElement, string>();
 
       /** A closed group's name with what it holds ("Crude Unit · 98
        *  equipment", a library "Procedures · 412 docs"); a name that counts
@@ -2228,7 +2245,15 @@ export default function SiteMap3D(props: SiteMapProps) {
         // changes (a new fit, a new size, a new tilt).
         if (H > 0 && live.current.globe) {
           const pp = refDist / focalCss() / Math.max(0.18, Math.abs(Math.cos(sph.phi)));
-          if (Math.abs(pp - floorPerPx) > floorPerPx * 0.15) { floorPerPx = pp; buildFloors(live.current.globe); }
+          // The scale is kept either way, but only a shape with lanes is
+          // built again for it: the ball and the shell draw none, so a tilt
+          // would throw theirs away and rebuild them for nothing. (A change
+          // of shape builds its floors in rebuild, with this scale.)
+          if (Math.abs(pp - floorPerPx) > floorPerPx * 0.15) {
+            floorPerPx = pp;
+            const g = live.current.globe;
+            if (!g.shell && !g.orb) buildFloors(g);
+          }
         }
         // The camera pad: one move per press.
         const cm = live.current.camera;
@@ -2346,7 +2371,14 @@ export default function SiteMap3D(props: SiteMapProps) {
       let lastTone = "";
       let labelsDirty = true;
       let lastLabelPass = 0;
+      /** Each edge marker as the loop last left it (the node, its count's
+       *  node, shown or not, its words, its size, its spot), so a frame
+       *  writes only what changed and measures only when the count's
+       *  width does. */
+      const edgeWas: Array<{ el: HTMLButtonElement; label: Element | null; on: boolean; text: string; w: number; h: number; to: string } | null> = [null, null, null, null];
       type Cand = { i: number; floor?: number; pri: number; x: number; y: number; d: number; tier: Tier; text: string; nodePx: number; key: string; muted?: boolean; markRole?: MapRole | null; held?: [string, string]; bare?: boolean;
+        /** How wide the pass laid it out, and whether it slid it clear of a panel: between passes the name rides its point by these. */
+        w?: number; slid?: boolean;
         /** A carried line's tip (world), its name's key, and the way its stub runs on screen: the name sits past the tip. */
         tip?: readonly number[]; tipKey?: string; dir?: [number, number] };
       let placed = new Map<string, Cand>();
@@ -2356,8 +2388,25 @@ export default function SiteMap3D(props: SiteMapProps) {
        *  don't come and go (owner, Dec 9: "things still dissappear"). */
       const nameBlocked = new Map<string, number>(), nameWait = new Map<string, number>();
       const NAME_HOLD = 320, NAME_WAIT = 420;
+      /** Each point's name as the pass shows it, cut once when the points
+       *  change (rebuild), not for every point on every pass. */
+      let nameText: string[] = [];
+      /** The balls a name may not sit on, by where they are on screen (40 px
+       *  cells), filled at the start of each pass. */
+      const nameGrid = new Map<number, number[]>();
       let dbgTicks = 0;
-      const debugFrames: Array<[number, number]> | null = /[?&]mapdebug/.test(window.location.search) ? [] : null;
+      // The frame loop's own lists, kept from one frame to the next and
+      // emptied and filled again each time, so a turning map makes no new
+      // arrays or maps 60 times a second: the draw order, each point's
+      // distance and depth (sized in rebuild, when the points change), and
+      // the links' headers.
+      const order: number[] = [];
+      let depthOf = new Float32Array(0), viewZ = new Float32Array(0);
+      const jSum = new Map<number, [number, number, number, number, number, number]>();
+      const kidR = new Map<number, number>();
+      const junction = new Map<number, [number, number, number]>();
+      const trunk = new Map<number, { c: [number, number, number]; a: number; ink: boolean }>();
+      const debugFrames: Array<[number, number]> | null = dbgOn ? [] : null;
       const frame = () => {
         if (disposed) return;
         raf = requestAnimationFrame(frame);
@@ -2430,6 +2479,8 @@ export default function SiteMap3D(props: SiteMapProps) {
 
         // ── Camera ───────────────────────────────────────────────────────
         let moving = false;
+        // Only the slow turn moves the view (Play's, or the idle one).
+        let turnOnly = false;
         if (flight) {
           heldAt = now;   // a flight holds Play's turn too
           const t = Math.min(1, (now - flight.t0) / flight.dur);
@@ -2503,6 +2554,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           sph.radius += dr * k; sph.theta += dth * k; sph.phi += dph * k;
           target.x += (want.tx - target.x) * k; target.y += (want.ty - target.y) * k; target.z += (want.tz - target.z) * k;
           if (Math.abs(dr) > 0.05 || Math.abs(dth) > 1e-4 || Math.abs(dph) > 1e-4 || Math.abs(want.tx - target.x) + Math.abs(want.ty - target.y) + Math.abs(want.tz - target.z) > 0.05) moving = true;
+          // The slow turn stepped this frame and nothing else moves the view:
+          // no zoom, tilt or slide with it, no faster turn still settling.
+          turnOnly = spinAt === now && Math.abs(dr) <= 0.05 && Math.abs(dth) <= 0.02 && Math.abs(dph) <= 1e-4 && Math.abs(want.tx - target.x) + Math.abs(want.ty - target.y) + Math.abs(want.tz - target.z) <= 0.05;
         }
         // A phone sheet covers the bottom: keep the subject above it.
         const inset = P.viewInset ?? 0;
@@ -2558,7 +2612,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         const guard = brandNeedsGuard(brand, dk, pickedRole ? KIND[mode][pickedRole] : undefined);
         U.uGuard.value = guard ? 1 : 0;
         const kRecede = chase(dt, T.RECEDE_TAU), kRestore = chase(dt, T.RESTORE_TAU), kScale = chase(dt, T.SCALE_TAU);
-        const order: number[] = [];
+        order.length = 0;
         let anim = false;
         const n = ids.length;
         // Positions first (links and labels read them).
@@ -2586,12 +2640,10 @@ export default function SiteMap3D(props: SiteMapProps) {
         // straight-line distance, two near the edge of the view came in the
         // wrong order now and then as it turned, and the nearer one's soft
         // edge or glow hid the other for a frame (owner, Dec 9).
-        const depthOf = new Float32Array(n);
-        const viewZ = new Float32Array(n);
         camera.getWorldDirection(camFwd);
         for (let i = 0; i < n; i++) {
           const s = st.get(ids[i]);
-          if (!s) { depthOf[i] = -1; continue; }
+          if (!s) { depthOf[i] = -1; viewZ[i] = 0; continue; }
           const dx = s.x - camera.position.x, dy = s.y - camera.position.y, dz = s.z - camera.position.z;
           depthOf[i] = Math.hypot(dx, dy, dz);
           viewZ[i] = dx * camFwd.x + dy * camFwd.y + dz * camFwd.z;
@@ -3040,10 +3092,10 @@ export default function SiteMap3D(props: SiteMapProps) {
         // straight down instead of toward wherever most of them crowd
         // (owner, Dec 8: "why is the line from the epicenter of site off
         // senter it appears its only going to one thing").
-        const jSum = new Map<number, [number, number, number, number, number, number]>();
+        jSum.clear();
         // How far the things sit from the map's middle, so a parent on the
         // middle (the site, whose areas ring it) never leans at all.
-        const kidR = new Map<number, number>();
+        kidR.clear();
         if (bundleOn) for (const e of es) {
           const ia = idx.get(e.a), ib = idx.get(e.b);
           if (ia === undefined || ib === undefined) continue;
@@ -3059,7 +3111,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           jSum.set(parent, t);
           kidR.set(parent, (kidR.get(parent) ?? 0) + Math.hypot(sk2.x, sk2.z));
         }
-        const junction = new Map<number, [number, number, number]>();
+        junction.clear();
         for (const [pi, t] of jSum) {
           if (t[3] < 3) continue;
           const sp = st.get(ids[pi]);
@@ -3073,7 +3125,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           // ring, clear of the names along its back edge.
           junction.set(pi, [sp.x + (cx - sp.x) * lean, sp.y + (cy - sp.y) * (onAxis ? 0.72 : 0.55), sp.z + (cz - sp.z) * lean]);
         }
-        const trunk = new Map<number, { c: [number, number, number]; a: number; ink: boolean }>();
+        trunk.clear();
         let li = 0;
         if (lnkA.length < es.length * 6 + 6) {
           const m = es.length * 2 + 2;
@@ -3172,33 +3224,6 @@ export default function SiteMap3D(props: SiteMapProps) {
         (linkGeo.getAttribute("color") as InstanceType<Three["BufferAttribute"]>).needsUpdate = true;
         linkGeo.setDrawRange(0, li * 2);
 
-        // Ties across the tree from the pick: lifted arcs in ink.
-        if (sel !== null && tieEnds.length) {
-          const ss = st.get(ids[sel]);
-          const ap: number[] = [], ac: number[] = [];
-          const ink = hexLin(dk ? "#ffffff" : "#1f2a38");
-          if (ss) for (const oi of tieEnds) {
-            const so = st.get(ids[oi]);
-            if (!so) continue;
-            const mx = (ss.x + so.x) / 2, mz = (ss.z + so.z) / 2;
-            const len = Math.hypot(so.x - ss.x, so.y - ss.y, so.z - ss.z);
-            const my = Math.max(ss.y, so.y) + Math.min(400, len * 0.35);
-            let px0 = ss.x, py0 = ss.y, pz0 = ss.z;
-            for (let k = 1; k <= 16; k++) {
-              const t = k / 16, u = 1 - t;
-              const x = u * u * ss.x + 2 * u * t * mx + t * t * so.x;
-              const y = u * u * ss.y + 2 * u * t * my + t * t * so.y;
-              const z = u * u * ss.z + 2 * u * t * mz + t * t * so.z;
-              ap.push(px0, py0, pz0, x, y, z);
-              ac.push(ink[0], ink[1], ink[2], dk ? 0.5 : 0.45, ink[0], ink[1], ink[2], dk ? 0.5 : 0.45);
-              px0 = x; py0 = y; pz0 = z;
-            }
-          }
-          arcGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(ap.length ? ap : [0, 0, 0, 0, 0, 0]), 3));
-          arcGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(ac.length ? ac : [0, 0, 0, 0, 0, 0, 0, 0]), 4));
-          arcs.visible = ap.length > 0;
-        } else arcs.visible = false;
-
         // ── Links you follow ─────────────────────────────────────────────
         // The way down to what you point at or picked, the pick's own links
         // and its ties, the way down to each of Find's matches, the line
@@ -3287,7 +3312,6 @@ export default function SiteMap3D(props: SiteMapProps) {
               px0 = x; py0 = y; pz0 = z;
             }
           }
-          if (tieEnds.length) arcs.visible = false;
         }
         // The way down to what you point at (or the pick, once it lands):
         // follows the pulse down the branch.
@@ -3602,7 +3626,14 @@ export default function SiteMap3D(props: SiteMapProps) {
         // ── Labels: placed on screen, most important first, never over each
         // other, the overlays or a nearer ball; they fade, never blink.
         const namesOn = P.labels !== false;
-        if (labelsDirty || now - lastLabelPass > 90 || moving || anim) {
+        // The slow turn alone does not ask for a pass on every frame: the
+        // names ride their points between passes (where they are drawn,
+        // below), so the 90 ms beat is enough, as when nothing moves.
+        // Anything else that moves the view still does, and so does a flow
+        // with its tips' names up (each sits at a spot only the pass works
+        // out).
+        const tipsUp = fT >= 0 && !!flowIsle && fTips.length > 0;
+        if (labelsDirty || now - lastLabelPass > 90 || (moving && (!turnOnly || tipsUp)) || anim) {
           labelsDirty = false;
           lastLabelPass = now;
           const cands: Cand[] = [];
@@ -3610,6 +3641,18 @@ export default function SiteMap3D(props: SiteMapProps) {
           // closed group never reads as empty or small (owner, Dec 9: "the
           // user might not ever knbow they should click it to show more").
           const shutView = P.nest === "collapsed";
+          // The balls a name may not sit on, by where they are now, so each
+          // name looks at the few near it and not at every point on the map.
+          // (Its own grid: the one for "seen behind another" holds last
+          // frame's places, and a ball that came on this frame is not in it.)
+          nameGrid.clear();
+          let rMax = 0;
+          for (let i = 0; i < n; i++) {
+            if (sr[i] < 4) continue;
+            if (sr[i] > rMax) rMax = sr[i];
+            const gk = Math.floor(sx[i] / 40) * 100003 + Math.floor(sy[i] / 40), cell = nameGrid.get(gk);
+            if (cell) cell.push(i); else nameGrid.set(gk, [i]);
+          }
           for (let i = 0; i < n; i++) {
             if (sr[i] <= 0) continue;
             const inf = infoArr[i];
@@ -3646,8 +3689,9 @@ export default function SiteMap3D(props: SiteMapProps) {
             const held = shutView && isRoot && !isSel && !inChain ? heldName(i) : null;
             // On the flow: the tag alone, no mark or document count (the
             // symbol is right under it), so the names fit a column apart.
-            const text = held ? held.join("") : onFlow ? nodeArr[i].label.replace(/ · [\d,]+ docs?$/, "").slice(0, isEnd ? 40 : 24) : nodeArr[i].label.slice(0, 44);
-            cands.push({ i, pri, x: sx[i], y: sy[i], d: sd[i], tier, text, nodePx: sr[i], key: `${text}|${tier}|${mode}`, held: held ?? undefined, bare: onFlow });
+            const text = held ? held.join("") : onFlow ? nodeArr[i].label.replace(/ · [\d,]+ docs?$/, "").slice(0, isEnd ? 40 : 24) : nameText[i] ?? nodeArr[i].label.slice(0, 44);
+            // (Its key is made when it is placed, below: most of these never are.)
+            cands.push({ i, pri, x: sx[i], y: sy[i], d: sd[i], tier, text, nodePx: sr[i], key: "", held: held ?? undefined, bare: onFlow });
           }
           // Floor names, at the left end of each floor ring, carry the
           // floor's kind mark: the map's own legend.
@@ -3732,15 +3776,23 @@ export default function SiteMap3D(props: SiteMapProps) {
                 const r = rects[k];
                 if (!(x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y1 > r[1])) continue;
                 const a = c.x < (r[0] + r[2]) / 2 ? r[0] - 1 - w : r[2] + 1;
-                if (a >= 4 && a + w <= W - 4 && c.x > a + 10 && c.x < a + w - 10 && !hits(a)) { x0 = a; blocked = false; }
+                if (a >= 4 && a + w <= W - 4 && c.x > a + 10 && c.x < a + w - 10 && !hits(a)) { x0 = a; blocked = false; c.slid = true; }
                 break;
               }
             }
             // Not over a nearer ball (it would flatten the depth).
             if (!blocked && c.i >= 0) {
-              for (const j of order) {
-                if (sd[j] >= c.d - 1 || sr[j] < 4 || j === c.i) continue;
-                if (Math.abs(sx[j] - c.x) < sr[j] && Math.abs(sy[j] - (y0 + y1) / 2) < sr[j] + box / 2 - 2 && sx[j] > x0 && sx[j] < x0 + w) { blocked = true; break; }
+              // Only the balls near it (nameGrid, 4 px and up): one covers
+              // the name only from within its own radius of it.
+              const ym = (y0 + y1) / 2, reach = Math.min(rMax, 4096);
+              const gi1 = Math.floor(Math.min(x0 + w, c.x + reach) / 40), gj1 = Math.floor((ym + reach + box / 2) / 40);
+              for (let gi = Math.floor(Math.max(x0, c.x - reach) / 40); gi <= gi1 && !blocked; gi++) for (let gj = Math.floor((ym - reach - box / 2) / 40); gj <= gj1 && !blocked; gj++) {
+                const cell = nameGrid.get(gi * 100003 + gj);
+                if (!cell) continue;
+                for (const j of cell) {
+                  if (sd[j] >= c.d - 1 || j === c.i) continue;
+                  if (Math.abs(sx[j] - c.x) < sr[j] && Math.abs(sy[j] - ym) < sr[j] + box / 2 - 2 && sx[j] > x0 && sx[j] < x0 + w) { blocked = true; break; }
+                }
               }
             }
             if (blocked) {
@@ -3762,7 +3814,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             }
             nameWait.delete(nid);
             rects.push([x0 - 3, y0 - 2, x0 + w + 3, y1 + 2]);
-            c.text = text; c.x = x0 + w / 2; c.y = (y0 + y1) / 2; c.key = `${text}|${c.tier}|${mode}|${c.muted ? 1 : 0}|${c.bare ? 1 : 0}`;
+            c.text = text; c.w = w; c.x = x0 + w / 2; c.y = (y0 + y1) / 2; c.key = `${text}|${c.tier}|${mode}|${c.muted ? 1 : 0}|${c.bare ? 1 : 0}`;
             next.set(nid, c);
           }
           placed = next;
@@ -3812,8 +3864,19 @@ export default function SiteMap3D(props: SiteMapProps) {
               d = (s.x - camera.position.x) * camDir.x + (s.y - camera.position.y) * camDir.y + (s.z - camera.position.z) * camDir.z;
               if (d < 1) { e.sprite.visible = false; continue; }
               wx = s.x; wy = s.y; wz = s.z;
-              const lift = ((cc.nodePx + 3 + (e.sprite.userData.h as number) / 2) * d) / fcNow;
-              const side = ((cc.x - sx[cc.i]) * d) / fcNow;
+              // Between passes the name rides its point as the map turns:
+              // over it at the size the point is drawn now, held in from the
+              // map's edges just as the pass holds it, so it never lags its
+              // point and never jumps when the next pass comes. One the pass
+              // slid clear of a panel keeps the spot the pass gave it.
+              const lift = (((sr[cc.i] > 0 ? sr[cc.i] : cc.nodePx) + 3 + (e.sprite.userData.h as number) / 2) * d) / fcNow;
+              let nx = cc.x;
+              if (!cc.slid && cc.w !== undefined) {
+                let nx0 = sx[cc.i] - cc.w / 2;
+                if (nx0 < 4) nx0 = 4; else if (nx0 + cc.w > W - 4) nx0 = W - 4 - cc.w;
+                nx = nx0 + cc.w / 2;
+              }
+              const side = ((nx - sx[cc.i]) * d) / fcNow;
               wx += upVec.x * lift + rightVec.x * side; wy += upVec.y * lift + rightVec.y * side; wz += upVec.z * lift + rightVec.z * side;
             } else {
               // A floor name (or a carried line's tip name) sits at a screen
@@ -3823,7 +3886,15 @@ export default function SiteMap3D(props: SiteMapProps) {
               d = camera.position.distanceTo(vTmp);
               vTmp.project(camera);
               const behind = vTmp.z > 1 || vTmp.z < -1;
-              vTmp.set((cc.x / W) * 2 - 1, -(cc.y / H) * 2 + 1, vTmp.z).unproject(camera);
+              // Between passes a floor's name rides the floor's end as the
+              // map turns, held in from the edges just as the pass holds it.
+              let fnx = cc.x, fny = cc.y;
+              if (!cc.tip && cc.w !== undefined) {
+                let fx0 = Math.max(70, ((vTmp.x + 1) / 2) * W) - cc.w / 2;
+                if (fx0 < 4) fx0 = 4; else if (fx0 + cc.w > W - 4) fx0 = W - 4 - cc.w;
+                fnx = fx0 + cc.w / 2; fny = ((1 - vTmp.y) / 2) * H + 14;
+              }
+              vTmp.set((fnx / W) * 2 - 1, -(fny / H) * 2 + 1, vTmp.z).unproject(camera);
               wx = vTmp.x; wy = vTmp.y; wz = vTmp.z;
               // Its size from its own depth, so up close it stays label-sized.
               camera.getWorldDirection(camDir);
@@ -3850,10 +3921,15 @@ export default function SiteMap3D(props: SiteMapProps) {
         const spots = badgeSpots(P.badges, W);
         for (const [id, span] of badgeEls.current) {
           const at = spots.get(id);
+          // Written only when its spot changes: there can be many bubbles,
+          // and on most frames none of them has moved.
+          const to = at ? `translate3d(${at[0]}px, ${at[1]}px, 0)` : "";
+          if (badgeWas.get(span) === to) continue;
+          badgeWas.set(span, to);
           if (!at) { span.style.opacity = "0"; span.style.pointerEvents = "none"; continue; }
           span.style.opacity = "1";
           span.style.pointerEvents = "auto";
-          span.style.transform = `translate3d(${at[0]}px, ${at[1]}px, 0)`;
+          span.style.transform = to;
         }
 
         // Find's matches off the view: a marker on that edge says how many
@@ -3879,20 +3955,41 @@ export default function SiteMap3D(props: SiteMapProps) {
           const room = P.sideRoom;
           edgeEls.current.forEach((b, side) => {
             if (!b) return;
-            if (!cnt[side]) { b.style.opacity = "0"; b.style.pointerEvents = "none"; return; }
-            const label = b.querySelector("[data-n]");
+            let mk = edgeWas[side];
+            // A new node (Find came back on) starts hidden, as it is drawn.
+            if (!mk || mk.el !== b) mk = edgeWas[side] = { el: b, label: b.querySelector("[data-n]"), on: false, text: "", w: 0, h: 0, to: "" };
+            if (!cnt[side]) {
+              // Nothing that way: out of sight, out of the tab order and
+              // out of a screen reader's way, told once.
+              if (mk.on) {
+                mk.on = false;
+                b.style.opacity = "0"; b.style.pointerEvents = "none";
+                b.tabIndex = -1; b.setAttribute("aria-hidden", "true");
+                if (document.activeElement === b) b.blur();
+              }
+              return;
+            }
             const text = `${cnt[side].toLocaleString("en-US")} more`;
-            if (label && label.textContent !== text) label.textContent = text;
-            b.setAttribute("aria-label", `${text} ${["to the left", "to the right", "above", "below"][side]}: frame every match`);
-            const w = b.offsetWidth || 90, h = b.offsetHeight || 32;
+            if (text !== mk.text) {
+              // Tabular figures: as many characters is as wide, so the size
+              // is read again only when the count gains or loses one.
+              if (text.length !== mk.text.length) mk.w = 0;
+              mk.text = text;
+              if (mk.label) mk.label.textContent = text;
+              b.setAttribute("aria-label", `${text} ${EDGE_WAY[side]}: frame every match`);
+            }
+            if (!mk.w) { mk.w = b.offsetWidth; mk.h = b.offsetHeight; }
+            const w = mk.w || 90, h = mk.h || 32;
             let x: number, y: number;
             const pos = at[side] / cnt[side];
             if (side < 2) { y = Math.max(56, Math.min(H - h - 12, pos - h / 2)); x = side === 0 ? 12 : W - w - 12; }
             else { x = Math.max(12, Math.min(W - w - 12, pos - w / 2)); y = side === 2 ? 56 : H - h - 12; }
             // Clear of Find's results over the right side.
             if (room && room.right > 0 && room.right < 0.6 * W && y < room.bottom && x + w > W - room.right - 8) x = W - room.right - 8 - w;
-            b.style.opacity = "1"; b.style.pointerEvents = "auto";
-            b.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+            const to = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+            if (to !== mk.to) { mk.to = to; b.style.transform = to; }
+            // Showing: back in the tab order and named for a screen reader.
+            if (!mk.on) { mk.on = true; b.style.opacity = "1"; b.style.pointerEvents = "auto"; b.tabIndex = 0; b.removeAttribute("aria-hidden"); }
           });
         }
 
@@ -3966,7 +4063,7 @@ export default function SiteMap3D(props: SiteMapProps) {
       };
       raf = requestAnimationFrame(frame);
       setReady(true);
-      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMap = () => {
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMap = () => {
         let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
         for (let i = 0; i < ids.length; i++) if (sr[i] > 0) { x0 = Math.min(x0, sx[i]); x1 = Math.max(x1, sx[i]); y0 = Math.min(y0, sy[i]); y1 = Math.max(y1, sy[i]); }
         const js = (debugFrames ?? []).map((f) => f[0]).sort((a, b) => a - b), gl = (debugFrames ?? []).map((f) => f[1]).sort((a, b) => a - b);
@@ -4004,14 +4101,14 @@ export default function SiteMap3D(props: SiteMapProps) {
         return { flow, names: [...placed.keys()].filter((k) => !k.startsWith("__floor:")).map((k) => nodeArr[idx.get(k) ?? -1]?.label ?? k), nameAt: [...placed.values()].map((c) => [c.text, Math.round(c.x), Math.round(c.y)]), avoid: live.current.avoid ?? [], overlayRects, foundProp: live.current.found?.size ?? null, foundN, onScreen, ticks: dbgTicks, sel: live.current.selectedId ?? null, trace: live.current.traceId ?? null, crowd, probe, anyLit, anyFound, findCam: { pre: !!preFind, movedAt: Math.round(movedAt), flownAt: Math.round(findFlownAt), seen: seenFindFrame, ff: live.current.frameFound ?? null, room: live.current.sideRoom ?? null }, focus: !!focus, hover: hoverId, sparks: sparkMesh?.count ?? 0, arrivals: arrivals.length, frames: { n: js.length, jsMed: med(js), jsP90: p90(js), glMed: med(gl), glP90: p90(gl) }, W, H, sph: { ...sph }, fit, target: target.toArray(), n: ids.length, box: [x0, y0, x1, y1], floors: live.current.globe.floors.map((f) => [f.y, Math.round(f.r), f.role, f.label]), floorLanePx: +(14 * floorPerPx * focalCss() / Math.max(1, sph.radius)).toFixed(1), ground: live.current.globe.ground };
       };
       // Every point drawn as itself: where, how big, what (screen tests).
-      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapPts = () => {
         const out: Array<[string, string, number, number, number, number, number, number, number, number, number, number]> = [];
         for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1, +sk[i].toFixed(2), st.get(ids[i])?.icon ?? -1, Math.round(sd[i] ?? 0)]);
         return out;
       };
       // What folded and why: [name, role, fold, what crowded it out (or
       // "group"), how far apart in screen px, what the two need].
-      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapRoom = () => {
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapRoom = () => {
         const pxPerU = focalCss() / Math.max(1, sph.radius);
         const out: Array<[string, string, number, string, number]> = [];
         for (let i = 0; i < ids.length; i++) {
@@ -4023,7 +4120,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         return out;
       };
       // Where a named point is on the page (screen tests point at it).
-      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapIsland = () => {
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapIsland = () => {
         let n = 0, on = 0, stand = 0, dots = 0;
         for (let i = 0; i < ids.length; i++) {
           if (!islandArr[i] || infoArr[i]?.role !== "asset") continue;
@@ -4033,7 +4130,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         return { n, on, stand, dots };
       };
       // Debug: any group showing only some of what it holds (should be none).
-      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapNest = () => {
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapNest = () => {
         const kids = new Map<number, [number, number]>();
         let stand = 0, closed = 0, dots = 0;
         for (let i = 0; i < ids.length; i++) {
@@ -4055,7 +4152,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         return { nest: live.current.nest ?? "expanded", stand, closed, dots, partial: partial.slice(0, 12), nPartial: partial.length, px, floors, r: Math.round(sph.radius), phi: Math.round((sph.phi * 180) / Math.PI) };
       };
       // A floor's tightest pairs, laid out: [a, b, distance, a's group, b's group].
-      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapTight = (role: string, k = 12) => {
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapTight = (role: string, k = 12) => {
         const list: number[] = [];
         for (let i = 0; i < ids.length; i++) if ((infoArr[i]?.role ?? "") === role) list.push(i);
         const pairs: Array<[string, string, number, string, string]> = [];
@@ -4072,7 +4169,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         const all = pairs.map((p) => p[2]);
         return { n: pairs.length, p5: all[Math.floor(all.length * 0.05)], p50: all[Math.floor(all.length * 0.5)], tight: pairs.slice(0, k) };
       };
-      if (/[?&]mapdebug/.test(window.location.search)) (window as unknown as Record<string, unknown>).__siteMapAt = (q: string) => {
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapAt = (q: string) => {
         const r = el.getBoundingClientRect();
         for (let i = 0; i < ids.length; i++) if (sr[i] > 0 && (nodeArr[i]?.label ?? "").startsWith(q)) return [Math.round(r.left + sx[i]), Math.round(r.top + sy[i])];
         return null;
@@ -4081,6 +4178,9 @@ export default function SiteMap3D(props: SiteMapProps) {
 
       cleanup = () => {
         cancelAnimationFrame(raf);
+        // The ?mapdebug hooks go with the map, so one that is gone can no
+        // longer be reached through them.
+        if (dbgOn) for (const k of ["__siteMap", "__siteMapPts", "__siteMapRoom", "__siteMapIsland", "__siteMapNest", "__siteMapTight", "__siteMapAt"]) delete (window as unknown as Record<string, unknown>)[k];
         ro.disconnect(); io.disconnect();
         reducedQ?.removeEventListener?.("change", onReduced);
         el.removeEventListener("pointerdown", onDown);
@@ -4096,14 +4196,19 @@ export default function SiteMap3D(props: SiteMapProps) {
         document.removeEventListener("visibilitychange", onVis);
         for (const id of [...labels.keys()]) dropLabel(id);
         nodeMesh?.geometry.dispose(); nodeMesh?.dispose(); nodeMat.dispose();
-        linkGeo.dispose(); lnkGeo.dispose(); lnkMat.dispose(); arcGeo.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); shell.geometry.dispose(); shellMat.dispose(); for (const m of orbGroup.children) (m as InstanceType<Three["Mesh"]>).geometry.dispose(); for (const m of orbMats) m.dispose(); atlas.tex.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
-        (links.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (arcs.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
+        linkGeo.dispose(); lnkGeo.dispose(); lnkMat.dispose(); floorGeo.dispose(); deckGeo.dispose(); deckMat.dispose(); shell.geometry.dispose(); shellMat.dispose(); for (const m of orbGroup.children) (m as InstanceType<Three["Mesh"]>).geometry.dispose(); for (const m of orbMats) m.dispose(); atlas.tex.dispose(); terrGeo.dispose(); terrLineGeo.dispose();
+        (links.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         (floorLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose(); (terrLines.material as InstanceType<Three["LineBasicMaterial"]>).dispose();
         ground.geometry.dispose(); groundMat.dispose(); groundTex.dispose(); terrMat.dispose();
         shadowGeo.dispose(); shadowMat.dispose(); shadows.dispose(); dot.dispose();
         ripGeo.dispose(); ripMat.dispose(); ripples.dispose(); ringTex.dispose();
         pulseGeo.dispose(); pulseMat.dispose(); pulse.dispose();
         sparkGeo.dispose(); sparkMat.dispose(); sparkMesh.dispose(); gridGeo.dispose();
+        ribGeo.dispose(); ribMat.dispose();
+        // Hand the GL context back now. dispose alone leaves that to the
+        // browser, and going between Home and the Full map many times piled
+        // contexts up until the oldest was dropped.
+        renderer.forceContextLoss();
         renderer.dispose();
         if (el.parentNode === mount) mount.removeChild(el);
       };
@@ -4122,9 +4227,12 @@ export default function SiteMap3D(props: SiteMapProps) {
           <p className="text-body max-w-xs text-[var(--color-text-muted)]">{failed}</p>
         </div>
       )}
-      {/* Find's matches off the view: which way, how many; a tap frames them. */}
+      {/* Find's matches off the view: which way, how many; a tap frames them.
+          Each starts hidden, so it is out of the tab order and unseen by a
+          screen reader until the frame loop shows it (it puts both back). */}
       {props.found && props.found.size > 0 && ([0, 1, 2, 3] as const).map((side) => (
         <button key={side} type="button" ref={(el) => { edgeEls.current[side] = el; }} onClick={() => frameFoundRef.current()}
+          tabIndex={-1} aria-hidden aria-label={`More matches ${EDGE_WAY[side]}: frame every match`}
           className="absolute left-0 top-0 z-[15] inline-flex items-center gap-1 h-8 pointer-coarse:h-11 pl-2 pr-2.5 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-caption font-semibold text-[var(--color-text)] shadow-[var(--shadow-xs)] opacity-0 pointer-events-none transition-opacity duration-150 motion-reduce:transition-none hover:bg-[var(--color-surface-2)]"
           style={{ willChange: "transform" }}>
           {React.createElement([ArrowLeft, ArrowRight, ArrowUp, ArrowDown][side], { "aria-hidden": true, className: "w-3.5 h-3.5 text-[var(--color-text-muted)]" })}
@@ -4139,7 +4247,7 @@ export default function SiteMap3D(props: SiteMapProps) {
           list under the map (the Light up chips), so these stay out of the
           tab order and out of the reading order. */}
       <div aria-hidden className="absolute inset-0 pointer-events-none overflow-hidden">
-        {badges && [...badges.entries()].sort((a, b) => badgeRank(a[1]) - badgeRank(b[1])).slice(0, 30).map(([id, b]) => {
+        {badges && [...badges.entries()].sort((a, b) => badgeRank(a[1]) - badgeRank(b[1])).slice(0, BADGE_DRAWN).map(([id, b]) => {
           const node = nodeOf.get(id);
           return (
             <button key={id} type="button" tabIndex={-1} ref={(el) => { if (el) badgeEls.current.set(id, el); else badgeEls.current.delete(id); }}
@@ -4147,7 +4255,7 @@ export default function SiteMap3D(props: SiteMapProps) {
               aria-label={`${badgeWords(b.n, b.sev)}${node ? `: ${node.label.replace(/ · \d+ docs?$/, "")}` : ""}. Show the list`}
               title={`${badgeWords(b.n, b.sev)}. Show the list`}
               className={`ui-badge whitespace-nowrap absolute left-0 top-0 opacity-0 pointer-events-none cursor-pointer transition-[opacity,filter] duration-150 motion-reduce:transition-none ring-[1.5px] ring-[var(--color-surface)] hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus,currentColor)] after:absolute after:-inset-x-1 after:-inset-y-1 pointer-coarse:after:-inset-y-3 ${b.sev === "late" ? "" : b.sev === "turn" || b.sev === "gap" ? "is-warn" : "is-info"}`}
-              style={{ willChange: "transform" }}>
+              style={{ willChange: "transform", animation: "none" /* no pop: it would fly in from the map's corner */ }}>
               {badgeText(b.n, b.sev)}
             </button>
           );
@@ -4195,33 +4303,18 @@ export default function SiteMap3D(props: SiteMapProps) {
   );
 }
 
-/** A count bubble's words: what it counts, short ("3 need you", "2 gaps",
- *  "4 changed", "1 in work"). Owner, Dec 6: "I see some bubbles on there
- *  that say like numbers, but they don't tell me what they are". */
-function badgeText(n: number, sev: LitSev): string {
-  const c = n > 999 ? "999+" : n.toLocaleString("en-US");
-  if (sev === "late" || sev === "turn") return `${c} need${n === 1 ? "s" : ""} you`;
-  if (sev === "gap") return `${c} gap${n === 1 ? "" : "s"}`;
-  if (sev === "changed") return `${c} changed`;
-  return `${c} in work`;
-}
-const BADGE_H = 20;
-/** About how wide a bubble is (12 px type), for keeping clear of it. */
-function badgeWidth(n: number, sev: LitSev): number { return Math.ceil(14 + badgeText(n, sev).length * 6.6); }
-/** Which bubble wins a crowded spot: late, then your turn, gaps, the rest;
- *  the bigger count first. */
-function badgeRank(b: { n: number; sev: LitSev }): number {
-  const order: Record<LitSev, number> = { late: 0, turn: 1, gap: 2, changed: 3, out: 4, draft: 5 };
-  return order[b.sev] * 100000 - Math.min(99999, b.n);
-}
-
-/** A badge's count in words, for the hover card. */
+/** A badge's count in words, for the hover card. (What a bubble says, which
+ *  wins a crowded spot and where each goes: lib/mapBadges.) */
 function badgeWords(n: number, sev: LitSev): string {
   if (sev === "late" || sev === "turn") return `${n} need${n === 1 ? "s" : ""} you here`;
   if (sev === "gap") return `${n} gap${n === 1 ? "" : "s"} here`;
   if (sev === "changed") return `${n} changed this week`;
   return `${n} in work`;
 }
+
+/** Which way each edge marker points, in words (its name for a screen
+ *  reader: "3 more to the left"). */
+const EDGE_WAY = ["to the left", "to the right", "above", "below"] as const;
 
 /** Where the hover card goes: beside the point itself (it holds still
  *  while the pointer moves on it), on the side away from what the thing

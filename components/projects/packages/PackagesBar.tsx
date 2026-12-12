@@ -10,6 +10,7 @@
 
 import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
+import { orNotLoaded, OverlayNotLoaded } from "@/components/ui/NotLoaded";
 import { FileStack, FolderOpen, Link2, Printer, Settings2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import type { ShownPdf } from "@/components/projects/packages/PackagePdfView";
@@ -30,7 +31,7 @@ import type { Built } from "@/lib/packageOps";
 
 // The PDF tools load just after the page (they were part of it, on every
 // tab): ready by the time Print or File is pressed.
-const PackagePdfView = dynamic(() => import("@/components/projects/packages/PackagePdfView"), { ssr: false });
+const PackagePdfView = dynamic(orNotLoaded(() => import("@/components/projects/packages/PackagePdfView"), OverlayNotLoaded), { ssr: false });
 const ops = () => import("@/lib/packageOps");
 
 export default function PackagesBar({

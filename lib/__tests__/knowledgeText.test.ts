@@ -889,6 +889,31 @@ describe("the stepped answer survives how the model opens", () => {
     expect(blocks.some((b) => /read your file/.test(b.text))).toBe(false);
   });
 
+  it("a short opening that says what was not read is kept, after the answer", () => {
+    for (const caveat of [
+      "I could only read pages 1 to 40.",
+      "I read your file, but the last sheet was blurry.",
+      "Based on the attached procedure, the gasket table is missing.",
+      "The second photo couldn't be read.",
+    ]) {
+      const blocks = parseAnswerBlocks([caveat, "**Answer:** YES [1]."].join("\n"));
+      expect(blocks[0]).toEqual({ type: "hero", text: "YES [1]." });
+      expect(blocks.slice(1).map((b) => b.text)).toEqual([caveat]);
+    }
+  });
+
+  it("a short opening that is not filler is kept too", () => {
+    const blocks = parseAnswerBlocks(["This is for the E-101 exchanger.", "**Answer:** YES [1]."].join("\n"));
+    expect(blocks.map((b) => b.text)).toEqual(["YES [1].", "This is for the E-101 exchanger."]);
+  });
+
+  it("plain filler openings are dropped", () => {
+    for (const filler of ["Sure, here is the answer.", "Here's what the documents say.", "I've reviewed the attached procedure.", "Based on the library, the answer is below."]) {
+      const blocks = parseAnswerBlocks([filler, "**Answer:** YES [1]."].join("\n"));
+      expect(blocks.map((b) => b.type)).toEqual(["hero"]);
+    }
+  });
+
   it("a long opening is kept, after the answer", () => {
     const para = "The attached procedure covers bolting for flanged joints in hydrocarbon service, and the library adds the gasket table. ".repeat(2).trim();
     const blocks = parseAnswerBlocks([para, para, "**Answer:** YES [1]."].join("\n"));
@@ -939,10 +964,23 @@ describe("hasSource: a short line with a number still needs its source", () => {
   it("headings and lead-ins state no fact", () => {
     expect(hasSource("Root gap:")).toBe(true);
     expect(hasSource("Checked and OK")).toBe(true);
+    expect(hasSource("**Yes.**")).toBe(true);
   });
   it("what was read off the asker's own file is sourced by it", () => {
-    expect(hasSource("Found: 1/8 in on WPS-101")).toBe(true);
-    expect(hasSource("Preheat 200 F on the attached WPS")).toBe(true);
+    expect(hasSource("Found: 1/8 in on WPS-101", { attached: true })).toBe(true);
+    expect(hasSource("Preheat 200 F on the attached WPS", { attached: true })).toBe(true);
+    expect(hasSource("Per your WPS the root is E6010", { attached: true })).toBe(true);
+  });
+  it("with nothing attached, words about a form or procedure are no source", () => {
+    expect(hasSource("Found nothing that forbids it")).toBe(false);
+    expect(hasSource("The limit in the procedure is high enough")).toBe(false);
+    expect(hasSource("Found: 1/8 in on WPS-101")).toBe(false);
+    expect(hasSource("From your documents, the limit is 450 psi")).toBe(false);
+  });
+  it("a short claim with no number still needs its source", () => {
+    expect(hasSource("PWHT is not required")).toBe(false);
+    expect(hasSource("PWHT is not required", { attached: true })).toBe(false);
+    expect(hasSource("PWHT is not required [3]")).toBe(true);
   });
 });
 

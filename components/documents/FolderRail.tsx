@@ -62,6 +62,8 @@ interface FolderRailProps {
   onDropItems?: (targetId: string | null, payload: RailDropPayload) => void;
   /** The folder list hasn't arrived yet: skeleton rows hold its place. */
   loading?: boolean;
+  /** The folder list could not be read: said here, not shown as loading for good. */
+  failed?: boolean;
 }
 
 const isItemDrag = (e: React.DragEvent) =>
@@ -322,6 +324,7 @@ export default function FolderRail({
   onCreateFolder,
   onDropItems,
   loading = false,
+  failed = false,
 }: FolderRailProps) {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -455,7 +458,7 @@ export default function FolderRail({
               )}
 
               {!loading && folders.length === 0 && (
-                <p className="text-body text-[var(--color-text-muted)] py-4 px-3">No folders yet.</p>
+                <p className="text-body text-[var(--color-text-muted)] py-4 px-3">{failed ? "The folders didn't load." : "No folders yet."}</p>
               )}
             </div>
           </div>

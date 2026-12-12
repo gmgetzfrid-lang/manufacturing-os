@@ -23,7 +23,8 @@
 // placements. The pure math lives in lib/stampLayout.ts (unit-tested).
 
 import { PDFDocument, rgb, StandardFonts, degrees, PDFFont, PDFPage } from "pdf-lib";
-import { drawQrPdf, pdfQrLook, qrCode, type PdfQrLook, type QrCode, type QrStyle } from "@/lib/brandQr";
+import { qrCode, type QrCode, type QrStyle } from "@/lib/brandQr";
+import { drawQrPdf, pdfQrLook, type PdfQrLook } from "@/lib/brandQrPdf";
 import { workspaceQrStyle } from "@/lib/workspaceQr";
 import {
   fitRotatedTextSize, centerRotatedText, wrapToWidth,
@@ -57,9 +58,12 @@ export type StampOptions = {
 
 function formatDate(d?: Date | null, timeZone?: string) {
   if (!d) return "";
-  if (!timeZone) return d.toLocaleString();
-  try { return d.toLocaleString("en-US", { timeZone, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }); }
-  catch { return d.toLocaleString(); }
+  // One shape everywhere, with AM or PM: "Dec 11, 2026, 3:45 PM". The
+  // device's own shape (used when no time zone was passed) printed seconds,
+  // and a 24-hour clock on some devices.
+  const shape: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" };
+  try { return d.toLocaleString("en-US", { ...shape, ...(timeZone ? { timeZone } : {}) }); }
+  catch { return d.toLocaleString("en-US", shape); }
 }
 
 function buildStampText(opts: StampOptions) {

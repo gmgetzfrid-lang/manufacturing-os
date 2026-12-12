@@ -9,12 +9,30 @@
 
 import { activeOnly } from "@/lib/activeMilestones";
 import { supabase } from "@/lib/supabase";
+import { sharedLoad } from "@/lib/warmLoads";
 import { listAccounts, listEntries, computeCostRollup, milestonePctIndex } from "@/lib/costs";
 import { quoteGroups, type CostDocument } from "@/lib/costDocs";
 import type { ProjectStateSnapshot } from "@/lib/projectHealth";
 
 async function safe<T>(p: PromiseLike<T>, fallback: T): Promise<T> {
   try { return await p; } catch { return fallback; }
+}
+
+/** Where a project's snapshot is kept (lib/warmLoads). */
+export const snapshotKey = (orgId: string, projectId: string) => `snapshot:${orgId}|${projectId}`;
+
+// Fresh asks made in the same moment (two pieces told to refresh by one
+// change): the first starts the read, the rest share it.
+const freshAsked = new Set<string>();
+
+/** One snapshot for the pieces that ask together: the Needs part's list and
+ *  its Health line each ran all twelve reads. Shared for a few seconds;
+ *  `fresh` reads again (after a save, or a refresh). */
+export function sharedSnapshot(orgId: string, projectId: string, fresh = false): Promise<ProjectStateSnapshot> {
+  const key = snapshotKey(orgId, projectId);
+  const again = fresh && !freshAsked.has(key);
+  if (again) { freshAsked.add(key); queueMicrotask(() => freshAsked.delete(key)); }
+  return sharedLoad(key, () => gatherProjectSnapshot(orgId, projectId), { maxAgeMs: 5000, fresh: again });
 }
 
 export async function gatherProjectSnapshot(orgId: string, projectId: string): Promise<ProjectStateSnapshot> {

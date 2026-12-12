@@ -20,7 +20,8 @@ import {
   pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject,
   setCharacterSpacing, moveTo, lineTo, appendBezierCurve, closePath, clip as clipPath, endPath,
 } from "pdf-lib";
-import { drawQrPdf, pdfQrLook, qrLevelFor, qrMaker, roundRect, type PdfQrLook, type QrCode, type QrLevel, type QrStyle } from "@/lib/brandQr";
+import { qrLevelFor, qrMaker, roundRect, type QrCode, type QrLevel, type QrStyle } from "@/lib/brandQr";
+import { drawQrPdf, pdfQrLook, type PdfQrLook } from "@/lib/brandQrPdf";
 import type { PDFFont, PDFPage, PDFImage } from "pdf-lib";
 import type { Letterhead, LhItem, LhLayer, LhPara } from "@/lib/letterhead";
 import { crewWords, hoursRange, hoursWord, liftingWords, phasesFor, stepHours, stepOutTotals, stepPlan, type DecisionOption, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";

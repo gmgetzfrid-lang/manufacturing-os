@@ -131,7 +131,20 @@ export function categoryOf(tag: string, name?: string | null, setType?: string |
   return "Other equipment";
 }
 
+/** The last tree built for a list of nodes: Home's map and its process
+ *  flows both ask for the same graph's tree, and it is built once. The
+ *  result is shared, so callers copy before they change anything. */
+const built = new WeakMap<TreeInNode[], { edges: TreeInEdge[]; folders: TreeFolder[] | undefined; out: TreeNode[] }>();
+
 export function buildEstateTree(nodes: TreeInNode[], edges: TreeInEdge[], folders?: TreeFolder[]): TreeNode[] {
+  const had = built.get(nodes);
+  if (had && had.edges === edges && had.folders === folders) return had.out;
+  const out = buildTree(nodes, edges, folders);
+  built.set(nodes, { edges, folders, out });
+  return out;
+}
+
+function buildTree(nodes: TreeInNode[], edges: TreeInEdge[], folders?: TreeFolder[]): TreeNode[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const out: TreeNode[] = [];
   const placed = new Set<string>();

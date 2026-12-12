@@ -16,13 +16,14 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
-import { loadScope, SCOPE_CHANGED, type ScopeState } from "@/lib/scopeStore";
-import { loadPackages, PACKAGE_STATES, PACKAGE_STATE_WORDS, PACKAGES_CHANGED, packageState, type PackageState, type ProjectPackages } from "@/lib/woPackages";
+import { loadScope, scopeKey, SCOPE_CHANGED, type ScopeState } from "@/lib/scopeStore";
+import { loadPackages, packagesKept, PACKAGE_STATES, PACKAGE_STATE_WORDS, PACKAGES_CHANGED, packageState, type PackageState, type ProjectPackages } from "@/lib/woPackages";
 import { scheduleByWo, woKey, isTypedItem, type WoOnSchedule } from "@/lib/woIntake";
 import { groupsWithPackages } from "@/lib/packageSync";
-import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
+import { codebookKey, sharedCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
+import { lastLoaded } from "@/lib/warmLoads";
 import { scopeClass, NONE } from "@/lib/woClass";
-import { goToPlanPart, showPlanPart } from "@/lib/planView";
+import { goToPlanPart, scrollToEl, showPlanPart } from "@/lib/planView";
 import { equipmentOf, readScopePick, SCOPE_PICK, showScopeState, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
 import { requestSetup } from "@/lib/scheduleSetup";
 import { schedRowsOf } from "@/components/projects/projectLife";
@@ -65,9 +66,12 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
   steps: Milestone[] | null;
   canManage: boolean;
 }) {
-  const [scope, setScope] = useState<ScopeState | null | undefined>(undefined);
-  const [pkgs, setPkgs] = useState<ProjectPackages | null>(null);
-  const [book, setBook] = useState<Codebook>(EMPTY_CODEBOOK);
+  // Each starts from what this project showed last time (lib/warmLoads), so
+  // coming back to the Overview draws the card at once; all three are still
+  // read again below.
+  const [scope, setScope] = useState<ScopeState | null | undefined>(() => lastLoaded<ScopeState | null>(scopeKey(projectId)));
+  const [pkgs, setPkgs] = useState<ProjectPackages | null>(() => lastLoaded<ProjectPackages>(packagesKept(orgId, projectId)) ?? null);
+  const [book, setBook] = useState<Codebook>(() => lastLoaded<Codebook>(codebookKey(orgId)) ?? EMPTY_CODEBOOK);
   // The scope is read again when the scope changes, the packages when a
   // package does (each change read both, every time).
   const [scopeRev, setScopeRev] = useState(0);
@@ -91,7 +95,7 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
   }, [orgId, projectId, pkgRev]);
   useEffect(() => {
     let live = true;
-    loadCodebook(orgId).then((b) => { if (live) setBook(b); }, () => undefined);
+    sharedCodebook(orgId).then((b) => { if (live) setBook(b); }, () => undefined);
     return () => { live = false; };
   }, [orgId]);
 
@@ -219,7 +223,7 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
     const wo = squares[i].wo;
     showPlanPart("scope", () => {
       const row = document.getElementById(`wo-${wo}`);
-      if (row) { row.scrollIntoView({ behavior: "smooth", block: "center" }); row.classList.add("ui-reveal"); window.setTimeout(() => row.classList.remove("ui-reveal"), 400); }
+      if (row) { scrollToEl(row, "center"); row.classList.add("ui-reveal"); window.setTimeout(() => row.classList.remove("ui-reveal"), 400); }
     });
   };
   // A tap outside lets the tip go.
@@ -234,7 +238,14 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
 
   // On a phone: the five largest kinds, then the rest on asking.
   const [allGroups, setAllGroups] = useState(false);
-  if (scope === undefined) return null;
+  // Not read yet (the first visit to this project): the card's own box at a
+  // set height, so the page under it doesn't jump when the squares land.
+  if (scope === undefined) return (
+    <section aria-labelledby="glance-title" aria-busy="true" className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-card)] p-4 sm:p-5">
+      <h2 id="glance-title" className="font-display text-section font-semibold text-[var(--color-text)]">Unit at a glance</h2>
+      <div role="status" aria-label="Reading the work orders" className="ui-skeleton mt-4 h-40 rounded-lg" />
+    </section>
+  );
   const n = squares.length;
   const typedOnly = fromList && squares.every((s) => isTypedItem(s.wo));
   const noun = typedOnly ? (n === 1 ? "job" : "jobs") : (n === 1 ? "work order" : "work orders");
@@ -247,7 +258,7 @@ export default function UnitGlance({ orgId, projectId, steps, canManage }: {
     // The add form is in the Scope part: that part first, then the form.
     const addWork = () => showPlanPart("scope", () => {
       const box = document.getElementById("add-work");
-      if (box) { box.scrollIntoView({ behavior: "smooth", block: "center" }); box.querySelector<HTMLInputElement>("input, textarea")?.focus(); }
+      if (box) { scrollToEl(box, "center"); box.querySelector<HTMLInputElement>("input, textarea")?.focus(); }
       else requestSetup();
     });
     return (

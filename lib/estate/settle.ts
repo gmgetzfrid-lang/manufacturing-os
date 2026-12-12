@@ -14,6 +14,7 @@
 // and neither is anything the run did not look at. Pure.
 
 import { byPerson, strongestEdge } from "./ids";
+import { QUIET_SKIP } from "./reach";
 import type { ProposedEdge } from "./resolver";
 
 export interface StoredEdge {
@@ -39,8 +40,9 @@ export interface SettlePlan {
 const SETTLED = new Set(["belongs_to_unit"]);
 
 /** `resolved`: the node ids this run worked out again. `gone`: node ids of
- *  folders and files that no longer exist. */
-export function settleStored(stored: StoredEdge[], proposals: ProposedEdge[], resolved: ReadonlySet<string>, gone: ReadonlySet<string> = new Set()): SettlePlan {
+ *  folders and files that no longer exist. `quiet`: node ids this run
+ *  worked out that a person has set to Whole site or For comparison. */
+export function settleStored(stored: StoredEdge[], proposals: ProposedEdge[], resolved: ReadonlySet<string>, gone: ReadonlySet<string> = new Set(), quiet: ReadonlySet<string> = new Set()): SettlePlan {
   const now = new Map<string, ProposedEdge>();
   for (const p of proposals) {
     const k = `${p.a}|${p.b}|${p.type}`;
@@ -60,6 +62,12 @@ export function settleStored(stored: StoredEdge[], proposals: ProposedEdge[], re
       else if (from && resolved.has(from) && !now.has(`${e.a}|${e.b}|${e.type}`)) plan.remove.push(e.id);
       continue;
     }
+    // A person set this folder or file to Whole site or For comparison:
+    // the unit and equipment ties the machine made for it before go too
+    // (it makes no new ones: lib/estate/reach dropQuietTies). Never on a
+    // guess from the library's name: tags taken off on a wrong guess
+    // would not come back by themselves.
+    if (quiet.has(e.a) && QUIET_SKIP.has(e.type)) { plan.remove.push(e.id); continue; }
     if (!SETTLED.has(e.type) || !resolved.has(e.a)) continue;
     const p = now.get(`${e.a}|${e.b}|${e.type}`);
     if (!p) { plan.remove.push(e.id); continue; }

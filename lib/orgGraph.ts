@@ -19,10 +19,11 @@
 
 import { supabase } from "@/lib/supabase";
 import { folderUnitsFrom } from "@/lib/estate/settle";
-import { loadCodebook } from "@/lib/codebook";
+import { loadCodebook, type Codebook } from "@/lib/codebook";
 import { fetchAllRows } from "@/lib/fetchAllRows";
+import { forgetLoad } from "@/lib/warmLoads";
 import { assetHref } from "@/lib/equipmentIdentity";
-import { docReach, reachSource, quietReach, rulesOver, COVERS, COMPARES, type Reach, type AppliesRule } from "@/lib/estate/reach";
+import { docReach, folderReach, reachSource, quietReach, rulesOver, indexRules, liveRules, livePairs, COVERS, COMPARES, type Reach, type AppliesRule } from "@/lib/estate/reach";
 import { settingsFromRows } from "@/lib/estate/reachClient";
 import { byPerson } from "@/lib/estate/ids";
 import { shownRevision } from "@/lib/revisionShown";
@@ -103,6 +104,9 @@ export interface OrgGraph {
   edges: GraphEdge[];
   /** Human-readable notes about anything that was capped. */
   truncations: string[];
+  /** A read behind this graph failed (said in `truncations`): it is shown,
+   *  but not kept as the site's map (loadSiteGraph). */
+  partial?: boolean;
   /** Every library's folders, so the map draws a library the way the
    *  library itself is filed (owner, Dec 8: "its not showing all and
    *  showing some children as roots"). */
@@ -111,6 +115,9 @@ export interface OrgGraph {
   rules?: AppliesRule[];
   /** Another facility's document paired with ours on the same topic. */
   compares?: Array<{ theirs: string; ours: string }>;
+  /** The site's codebook as this graph read it (null when that read
+   *  failed), so a screen that has the graph doesn't read it again. */
+  codebook?: Codebook | null;
 }
 
 const DOC_CAP = 6000;
@@ -165,6 +172,46 @@ async function pageRows<T>(
   return { rows, capped: true };
 }
 
+/** A link kept in estate_edges, as the graph reads it. */
+type EstRow = { a: string; b: string; type: string; summary?: string | null; origin?: string | null };
+const ESTATE_CAP = 50_000;
+/** The database saying a table or a column isn't there yet (an org that
+ *  never ran that update): nothing to read, and nothing to say. */
+const notThereYet = (msg: string) => /does not exist|schema cache|could not find/i.test(msg);
+
+/** Declared and resolved links (estate_edges), every row, not the first
+ *  1,000. Optional: a database without the table gives none. A read that
+ *  fails for another reason is tried once more, then reported (`failed`),
+ *  so the map never shows fewer links without a word. */
+async function readEstateEdges(orgId: string): Promise<{ rows: EstRow[]; failed: boolean; capped: boolean }> {
+  const read = async (): Promise<{ rows: EstRow[]; error: string | null }> => {
+    try {
+      return await fetchAllRows<EstRow>((from, to) => supabase.from("estate_edges").select("a, b, type, summary, origin").eq("org_id", orgId).eq("status", "applied")
+        .in("type", ["project_scope", "in_project", "belongs_to_unit", "about_asset", "tagged_to", "applies_to", COVERS, COMPARES]).order("id").range(from, to), ESTATE_CAP);
+    } catch (e) {
+      return { rows: [], error: e instanceof Error ? e.message : String(e) };
+    }
+  };
+  let r = await read();
+  if (r.error && !notThereYet(r.error)) r = await read();
+  if (r.error) return { rows: [], failed: !notThereYet(r.error), capped: false };
+  return { rows: r.rows, failed: false, capped: r.rows.length >= ESTATE_CAP };
+}
+
+/** A finding kept at a close-out review, as the graph draws it. */
+type FindingRow = { id: string; project_id: string; kind: string; body: string; next_time: string | null; asset_id: string | null; asset_tag: string | null; unit_code: string | null; applies_to: string };
+
+/** Findings kept at close-out reviews (project_findings, 20261115).
+ *  Optional: none before that update, and none when the read fails. */
+async function readFindings(orgId: string): Promise<FindingRow[]> {
+  try {
+    const { rows, error } = await fetchAllRows<FindingRow>((from, to) => supabase.from("project_findings")
+      .select("id, project_id, kind, body, next_time, asset_id, asset_tag, unit_code, applies_to")
+      .eq("org_id", orgId).eq("status", "kept").order("found_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>);
+    return error ? [] : rows;
+  } catch { return []; }
+}
+
 export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
   const truncations: string[] = [];
 
@@ -172,6 +219,7 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     codebook,
     unitsRes, plantsRes, libsRes, projectsRes, docsRes, assetsRes,
     docAssets, projectDocs, related, supersessions, mentions, flows, plotPlansRes, kdocMirrors, foldersRes,
+    estateRead, findings,
   ] = await Promise.all([
     loadCodebook(orgId).catch(() => null),
     supabase.from("units").select("id, name, code, plant_id").eq("org_id", orgId).eq("archived", false),
@@ -226,6 +274,10 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
       // A database without the hand-order or trash columns yet: by name.
       return r.error ? read("id, name, parent_id, library_id") : r;
     })(),
+    // The links and the findings need only the workspace: read with the
+    // rest, not one after the other once these are back.
+    readEstateEdges(orgId),
+    readFindings(orgId),
   ]);
 
   // Documents and libraries are the core — a real error there is fatal. The
@@ -376,13 +428,12 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
   // crude unit because its folder is, not only when a person set unit_id.
   // A pre-20261020 org contributes nothing.
   // Every row, not the first 1,000 (there are more than that).
-  type EstRow = { a: string; b: string; type: string; summary?: string | null; origin?: string | null };
-  let estate: EstRow[] = [];
-  try {
-    const r = await fetchAllRows<EstRow>((from, to) => supabase.from("estate_edges").select("a, b, type, summary, origin").eq("org_id", orgId).eq("status", "applied")
-      .in("type", ["project_scope", "in_project", "belongs_to_unit", "about_asset", "tagged_to", "applies_to", COVERS, COMPARES]).order("id").range(from, to), 50_000);
-    if (!r.error) estate = r.rows;
-  } catch { /* estate edges are optional */ }
+  // Read with the others above (readEstateEdges), not after them.
+  const estate = estateRead.rows;
+  // The map never shows fewer links without saying so. First in the list:
+  // it is the one to act on.
+  if (estateRead.failed) truncations.unshift("Some links could not be read. Reload the page to try again.");
+  if (estateRead.capped) truncations.push(`Showing the first ${ESTATE_CAP.toLocaleString("en-US")} links.`);
 
   // ── What each document covers (lib/estate/reach) ───────────────────────
   // A code, a standard or a safety document covers the whole site; another
@@ -395,17 +446,34 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
   const libName = new Map(libs.map((l) => [l.id, l.name]));
   const folderName = new Map(folders.map((f) => [f.id, f.name]));
   const reachWorld = { libraries: libName, folderParent: new Map(folders.map((f) => [f.id, f.parentId])), settings: reachSet.settings };
+  // A rule or a pair counts only while what it hangs on still covers what
+  // it did when it was made (lib/estate/reach liveRules, livePairs): a
+  // section moved to For comparison, or under a library that was, keeps
+  // its rows in the database but must not go on governing.
+  const folderLib = new Map(folders.map((f) => [f.id, f.libraryId]));
+  const docAt = new Map(docs.map((d) => [d.id, d]));
+  const reachOf = (subject: string): Reach | null => {
+    if (subject.startsWith("lib:")) return folderReach(reachWorld, null, subject.slice(4)).reach;
+    if (subject.startsWith("folder:")) { const lib = folderLib.get(subject.slice(7)); return lib ? folderReach(reachWorld, subject.slice(7), lib).reach : null; }
+    if (subject.startsWith("doc:")) { const d = docAt.get(subject.slice(4)); return d ? docReach(reachWorld, { id: d.id, libraryId: d.library_id, folderId: d.collection_id }).reach : null; }
+    return null;
+  };
+  const rules = liveRules(reachSet.rules, reachOf);
+  const compares = livePairs(reachSet.compares, reachOf);
+  // Indexed once, not again for each document.
+  const rulesBy = indexRules(rules);
   const quiet = new Set<string>();
   for (const d of docs) {
     const n = nodes.get(`doc:${d.id}`);
     if (!n) continue;
     const r = docReach(reachWorld, { id: d.id, libraryId: d.library_id, folderId: d.collection_id });
-    const governs = rulesOver(reachWorld, reachSet.rules, { docId: d.id, folderId: d.collection_id, libraryId: d.library_id });
+    // Only a document that itself covers the whole site governs anything.
+    const governs = r.reach !== "site" ? [] : rulesOver(reachWorld, rulesBy, { docId: d.id, folderId: d.collection_id, libraryId: d.library_id });
     n.meta = { ...n.meta, reach: r.reach, reachWhy: reachSource(r, { folder: (id) => folderName.get(id), library: (id) => libName.get(id) }), ...(governs.length ? { governs } : {}) };
     if (quietReach(r.reach)) quiet.add(n.id);
   }
   const machineTie = (a: string, b: string, origin?: string | null) => (quiet.has(a) || quiet.has(b)) && !byPerson(origin);
-  for (const c of reachSet.compares) addEdge(c.theirs, c.ours, "related", `${L(c.theirs)} (another facility's) is compared with our ${L(c.ours)}`);
+  for (const c of compares) addEdge(c.theirs, c.ours, "related", `${L(c.theirs)} (another facility's) is compared with our ${L(c.ours)}`);
 
   try {
     const parentOf = new Map<string, string | null>();
@@ -519,15 +587,13 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
   // job taught, tied to its equipment (by id, else by tag within its unit),
   // its unit, and the project it came from. None before that update.
   try {
-    const { rows: fr, error: fe } = await fetchAllRows<Record<string, unknown>>((from, to) => supabase.from("project_findings")
-      .select("id, project_id, kind, body, next_time, asset_id, asset_tag, unit_code, applies_to")
-      .eq("org_id", orgId).eq("status", "kept").order("found_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>);
-    if (!fe) {
+    // Read with the others above (readFindings), not after them.
+    if (findings.length) {
       const KIND: Record<string, string> = { problem: "Problem", lesson: "Lesson", material: "Material", missed_scope: "Missed scope" };
       const tagKeyOf = (t: string | null | undefined) => (t ?? "").replace(/\s*\(.*$/, "").toLowerCase().replace(/[^a-z0-9]/g, "");
       const byTag = new Map<string, AssetRowLite[]>();
       for (const a of assets) { const k = tagKeyOf(a.tag); if (k) byTag.set(k, [...(byTag.get(k) ?? []), a]); }
-      for (const f of fr as unknown as Array<{ id: string; project_id: string; kind: string; body: string; next_time: string | null; asset_id: string | null; asset_tag: string | null; unit_code: string | null; applies_to: string }>) {
+      for (const f of findings) {
         const id = `finding:${f.id}`;
         const body = f.body.length > 70 ? `${f.body.slice(0, 67)}…` : f.body;
         nodes.set(id, {
@@ -557,5 +623,17 @@ export async function buildOrgGraph(orgId: string): Promise<OrgGraph> {
     }
   }
 
-  return { nodes: [...nodes.values()], edges, truncations, folders, rules: reachSet.rules, compares: reachSet.compares };
+  return { nodes: [...nodes.values()], edges, truncations, codebook, folders, rules, compares, ...(estateRead.failed ? { partial: true } : {}) };
+}
+
+/** The key Home's map and the full map share the graph read under. */
+export const siteGraphKey = (orgId: string) => `site-map:${orgId}`;
+
+/** buildOrgGraph for the two maps' shared, kept read. A graph whose links
+ *  could not be read is not kept: the next visit reads again, not the same
+ *  short map for 10 minutes. */
+export async function loadSiteGraph(orgId: string): Promise<OrgGraph> {
+  const g = await buildOrgGraph(orgId);
+  if (g.partial) forgetLoad(siteGraphKey(orgId));
+  return g;
 }

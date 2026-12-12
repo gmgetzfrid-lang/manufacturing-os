@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import { Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { lastLoaded, keepLoaded } from "@/lib/warmLoads";
+import { roomLastTime, keepRoom } from "@/lib/roomLastTime";
 import { docRecordFromRow, DOC_LIST_COLUMNS } from "@/lib/docRecord";
 import { canPublishOnLibrary } from "@/lib/permissions";
 import { getMyTeamIds } from "@/lib/teams";
@@ -52,6 +53,14 @@ export default function CheckedOutToYou({ orgId, uid, userEmail, role, libraryAc
   const [flow, setFlow] = useState<{ doc: DocumentRecord; canPublish: boolean; folderPath: string[] } | null>(null);
   const teams = useRef<Promise<string[]> | null>(null);
 
+  // The room this section took last time on this device (lib/roomLastTime),
+  // held while the first read is out: it sits above the libraries, and on
+  // a fresh page load it used to land late and push them down the screen.
+  const roomKey = `docs-out:${orgId}:${uid}`;
+  const [held] = useState(() => roomLastTime(roomKey)?.out ?? 0);
+  const [read, setRead] = useState(false);
+  const box = useRef<HTMLElement | null>(null);
+
   const shownRows = useRef(rows);
   useEffect(() => { shownRows.current = rows; }, [rows]);
   const load = useCallback(async () => {
@@ -65,7 +74,16 @@ export default function CheckedOutToYou({ orgId, uid, userEmail, role, libraryAc
       setLeaving(new Set(gone.map((g) => g.sessionId)));
       window.setTimeout(() => { setLeaving(new Set()); setRows(next); }, 220);
     } catch { /* quiet: the section just doesn't show */ }
+    finally { setRead(true); }
   }, [orgId, uid, key]);
+
+  // Once read, the room it takes now is kept for next time (none when
+  // nothing is checked out). Not while rows fold away, and not after a
+  // read that failed with nothing to show (rows still null).
+  useEffect(() => {
+    if (!read || !rows || leaving.size > 0) return;
+    keepRoom(roomKey, { out: rows.length ? box.current?.offsetHeight ?? 0 : 0 });
+  }, [read, rows, leaving, roomKey]);
 
   useEffect(() => { void load(); }, [load, refreshKey]);
 
@@ -97,11 +115,15 @@ export default function CheckedOutToYou({ orgId, uid, userEmail, role, libraryAc
     }
   };
 
-  if (!rows || rows.length === 0) return null;
+  if (!rows || rows.length === 0) {
+    // Still reading, and it took room last time: the same room, as an outline.
+    if (!read && held > 0) return <div aria-hidden className="ui-skeleton rounded-xl" style={{ height: held }} />;
+    return null;
+  }
 
   const shown = rows.slice(0, SHOWN);
   return (
-    <section aria-labelledby="docs-out-h">
+    <section ref={box} aria-labelledby="docs-out-h">
       <h2 id="docs-out-h" className="flex items-baseline gap-2 mb-3 font-display text-section leading-tight font-semibold text-[var(--color-heading)]">
         Checked out to you
         {rows.length > 1 && <span className="font-sans text-body font-normal tabular-nums text-[var(--color-text-muted)]">{rows.length}</span>}

@@ -150,13 +150,12 @@ export async function listLibraryFoldersOnce(libraryId: string): Promise<PickerF
   // select("*") + client-side deleted filter, deliberately: naming deleted_at
   // in the column list would 42703 on a DB that hasn't run 20261011 yet,
   // while "*" degrades gracefully (no column → nothing filtered).
-  const { data, error } = await supabase
-    .from(TABLE)
-    .select("*")
-    .eq("library_id", libraryId)
-    .order("name", { ascending: true });
-  if (error) throw new Error(error.message);
-  return ((data as Array<{ id: string; name: string; parent_id: string | null; path_names: unknown; sort_order?: number | null; deleted_at?: string | null }>) ?? [])
+  // Every folder, paged: one request stops at 1,000 rows and says nothing,
+  // and the pickers then miss the rest.
+  const { rows, error } = await fetchAllRows<{ id: string; name: string; parent_id: string | null; path_names: unknown; sort_order?: number | null; deleted_at?: string | null }>((from, to) =>
+    supabase.from(TABLE).select("*").eq("library_id", libraryId).order("id").range(from, to), 20_000);
+  if (error) throw new Error(error);
+  return rows
     .filter((r) => !r.deleted_at)
     .sort((a, b) => compareFolders({ name: a.name, sortOrder: a.sort_order }, { name: b.name, sortOrder: b.sort_order }))
     .map((r) => ({

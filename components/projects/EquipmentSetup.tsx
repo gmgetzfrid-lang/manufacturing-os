@@ -19,8 +19,8 @@ import { useRole } from "@/components/providers/RoleContext";
 import type { Milestone } from "@/types/schema";
 import { tagKey, registryTagKey } from "@/lib/findings";
 import {
-  loadProjectEquipment, matchWorkOrders, setupOrders, undecided, withEquipment, setProjectUnitOn, setWorkOrderEquipment, pruneEquipmentLinks,
-  addToRegistry, moveToUnit, requestEquipment, unitName, EQUIPMENT_CHANGED, type ProjectEquipmentData, type RegistryAsset, type WorkOrderMatch, type SavedHere, type UnitChoice,
+  matchWorkOrders, setupOrders, undecided, withEquipment, setProjectUnitOn, setWorkOrderEquipment, pruneEquipmentLinks,
+  addToRegistry, moveToUnit, requestEquipment, unitName, EQUIPMENT_CHANGED, type ProjectEquipmentData, type RegistryAsset, type WorkOrderMatch, type UnitChoice,
   drawnNamesForId, renameEquipment, type DrawnName,
 } from "@/lib/projectEquipment";
 import { typeLabel, fromWords, type WoClass } from "@/lib/woClass";

@@ -1100,14 +1100,32 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     //    documents still decide; the answer shows which notes it was given.
     const askedTerms = keyTerms(question);
     const teachings: Array<{ id: string; text: string; question: string }> = [];
-    if (!evalMode && askedTerms.length > 0) try {
-      const { data: taughtRows } = await supabaseAdmin
-        .from("knowledge_questions")
-        .select("id, question, feedback_note")
-        .eq("library_id", libraryId).eq("rating", -1).not("feedback_note", "is", null)
-        .textSearch("question", orQuery(askedTerms), { type: "websearch", config: "english" })
-        .order("rated_at", { ascending: false })
-        .limit(25);
+    // The corrections search and the proven-ground search below look in the
+    // same table and neither needs the other's answer: both start now, so
+    // the ask waits for the slower one, not for the two in a row. They stay
+    // two queries (different filters and limits: one merged query could
+    // starve one kind), and each keeps its own catch for an older database.
+    const pastAsks = !evalMode && askedTerms.length > 0;
+    const never = Promise.resolve(null);
+    const taughtAsk: Promise<unknown[] | null> = !pastAsks ? never : Promise.resolve().then(async () => (await supabaseAdmin
+      .from("knowledge_questions")
+      .select("id, question, feedback_note")
+      .eq("library_id", libraryId).eq("rating", -1).not("feedback_note", "is", null)
+      .textSearch("question", orQuery(askedTerms), { type: "websearch", config: "english" })
+      .order("rated_at", { ascending: false })
+      .limit(25)).data as unknown[] | null);
+    const provenAsk: Promise<unknown[] | null> = !pastAsks ? never : Promise.resolve().then(async () => (await supabaseAdmin
+      .from("knowledge_questions")
+      .select("question, citations")
+      .eq("library_id", libraryId).eq("rating", 1)
+      .textSearch("question", orQuery(askedTerms), { type: "websearch", config: "english" })
+      .order("created_at", { ascending: false })
+      .limit(25)).data as unknown[] | null);
+    // A search that fails on its own must not surface as an unhandled
+    // rejection while the other is being read.
+    taughtAsk.catch(() => {}); provenAsk.catch(() => {});
+    if (pastAsks) try {
+      const taughtRows = await taughtAsk;
       for (const r of similarRows(question, (taughtRows ?? []) as Array<{ id: string; question: string; feedback_note: string | null }>, 3)) {
         const text = (r.feedback_note ?? "").trim();
         if (text) teachings.push({ id: r.id, text: text.slice(0, 600), question: r.question.slice(0, 200) });
@@ -1122,15 +1140,9 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     //    "Similar" is shared key words (lib/ask/askedBefore): searching
     //    with the whole question needed every word to match, so a question
     //    asked a little differently never found the confirmed answer.
-    if (!evalMode && askedTerms.length > 0) try {
+    if (pastAsks) try {
       const provenStart = reserved.length;
-      const { data: provenRows } = await supabaseAdmin
-        .from("knowledge_questions")
-        .select("question, citations")
-        .eq("library_id", libraryId).eq("rating", 1)
-        .textSearch("question", orQuery(askedTerms), { type: "websearch", config: "english" })
-        .order("created_at", { ascending: false })
-        .limit(25);
+      const provenRows = await provenAsk;
       const proven = similarRows(question, (provenRows ?? []) as Array<{ question: string; citations: Array<{ documentId?: string; page?: number }> | null }>, 2);
       const pairs: Array<{ documentId: string; page: number }> = [];
       for (const row of proven) {
@@ -1142,11 +1154,13 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       }
       if (pairs.length > 0) {
         const have = new Set(chunks.map((c) => c.id));
-        for (const p of pairs.slice(0, 6)) {
-          const { data: pc } = await supabaseAdmin
-            .from("knowledge_chunks").select("id, document_id, page, content, section")
-            .eq("org_id", orgId).eq("document_id", p.documentId).eq("page", p.page)
-            .limit(2);
+        // The pages are read together and added in the order they were
+        // cited, so the seats (and the proof numbers) come out the same.
+        const pages = await Promise.all(pairs.slice(0, 6).map(async (p) => (await supabaseAdmin
+          .from("knowledge_chunks").select("id, document_id, page, content, section")
+          .eq("org_id", orgId).eq("document_id", p.documentId).eq("page", p.page)
+          .limit(2)).data));
+        for (const pc of pages) {
           for (const c of (pc ?? []) as RetrievedChunk[]) {
             if (have.has(c.id)) continue;
             have.add(c.id);
@@ -2558,34 +2572,51 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
           const { data, error } = await supabaseAdmin.rpc("knowledge_search_document", { p_org: orgId, p_document: d.id, p_query: q, p_limit: limit });
           return !error && Array.isArray(data) ? data as RetrievedChunk[] : [];
         };
+        // The person may be reading the draft by now, so the lookups all
+        // run together: this round takes as long as its slowest search, not
+        // the sum of them. What they found is added in the old order, so
+        // the passages keep the same numbers.
         // 1. Unread documents the draft pointed to.
-        for (const d of unread) {
-          const rows: RetrievedChunk[] = [];
-          for (const q of [...queries.slice(0, 3), question]) {
-            rows.push(...(await searchDoc(d, q, 4)).filter((c) => !rows.some((r) => r.id === c.id)));
-            if (rows.length >= 5) break;
-          }
-          docName.set(d.id, d.name);
-          add(rows, d, 5);
-          chased.push(d.name.split(" — ")[0]);
-        }
         // 2. Each "to settle" item: inside the documents it names, then the
         //    whole library (keyword + meaning).
-        for (const item of items) {
-          const q = keywordsOf(item);
-          if (!q) continue;
-          for (const d of docsNamedIn(item, 2)) {
-            docName.set(d.id, d.name);
-            const inDoc = keywordsOf(item.replace(new RegExp(`\\b${d.name.split(" — ")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi"), " "), d.name, 5);
-            let rows = inDoc ? await searchDoc(d, inDoc, 4) : [];
-            if (rows.length === 0 && inDoc) rows = await searchDoc(d, loosened(inDoc), 4);
-            add(rows, d, 3);
-          }
-          const flat = (await runSearches([q])).flat() as RetrievedChunk[];
-          add(flat, null, 3);
-          add(await runSemantic([item.slice(0, 300)]), null, 2);
+        const [unreadRows, looked] = await Promise.all([
+          Promise.all(unread.map(async (d) => {
+            const rows: RetrievedChunk[] = [];
+            for (const q of [...queries.slice(0, 3), question]) {
+              rows.push(...(await searchDoc(d, q, 4)).filter((c) => !rows.some((r) => r.id === c.id)));
+              if (rows.length >= 5) break;
+            }
+            return rows;
+          })),
+          Promise.all(items.map(async (item) => {
+            const q = keywordsOf(item);
+            if (!q) return null;
+            const [inDocs, flat, meant] = await Promise.all([
+              Promise.all(docsNamedIn(item, 2).map(async (d) => {
+                const inDoc = keywordsOf(item.replace(new RegExp(`\\b${d.name.split(" — ")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi"), " "), d.name, 5);
+                let rows = inDoc ? await searchDoc(d, inDoc, 4) : [];
+                if (rows.length === 0 && inDoc) rows = await searchDoc(d, loosened(inDoc), 4);
+                return { d, rows };
+              })),
+              runSearches([q]).then((r) => r.flat() as RetrievedChunk[]),
+              runSemantic([item.slice(0, 300)]),
+            ]);
+            return { inDocs, flat, meant };
+          })),
+        ]);
+        unread.forEach((d, i) => {
+          docName.set(d.id, d.name);
+          add(unreadRows[i], d, 5);
+          chased.push(d.name.split(" — ")[0]);
+        });
+        items.forEach((item, i) => {
+          const got = looked[i];
+          if (!got) return;
+          for (const { d, rows } of got.inDocs) { docName.set(d.id, d.name); add(rows, d, 3); }
+          add(got.flat, null, 3);
+          add(got.meant, null, 2);
           chased.push(item.replace(/\*\*/g, "").split(" — ")[0].slice(0, 80));
-        }
+        });
         if (chunks.length >= firstNew) {
           // Names for documents first seen here.
           const missingNames = [...new Set(chunks.slice(firstNew - 1).map((c) => c.document_id))].filter((id) => !docName.has(id));
@@ -2984,6 +3015,9 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
     // How full the model's context window was on the final round, and what
     // filled it: the real total from the provider, split by estimate.
     const contextUsed = answerOut.usage.contextTokens ?? 0;
+    // How each file really reached the model, now that the answer is in
+    // (the model may have refused the whole files along the way).
+    const fileReport = att ? att.report(readWhole) : [];
     const context = contextUsed > 0 ? (() => {
       const pic = limits.maxTokens;
       const est = {
@@ -3002,6 +3036,7 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
         used: contextUsed, limit: contextWindowOf(model),
         parts: { files: part(est.files), library: part(est.library), instructions: part(est.instructions), conversation: part(est.conversation) },
         filesWhole: readWhole,
+        ...(fileReport.some((r) => r.cut) ? { filesCut: true } : {}),
       };
     })() : null;
 
@@ -3009,7 +3044,11 @@ async function runKnowledgeAsk(input: AskHandlerInput, trace: AskTrace): Promise
       answer, citations, provider, model, mode: "library", missingDocs, partialDocs, questionId, budget: budget(),
       ...(context ? { context } : {}),
       ...(teachings.length > 0 ? { teachings: teachings.map((t) => ({ id: t.id, text: t.text })) } : {}),
-      ...(att && att.files.length > 0 ? { filesRead: att.files.map((f) => ({ name: f.name, kind: f.kind, pages: f.pages, textPages: f.textPages, formFields: f.formFields, whole: f.whole, carried: f.carried, ...(f.note ? { note: f.note } : {}) })) } : {}),
+      ...(att && att.files.length > 0 ? { filesRead: att.files.map((f, i) => ({
+        name: f.name, kind: f.kind, pages: f.pages, textPages: f.textPages, formFields: f.formFields,
+        whole: fileReport[i]?.whole ?? false, carried: f.carried,
+        ...(f.note ? { note: f.note } : {}), ...(fileReport[i]?.cut ? { cut: fileReport[i].cut } : {}),
+      })) } : {}),
       ...(meta.answeringFor.length > 0 ? { answeringFor: meta.answeringFor } : {}),
       ...(meta.goal ? { goal: meta.goal } : {}),
       knowledgeSource: webOn ? "documents_and_web" : "documents",

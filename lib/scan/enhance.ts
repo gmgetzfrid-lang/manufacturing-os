@@ -3,6 +3,7 @@
 // the pixel loops, nothing allocated per pixel.
 
 import { type Quad, homography } from "./geometry";
+import { boxMean } from "./pixels";
 
 export type ImageDataLike = { data: Uint8ClampedArray; width: number; height: number };
 
@@ -59,7 +60,7 @@ export function toDocument(img: ImageDataLike): ImageDataLike {
   // shadow falls; ink is well under. Grain from the shadows taken out,
   // desk showing at the rim set to paper, sharpened a touch, then kept as
   // ratio x 200 in a byte.
-  const clean = quietGrain(ratioOf(data, w, h, light, -1), w, h, light);
+  const clean = quietGrain(ratioOf(data, w, h, light), w, h, light);
   rimOf(clean, w, h);
   const y = sharpenRatio(clean, w, h);
   const RATIO = 200;
@@ -103,13 +104,17 @@ export function toColor(img: ImageDataLike): ImageDataLike {
   const { data, width: w, height: h } = img;
   const n = w * h;
   const light = lightField(img);
-  const [yr, cr, cg, cb] = ratiosAll(data, w, h, light);
+  // Only the brightness is kept as a full-size plane. Each color over its
+  // light is worked out pixel by pixel where it is used, from the same
+  // row-blended light: three more planes this size are too much for a phone.
+  const rows = lightRows(w, light);
+  const yr = brightnessOver(data, w, h, rows);
   // Grain lifted with the shadows is smoothed out of the brightness first;
   // the change reaches each color through `lift` below.
   const clean = quietGrain(yr, w, h, light);
   const rim = rimOf(clean, w, h);
   const ys = sharpenRatio(clean, w, h);
-  const floor = colorNoise(yr, cr, cg, cb, w, h, light);
+  const floor = colorNoise(yr, data, w, h, light, rows);
 
   const hist = new Uint32Array(256);
   for (let i = 0; i < n; i += 4) { const v = Math.round(ys[i] * 200); hist[v > 255 ? 255 : v < 0 ? 0 : v]++; }
@@ -126,14 +131,24 @@ export function toColor(img: ImageDataLike): ImageDataLike {
   const { gw, gh, f } = light;
   const cellX = new Int32Array(w);
   for (let x = 0; x < w; x++) cellX[x] = Math.min(gw - 1, (x / f) | 0);
+  const { row: lrow, x0: lx0, x1: lx1, fx: lfx } = rows;
   for (let yy = 0, i = 0, p = 0; yy < h; yy++) {
+    rows.at(yy);
     const row = Math.min(gh - 1, (yy / f) | 0) * gw;
     for (let x = 0; x < w; x++, i++, p += 4) {
       // The grain cleanup and sharpening are worked out on brightness and
       // added to each color.
       const y = yr[i];
       const lift = ys[i] - y;
-      let dr = cr[i] - y, dg = cg[i] - y, db = cb[i] - y;
+      // Each color over its light, rounded as when it was kept in a plane.
+      const ga = lx0[x], gb = lx1[x], gf = lfx[x];
+      let l1 = lrow[ga + 1] + (lrow[gb + 1] - lrow[ga + 1]) * gf;
+      let l2 = lrow[ga + 2] + (lrow[gb + 2] - lrow[ga + 2]) * gf;
+      let l3 = lrow[ga + 3] + (lrow[gb + 3] - lrow[ga + 3]) * gf;
+      if (l1 < 4) l1 = 4;
+      if (l2 < 4) l2 = 4;
+      if (l3 < 4) l3 = 4;
+      let dr = Math.fround(data[p] / l1) - y, dg = Math.fround(data[p + 1] / l2) - y, db = Math.fround(data[p + 2] / l3) - y;
       if (rim && rim[i]) dr = dg = db = 0;
       // Color no stronger than the shadow's color noise goes; real color
       // (a stamp, ink, highlighter) is far stronger and stays.
@@ -158,6 +173,59 @@ export function toColor(img: ImageDataLike): ImageDataLike {
   return { data: out, width: w, height: h };
 }
 
+/** As shot, for a page that is a picture (a photo, or a datasheet with
+ *  pictures on it): the light's color evened out and a mild stretch from
+ *  the darkest part to the brightest, each color through one table. No
+ *  light is divided out, so the smooth tones inside a picture stay as
+ *  they were. */
+export function toPhoto(img: ImageDataLike): ImageDataLike {
+  const { data, width: w, height: h } = img;
+  const n = w * h;
+  // Every 4th pixel is plenty for averages and percentiles.
+  let sr = 0, sg = 0, sb = 0;
+  for (let p = 0; p < data.length; p += 16) {
+    const r = data[p], g = data[p + 1], b = data[p + 2];
+    const l = (r * 77 + g * 150 + b * 29) >> 8;
+    if (l < 24 || l > 250) continue; // ink and blown highlights say nothing about the light
+    sr += r; sg += g; sb += b;
+  }
+  let kr = 1, kg = 1, kb = 1;
+  if (sr > 0 && sg > 0 && sb > 0) {
+    const m = (sr + sg + sb) / 3;
+    // Capped, so a page that really is colored doesn't swing too far.
+    kr = Math.min(1.4, Math.max(0.7, m / sr));
+    kg = Math.min(1.4, Math.max(0.7, m / sg));
+    kb = Math.min(1.4, Math.max(0.7, m / sb));
+  }
+
+  const hist = new Uint32Array(256);
+  let count = 0;
+  for (let p = 0; p < data.length; p += 16) {
+    const l = Math.round(0.299 * data[p] * kr + 0.587 * data[p + 1] * kg + 0.114 * data[p + 2] * kb);
+    hist[l > 255 ? 255 : l]++;
+    count++;
+  }
+  let lo = Math.min(48, percentile(hist, count, 0.005));
+  let hi = Math.max(170, percentile(hist, count, 0.995));
+  if (hi - lo < 32) { lo = 0; hi = 255; }
+  const span = 255 / (hi - lo);
+
+  const lr = new Uint8ClampedArray(256), lg = new Uint8ClampedArray(256), lb = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) {
+    lr[v] = (v * kr - lo) * span;
+    lg[v] = (v * kg - lo) * span;
+    lb[v] = (v * kb - lo) * span;
+  }
+  const out = new Uint8ClampedArray(n * 4);
+  for (let p = 0; p < out.length; p += 4) {
+    out[p] = lr[data[p]];
+    out[p + 1] = lg[data[p + 1]];
+    out[p + 2] = lb[data[p + 2]];
+    out[p + 3] = 255;
+  }
+  return { data: out, width: w, height: h };
+}
+
 // ── the light on the page ────────────────────────────────────────────
 
 /** How much light falls on each part of the page, as brightness on a
@@ -173,7 +241,14 @@ export function toColor(img: ImageDataLike): ImageDataLike {
  *       happens within a couple of cells while the brightness on either
  *       side is level: that's print, so the light is taken as the same on
  *       both sides;
- *    2. the light is rebuilt from those steps (a least-squares fit, solved
+ *    2. a sharp step can also be light: a hard shadow (a lamp close by),
+ *       or a fold, one panel leaning away from the light. Those are told
+ *       from print by where the darker part ends. Print is closed in by
+ *       paper (a printer leaves a margin). Shade and a folded panel run
+ *       out to the page's border. So a large, even part of the page that
+ *       sharp steps cut off and that reaches the border is paper in a
+ *       different light, and its step counts as light (hardShade);
+ *    3. the light is rebuilt from those steps (a least-squares fit, solved
  *       on a coarser grid), then set so the paper comes out at 1.0.
  *  A shadow is in the light, so it's divided out; a gray box isn't, so
  *  it stays gray. */
@@ -233,8 +308,13 @@ export function lightField(img: ImageDataLike): LightField {
   // 1. Steps read as light, or as print (set to zero).
   const long = 4; // cells each side for the "is it level either side" check
   const gxs = new Float32Array(N), gys = new Float32Array(N);
+  // Which steps are sharp (1): print, or the hard edge of a shadow or a
+  // fold. hardShade tells those apart, below.
+  const sx = new Uint8Array(N), sy = new Uint8Array(N);
+  let sharp = false, sharpN = 0;
   const crisp = (a: Float32Array, i: number, stride: number, at: number, len: number) => {
     // The step from cell i to the next, at position `at` along a line of `len`.
+    sharp = false;
     const g = a[i + stride] - a[i];
     const lo = Math.max(0, at - long), hi = Math.min(len - 1, at + 1 + long);
     const whole = a[i + (hi - at) * stride] - a[i - (at - lo) * stride];
@@ -242,10 +322,15 @@ export function lightField(img: ImageDataLike): LightField {
     const p = at > 0 ? a[i] - a[i - stride] : 0;
     const q = at + 2 < len ? a[i + 2 * stride] - a[i + stride] : 0;
     const near = Math.max(Math.abs(g), Math.abs(g + p), Math.abs(g + q));
-    return near >= 0.65 * Math.abs(whole) && Math.sign(g) === Math.sign(whole) ? 0 : g;
+    sharp = near >= 0.65 * Math.abs(whole) && Math.sign(g) === Math.sign(whole);
+    return g;
   };
-  for (let y = 0; y < gh; y++) for (let x = 0; x < gw - 1; x++) { const i = y * gw + x; gxs[i] = crisp(lg, i, 1, x, gw); }
-  for (let y = 0; y < gh - 1; y++) for (let x = 0; x < gw; x++) { const i = y * gw + x; gys[i] = crisp(lg, i, gw, y, gh); }
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw - 1; x++) { const i = y * gw + x; gxs[i] = crisp(lg, i, 1, x, gw); if (sharp) { sx[i] = 1; sharpN++; } }
+  for (let y = 0; y < gh - 1; y++) for (let x = 0; x < gw; x++) { const i = y * gw + x; gys[i] = crisp(lg, i, gw, y, gh); if (sharp) { sy[i] = 1; sharpN++; } }
+  // Sharp steps are print (set to zero: the light is the same both sides),
+  // unless they are the edge of a hard shadow or a fold. `lift` is then how
+  // much dimmer each cell's light is for it (log), put back after the fit.
+  const lift = sharpN ? hardShade(lg, gxs, gys, sx, sy, gw, gh) : null;
 
   // 2. Rebuilt on a grid `c` times coarser (the light is smooth, and it
   // keeps the solve quick on a phone), then brought back up.
@@ -272,7 +357,8 @@ export function lightField(img: ImageDataLike): LightField {
   }
   const start = new Float32Array(cw * ch);
   for (let Y = 0; Y < ch; Y++) for (let X = 0; X < cw; X++) {
-    start[Y * cw + X] = lg[Math.min(gh - 1, Y * c + (c >> 1)) * gw + Math.min(gw - 1, X * c + (c >> 1))];
+    const i = Math.min(gh - 1, Y * c + (c >> 1)) * gw + Math.min(gw - 1, X * c + (c >> 1));
+    start[Y * cw + X] = lg[i] - (lift ? lift[i] : 0);
   }
   const coarse = integrate(cgx, cgy, cw, ch, start);
 
@@ -290,6 +376,13 @@ export function lightField(img: ImageDataLike): LightField {
       L[y * gw + x] = a + (b - a) * ty;
     }
   }
+  if (lift) {
+    // A hard shadow's or a fold's own step goes back in here, at the cell
+    // it happens: the fit above is smooth and would smear it. What the
+    // coarse fit rounded off beside the edge is sharpened first.
+    sharpen(L, gxs, gys, lift, gw, gh);
+    for (let i = 0; i < N; i++) L[i] += lift[i];
+  }
   const hist = new Uint32Array(512);
   for (let i = 0; i < N; i++) { const v = Math.round((lg[i] - L[i]) * 100) + 256; hist[v < 0 ? 0 : v > 511 ? 511 : v]++; }
   const off = (percentile(hist, N, 0.85) - 256) / 100;
@@ -297,6 +390,28 @@ export function lightField(img: ImageDataLike): LightField {
   for (let i = 0; i < N; i++) {
     // The light is never dimmer than the paper's own brightness there.
     level[i] = Math.max(closed[i], Math.exp(L[i] + off));
+  }
+  if (lift) {
+    // Except along a hard edge. There both lights fall inside one cell,
+    // and between two cells the light is blended, so paper just inside
+    // the shade would be read under too bright a light and leave a gray
+    // line down the edge. Paper beside the edge takes the dimmer light:
+    // both sides then come out white. Print there keeps its own.
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+      const i = y * gw + x;
+      let lo = L[i], edge = false;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= gh) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= gw) continue;
+          const j = yy * gw + xx;
+          if (lift[j] !== lift[i]) { edge = true; if (L[j] < lo) lo = L[j]; }
+        }
+      }
+      if (edge && closed[i] >= 0.9 * Math.exp(L[i] + off)) level[i] = Math.exp(lo + off);
+    }
   }
 
   // The light's color: each channel's share of brightness on the paper,
@@ -345,10 +460,246 @@ export function lightField(img: ImageDataLike): LightField {
   return { level, tint, gw, gh, f };
 }
 
-/** Each pixel's brightness (ch = -1) or one channel over the light that
- *  falls on it, read from the light field with bilinear blending. */
-function ratioOf(data: Uint8ClampedArray, w: number, h: number, light: LightField, ch: number): Float32Array {
-  const { level, tint, gw, gh, f } = light;
+/** The most a sharp step may dim the light and still be a shadow (log:
+ *  down to about 30% of the light beside it). Darker than that is print. */
+const SHADE_DEEPEST = 1.2;
+/** How even paper in one light is, cell to cell (log), with its writing
+ *  taken out. A picture is rougher, and is never read as shade. */
+const SHADE_EVEN = 0.03;
+/** A step this big between two cells (log) parts them, sharp by the test
+ *  above or not. Where a shadow's edge meets print, that test sees two
+ *  edges at once and passes neither; where the edge turns soft, it sees
+ *  none. Either way the shade would join the lit paper through the gap.
+ *  Light that only drifts across a page changes far less than this from
+ *  one cell to the next. */
+const SHADE_CUT = 0.012;
+
+/** Tells the hard edge of a shadow or a fold from print, among the sharp
+ *  steps (sx, sy: 1 where the step from a cell to the one on its right,
+ *  or below, is sharp).
+ *
+ *  The sharp steps, and any step too big for drifting light, cut the page
+ *  into parts. A part that is large, even, and reaches the page's border
+ *  is paper in its own light: lit paper, paper in a hard shadow, the far
+ *  panel of a fold. Anything else is print (a gray box, a logo, a thick
+ *  rule, a picture), closed in by the paper it is printed on, and takes
+ *  the light of the paper around it. So does a straight strip right
+ *  across the page (a shaded table row the crop cut through).
+ *
+ *  A step between two parts of paper is light when it is about as deep
+ *  all along their shared edge. Its size comes back as each cell's `lift`
+ *  (log, 0 for the largest part), and only what is left of it stays in
+ *  the steps, so the smooth fit never has to follow a hard edge. Every
+ *  other sharp step is set to zero, as print. Returns null when no hard
+ *  light edge is found: then every sharp step is print, and the page
+ *  comes out exactly as it did before this was added.
+ *
+ *  Known limits: a gray band printed out to the page's edge on three
+ *  sides reads as a folded panel and comes out white; a hard edge whose
+ *  shadow thins to nothing along its length stays gray. */
+function hardShade(lg: Float32Array, gxs: Float32Array, gys: Float32Array, sx: Uint8Array, sy: Uint8Array, gw: number, gh: number): Float32Array | null {
+  const N = gw * gh;
+  const allPrint = () => {
+    for (let i = 0; i < N; i++) { if (sx[i]) gxs[i] = 0; if (sy[i]) gys[i] = 0; }
+    return null;
+  };
+  // The parts: cells joined by steps that are neither sharp nor big.
+  const cutX = new Uint8Array(N), cutY = new Uint8Array(N);
+  for (let i = 0; i < N; i++) {
+    cutX[i] = sx[i] || Math.abs(gxs[i]) > SHADE_CUT ? 1 : 0;
+    cutY[i] = sy[i] || Math.abs(gys[i]) > SHADE_CUT ? 1 : 0;
+  }
+  const part = new Int32Array(N).fill(-1);
+  const area: number[] = [], rim: number[] = [], rough: number[] = [], strip: boolean[] = [];
+  const stack = new Int32Array(N);
+  for (let s = 0; s < N; s++) {
+    if (part[s] >= 0) continue;
+    const k = area.length;
+    let top = 0, a = 0, r = 0, sum = 0, n = 0;
+    let xa = gw, xb = -1, ya = gh, yb = -1;
+    stack[top++] = s; part[s] = k;
+    while (top) {
+      const i = stack[--top];
+      const x = i % gw, y = (i / gw) | 0;
+      a++;
+      if (x < xa) xa = x;
+      if (x > xb) xb = x;
+      if (y < ya) ya = y;
+      if (y > yb) yb = y;
+      if (x === 0 || y === 0 || x === gw - 1 || y === gh - 1) r++;
+      if (x < gw - 1 && !cutX[i]) { sum += Math.abs(gxs[i]); n++; if (part[i + 1] < 0) { part[i + 1] = k; stack[top++] = i + 1; } }
+      if (x > 0 && !cutX[i - 1] && part[i - 1] < 0) { part[i - 1] = k; stack[top++] = i - 1; }
+      if (y < gh - 1 && !cutY[i]) { sum += Math.abs(gys[i]); n++; if (part[i + gw] < 0) { part[i + gw] = k; stack[top++] = i + gw; } }
+      if (y > 0 && !cutY[i - gw] && part[i - gw] < 0) { part[i - gw] = k; stack[top++] = i - gw; }
+    }
+    area.push(a); rim.push(r); rough.push(n ? sum / n : 0);
+    // A straight strip from one side of the page to the other, square to
+    // it, with paper beyond both its long sides: a printed band the crop
+    // cut through (a table's shaded row). A shadow lies at a slant.
+    const full = a >= 0.9 * (xb - xa + 1) * (yb - ya + 1);
+    const across = xa <= 1 && xb >= gw - 2 && ya > 1 && yb < gh - 2;
+    const down = ya <= 1 && yb >= gh - 2 && xa > 1 && xb < gw - 2;
+    strip.push(full && (across || down));
+  }
+  const K = area.length;
+  if (K < 2) return allPrint();
+  // Paper in its own light: large, even, and out to the border.
+  const minArea = Math.max(60, 0.015 * N);
+  const open = new Uint8Array(K);
+  let opens = 0, ref = -1;
+  for (let k = 0; k < K; k++) {
+    if (area[k] >= minArea && rim[k] >= 8 && rough[k] <= SHADE_EVEN && !strip[k]) {
+      open[k] = 1; opens++;
+      if (ref < 0 || area[k] > area[ref]) ref = k;
+    }
+  }
+  if (opens < 2) return allPrint();
+  // The step between each two such parts that meet: the middle of the
+  // steps across their shared edge (the higher-numbered part less the
+  // lower). They meet side by side, or across the few half-lit cells of
+  // the edge itself (a shadow's edge is a few pixels wide in a photo).
+  const edges = new Map<number, number[]>();
+  const reach = 4;
+  const look = (i: number, a: number, stride: number, room: number) => {
+    for (let k = 1; k <= reach && k <= room; k++) {
+      const j = i + k * stride;
+      const b = part[j];
+      if (b === a) return;
+      if (!open[b]) { if (area[b] >= minArea) return; continue; }
+      const key = a < b ? a * K + b : b * K + a;
+      let list = edges.get(key);
+      if (!list) edges.set(key, (list = []));
+      list.push(a < b ? lg[j] - lg[i] : lg[i] - lg[j]);
+      return;
+    }
+  };
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const i = y * gw + x;
+    const a = part[i];
+    if (!open[a]) continue;
+    look(i, a, 1, gw - 1 - x);
+    look(i, a, gw, gh - 1 - y);
+  }
+  const links: Array<[number, number, number]> = [];
+  for (const [key, list] of edges) {
+    if (list.length < 6) continue;
+    list.sort((p, q) => p - q);
+    const d = list[list.length >> 1];
+    if (Math.abs(d) < 0.06 || Math.abs(d) > SHADE_DEEPEST) continue;
+    // A shadow is about as deep all along its edge. A picture's edge is
+    // not (light here, dark there), and stays print.
+    const spread = list[(list.length * 3) >> 2] - list[list.length >> 2];
+    if (spread > Math.max(0.08, 0.3 * Math.abs(d))) continue;
+    links.push([Math.floor(key / K), key % K, d]);
+  }
+  if (!links.length) return allPrint();
+  // Each part's light against the largest part's, walking out from it.
+  const off = new Float32Array(K);
+  const lit = new Uint8Array(K);
+  lit[ref] = 1;
+  let grew = true, lights = 1;
+  while (grew) {
+    grew = false;
+    for (const [a, b, d] of links) {
+      if (lit[a] && !lit[b]) { off[b] = off[a] + d; lit[b] = 1; lights++; grew = true; }
+      else if (lit[b] && !lit[a]) { off[a] = off[b] - d; lit[a] = 1; lights++; grew = true; }
+    }
+  }
+  if (lights < 2) return allPrint();
+  // Print takes the light of the paper round it: the part it shares the
+  // most edge with. A sliver along a shadow's edge, between two lights
+  // about equally, takes the dimmer (the paper there then comes out
+  // white, where the brighter would leave a gray line).
+  const host = new Int32Array(K).fill(-1);
+  for (let k = 0; k < K; k++) if (lit[k]) host[k] = k;
+  const beside = new Map<number, Map<number, number>>();
+  const touch = (a: number, b: number) => {
+    if (a === b) return;
+    if (!lit[a]) { let m = beside.get(a); if (!m) beside.set(a, (m = new Map())); m.set(b, (m.get(b) ?? 0) + 1); }
+    if (!lit[b]) { let m = beside.get(b); if (!m) beside.set(b, (m = new Map())); m.set(a, (m.get(a) ?? 0) + 1); }
+  };
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const i = y * gw + x;
+    if (cutX[i] && x < gw - 1) touch(part[i], part[i + 1]);
+    if (cutY[i] && y < gh - 1) touch(part[i], part[i + gw]);
+  }
+  let waiting = true;
+  while (waiting) {
+    waiting = false;
+    for (const [k, near] of beside) {
+      if (host[k] >= 0) continue;
+      const by = new Map<number, number>();
+      for (const [n, cnt] of near) { const h = host[n]; if (h >= 0) by.set(h, (by.get(h) ?? 0) + cnt); }
+      if (!by.size) continue;
+      let best = -1, bestN = 0, next = -1, nextN = 0;
+      for (const [h, cnt] of by) {
+        if (cnt > bestN) { next = best; nextN = bestN; best = h; bestN = cnt; }
+        else if (cnt > nextN) { next = h; nextN = cnt; }
+      }
+      host[k] = next >= 0 && nextN >= 0.6 * bestN && off[next] < off[best] ? next : best;
+      waiting = true;
+    }
+  }
+  // The steps. A sharp one between two lights keeps what is left once the
+  // edge's own step is taken out (a shadow a little deeper at one end);
+  // any other sharp one is print, zero. A big step the test did not call
+  // sharp stays light, as it always was, less the edge's step where it
+  // crosses from one light into another (the lift carries that part).
+  const left = (a: number, b: number, g: number, wasSharp: number) => {
+    const ha = host[a], hb = host[b];
+    const across = ha >= 0 && hb >= 0 && ha !== hb ? off[hb] - off[ha] : 0;
+    if (!wasSharp) return g - across;
+    if (a === b || !lit[a] || !lit[b]) return 0;
+    const r = g - across;
+    return r > 0.2 ? 0.2 : r < -0.2 ? -0.2 : r;
+  };
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const i = y * gw + x;
+    if (cutX[i]) gxs[i] = x < gw - 1 ? left(part[i], part[i + 1], gxs[i], sx[i]) : 0;
+    if (cutY[i]) gys[i] = y < gh - 1 ? left(part[i], part[i + gw], gys[i], sy[i]) : 0;
+  }
+  const lift = new Float32Array(N);
+  for (let i = 0; i < N; i++) { const h = host[part[i]]; if (h >= 0) lift[i] = off[h]; }
+  return lift;
+}
+
+/** Beside a hard light edge the coarse fit is too smooth (it is solved on
+ *  a grid three times coarser). This brings the cells near the edge to
+ *  the fine steps' own least-squares answer: a few passes back and forth,
+ *  each cell set from its neighbours and the steps to them. Cells away
+ *  from the edge stay as they are. */
+function sharpen(u: Float32Array, gxs: Float32Array, gys: Float32Array, lift: Float32Array, gw: number, gh: number): void {
+  const N = gw * gh;
+  const R = 6;
+  const edge = new Float32Array(N);
+  let any = false;
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const i = y * gw + x;
+    if ((x < gw - 1 && lift[i + 1] !== lift[i]) || (y < gh - 1 && lift[i + gw] !== lift[i])) { edge[i] = 1; any = true; }
+  }
+  if (!any) return;
+  const near = maxFilter(edge, gw, gh, R);
+  const cells: number[] = [];
+  for (let i = 0; i < N; i++) if (near[i] > 0) cells.push(i);
+  const set = (i: number) => {
+    const x = i % gw, y = (i / gw) | 0;
+    let s = 0, n = 0;
+    if (x > 0) { s += u[i - 1] + gxs[i - 1]; n++; }
+    if (x < gw - 1) { s += u[i + 1] - gxs[i]; n++; }
+    if (y > 0) { s += u[i - gw] + gys[i - gw]; n++; }
+    if (y < gh - 1) { s += u[i + gw] - gys[i]; n++; }
+    if (n) u[i] = s / n;
+  };
+  for (let pass = 0; pass < 12; pass++) {
+    for (let k = 0; k < cells.length; k++) set(cells[k]);
+    for (let k = cells.length - 1; k >= 0; k--) set(cells[k]);
+  }
+}
+
+/** Each pixel's brightness over the light that falls on it, read from the
+ *  light field with bilinear blending. */
+function ratioOf(data: Uint8ClampedArray, w: number, h: number, light: LightField): Float32Array {
+  const { level, gw, gh, f } = light;
   const out = new Float32Array(w * h);
   const gx0 = new Int32Array(w), gx1 = new Int32Array(w), gfx = new Float32Array(w);
   for (let x = 0; x < w; x++) {
@@ -357,8 +708,7 @@ function ratioOf(data: Uint8ClampedArray, w: number, h: number, light: LightFiel
     gx1[x] = Math.min(gw - 1, gx0[x] + 1);
     gfx[x] = gx - gx0[x];
   }
-  const grid = ch < 0 ? level : new Float32Array(level.length);
-  if (ch >= 0) for (let i = 0; i < level.length; i++) grid[i] = level[i] * tint[ch][i];
+  const grid = level;
   for (let y = 0, i = 0; y < h; y++) {
     const gy = Math.min(gh - 1, Math.max(0, (y + 0.5) / f - 0.5));
     const r0 = (gy | 0) * gw;
@@ -369,19 +719,21 @@ function ratioOf(data: Uint8ClampedArray, w: number, h: number, light: LightFiel
       const b = grid[r1 + gx0[x]] + (grid[r1 + gx1[x]] - grid[r1 + gx0[x]]) * gfx[x];
       const lv = a + (b - a) * fy;
       const p = i * 4;
-      const v = ch < 0 ? 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2] : data[p + ch];
+      const v = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
       out[i] = v / (lv > 4 ? lv : 4);
     }
   }
   return out;
 }
 
-/** Brightness and each channel over the light, in one pass (as ratioOf
- *  with ch = -1, 0, 1, 2). */
-function ratiosAll(data: Uint8ClampedArray, w: number, h: number, light: LightField): [Float32Array, Float32Array, Float32Array, Float32Array] {
+/** The light and its three colors, blended down to one row of the page at
+ *  a time: `at(y)` fills `row` for row y. Across the row, for pixel x:
+ *  `row[x0[x] + c] + (row[x1[x] + c] - row[x0[x] + c]) * fx[x]`, with c = 0
+ *  for the light and 1, 2, 3 for its red, green and blue. */
+type LightRows = { row: Float32Array; x0: Int32Array; x1: Int32Array; fx: Float32Array; at: (y: number) => void };
+
+function lightRows(w: number, light: LightField): LightRows {
   const { level, tint, gw, gh, f } = light;
-  const n = w * h;
-  const oy = new Float32Array(n), or = new Float32Array(n), og = new Float32Array(n), ob = new Float32Array(n);
   // One grid holding the light and its three colors side by side.
   const G = new Float32Array(level.length * 4);
   for (let i = 0; i < level.length; i++) {
@@ -390,40 +742,38 @@ function ratiosAll(data: Uint8ClampedArray, w: number, h: number, light: LightFi
     G[4 * i + 2] = level[i] * tint[1][i];
     G[4 * i + 3] = level[i] * tint[2][i];
   }
-  const gx0 = new Int32Array(w), gx1 = new Int32Array(w), gfx = new Float32Array(w);
+  const x0 = new Int32Array(w), x1 = new Int32Array(w), fx = new Float32Array(w);
   for (let x = 0; x < w; x++) {
     const gx = Math.min(gw - 1, Math.max(0, (x + 0.5) / f - 0.5));
-    gx0[x] = (gx | 0) * 4;
-    gx1[x] = Math.min(gw - 1, (gx | 0) + 1) * 4;
-    gfx[x] = gx - (gx | 0);
+    x0[x] = (gx | 0) * 4;
+    x1[x] = Math.min(gw - 1, (gx | 0) + 1) * 4;
+    fx[x] = gx - (gx | 0);
   }
-  // The light blended down to this row once, then across for each pixel.
-  const rowG = new Float32Array(gw * 4);
-  for (let y = 0, i = 0; y < h; y++) {
+  const row = new Float32Array(gw * 4);
+  const at = (y: number) => {
     const gy = Math.min(gh - 1, Math.max(0, (y + 0.5) / f - 0.5));
     const r0 = (gy | 0) * gw * 4;
     const r1 = Math.min(gh - 1, (gy | 0) + 1) * gw * 4;
     const fy = gy - (gy | 0);
-    for (let k = 0; k < gw * 4; k++) rowG[k] = G[r0 + k] + (G[r1 + k] - G[r0 + k]) * fy;
-    for (let x = 0; x < w; x++, i++) {
-      const a = gx0[x], b = gx1[x], fx = gfx[x];
-      let l0 = rowG[a] + (rowG[b] - rowG[a]) * fx;
-      let l1 = rowG[a + 1] + (rowG[b + 1] - rowG[a + 1]) * fx;
-      let l2 = rowG[a + 2] + (rowG[b + 2] - rowG[a + 2]) * fx;
-      let l3 = rowG[a + 3] + (rowG[b + 3] - rowG[a + 3]) * fx;
+    for (let k = 0; k < gw * 4; k++) row[k] = G[r0 + k] + (G[r1 + k] - G[r0 + k]) * fy;
+  };
+  return { row, x0, x1, fx, at };
+}
+
+/** Each pixel's brightness over the light that falls on it, as one plane. */
+function brightnessOver(data: Uint8ClampedArray, w: number, h: number, rows: LightRows): Float32Array {
+  const { row, x0, x1, fx } = rows;
+  const out = new Float32Array(w * h);
+  for (let y = 0, i = 0, p = 0; y < h; y++) {
+    rows.at(y);
+    for (let x = 0; x < w; x++, i++, p += 4) {
+      const a = x0[x];
+      let l0 = row[a] + (row[x1[x]] - row[a]) * fx[x];
       if (l0 < 4) l0 = 4;
-      if (l1 < 4) l1 = 4;
-      if (l2 < 4) l2 = 4;
-      if (l3 < 4) l3 = 4;
-      const p = i * 4;
-      const R = data[p], Gc = data[p + 1], B = data[p + 2];
-      oy[i] = (0.299 * R + 0.587 * Gc + 0.114 * B) / l0;
-      or[i] = R / l1;
-      og[i] = Gc / l2;
-      ob[i] = B / l3;
+      out[i] = (0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]) / l0;
     }
   }
-  return [oy, or, og, ob];
+  return out;
 }
 
 /** Desk showing at the rim. A printed page has a blank margin, so what
@@ -583,12 +933,23 @@ function perCell(light: LightField, bands: Float32Array): Float32Array {
  *  green and blue blotches. For each light cell, how much color is only
  *  that noise, for the light that fell there: twice the 80% point of the
  *  color on plain paper. Null when the page has too little plain paper. */
-function colorNoise(yr: Float32Array, cr: Float32Array, cg: Float32Array, cb: Float32Array, w: number, h: number, light: LightField): Float32Array | null {
+function colorNoise(yr: Float32Array, data: Uint8ClampedArray, w: number, h: number, light: LightField, rows: LightRows): Float32Array | null {
+  const { row, x0, x1, fx } = rows;
+  let have = -1; // the row of the page that `row` is blended for
   const bands = paperByLight(w, h, light, (x, yy, L) => {
     const i = yy * w + x;
     const y = yr[i];
     if (y < 0.85 || y > 1.15) return -1;
-    const a = Math.abs(cr[i] - y), b = Math.abs(cg[i] - y), c = Math.abs(cb[i] - y);
+    // Each color over its light, worked out for the sampled pixel only.
+    if (have !== yy) { rows.at(yy); have = yy; }
+    const p = i * 4, g0 = x0[x], g1 = x1[x], gf = fx[x];
+    let l1 = row[g0 + 1] + (row[g1 + 1] - row[g0 + 1]) * gf;
+    let l2 = row[g0 + 2] + (row[g1 + 2] - row[g0 + 2]) * gf;
+    let l3 = row[g0 + 3] + (row[g1 + 3] - row[g0 + 3]) * gf;
+    if (l1 < 4) l1 = 4;
+    if (l2 < 4) l2 = 4;
+    if (l3 < 4) l3 = 4;
+    const a = Math.abs(Math.fround(data[p] / l1) - y), b = Math.abs(Math.fround(data[p + 1] / l2) - y), c = Math.abs(Math.fround(data[p + 2] / l3) - y);
     return (a > b ? (a > c ? a : c) : b > c ? b : c) * L;
   }, 0.8);
   if (!bands) return null;
@@ -597,51 +958,32 @@ function colorNoise(yr: Float32Array, cr: Float32Array, cg: Float32Array, cb: Fl
   return cell;
 }
 
-/** Mean over a (2R+1) square window (edges repeat), as two running sums. */
-function boxMean(v: Float32Array, w: number, h: number, R: number): Float32Array {
-  const inv = 1 / (2 * R + 1);
-  const t = new Float32Array(v.length), o = new Float32Array(v.length);
-  for (let y = 0; y < h; y++) {
-    const r = y * w, last = r + w - 1;
-    let acc = v[r] * (R + 1);
-    for (let k = 1; k <= R; k++) acc += v[k < w ? r + k : last];
-    for (let x = 0; x < w; x++) {
-      t[r + x] = acc * inv;
-      const add = x + R + 1, sub = x - R;
-      acc += v[add < w ? r + add : last] - v[sub > 0 ? r + sub : r];
-    }
-  }
-  const col = new Float64Array(w);
-  for (let k = -R; k <= R; k++) { const r = (k < 0 ? 0 : k >= h ? h - 1 : k) * w; for (let x = 0; x < w; x++) col[x] += t[r + x]; }
-  for (let y = 0; y < h; y++) {
-    const r = y * w, add = (y + R + 1 < h ? y + R + 1 : h - 1) * w, sub = (y - R > 0 ? y - R : 0) * w;
-    for (let x = 0; x < w; x++) {
-      o[r + x] = col[x] * inv;
-      col[x] += t[add + x] - t[sub + x];
-    }
-  }
-  return o;
-}
-
 /** A light unsharp mask (a 3x3 blur taken twice, then 0.6 of the
  *  difference added back): text from a phone photo reads crisper. The
  *  blur is done as one 5-tap pass each way (weights 1 2 3 2 1, which is
  *  the 3-wide mean taken twice). */
 function sharpenRatio(v: Float32Array, w: number, h: number): Float32Array {
-  const t = new Float32Array(v.length), o = new Float32Array(v.length);
+  const o = new Float32Array(v.length);
+  // The blur across is only needed for the five rows around the one being
+  // written, so those are kept in a ring (row y in slot y % 5) and not as
+  // a second full-size plane.
+  const ring = new Float32Array(5 * w);
   const ninth = 1 / 9;
+  let have = -1; // the last row blurred across so far
   for (let y = 0; y < h; y++) {
-    const r = y * w;
-    for (let x = 0; x < w; x++) {
-      const a = r + (x > 1 ? x - 2 : 0), b = r + (x > 0 ? x - 1 : 0), c = r + (x < w - 1 ? x + 1 : w - 1), d = r + (x < w - 2 ? x + 2 : w - 1);
-      t[r + x] = (v[a] + v[d] + 2 * (v[b] + v[c]) + 3 * v[r + x]) * ninth;
+    const last = y + 2 < h ? y + 2 : h - 1;
+    while (have < last) {
+      have++;
+      const src = have * w, slot = (have % 5) * w;
+      for (let x = 0; x < w; x++) {
+        const a = src + (x > 1 ? x - 2 : 0), b = src + (x > 0 ? x - 1 : 0), c = src + (x < w - 1 ? x + 1 : w - 1), d = src + (x < w - 2 ? x + 2 : w - 1);
+        ring[slot + x] = (v[a] + v[d] + 2 * (v[b] + v[c]) + 3 * v[src + x]) * ninth;
+      }
     }
-  }
-  for (let y = 0; y < h; y++) {
-    const r = y * w;
-    const a = (y > 1 ? y - 2 : 0) * w, b = (y > 0 ? y - 1 : 0) * w, c = (y < h - 1 ? y + 1 : h - 1) * w, d = (y < h - 2 ? y + 2 : h - 1) * w;
+    const r = y * w, m = (y % 5) * w;
+    const a = ((y > 1 ? y - 2 : 0) % 5) * w, b = ((y > 0 ? y - 1 : 0) % 5) * w, c = ((y < h - 1 ? y + 1 : h - 1) % 5) * w, d = ((y < h - 2 ? y + 2 : h - 1) % 5) * w;
     for (let x = 0; x < w; x++) {
-      const blur = (t[a + x] + t[d + x] + 2 * (t[b + x] + t[c + x]) + 3 * t[r + x]) * ninth;
+      const blur = (ring[a + x] + ring[d + x] + 2 * (ring[b + x] + ring[c + x]) + 3 * ring[m + x]) * ninth;
       o[r + x] = v[r + x] + 0.6 * (v[r + x] - blur);
     }
   }

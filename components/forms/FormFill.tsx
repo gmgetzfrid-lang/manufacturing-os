@@ -14,12 +14,12 @@
 // Values go on the PDF with lib/formFields (fillFields / drawFields).
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, CheckCircle2, ChevronLeft, ChevronRight, LocateFixed, PenLine, Trash2, X, Keyboard } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, LocateFixed, PenLine, Trash2, X, Keyboard } from "lucide-react";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input, Select, Textarea } from "@/components/ui/Field";
 import SignaturePad from "@/components/signatures/SignaturePad";
-import { isBlankValue, isSignature, isTruthy, readingOrder, sameValue, SIGNATURE_MAX, type FieldKind, type FillValue, type FormBox } from "@/lib/formFields";
+import { isBlankValue, isSignature, isTruthy, readingOrder, sameValue, SIGNATURE_AIM, type FieldKind, type FillValue, type FormBox } from "@/lib/formFields";
 
 /** A box on screen: a form's box with the key its value goes by (the field's
  *  name, or the package page's item and name). `placed`: put on the page
@@ -81,13 +81,24 @@ export interface FormFill {
   done: number;
   total: number;
   firstEmpty: () => string | null;
+  /** The last signature drawn on this form by the person at it now, offered
+   *  for the next signature box. Held only while this screen is open. */
+  lastSignature: string | null;
+  keepSignature: (png: string) => void;
 }
 
-export function useFormFill(boxes: FillBox[], opts?: { initial?: FillVals; onEdit?: () => void }): FormFill {
+export function useFormFill(boxes: FillBox[], opts?: { initial?: FillVals; onEdit?: () => void; signer?: string | null }): FormFill {
   const groups = useMemo(() => groupsOf(boxes), [boxes]);
   const [vals, setVals] = useState<FillVals>(() => opts?.initial ?? {});
   const [open, setOpen] = useState<string | null>(null);
   const [signing, setSigning] = useState<string | null>(null);
+  // The last signature drawn here, and who was signing. It is offered again
+  // only to that same person and it goes when this screen closes. (It used
+  // to be one value for the whole tab, so the next person at a shared phone
+  // or plant PC was offered the last person's signature.)
+  const by = opts?.signer ?? null;
+  const [signed, setSigned] = useState<{ png: string; by: string | null } | null>(null);
+  const keepSignature = useCallback((png: string) => setSigned({ png, by }), [by]);
   const onEdit = useRef(opts?.onEdit);
   useEffect(() => { onEdit.current = opts?.onEdit; });
   const set = useCallback((key: string, v: FillValue) => {
@@ -114,6 +125,7 @@ export function useFormFill(boxes: FillBox[], opts?: { initial?: FillVals; onEdi
   return {
     groups, vals, set, reset, open, at, go: setOpen, next: () => step(1), prev: () => step(-1),
     signing, sign: setSigning, pick, done, total: need.length,
+    lastSignature: signed && signed.by === by ? signed.png : null, keepSignature,
     firstEmpty: () => need.find((g) => isBlankValue(valueIn(vals, g.boxes[0])))?.key ?? groups[0]?.key ?? null,
   };
 }
@@ -440,9 +452,9 @@ export function FillBar({ fill, signer, onRemove, className = "" }: {
         )}
       </div>
       {fill.signing && (
-        <SignDialog label={fill.groups.find((x) => x.key === fill.signing)?.label ?? "Signature"}
+        <SignDialog label={fill.groups.find((x) => x.key === fill.signing)?.label ?? "Signature"} last={fill.lastSignature}
           onClose={() => fill.sign(null)}
-          onDone={(png) => { const k = fill.signing!; fill.sign(null); setTyping(null); fill.set(k, png); }} />
+          onDone={(png) => { const k = fill.signing!; fill.sign(null); setTyping(null); fill.keepSignature(png); fill.set(k, png); }} />
       )}
     </div>
   );
@@ -487,6 +499,12 @@ export function FillList({ fill, signer, onRemove, onShow }: {
   };
   return (
     <div className="grid gap-4">
+      {/* How much is left, said once at the top: a filled row goes back to plain (no tick on every one). */}
+      {fill.total > 0 && (
+        <p className="text-body text-[var(--color-text-muted)] tabular-nums">
+          {fill.done >= fill.total ? "All filled in." : `${fill.total - fill.done} left to fill in`}
+        </p>
+      )}
       {pages.map(({ page, items }) => (
         <section key={page} aria-label={pages.length > 1 ? `Page ${page + 1}` : undefined} className="grid gap-2.5">
           {pages.length > 1 && <h3 className="text-body font-semibold text-[var(--color-text-muted)]">Page {page + 1}</h3>}
@@ -496,20 +514,23 @@ export function FillList({ fill, signer, onRemove, onShow }: {
               const v = valueIn(fill.vals, b);
               const id = `fl-${i}`;
               const asText = typedIn(g, v, typing);
-              const filled = g.kind !== "check" && !isBlankValue(v);
+              // A tick box left blank is an answer: only the others are still wanted.
+              const needed = g.kind !== "check";
+              const filled = needed && !isBlankValue(v);
               const hint = asText && b.date ? "A date" : asText && b.maxLen ? `Up to ${b.maxLen} letters` : null;
               return (
                 <li key={g.key} data-field={g.key}
-                  className={`grid gap-2 rounded-xl border bg-[var(--color-surface)] px-3 py-2.5 ${filled ? "border-[var(--color-border)]" : "border-[var(--color-border-strong)]"}`}>
+                  className={`grid gap-2 rounded-xl border bg-[var(--color-surface)] px-3 py-2.5 ${needed && !filled ? "border-[var(--color-border-strong)]" : "border-[var(--color-border)]"}`}>
                   <div className="flex items-start gap-1">
                     <label htmlFor={asText || g.kind === "choice" ? id : undefined} id={`${id}-l`} className="min-w-0 flex-1 pt-2">
                       <span className="block text-reading font-semibold text-[var(--color-text)] break-words">{g.label}</span>
                       {hint && <span className="block text-caption text-[var(--color-text-muted)]">{hint}</span>}
                     </label>
-                    {filled && <CheckCircle2 role="img" aria-label="Filled in" className="mt-2.5 w-5 h-5 shrink-0 text-[var(--state-released)]" />}
+                    {filled && <span className="sr-only">Filled in</span>}
                     {onShow && (
-                      <button type="button" className={iconBtn} aria-label={`See ${g.label} on the form`} title="See it on the form" onClick={() => onShow(g.key)}>
-                        <LocateFixed aria-hidden className="w-5 h-5" />
+                      <button type="button" aria-label={`See ${g.label} on the form`} title="See it on the form" onClick={() => onShow(g.key)}
+                        className="shrink-0 inline-flex items-center gap-1 min-h-11 px-1.5 rounded-lg whitespace-nowrap text-caption font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] transition-colors">
+                        <LocateFixed aria-hidden className="w-4 h-4" />On the form
                       </button>
                     )}
                   </div>
@@ -528,19 +549,15 @@ export function FillList({ fill, signer, onRemove, onShow }: {
         </section>
       ))}
       {fill.signing && (
-        <SignDialog label={fill.groups.find((x) => x.key === fill.signing)?.label ?? "Signature"}
+        <SignDialog label={fill.groups.find((x) => x.key === fill.signing)?.label ?? "Signature"} last={fill.lastSignature}
           onClose={() => fill.sign(null)}
-          onDone={(png) => { const k = fill.signing!; fill.sign(null); setTyping(null); fill.set(k, png); }} />
+          onDone={(png) => { const k = fill.signing!; fill.sign(null); setTyping(null); fill.keepSignature(png); fill.set(k, png); }} />
       )}
     </div>
   );
 }
 
 // ─── Signing ──────────────────────────────────────────────────────────────
-
-// The last signature drawn, this visit only: offered for the next signature
-// box. Never kept on the device (another person may use it next).
-let lastSignature: string | null = null;
 
 /** The ink of a drawn signature, cut to its edges and made small (it goes
  *  in the package's record): a PNG, or null when nothing was drawn. */
@@ -587,14 +604,15 @@ async function trimInk(src: string): Promise<string | null> {
     oc.imageSmoothingQuality = "high";
     oc.drawImage(c, x0, y0, cw, ch, 0, 0, o.width, o.height);
     const url = o.toDataURL("image/png");
-    if (url.length <= SIGNATURE_MAX) return url;
+    if (url.length <= SIGNATURE_AIM) return url;
     k *= 0.7;
   }
   return null;
 }
 
-/** Sign in a box: draw it, then Use this signature. */
-export function SignDialog({ label, onClose, onDone }: { label: string; onClose: () => void; onDone: (png: string) => void }) {
+/** Sign in a box: draw it, then Use this signature. `last`: the one drawn a
+ *  moment ago on this form by the same person, to use again. */
+export function SignDialog({ label, last, onClose, onDone }: { label: string; last?: string | null; onClose: () => void; onDone: (png: string) => void }) {
   const [ink, setInk] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -604,7 +622,6 @@ export function SignDialog({ label, onClose, onDone }: { label: string; onClose:
     try {
       const png = await trimInk(ink);
       if (!png) { setErr("Nothing is drawn yet. Sign in the white box."); return; }
-      lastSignature = png;
       onDone(png);
     } catch {
       setErr("The signature couldn't be read. Clear it and sign again.");
@@ -615,11 +632,11 @@ export function SignDialog({ label, onClose, onDone }: { label: string; onClose:
       <ModalHeader icon={PenLine} title="Sign" subtitle={label} onClose={onClose} />
       <ModalBody className="grid gap-3">
         <SignaturePad onChange={(v) => { setInk(v); setErr(null); }} height={180} />
-        {lastSignature && !ink && (
+        {last && !ink && (
           <div className="flex flex-wrap items-center gap-2">
             {/* eslint-disable-next-line @next/next/no-img-element -- a signature is a data URL the image optimizer can't take */}
-            <img src={lastSignature} alt="The signature you drew a moment ago" className="h-10 max-w-[50%] object-contain rounded-md border border-[var(--color-border)] bg-[#fff] px-2" />
-            <Button variant="secondary" onClick={() => onDone(lastSignature!)}>Use this one again</Button>
+            <img src={last} alt="The signature you drew a moment ago" className="h-10 max-w-[50%] object-contain rounded-md border border-[var(--color-border)] bg-[#fff] px-2" />
+            <Button variant="secondary" onClick={() => onDone(last)}>Use this one again</Button>
           </div>
         )}
         {err && <p role="alert" className="text-body font-medium text-[var(--state-overdue-text)]">{err}</p>}
@@ -646,7 +663,10 @@ export function useAboveKeyboard(on = true): React.CSSProperties | undefined {
       // Zoomed in with two fingers is not a keyboard.
       if (Math.abs(vv.scale - 1) > 0.01) { setBox(null); return; }
       const kb = window.innerHeight - vv.height;
-      setBox(kb > 80 ? { top: Math.round(vv.offsetTop), height: Math.round(vv.height) } : null);
+      const top = Math.round(vv.offsetTop);
+      const height = Math.round(vv.height);
+      // The same place as last time: keep the old one, so a scroll that moved nothing draws nothing again.
+      setBox((o) => (kb > 80 ? (o && o.top === top && o.height === height ? o : { top, height }) : null));
     };
     fit();
     vv.addEventListener("resize", fit);

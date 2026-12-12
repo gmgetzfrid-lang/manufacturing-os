@@ -61,7 +61,7 @@ import CopyId from "@/components/ui/CopyId";
 import { vDim, vPanel, vKicker, vTitle, vIcon, vTool, vQuiet, vGroup, vPrimary, vClose, vNote } from "@/components/viewers/viewerChrome";
 import type { DocumentRecord, DocumentVersion } from "@/types/schema";
 import { fileBlobIfStarted, fileLink } from "@/lib/docOpen";
-import { bakeMarkupIntoPdf } from "@/lib/markupExport";
+import { bakeMarkupIntoDoc, bakeMarkupIntoPdf } from "@/lib/markupExport";
 import { MARKS_TABLE_MISSING, loadDocumentMarks, saveDocumentMarks } from "@/lib/documentMarkups";
 import { stashDraft } from "@/lib/draftHandoff";
 import {
@@ -76,7 +76,7 @@ import { applyStampToPdfDoc } from "@/lib/stamping";
 import { publicOrigin } from "@/lib/publicOrigin";
 import { useViewerPanZoom } from "@/lib/useViewerPanZoom";
 import { BoxLayer, FillBar, useAboveKeyboard, useFormFill, type FillBox, type FillVals, type PageView } from "@/components/forms/FormFill";
-import { drawFields, type FillValue, type FormBox } from "@/lib/formFields";
+import { drawFields, drawFieldsOnDoc, type FillValue, type FormBox } from "@/lib/formFields";
 
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
@@ -115,6 +115,22 @@ type CanvasJson = {
 };
 // The slice of react-pdf's PageCallback we use in onRenderSuccess.
 type PdfPageProxy = { getViewport(opts: { scale: number }): PageView };
+// Marks are kept at scale 1 (the page's own points) whatever zoom they were
+// drawn at: the saved marks, a page's marks while another page is up, and
+// Undo's steps. normalize takes them there; denormalize brings them to a zoom.
+const normalize = (json: CanvasJson, s: number): CanvasJson => {
+  if (!json?.objects) return json;
+  const inv = 1 / s;
+  const out: CanvasJson = JSON.parse(JSON.stringify(json));
+  out.objects!.forEach((o) => { o.left *= inv; o.top *= inv; o.scaleX *= inv; o.scaleY *= inv; });
+  return out;
+};
+const denormalize = (json: CanvasJson, s: number): CanvasJson => {
+  if (!json?.objects) return json;
+  const out: CanvasJson = JSON.parse(JSON.stringify(json));
+  out.objects!.forEach((o) => { o.left *= s; o.top *= s; o.scaleX *= s; o.scaleY *= s; });
+  return out;
+};
 /** Values typed in a package's form boxes, by page item, then field name. */
 export type FormFills = Record<string, Record<string, FillValue>>;
 /** The values typed here, by page item (keys are "item\u0000field"). */
@@ -125,6 +141,19 @@ function fillsByItem(vals: FillVals): FormFills {
     if (i > 0) (out[k.slice(0, i)] ??= {})[k.slice(i + 1)] = v;
   }
   return out;
+}
+
+/** Ends typing in a text mark, if one is being typed in. As typing ends an
+ *  empty one comes off and words typed become an Undo step. True when the
+ *  mark came off. */
+function finishTyping(canvas: fabric.Canvas | null): boolean {
+  const t = canvas?.getActiveObject() as (fabric.FabricObject & { isEditing?: boolean; exitEditing?: () => void }) | undefined;
+  if (!canvas || !t?.isEditing) return false;
+  // fabric throws after a mark that had words comes off as its typing ends
+  // (it looks for the page the mark was on). The mark is off by then, and
+  // the Save, Undo or page turn that ended the typing has to go on.
+  try { t.exitEditing?.(); } catch { /* see above */ }
+  return !canvas.getObjects().includes(t);
 }
 
 const COLOR_HEX: Record<ColorKey, string> = {
@@ -461,8 +490,9 @@ export default function FullScreenViewer({
   const [leaving, setLeaving] = useState<null | "view" | "close">(null);
   // The marks as last saved (or as opened): Discard puts these back.
   const savedStates = useRef<Record<number, object>>(initialPageStates ?? {});
-  // Marks being painted onto a page (not an edit).
-  const pageLoadingRef = useRef(false);
+  // Marks being painted onto a page (not an edit, not an Undo step). A count:
+  // a zoom can start the next painting before the last one is done.
+  const pageLoadingRef = useRef(0);
   // Bumped to paint the page again with other marks (loaded, discarded).
   const [paintKey, setPaintKey] = useState(0);
   const marksDoc = !onSave && docRecord?.id && docRecord.currentVersionId && currentUserId ? String(docRecord.id) : null;
@@ -475,7 +505,7 @@ export default function FullScreenViewer({
   // its box as it will print; the file itself changes when it's built again.
   const fillBoxes = React.useMemo<FillBox[]>(() => (formBoxes ?? []).map((b) => ({ ...b, key: `${b.itemId}\u0000${b.name}` })), [formBoxes]);
   const hasForms = fillBoxes.length > 0;
-  const fill = useFormFill(fillBoxes, { onEdit: () => { if (editingRef.current) setDirty(true); } });
+  const fill = useFormFill(fillBoxes, { onEdit: () => { if (editingRef.current) setDirty(true); }, signer: currentUserId ?? null });
   // The values as last saved: Discard puts these back.
   const savedFills = useRef<FillVals>({});
   // A phone's keyboard up (typing in a box or a text mark): the viewer fits above it.
@@ -542,43 +572,63 @@ export default function FullScreenViewer({
     return () => { c.dispose(); fabricRef.current = null; };
   }, [isOpen]);
 
-  // A text mark left empty when typing ends is taken off (a press that
-  // placed it by mistake leaves nothing behind).
+  // The text mark just put on, until typing in it ends (textAt).
+  const newTextRef = useRef<fabric.FabricObject | null>(null);
+  // A text mark left empty when typing ends is taken off. One just put on
+  // leaves nothing behind (a press that placed it by mistake: no Undo step,
+  // nothing to save). One that had words comes off as a step Undo puts back.
   useEffect(() => {
     const c = fabricRef.current;
     if (!isOpen || !c) return;
     const done = (e: { target?: unknown }) => {
       const t = e.target as { text?: string } | undefined;
-      if (t && typeof t.text === "string" && !t.text.trim()) c.remove(t as unknown as fabric.FabricObject);
+      const fresh = !!t && newTextRef.current === (t as unknown as fabric.FabricObject);
+      if (fresh) newTextRef.current = null;
+      if (!t || typeof t.text !== "string" || t.text.trim()) return;
+      // One that had words: off as a step, like any mark taken off.
+      if (!fresh) { c.remove(t as unknown as fabric.FabricObject); return; }
+      // One just put on: off without a step (putting it on was not one either, see textAt).
+      const was = restoringRef.current;
+      restoringRef.current = true;
+      try { c.remove(t as unknown as fabric.FabricObject); }
+      finally { restoringRef.current = was; }
     };
+    // Words typed in a text mark are a change to save from the first key
+    // (Save and the ask before leaving see them). Their Undo step is taken
+    // when typing ends: fabric says the mark was modified then.
+    const typed = () => { if (editingRef.current) setDirty(true); };
     c.on("text:editing:exited", done);
-    return () => { c.off("text:editing:exited", done); };
+    c.on("text:changed", typed);
+    return () => { c.off("text:editing:exited", done); c.off("text:changed", typed); };
   }, [isOpen]);
 
   // What Undo, Redo and Clear page can do on this page: the buttons show it.
-  const [hist, setHist] = useState({ undo: false, redo: false, marks: 0 });
+  // (`page`: the page these were read from, so a page turn never shows the last page's.)
+  const [hist, setHist] = useState({ undo: false, redo: false, marks: 0, page: 0 });
   // "Took all 3 marks off page 1" stays only until the page changes again.
   const [cleared, setCleared] = useState<string | null>(null);
   const syncHist = useCallback(() => {
     const c = fabricRef.current;
     setCleared(null);
-    const next = { undo: (undoRef.current[currentPage]?.length ?? 0) > 1, redo: (redoRef.current[currentPage]?.length ?? 0) > 0, marks: c ? c.getObjects().length : 0 };
-    setHist((h) => (h.undo === next.undo && h.redo === next.redo && h.marks === next.marks ? h : next));
+    const next = { undo: (undoRef.current[currentPage]?.length ?? 0) > 1, redo: (redoRef.current[currentPage]?.length ?? 0) > 0, marks: c ? c.getObjects().length : 0, page: currentPage };
+    setHist((h) => (h.undo === next.undo && h.redo === next.redo && h.marks === next.marks && h.page === next.page ? h : next));
   }, [currentPage]);
 
-  // Undo snapshot
+  // Undo snapshot, kept at scale 1 like the saved marks: a zoom or a page
+  // turn paints the page again, and the steps taken before it still fit.
   const pushSnapshot = useCallback(() => {
     const canvas = fabricRef.current;
-    if (!canvas || restoringRef.current) return;
-    if (editingRef.current && !pageLoadingRef.current) setDirty(true);
-    const json = JSON.stringify(canvas.toJSON());
+    // (Putting a step back, or painting the page, is not a step.)
+    if (!canvas || restoringRef.current || pageLoadingRef.current) return;
+    if (editingRef.current) setDirty(true);
+    const json = JSON.stringify(normalize(canvas.toJSON(), scale));
     const stack = undoRef.current[currentPage] ?? [];
     stack.push(json);
     if (stack.length > 100) stack.shift();
     undoRef.current[currentPage] = stack;
     redoRef.current[currentPage] = [];
     syncHist();
-  }, [currentPage, syncHist]);
+  }, [currentPage, scale, syncHist]);
   // (For handlers kept across renders: always this page's stack.)
   const pushRef = useRef(pushSnapshot);
   useEffect(() => { pushRef.current = pushSnapshot; });
@@ -601,6 +651,10 @@ export default function FullScreenViewer({
 
   const undo = useCallback(async () => {
     const canvas = fabricRef.current;
+    // Typing in a text mark ends first. Words just typed are a step of their
+    // own, so this takes off just those; an empty box coming off is the undo.
+    const steps = undoRef.current[currentPage]?.length ?? 0;
+    if (finishTyping(canvas) && (undoRef.current[currentPage]?.length ?? 0) === steps) return;
     const stack = undoRef.current[currentPage] ?? [];
     if (!canvas || stack.length < 2) return;
     if (editingRef.current) setDirty(true);
@@ -608,21 +662,24 @@ export default function FullScreenViewer({
     redoRef.current[currentPage] = [...(redoRef.current[currentPage] ?? []), current];
     const prev = stack[stack.length - 1];
     restoringRef.current = true;
-    try { await canvas.loadFromJSON(JSON.parse(prev)); canvas.requestRenderAll(); }
+    // (Steps are kept at scale 1: this one is brought to the zoom on screen.)
+    try { await canvas.loadFromJSON(denormalize(JSON.parse(prev), scale)); canvas.requestRenderAll(); }
     finally { restoringRef.current = false; syncHist(); }
-  }, [currentPage, syncHist]);
+  }, [currentPage, scale, syncHist]);
 
   const redo = useCallback(async () => {
     const canvas = fabricRef.current;
+    // (Typing in a text mark ends first: words just typed are a new step, with nothing to redo after it.)
+    finishTyping(canvas);
     const stack = redoRef.current[currentPage] ?? [];
     if (!canvas || stack.length === 0) return;
     if (editingRef.current) setDirty(true);
     const next = stack.pop()!;
     undoRef.current[currentPage] = [...(undoRef.current[currentPage] ?? []), next];
     restoringRef.current = true;
-    try { await canvas.loadFromJSON(JSON.parse(next)); canvas.requestRenderAll(); }
+    try { await canvas.loadFromJSON(denormalize(JSON.parse(next), scale)); canvas.requestRenderAll(); }
     finally { restoringRef.current = false; syncHist(); }
-  }, [currentPage, syncHist]);
+  }, [currentPage, scale, syncHist]);
 
   // ─── Tool-state on canvas ─────────────────────────────────────────────
   useEffect(() => {
@@ -664,28 +721,21 @@ export default function FullScreenViewer({
   }, [tool, color, strokeWidth, scale]);
 
   // ─── Page-state normalization ─────────────────────────────────────────
-  const normalize = (json: CanvasJson, s: number): CanvasJson => {
-    if (!json?.objects) return json;
-    const inv = 1 / s;
-    const out: CanvasJson = JSON.parse(JSON.stringify(json));
-    out.objects!.forEach((o) => { o.left *= inv; o.top *= inv; o.scaleX *= inv; o.scaleY *= inv; });
-    return out;
-  };
-  const denormalize = (json: CanvasJson, s: number): CanvasJson => {
-    if (!json?.objects) return json;
-    const out: CanvasJson = JSON.parse(JSON.stringify(json));
-    out.objects!.forEach((o) => { o.left *= s; o.top *= s; o.scaleX *= s; o.scaleY *= s; });
-    return out;
-  };
+  // (normalize and denormalize are above the component: Undo's steps use them too.)
 
   const saveCurrentPage = useCallback(() => {
     const canvas = fabricRef.current;
     if (!canvas) return;
+    // Typing in a text mark ends first: its words are kept with the page (and
+    // are an Undo step), and an empty one comes off instead of being kept.
+    finishTyping(canvas);
     setPageStates((prev) => ({ ...prev, [currentPage]: normalize(canvas.toJSON(), scale) }));
   }, [currentPage, scale]);
 
   // On a phone the first page opens fit to the screen's width (pinch to zoom from there).
   const fitted = useRef(false);
+  // Which marks were last painted (paintKey): when other marks are put on the pages, Undo starts over.
+  const paintedKeyRef = useRef(0);
   const onPageLoaded = (page: PdfPageProxy) => {
     setShownPage({ n: currentPage, page });
     if (isMobile && !fitted.current) {
@@ -702,21 +752,22 @@ export default function FullScreenViewer({
     const vp = page.getViewport({ scale });
     canvas.setDimensions({ width: vp.width, height: vp.height });
     canvas.calcOffset();
-    pageLoadingRef.current = true;
+    pageLoadingRef.current += 1;
     canvas.clear();
     const kept = pageStates[currentPage];
-    if (kept) {
-      canvas.loadFromJSON(denormalize(kept as CanvasJson, scale)).then(() => {
-        canvas.requestRenderAll();
-        undoRef.current[currentPage] = [JSON.stringify(canvas.toJSON())];
-        redoRef.current[currentPage] = [];
-      }).finally(() => { pageLoadingRef.current = false; syncHist(); });
-    } else {
-      pageLoadingRef.current = false;
-      undoRef.current[currentPage] = [JSON.stringify(canvas.toJSON())];
+    // Other marks were put on the pages (loaded, or a discard): Undo starts over from them.
+    if (paintedKeyRef.current !== paintKey) { paintedKeyRef.current = paintKey; undoRef.current = {}; redoRef.current = {}; }
+    // A page keeps its Undo steps through a zoom or a page turn (this runs
+    // every time the page is painted, and used to throw them away, so Clear
+    // page then a zoom left nothing for Undo to put back). A page with no
+    // steps yet starts from what it opens with.
+    if (!undoRef.current[currentPage]?.length) {
+      undoRef.current[currentPage] = [JSON.stringify(kept ?? normalize(canvas.toJSON(), scale))];
       redoRef.current[currentPage] = [];
-      syncHist();
     }
+    const painted = () => { pageLoadingRef.current -= 1; syncHist(); };
+    if (kept) canvas.loadFromJSON(denormalize(kept as CanvasJson, scale)).then(() => { canvas.requestRenderAll(); }).finally(painted);
+    else painted();
   };
 
   const goPage = (n: number) => { if (n < 1 || n > numPages) return; saveCurrentPage(); setCurrentPage(n); };
@@ -787,8 +838,13 @@ export default function FullScreenViewer({
       cursorColor: COLOR_HEX[color], cursorWidth: Math.max(1.5, 2 * scale), editingBorderColor: "#2262e6", padding: 2,
       ...(rootRef.current ? { hiddenTextareaContainer: rootRef.current } : {}),
     });
-    canvas.add(t);
+    // Not an Undo step, and nothing to save, until there are words in it:
+    // typing that ends with words is the step, and an empty one is taken off.
+    const was = restoringRef.current;
+    restoringRef.current = true;
+    try { canvas.add(t); } finally { restoringRef.current = was; }
     canvas.setActiveObject(t);
+    newTextRef.current = t;
     t.enterEditing();
     t.hiddenTextarea?.focus({ preventScroll: true });
     canvas.requestRenderAll();
@@ -818,10 +874,12 @@ export default function FullScreenViewer({
     c.requestRenderAll();
     pushRef.current();
   }, []);
-  const deleteSelected = useCallback(() => { const c = fabricRef.current; if (c) takeOff(c.getActiveObjects()); }, [takeOff]);
+  // (Typing in a text mark ends first, so Undo can put its words back.)
+  const deleteSelected = useCallback(() => { const c = fabricRef.current; if (!c) return; finishTyping(c); takeOff(c.getActiveObjects()); }, [takeOff]);
   // Every mark on this page off at once, said, with Undo beside it.
   const clearPage = () => {
     const c = fabricRef.current; if (!c) return;
+    finishTyping(c);
     const n = c.getObjects().length; if (!n) return;
     takeOff([...c.getObjects()]);
     setCleared(`Took ${n === 1 ? "the mark" : `all ${n} marks`} off page ${currentPage}. Undo puts ${n === 1 ? "it" : "them"} back.`);
@@ -829,7 +887,8 @@ export default function FullScreenViewer({
   useEffect(() => { if (!cleared) return; const t = window.setTimeout(() => setCleared(null), 6000); return () => window.clearTimeout(t); }, [cleared]);
   useEffect(() => { setCleared(null); }, [currentPage, editing]);
 
-  // The picked mark's corner, where its × sits (a press on × takes it off).
+  // Where the picked mark's × sits: the middle of the button, always on the
+  // page (a press on × takes the mark off).
   const [picked, setPicked] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
     const c = fabricRef.current;
@@ -839,13 +898,27 @@ export default function FullScreenViewer({
       let next: { x: number; y: number } | null = null;
       if (a && editingRef.current && !a.isEditing) {
         const r = a.getBoundingRect();
-        next = { x: Math.round(Math.min(c.getWidth(), Math.max(0, r.left + r.width))), y: Math.round(Math.min(c.getHeight(), Math.max(0, r.top))) };
+        const w = c.getWidth(), h = c.getHeight(), right = r.left + r.width;
+        // 24 px off the top-right corner, clear of the handle that sizes the
+        // mark, and never off the page (22 is half the button on a touch
+        // screen). Held in at the right edge it would sit on that handle, so
+        // a mark near the right edge has it off its top-left corner instead.
+        const fitsRight = right + 24 <= w - 22, fitsLeft = r.left - 24 >= 22;
+        const x = fitsRight || !fitsLeft ? right + 24 : r.left - 24;
+        next = { x: Math.round(Math.max(22, Math.min(x, w - 22))), y: Math.round(Math.max(22, Math.min(r.top - 24, h - 22))) };
       }
       setPicked((p) => (p?.x === next?.x && p?.y === next?.y ? p : next));
     };
-    c.on("after:render", place);
-    c.on("selection:cleared", place);
-    return () => { c.off("after:render", place); c.off("selection:cleared", place); };
+    // Placed when a mark is picked or let go, and when typing in one starts
+    // or ends: not on every frame drawn. While a mark is moved, sized or
+    // turned its × is hidden (placing it each frame drew the whole viewer
+    // again each frame, and the × trailed behind the mark).
+    const hide = () => setPicked(null);
+    const moving = ["object:moving", "object:scaling", "object:rotating", "object:resizing", "object:skewing"] as const;
+    const settled = ["object:modified", "selection:created", "selection:updated", "selection:cleared", "text:editing:entered", "text:editing:exited", "mouse:up"] as const;
+    moving.forEach((n) => { c.on(n, hide); });
+    settled.forEach((n) => { c.on(n, place); });
+    return () => { moving.forEach((n) => { c.off(n, hide); }); settled.forEach((n) => { c.off(n, place); }); };
   }, [isOpen]);
 
   // ─── Drag-to-draw for line/arrow/rect/cloud ───────────────────────────
@@ -1212,7 +1285,8 @@ export default function FullScreenViewer({
       setDirty(false);
       return true;
     } catch (e) {
-      setSaveError(e instanceof Error && e.message === MARKS_TABLE_MISSING ? e.message : `Not saved: ${friendlyError(e)}`);
+      // What the caller already worded as "Not saved: ..." goes as written.
+      setSaveError(e instanceof Error && (e.message === MARKS_TABLE_MISSING || e.message.startsWith("Not saved: ")) ? e.message : `Not saved: ${friendlyError(e)}`);
       return false;
     } finally { setSaving(false); }
   };
@@ -1233,6 +1307,9 @@ export default function FullScreenViewer({
   };
   // Leaving Edit, or the viewer: marks not saved are asked about first.
   const requestLeave = (to: "view" | "close") => {
+    // Typing in a text mark ends first: an empty one comes off, so a press
+    // that placed one by mistake never asks to be saved.
+    finishTyping(fabricRef.current);
     if (dirty) { setLeaving(to); return; }
     if (to === "view") stopEditing(); else void handleClose();
   };
@@ -1249,16 +1326,26 @@ export default function FullScreenViewer({
       saveCurrentPage();
       const states: Record<number, object> = { ...pageStates };
       if (fabricRef.current) states[currentPage] = normalize(fabricRef.current.toJSON(), scale) as object;
-      let src = await ensureBytes();
+      const src = await ensureBytes();
       if (!src) throw new Error("The file couldn't be read. Close it and open it again.");
       // What's typed in the form boxes goes on first (the marks go over it).
       const vals = fill.vals;
       const filled = hasForms && Object.keys(vals).length > 0;
-      if (filled) src = await drawFields(src, fillBoxes.map((b) => ({ ...b, name: b.key })), vals);
       const marked = Object.values(states).some((st) => ((st as { objects?: unknown[] }).objects?.length ?? 0) > 0);
-      await fn(marked ? await bakeMarkupIntoPdf(src, states) : src, states, filled ? fillsByItem(vals) : undefined);
+      const boxes = fillBoxes.map((b) => ({ ...b, name: b.key }));
+      let out: Uint8Array = src;
+      if (filled && marked) {
+        // Both: the file is read once and written once, not once for each
+        // (on a long package that was a second wait with the screen stuck).
+        const doc = await PDFDocument.load(src);
+        await drawFieldsOnDoc(doc, boxes, vals);
+        await bakeMarkupIntoDoc(doc, states);
+        out = await doc.save();
+      } else if (filled) out = await drawFields(src, boxes, vals);
+      else if (marked) out = await bakeMarkupIntoPdf(src, states);
+      await fn(out, states, filled ? fillsByItem(vals) : undefined);
     } catch (e) {
-      setActionError(friendlyError(e));
+      setActionError(e instanceof Error && e.message.startsWith("Not saved: ") ? e.message : friendlyError(e));
     } finally { setActionBusy(false); }
   };
   const requestDownload = () => {
@@ -1552,6 +1639,10 @@ export default function FullScreenViewer({
   // Thumbnails: as last chosen, else on for a multi-page file on a big screen.
   const thumbsShown = thumbsOpen ?? (!isMobile && numPages > 1);
   const markedPages = new Set(Object.entries(pageStates).filter(([, st]) => ((st as { objects?: unknown[] }).objects?.length ?? 0) > 0).map(([k]) => Number(k)));
+  // The page on screen shows its marks as they are now. The kept copy is
+  // only written on a zoom or a page turn, so its dot used to lag: a first
+  // mark showed none, and Undo after Clear page left the page looking empty.
+  if (hist.page === currentPage) { if (hist.marks > 0) markedPages.add(currentPage); else markedPages.delete(currentPage); }
   // A copy as it is (no stamp): a checked-out document, or a file that isn't one.
   const plainCopy = isControlled || !!file;
 
@@ -2016,13 +2107,13 @@ export default function FullScreenViewer({
                   <div className="absolute top-0 left-0 z-[50]" style={{ width: "100%", height: "100%", pointerEvents: editing && tool !== "fill" ? undefined : "none" }}>
                     <canvas ref={canvasRef} />
                   </div>
-                  {/* The picked mark's ×, just off its top-right corner (clear of
-                      the handle that sizes it): a press takes the mark off. */}
+                  {/* The picked mark's ×, just off its corner (clear of the handle
+                      that sizes it) and always on the page: a press takes the mark off. */}
                   {editing && picked && tool !== "fill" && (
                     <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={deleteSelected}
                       aria-label="Take this mark off" title="Take this mark off (Delete)"
                       className="group absolute z-[70] -translate-x-1/2 -translate-y-1/2 size-9 pointer-coarse:size-11 grid place-items-center"
-                      style={{ left: picked.x + 24, top: picked.y - 24 }}>
+                      style={{ left: picked.x, top: picked.y }}>
                       <span className="size-6 pointer-coarse:size-7 grid place-items-center rounded-full bg-[var(--state-overdue)] text-[#fff] shadow-md ring-2 ring-[#fff] transition-transform group-hover:scale-110"><X className="w-3.5 h-3.5" strokeWidth={3} /></span>
                     </button>
                   )}

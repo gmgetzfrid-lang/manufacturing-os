@@ -49,11 +49,14 @@ describe("attachedDocsDirective", () => {
 
 describe("hasSource for what was read off the asker's form", () => {
   it("does not flag a reading of the form or a lead-in", () => {
-    expect(hasSource("Found: 1/8\" ± 1/16\" on WPS-101")).toBe(true);
+    expect(hasSource("Found: 1/8\" ± 1/16\" on WPS-101", { attached: true })).toBe(true);
     expect(hasSource("Root gap:")).toBe(true);
-    expect(hasSource("E6010 is listed for layers 1-2 on the form")).toBe(true);
+    expect(hasSource("E6010 is listed for layers 1-2 on the form", { attached: true })).toBe(true);
   });
   it("still flags an uncited claim", () => {
-    expect(hasSource("Cellulosic electrodes are acceptable for the root pass only")).toBe(false);
+    expect(hasSource("Cellulosic electrodes are acceptable for the root pass only", { attached: true })).toBe(false);
+  });
+  it("flags a form reading when no file was attached", () => {
+    expect(hasSource("E6010 is listed for layers 1-2 on the form")).toBe(false);
   });
 });

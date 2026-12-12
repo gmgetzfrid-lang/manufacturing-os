@@ -4,7 +4,9 @@
 //   or a photo in the package; or "add" for pages to add),
 //   title (for added pages), name and company (who's sending),
 //   crew (the crew code, when the project asks for one), file (PDF, JPEG
-//   or PNG; a phone scan is a PDF), website (left empty by people).
+//   or PNG; a phone scan is a PDF), website (left empty by people),
+//   sendId (the phone's own id for this send, the same on a retry: a
+//   repeat is kept once).
 //
 // No account. Nothing sent here changes the package: it waits in the
 // package's review list until someone on the project team accepts it
@@ -16,14 +18,14 @@
 // package, a crew code being guessed locks, a sheet being flooded pauses
 // and the team is told, and every file is rebuilt as a clean PDF.
 
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { PutObjectCommand } from "@aws-sdk/client-s3";
 import { randomUUID } from "crypto";
 import { r2, R2_BUCKET } from "@/lib/r2";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { openReturns, readPackagesAdmin, updatePackageAdmin, visiblePackages } from "@/lib/packageReturnsServer";
 import { LIMITS, cleanText, cleanToPdf, clientIp, crewGate, ipHash, networkBlocked, recordEvent, sendTallies, sendVerdict, tally, tellTeam } from "@/lib/returnsGuard";
-import { copyWord, replaceable, sendState, type PendingReturn } from "@/lib/woPackagesCore";
+import { copyWord, findSend, replaceable, sendState, type PendingReturn } from "@/lib/woPackagesCore";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -77,6 +79,15 @@ export async function POST(req: NextRequest) {
   const refusedCrew = await crewGate({ ip, orgId: link.org_id, projectId: link.project_id, linkId: link.id, packageKey: key, crew: all.returns?.crew, code: form.get("crew"), sender, origin: new URL(req.url).origin });
   if (refusedCrew) return bad(refusedCrew.why, refusedCrew.status);
 
+  // A send this package already holds: the phone tried again on weak signal,
+  // or "send it again" was pressed after the answer was lost. It is kept
+  // once: this answers as sent, with nothing stored, counted or told again.
+  // No id (a page loaded before this): every send is its own, as before.
+  const rawSendId = String(form.get("sendId") ?? "");
+  const sendId = /^[A-Za-z0-9-]{16,64}$/.test(rawSendId) ? rawSendId : null;
+  const sentBefore = sendId ? findSend(pkg, sendId) : null;
+  if (sentBefore) return NextResponse.json({ ok: true, id: sentBefore.id, at: sentBefore.at, pages: sentBefore.pages, repeat: true, message: `Sent. The project team already has ${sentBefore.title}.` });
+
   // 7. The counts: per network, per sheet, per project, per package.
   const file = form.get("file");
   if (!(file instanceof File) || !file.size) return bad("Choose or scan the file first.");
@@ -109,9 +120,15 @@ export async function POST(req: NextRequest) {
   await r2.send(new PutObjectCommand({ Bucket: R2_BUCKET, Key: path, Body: cleaned.pdf, ContentType: "application/pdf" }));
   const at = new Date().toISOString();
   const title = itemId === "add" ? (cleanText(form.get("title"), 120) || "Added pages") : target!.title;
-  const waiting: PendingReturn = { id: `pr_${randomUUID().slice(0, 12)}`, itemId: itemId === "add" ? "add" : target!.id, title, path, pages: cleaned.pages, bytes: cleaned.pdf.byteLength, at, from: { name, company, via: only ? "qr" : "link" } };
+  const waiting: PendingReturn = { id: `pr_${randomUUID().slice(0, 12)}`, itemId: itemId === "add" ? "add" : target!.id, title, path, pages: cleaned.pages, bytes: cleaned.pdf.byteLength, at, from: { name, company, via: only ? "qr" : "link" }, ...(sendId ? { sendId } : {}) };
+  // The same send landing twice at once (the first try still being saved
+  // when the retry arrives): looked for again inside the save. The one that
+  // comes second stores nothing, and its file is deleted below.
+  const race: { had: ReturnType<typeof findSend> } = { had: null };
   try {
     await updatePackageAdmin(link.org_id, link.project_id, key, (p) => {
+      race.had = sendId ? findSend(p, sendId) : null;
+      if (race.had) throw new Error("Already sent.");
       if ((p.pending?.length ?? 0) >= LIMITS.pendingPerPackage) throw new Error("This package has too many scans waiting for review. Ask the project team to review them first.");
       return { ...p, pending: [...(p.pending ?? []), waiting] };
     });
@@ -119,13 +136,16 @@ export async function POST(req: NextRequest) {
     // Not recorded: the file doesn't stay behind.
     const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
     await r2.send(new DeleteObjectCommand({ Bucket: R2_BUCKET, Key: path })).catch(() => undefined);
+    if (race.had) return NextResponse.json({ ok: true, id: race.had.id, at: race.had.at, pages: race.had.pages, repeat: true, message: `Sent. The project team already has ${race.had.title}.` });
     return bad((e as Error).message || "Couldn't save it. Try again.", 500);
   }
   await recordEvent({ ...ev, package_key: key, kind: "send", bytes: cleaned.pdf.byteLength, sender, detail: title.slice(0, 80) });
 
-  await supabaseAdmin.rpc("bump_intake_use", { p_link: link.id }).then(() => undefined, () => undefined);
+  // The count, the team's notice and the log row go after the answer: the
+  // phone's Sent doesn't wait on them. (The send event above is waited for,
+  // because the limits read it.)
   const woWords = pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment;
-  await tellTeam(link.org_id, link.project_id, {
+  const notice = {
     kind: "package_return",
     title: `To review: ${title}, ${woWords}`,
     body: itemId === "add"
@@ -133,11 +153,18 @@ export async function POST(req: NextRequest) {
       : `${sender} sent ${copyWord(target!).one} of ${target!.title} for ${pkg.equipment}, to take its place. It changes nothing until you accept it.`,
     link: `/projects/${link.project_id}?tab=plan&package=${encodeURIComponent(key)}&review=${encodeURIComponent(waiting.id)}`, actor: sender,
     metadata: { packageKey: key, itemId, pendingId: waiting.id }, origin: new URL(req.url).origin,
-  });
-  await supabaseAdmin.from("audit_logs").insert({
+  };
+  const logRow = {
     action: "PACKAGE_RETURN_SENT", resource_type: "project", resource_id: link.project_id, org_id: link.org_id,
     user_id: null, user_email: null, details: { key, itemId, title, by: sender, pages: cleaned.pages, via: only ? "qr" : "link" },
-  }).then(() => undefined, () => undefined);
+  };
+  after(async () => {
+    await Promise.allSettled([
+      supabaseAdmin.rpc("bump_intake_use", { p_link: link.id }),
+      tellTeam(link.org_id, link.project_id, notice),
+      supabaseAdmin.from("audit_logs").insert(logRow),
+    ]);
+  });
 
   return NextResponse.json({ ok: true, id: waiting.id, at, pages: cleaned.pages, message: `Sent. ${title} is waiting for the project team to check it.` });
 }

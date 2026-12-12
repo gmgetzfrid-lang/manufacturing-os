@@ -5,6 +5,7 @@
 // the people who can print it again.
 
 import { supabase } from "@/lib/supabase";
+import { forgetLoad, sharedLoad } from "@/lib/warmLoads";
 import { emit } from "@/lib/notify/dispatch";
 import type { ProjectPackages } from "@/lib/woPackagesCore";
 
@@ -56,7 +57,14 @@ export async function notifyPrintedPackages(input: {
   orgId: string; documentId: string; docLabel: string; newRev: string | null; actorUserId?: string; actorName?: string;
 }): Promise<void> {
   try {
-    const { data, error } = await supabase.from("org_configurations").select("key, data").eq("org_id", input.orgId).like("key", `${KEY_PREFIX}%`);
+    // Every package in the workspace: read once a minute, not once a
+    // drawing, when a batch of drawings is published. (A package printed in
+    // the last minute can miss one notice; its QR still says out of date.)
+    const loadKey = `printed:${input.orgId}`;
+    const { data, error } = await sharedLoad(loadKey, async () =>
+      await supabase.from("org_configurations").select("key, data").eq("org_id", input.orgId).like("key", `${KEY_PREFIX}%`), { maxAgeMs: 60_000 });
+    // A read that failed isn't kept for the minute: the next publish asks again.
+    if (error) forgetLoad(loadKey);
     if (error || !data?.length) return;
     const byProject = new Map<string, StalePackage[]>();
     for (const row of data as Array<{ key: string; data: ProjectPackages | null }>) {

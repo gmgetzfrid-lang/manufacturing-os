@@ -12,6 +12,11 @@ import CameraSheet, { type CameraFacing } from "@/components/camera/CameraSheet"
 export const takePhotosQuiet =
   "ui-press inline-flex items-center justify-center gap-1.5 whitespace-nowrap h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50";
 
+/** The filled look, for the one place where taking photos is the screen's
+ *  main action (adding pages to a package). */
+export const takePhotosMain =
+  "ui-press inline-flex items-center justify-center gap-2 min-h-12 px-4 rounded-lg bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] text-reading font-semibold shadow-[var(--shadow-action)] disabled:opacity-50";
+
 export default function TakePhotosButton({
   onFiles, title, max, facing, label, doneLabel, everywhere = false, disabled = false, className = takePhotosQuiet, children,
 }: {

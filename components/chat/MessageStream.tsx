@@ -13,6 +13,8 @@
 //     "Latest" pill shows when the end is out of sight.
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useStreamDraft } from "./streamDraft";
+import { glide } from "@/lib/motion";
 import Link from "next/link";
 import {
   ArrowDown, ArrowRight, Gauge, Wrench, CalendarClock, FileSearch, BookOpen, Waypoints, FolderSearch, Globe, Thermometer, KeyRound,
@@ -51,14 +53,20 @@ export function turnGroups<T extends { role: string }>(messages: T[]): T[][] {
 
 export interface StreamingState {
   status: string;
-  draft: string;
   /** The question being answered — rendered as a pending user bubble. */
   question: string;
   attachmentsCount: number;
 }
 
+/** The answer being written: the only piece that listens to its words as
+ *  they arrive (components/chat/streamDraft), so nothing else redraws. */
+function LiveAnswer({ status }: { status: string }) {
+  const draft = useStreamDraft();
+  return <StreamingAnswer status={status} draft={draft} />;
+}
+
 export default function MessageStream({
-  messages, streaming, scope, renderUser, renderAssistant, onExample, emptyNote, loading = false, aiKey = "unknown",
+  messages, streaming, scope, renderUser, renderAssistant, onExample, emptyNote, loading = false, aiKey = "unknown", place = 0,
 }: {
   messages: ChatMessage[];
   streaming: StreamingState | null;
@@ -71,6 +79,9 @@ export default function MessageStream({
   loading?: boolean;
   /** Whether this person has an AI key saved (questions run on it). */
   aiKey?: "ok" | "missing" | "unknown";
+  /** Goes up when the person opens another conversation or starts a new
+   *  one: the room kept under the last question belongs to the one left. */
+  place?: number;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -80,6 +91,8 @@ export default function MessageStream({
   /** Room kept under the question being answered: the screen's height less
    *  the question above it. The last answer keeps it once it lands. */
   const [room, setRoom] = useState(0);
+  const [seenPlace, setSeenPlace] = useState(place);
+  if (place !== seenPlace) { setSeenPlace(place); setRoom(0); }
 
   const onScroll = useCallback(() => {
     const el = scrollerRef.current;
@@ -104,7 +117,7 @@ export default function MessageStream({
     const el = scrollerRef.current, node = streamRef.current;
     if (!el || !node) return;
     // The question bubble sits just above the answer being written.
-    el.scrollTo({ top: Math.max(0, node.offsetTop - 120), behavior: "smooth" });
+    el.scrollTo({ top: Math.max(0, node.offsetTop - 120), behavior: glide() });
   }, [activeQuestion, room]);
 
   // Opening a long conversation lands at the top: measure once the turns
@@ -131,12 +144,12 @@ export default function MessageStream({
     if (!el || !node) return;
     const top = node.offsetTop - 120;
     const near = Math.abs(el.scrollTop - top) < el.clientHeight;
-    if (near) el.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+    if (near) el.scrollTo({ top: Math.max(0, top), behavior: glide() });
   }, [messages]);
 
   const jump = () => {
     const el = scrollerRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: glide() });
   };
 
   const empty = messages.length === 0 && !streaming;
@@ -218,7 +231,7 @@ export default function MessageStream({
                       <AiMark size={28} thinking className="max-sm:hidden mt-0.5" />
                       {/* Typing while it works; then the answer's words as they
                           arrive, in the answer card's own shape. */}
-                      <div className="min-w-0"><StreamingAnswer status={streaming.status} draft={streaming.draft} /></div>
+                      <div className="min-w-0"><LiveAnswer status={streaming.status} /></div>
                     </div>
                   )}
                 </div>

@@ -31,10 +31,11 @@ import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import DropZone from "@/components/ui/DropZone";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
-import { appConfirm } from "@/components/providers/DialogProvider";
+import { appAlert, appConfirm } from "@/components/providers/DialogProvider";
 import { purgeItemFiles as purge } from "@/lib/packageItemFiles";
 import { sayError } from "@/components/projects/sayError";
-import DocScanner from "@/components/scan/DocScanner";
+import { DocScanner, warmScanner } from "@/components/scan/lazy";
+import { useScanStart } from "@/components/scan/useScanStart";
 import AddFromApp from "@/components/projects/packages/AddFromApp";
 import FileToAsset, { type Filed } from "@/components/projects/packages/FileToAsset";
 import CoverRow from "@/components/projects/packages/CoverRow";
@@ -44,6 +45,7 @@ import { useLetterheadFor } from "@/lib/letterheadStore";
 import { listMaterials, onMaterialsChanged, type Material } from "@/lib/materials";
 import type { ProjectPhase } from "@/lib/projectPhases";
 import dynamic from "next/dynamic";
+import { orNotLoaded } from "@/components/ui/NotLoaded";
 import { bomLinesFor, changedSince } from "@/lib/bom";
 import { assetDocs, findPackageAsset, type PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
@@ -97,7 +99,7 @@ function registerOf(projectId: string, fresh: boolean | "now" = false): Promise<
 
 // The bill of materials changed on the package: the Materials tab's add row
 // and line form, read in only when opened.
-const BomEditor = dynamic(() => import("@/components/projects/MaterialsRegister").then((m) => m.BomEditor), {
+const BomEditor = dynamic(orNotLoaded(() => import("@/components/projects/MaterialsRegister").then((m) => ({ default: m.BomEditor }))), {
   ssr: false,
   loading: () => <p role="status" className="text-body text-[var(--color-text-muted)]">Opening the list…</p>,
 });
@@ -138,11 +140,21 @@ export default function PackageBuilder({
 }) {
   const key = pkgKey ?? group[0].wo;
   // An edit shows at once (Dec 10: rows snapped back for a few seconds, then
-  // jumped). The save follows; one that fails puts it back with the reason.
-  // Dropped as soon as the saved copy comes back.
-  const [mine, setMine] = useState<{ key: string; base: string | undefined; pkg: WoPackage } | null>(null);
+  // jumped), and stays shown while any save is still out (the second of two
+  // quick drags used to snap back when the first one's save came in).
+  // `mine` is the package with every edit so far on it. When the last save
+  // answers, the copy it wrote (`landed`) is shown until the list read again
+  // catches up. A save that fails takes the edits off, with the reason.
+  const [mine, setMine] = useState<{ key: string; pkg: WoPackage } | null>(null);
+  const [landed, setLanded] = useState<{ key: string; pkg: WoPackage } | null>(null);
   const saved = all.packages[key];
-  const pkg = mine && mine.key === key && saved && mine.base === saved.updatedAt ? mine.pkg : saved;
+  // The list's copy moved on: the copy held from the last save has done its job.
+  const mark = `${key}|${saved?.updatedAt ?? ""}`;
+  const [seen, setSeen] = useState(mark);
+  if (seen !== mark) { setSeen(mark); setLanded(null); }
+  const pkg = saved && mine && mine.key === key ? mine.pkg : saved && landed && landed.key === key ? landed.pkg : saved;
+  // Saves still out: busy clears, and the edits come off, when the last one answers.
+  const flying = useRef(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -160,6 +172,8 @@ export default function PackageBuilder({
   // Whether the cover's QR opens the package page for someone who scans it.
   const [qr, setQr] = useState<QrCheck | null>(null);
   useEffect(() => { let live = true; void checkQrLands().then((c) => { if (live) setQr(c); }); return () => { live = false; }; }, []);
+  // The scanner's code comes while the package is read, so Scan opens at once.
+  useEffect(() => { warmScanner(); }, []);
   // The package's equipment in the registry, and what's on file for it.
   const [asset, setAsset] = useState<PackageAsset | null | undefined>(undefined);
   const [onFile, setOnFile] = useState<FindDoc[] | null>(null);
@@ -184,7 +198,9 @@ export default function PackageBuilder({
     if (outNow.current && outNow.current.key !== key) { purge(outNow.current.it); setOut(null); }
   }, [key]);
   useEffect(() => () => { if (outNow.current) purge(outNow.current.it); }, []);
-  const [scan, setScan] = useState<null | { for: "add" } | { for: "signed"; id: string; title: string }>(null);
+  const [scan, setScan] = useState<null | (({ for: "add" } | { for: "signed"; id: string; title: string }) & { first?: File })>(null);
+  // The first tap on a Scan row opens the phone's camera itself; the photo is the scanner's first page (components/scan/useScanStart).
+  const camera = useScanStart<{ for: "add" } | { for: "signed"; id: string; title: string }>((what, first) => setScan({ ...what, first }));
   // A scan back from "Scan pages" whose code didn't say which form it is: asked.
   const [scanned, setScanned] = useState<null | { pdf: Uint8Array; pages: number; other?: string }>(null);
   const [scanName, setScanName] = useState("");
@@ -266,11 +282,20 @@ export default function PackageBuilder({
 
   const change = useCallback(async (words: string, fn: (p: WoPackage) => WoPackage): Promise<boolean> => {
     setBusy(words); setError(null); setNote(null); setUndo(null); setCoverOffer(null);
-    if (pkg) { try { setMine({ key, base: saved?.updatedAt, pkg: fn(pkg) }); } catch { /* the save says why */ } }
-    try { await updatePackage(orgId, projectId, key, fn); sayPackagesChanged(projectId); return true; }
-    catch (e) { setMine(null); setError(sayError(e)); return false; }
-    finally { setBusy(null); }
-  }, [orgId, projectId, key, pkg, saved?.updatedAt]);
+    if (pkg) { try { setMine({ key, pkg: fn(pkg) }); } catch { /* the save says why */ } }
+    flying.current += 1;
+    try {
+      const next = await updatePackage(orgId, projectId, key, fn);
+      const wrote = next.packages[key];
+      if (wrote) setLanded({ key, pkg: wrote });
+      sayPackagesChanged(projectId);
+      return true;
+    } catch (e) { setMine(null); setError(sayError(e)); return false; }
+    finally {
+      flying.current -= 1;
+      if (flying.current === 0) { setMine(null); setBusy(null); }
+    }
+  }, [orgId, projectId, key, pkg]);
 
   // A waiting scan in the drawing viewer, Accept as its main button and
   // Reject beside it.
@@ -509,7 +534,13 @@ export default function PackageBuilder({
     const at = new Date().toISOString();
     await updatePackage(orgId, projectId, key, (p) => {
       const marked = sameMarks ? p : { ...p, markups: pagesToMarks(states, anchors, p.markups, p.items) };
-      return typed ? setFills(marked, typed, actorEmail ?? "", at) : marked;
+      if (!typed) return marked;
+      // A form with too much on it isn't kept (two full-size signatures can
+      // do it): the save stops and the viewer says which, not "Saved".
+      const refused: string[] = [];
+      const kept = setFills(marked, typed, actorEmail ?? "", at, refused);
+      if (refused.length) throw new Error(`Not saved: ${refused[0].slice(0, 60)} has too much in it. Take off a signature and save again.`);
+      return kept;
     });
     sayPackagesChanged(projectId);
     // (Kept marks are said under the package's heading; clearing them is said once here.)
@@ -538,6 +569,10 @@ export default function PackageBuilder({
     setBusy("Putting the package together"); setError(null);
     try {
       const b = await build({ withQr: true, signed: false, marks: false });
+      // What couldn't go in (a kit cover that can't be read, a drawing held
+      // back) is said before the copy opens: the viewer covers the builder,
+      // where "Left out" shows, and it would print short with nobody told.
+      if (b.problems.length) await appAlert({ title: "Something was left out of this copy", message: <ul className="grid gap-1 list-disc pl-5">{b.problems.map((p, i) => <li key={i}>{p}</li>)}</ul>, confirmLabel: "Open the copy" });
       // Shown in the viewer with Print: marked printed when it's printed or saved (printed() below).
       view(b, "print");
       if (b.problems.length) setError(`Left out: ${b.problems.join("; ")}`);
@@ -554,7 +589,7 @@ export default function PackageBuilder({
     if (!x) return;
     const t = x.itemId === "add" ? undefined : items.find((i) => i.id === x.itemId);
     const had = !!t?.signed;
-    setNote(!t ? `${x.title} is in the package, as new pages.`
+    setNote(!t ? `${x.title} is in the package, as a new document.`
       : t.kind === "form" ? `${x.title} is in, in place of ${had ? "the earlier copy (kept)" : "the blank"}.`
       : t.kind === "drawing" ? `The marked-up copy of ${t.title} is in its place, ${had ? "and the earlier copy is kept" : "on the record"}. A print for the field still has the drawing at its current revision.`
       : `The newer copy of ${t.title} is in its place. ${had ? "The earlier copy" : "The original"} is kept: Copies puts it back.`);
@@ -772,7 +807,7 @@ export default function PackageBuilder({
               return (
                 <li key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md bg-[var(--color-surface)] px-3 py-2">
                   <span className="min-w-0 flex-1 basis-60">
-                    <span className="block text-body font-medium text-[var(--color-text)]">{x.itemId === "add" ? `New pages: ${x.title}` : !form ? `${x.title} (its page was taken out: it goes in as new pages)` : form.kind === "form" ? `Signed ${x.title}` : form.kind === "drawing" ? `Marked-up copy of ${form.title}` : `Newer copy of ${form.title}`}{form ? <span className="font-normal text-[var(--color-text-muted)]">{form.signed ? " · replaces the copy in now (kept)" : form.kind === "form" ? " · in place of the blank" : " · in its place"}</span> : null}</span>
+                    <span className="block text-body font-medium text-[var(--color-text)]">{x.itemId === "add" ? `New document: ${x.title}` : !form ? `${x.title} (its page was taken out: it goes in as a new document)` : form.kind === "form" ? `Signed ${x.title}` : form.kind === "drawing" ? `Marked-up copy of ${form.title}` : `Newer copy of ${form.title}`}{form ? <span className="font-normal text-[var(--color-text-muted)]">{form.signed ? " · replaces the copy in now (kept)" : form.kind === "form" ? " · in place of the blank" : " · in its place"}</span> : null}</span>
                     <span className="block text-caption text-[var(--color-text-muted)]">From {x.from.name}, {x.from.company} · {when(x.at, tz)} · {x.pages} page{x.pages === 1 ? "" : "s"}{x.from.via === "qr" ? " · from the QR" : " · from a returns link"}</span>
                   </span>
                   <Button variant="ghost" onClick={() => void look(x.id)} disabled={!!busy}><Eye className="w-4 h-4" /> Look</Button>
@@ -863,7 +898,7 @@ export default function PackageBuilder({
             <div className="grid gap-1.5">
               <span className="text-body text-[var(--color-text-muted)]">It takes the place of:</span>
               {replaceables.map((f) => (
-                <Button key={f.id} variant="secondary" className="justify-start text-left" disabled={!!busy}
+                <Button key={f.id} variant="secondary" wrap className="justify-start text-left" disabled={!!busy}
                   onClick={() => { const sc = scanned; setScanned(null); void putSigned(f.id, f.title, sc.pdf, "application/pdf", "scan"); }}>
                   {f.kind === "form" ? `The signed ${f.title}` : `${copyWord(f).one[0].toUpperCase()}${copyWord(f).one.slice(1)} of ${f.title}`}{f.signed ? " (the one in now is kept)" : ""}
                 </Button>
@@ -871,7 +906,7 @@ export default function PackageBuilder({
             </div>
           )}
           <form onSubmit={(e) => { e.preventDefault(); const t = scanName.trim(); if (t) void addScan(scanned, t); }} className="grid gap-2">
-            <label htmlFor="pb-scan-name" className="text-body font-medium text-[var(--color-text)]">{replaceables.length ? "Or new pages, named" : "Name it"}</label>
+            <label htmlFor="pb-scan-name" className="text-body font-medium text-[var(--color-text)]">{replaceables.length ? "Or a new document, named" : "Name it"}</label>
             <div className="flex flex-wrap gap-1.5">
               {SCAN_NAMES.map((n) => <button key={n} type="button" aria-pressed={scanName === n} onClick={() => setScanName(n)} className="ui-chip">{n}</button>)}
             </div>
@@ -962,7 +997,7 @@ export default function PackageBuilder({
             ...(it.kind === "photo" && it.path && !kit.cover && coverPhotos(items).length < COVER_PHOTOS ? [{ icon: <FileImage aria-hidden className="w-4 h-4" />, label: "Put on the cover (one page fewer)", onClick: () => void change("Putting it on the cover", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, cover: true } : x)) })) }] : []),
             { icon: <Pencil aria-hidden className="w-4 h-4" />, label: "Rename", onClick: () => setRenaming(it.id) },
             ...(it.kind === "form" && !it.ref ? [
-              { icon: <Camera aria-hidden className="w-4 h-4" />, label: it.signed ? "Rescan the signed copy" : "Scan the signed copy", line: true, onClick: () => setScan({ for: "signed", id: it.id, title: it.title }) },
+              { icon: <Camera aria-hidden className="w-4 h-4" />, label: it.signed ? "Rescan the signed copy" : "Scan the signed copy", line: true, onClick: () => camera.start({ for: "signed", id: it.id, title: it.title }) },
               { icon: <Upload aria-hidden className="w-4 h-4" />, label: "Upload the signed copy", onClick: () => { signedFor.current = it.id; signedIn.current?.click(); } },
               ...(it.signed || it.history?.length ? [{ icon: <History aria-hidden className="w-4 h-4" />, label: `Copies (${(it.signed ? 1 : 0) + (it.history?.length ?? 0)} signed, and the blank)`, onClick: () => setCopiesOf(copiesOf === it.id ? null : it.id) }] : []),
               ...(it.signed ? [{ icon: <X aria-hidden className="w-4 h-4" />, label: "Back to the blank (the signed copy is kept)", onClick: () => void change("Putting the blank back", (p) => backToBlank(p, it.id)).then((ok) => { if (ok) setNote(`${it.title} is back to the blank. The signed copy is kept: Copies puts it back.`); }) }] : []),
@@ -970,7 +1005,7 @@ export default function PackageBuilder({
             // A drawing, file or photo: a newer or marked-up copy in its place
             // (the one in now is kept; Copies puts any of them back).
             ...(it.kind !== "form" && replaceable(it) && !(it.kind === "file" && it.signed && it.signed.path === it.path) ? [
-              { icon: <Camera aria-hidden className="w-4 h-4" />, label: it.kind === "drawing" ? "Scan a marked-up copy in its place" : "Replace with a scan", line: true, onClick: () => setScan({ for: "signed", id: it.id, title: it.title }) },
+              { icon: <Camera aria-hidden className="w-4 h-4" />, label: it.kind === "drawing" ? "Scan a marked-up copy in its place" : "Replace with a scan", line: true, onClick: () => camera.start({ for: "signed", id: it.id, title: it.title }) },
               { icon: <Upload aria-hidden className="w-4 h-4" />, label: it.kind === "drawing" ? "Upload a marked-up copy in its place" : "Replace with a file", onClick: () => { signedFor.current = it.id; signedIn.current?.click(); } },
               ...(it.signed || it.history?.length ? [{ icon: <History aria-hidden className="w-4 h-4" />, label: `Copies (${(it.signed ? 1 : 0) + (it.history?.length ?? 0)}, and the original)`, onClick: () => setCopiesOf(copiesOf === it.id ? null : it.id) }] : []),
               ...(it.signed ? [{ icon: <X aria-hidden className="w-4 h-4" />, label: "Back to the original (the copy is kept)", onClick: () => void change("Putting the original back", (p) => backToBlank(p, it.id)).then((ok) => { if (ok) setNote(`${it.title} is back to the original. The copy is kept: Copies puts it back.`); }) }] : []),
@@ -1096,7 +1131,7 @@ export default function PackageBuilder({
             { icon: <FileStack aria-hidden className="w-4 h-4" />, label: kitForms.length ? `Forms from the kit (${kitForms.length})` : "Forms from the kit", onClick: () => setAdding("forms") },
             { icon: <FileText aria-hidden className="w-4 h-4" />, label: asset ? `From the app: ${asset.tag}'s drawings, or search` : "From the app: search drawings and documents", onClick: () => setAdding("app") },
             { icon: <Upload aria-hidden className="w-4 h-4" />, label: "Files from this computer", onClick: () => fileIn.current?.click() },
-            { icon: <Camera aria-hidden className="w-4 h-4" />, label: "Scan pages", onClick: () => setScan({ for: "add" }) },
+            { icon: <Camera aria-hidden className="w-4 h-4" />, label: "Scan pages", onClick: () => camera.start({ for: "add" }) },
           ]} trigger={<span className="inline-flex items-center gap-1.5"><Plus aria-hidden className="w-4 h-4" />Add</span>} />
           <button type="button" onClick={() => onOpenKit()} className="min-h-10 pointer-coarse:min-h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">Package kit</button>
           <span className="text-caption text-[var(--color-text-muted)] hidden sm:inline pointer-coarse:hidden">Drag to reorder; the contents and page numbers follow. Drop files from your computer anywhere here.</span>
@@ -1123,10 +1158,12 @@ export default function PackageBuilder({
           onCancel={() => setFiling(false)} onDone={(words) => { setFiling(false); setNote(words); sayPackagesChanged(projectId); }} />
       )}
 
+      {camera.input}
       {scan && (
-        <DocScanner open title={scan.for === "add" ? "Scan pages to add" : (() => { const t = items.find((i) => i.id === scan.id); return !t || t.kind === "form" ? `Scan the signed ${scan.title}` : `Scan ${copyWord(t).one} of ${scan.title}`; })()}
-          mode={scan.for === "add" || items.find((i) => i.id === scan.id)?.kind !== "form" ? "color" : "bw"}
+        <DocScanner open firstFile={scan.first} title={scan.for === "add" ? "Scan pages to add" : (() => { const t = items.find((i) => i.id === scan.id); return !t || t.kind === "form" ? `Scan the signed ${scan.title}` : `Scan ${copyWord(t).one} of ${scan.title}`; })()}
+          mode={scan.for === "add" ? "color" : items.find((i) => i.id === scan.id)?.kind === "form" ? "bw" : items.find((i) => i.id === scan.id)?.kind === "photo" ? "photo" : "color"}
           onClose={() => setScan(null)}
+          doneLabel={scan.for === "signed" ? () => "Put it in the package" : (k: number) => `Use ${k} page${k === 1 ? "" : "s"}`}
           onDone={(out) => {
             const s = scan; setScan(null);
             if (s.for === "signed") { void putSigned(s.id, s.title, out.pdf, "application/pdf", "scan"); return; }

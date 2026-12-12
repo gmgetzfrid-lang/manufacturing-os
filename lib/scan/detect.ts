@@ -19,6 +19,7 @@
 import { type Pt, type Quad, dist, isConvex, orderQuad, polygonArea } from "./geometry";
 import type { ImageDataLike } from "./enhance";
 import { type Bows, STRAIGHT, bowFromPoints, tidyBows } from "./bend";
+import { paperScore } from "./pixels";
 
 /** Long side of the working copy, in px. */
 const WORK_SIDE = 400;
@@ -100,9 +101,7 @@ function paperness(img: ImageDataLike, w: number, h: number): { v: Float32Array;
         let p = (y * W + x0) * 4;
         for (let x = x0; x < x1; x++, p += 4) {
           const r = data[p], g = data[p + 1], b = data[p + 2];
-          const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
-          const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
-          sum += 0.299 * r + 0.587 * g + 0.114 * b - 0.5 * (mx - mn);
+          sum += paperScore(r, g, b);
           sr += r; sg += g; sb += b;
         }
       }
@@ -425,7 +424,7 @@ function intersect(a: Line, b: Line): Pt | null {
 
 /** Points along a side where the page's edge was found sharp, with how
  *  far along the side (t) each sits. */
-type EdgeHits = Array<{ t: number; p: Pt }>;
+export type EdgeHits = Array<{ t: number; p: Pt }>;
 const HIT_STEPS = 48;
 
 /** Along each side, at many points, looks out along the side's normal for
@@ -443,7 +442,7 @@ function traceEdges(img: ImageDataLike, quad: Quad, inside: Uint8Array, w: numbe
     const xi = Math.min(W - 1, Math.max(0, Math.round(x))), yi = Math.min(H - 1, Math.max(0, Math.round(y)));
     const p = (yi * W + xi) * 4;
     const r = data[p], g = data[p + 1], b = data[p + 2];
-    return 0.299 * r + 0.587 * g + 0.114 * b - 0.5 * (Math.max(r, g, b) - Math.min(r, g, b));
+    return paperScore(r, g, b);
   };
   const cell = Math.max(sx, sy);
   return [0, 1, 2, 3].map((k) => {
@@ -488,15 +487,15 @@ function traceEdges(img: ImageDataLike, quad: Quad, inside: Uint8Array, w: numbe
  *  of straight is straight, so noise doesn't bend it. */
 function bowsOf(quad: Quad, hits: EdgeHits[], W: number, H: number): Bows {
   const bows = [0, 1, 2, 3].map((k) => bowFromPoints(quad, k, hits[k].map((e) => e.p))) as Bows;
-  return tidyBows(quad, bows, Math.max(3, 0.004 * Math.max(W, H)));
+  return tidyBows(bows, Math.max(3, 0.004 * Math.max(W, H)));
 }
 
 /** When a corner's end of a side has no sharp edge (the page there was
  *  lost in shade), the corner goes where the two sides meeting there
  *  cross, each side's line fitted to its sharp stretch. Only ever makes
  *  the page bigger, and only when both lines are well supported. Null
- *  when no corner needs it. */
-function mendCorners(quad: Quad, hits: EdgeHits[], W: number, H: number): Quad | null {
+ *  when no corner needs it. (Exported for its tests.) */
+export function mendCorners(quad: Quad, hits: EdgeHits[], W: number, H: number): Quad | null {
   const within = (k: number, t0: number, t1: number) => hits[k].filter((e) => e.t >= t0 && e.t <= t1);
   const steps = (t0: number, t1: number) => Math.max(1, Math.round((t1 - t0) * HIT_STEPS));
   const out = quad.slice() as Quad;

@@ -15,14 +15,16 @@
 //
 // Pure TypeScript on raw RGBA pixels, like the rest of lib/scan.
 
-import { type Pt, type Quad, applyH, dist, homography, LETTER_RATIO } from "./geometry";
+import { type Pt, type Quad, applyH, dist, homography, sizeFor } from "./geometry";
+import { boxMean } from "./pixels";
 import type { ImageDataLike } from "./enhance";
 
 /** How each side (top, right, bottom, left, in quad order) bows away
  *  from the straight line between its corners: px out from that line
  *  (positive away from the page's middle) at BOW_N evenly spaced points
  *  along it, or null for a straight edge. Kept relative to the corners,
- *  so the bend follows when a corner is moved. */
+ *  so a corner moved by hand goes through moveCorner, which fits the
+ *  bends again and keeps a bent edge on the paper. */
 export type Bows = [number[] | null, number[] | null, number[] | null, number[] | null];
 
 /** Points along each side where its bow is kept: t = 1/8 .. 7/8. */
@@ -71,8 +73,10 @@ export function sideMids(q: Quad, bows: Bows): [Pt, Pt, Pt, Pt] {
 
 /** Side k's bow after its middle handle is dragged to p: the middle
  *  moves to p's distance from the straight line, and the rest of the
- *  edge comes along smoothly (most in the middle, none at the corners). */
-export function dragBow(q: Quad, bows: Bows, k: number, p: Pt): Bows {
+ *  edge comes along smoothly (most in the middle, none at the corners).
+ *  Dropped within `snap` px of the straight line, the side goes straight
+ *  whatever shape its bend had: that is how a bend is taken off by hand. */
+export function dragBow(q: Quad, bows: Bows, k: number, p: Pt, snap = 2): Bows {
   const a = q[k], b = q[(k + 1) % 4];
   const n = outward(q, k);
   const want = (p.x - (a.x + b.x) / 2) * n.x + (p.y - (a.y + b.y) / 2) * n.y;
@@ -80,12 +84,14 @@ export function dragBow(q: Quad, bows: Bows, k: number, p: Pt): Bows {
   const old = bows[k] ?? new Array(BOW_N).fill(0);
   const next = old.map((v, i) => v + delta * Math.sin(Math.PI * bowT(i)));
   const out = bows.slice() as Bows;
-  out[k] = next;
-  return tidyBows(q, out);
+  // On the line, or as good as: straight. A lopsided bend would otherwise
+  // keep its ends bent after the hump above put its middle back.
+  out[k] = Math.abs(want) <= snap ? null : next;
+  return tidyBows(out);
 }
 
 /** A side whose edge stays within `tol` px of straight is straight. */
-export function tidyBows(q: Quad, bows: Bows, tol = 2): Bows {
+export function tidyBows(bows: Bows, tol = 2): Bows {
   return bows.map((b) => (b && b.some((v) => Math.abs(v) > tol) ? b : null)) as Bows;
 }
 
@@ -97,21 +103,87 @@ export function carryBows(before: Quad, bows: Bows, after: Quad): Bows {
   const at = (p: Pt) => before.findIndex((b) => b.x === p.x && b.y === p.y);
   const shift = at(after[0]);
   if (shift < 0 || !after.every((p, i) => at(p) === (i + shift) % 4)) return STRAIGHT;
-  return tidyBows(after, after.map((_, i) => bows[(i + shift) % 4]) as Bows);
+  return tidyBows(after.map((_, i) => bows[(i + shift) % 4]) as Bows);
+}
+
+/** The two edges that meet at a corner, as they were drawn when its move
+ *  began: points along the edge before the corner and along the edge
+ *  after it, each null when that edge is straight. */
+export type CornerHold = [Pt[] | null, Pt[] | null];
+
+/** Points kept along each edge: plenty to follow its curve. */
+const HOLD_STEPS = 48;
+
+/** The edges that touch corner i, as drawn now (see moveCorner). */
+export function holdEdges(q: Quad, bows: Bows, i: number): CornerHold {
+  const drawn = (k: number): Pt[] | null => {
+    if (!bows[k]) return null;
+    const pts: Pt[] = [];
+    for (let j = 0; j <= HOLD_STEPS; j++) pts.push(sidePoint(q, bows, k, j / HOLD_STEPS));
+    return pts;
+  };
+  return [drawn((i + 3) % 4), drawn(i)];
+}
+
+/** Corner i moved to p. A bend is kept as px off the straight line between
+ *  its corners, so when that line swings round with the corner it would
+ *  carry a bent edge off the paper. Each bent edge at the corner is fitted
+ *  again to where it was drawn (`held`), so it stays on the paper; only the
+ *  stretch next to the moved corner follows it. A straight edge stays
+ *  straight. During a drag pass the edges as they were when it began
+ *  (holdEdges), not as the last move left them, or the shape drifts. */
+export function moveCorner(q: Quad, bows: Bows, i: number, p: Pt, held: CornerHold = holdEdges(q, bows, i)): { quad: Quad; bows: Bows } {
+  const quad = q.slice() as Quad;
+  quad[i] = p;
+  const out = bows.slice() as Bows;
+  const before = (i + 3) % 4;
+  if (held[0]) out[before] = bowThrough(quad, before, held[0]);
+  if (held[1]) out[i] = bowThrough(quad, i, held[1]);
+  return { quad, bows: tidyBows(out) };
+}
+
+/** Points as side k sees them: t along the straight line between its
+ *  corners (0 at corner k, 1 at the next) and o, px out from that line.
+ *  Null when the two corners sit on top of each other. */
+function alongSide(q: Quad, k: number, pts: Pt[]): { t: number; o: number }[] | null {
+  const a = q[k], b = q[(k + 1) % 4];
+  const L2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+  if (L2 < 1) return null;
+  const n = outward(q, k);
+  return pts.map((p) => ({
+    t: ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / L2,
+    o: (p.x - a.x) * n.x + (p.y - a.y) * n.y,
+  }));
+}
+
+/** Side k's bow through points given in order along its edge: at each kept
+ *  spot, how far out the edge runs, read between the two points either
+ *  side of it. A spot the points don't reach takes 0. */
+function bowThrough(q: Quad, k: number, pts: Pt[]): number[] | null {
+  const st = alongSide(q, k, pts);
+  if (!st) return null;
+  const out: number[] = [];
+  for (let i = 0; i < BOW_N; i++) {
+    const t = bowT(i);
+    let v = 0;
+    for (let j = 1; j < st.length; j++) {
+      const a = st[j - 1], b = st[j];
+      if (a.t === b.t || (a.t - t) * (b.t - t) > 0) continue;
+      v = a.o + ((b.o - a.o) * (t - a.t)) / (b.t - a.t);
+      break;
+    }
+    out.push(v);
+  }
+  return out;
 }
 
 /** Side k's bow from points found along its edge (in any order): for
  *  each kept spot, how far out the edge runs there. Null when too few
  *  points cover the side. */
 export function bowFromPoints(q: Quad, k: number, pts: Pt[]): number[] | null {
-  const a = q[k], b = q[(k + 1) % 4];
-  const L2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
-  if (L2 < 1) return null;
-  const n = outward(q, k);
-  const st = pts.map((p) => ({
-    t: ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / L2,
-    o: (p.x - a.x) * n.x + (p.y - a.y) * n.y,
-  })).filter((p) => p.t > 0 && p.t < 1);
+  const all = alongSide(q, k, pts);
+  if (!all) return null;
+  const st = all.filter((p) => p.t > 0 && p.t < 1);
   const out: number[] = [];
   const half = 0.5 / (BOW_N + 1);
   for (let i = 0; i < BOW_N; i++) {
@@ -141,11 +213,17 @@ export function sideLength(q: Quad, bows: Bows, k: number): number {
 export function curvedOutputSize(q: Quad, bows: Bows, longSide = 2200): { w: number; h: number } {
   const w = (sideLength(q, bows, 0) + sideLength(q, bows, 2)) / 2;
   const h = (sideLength(q, bows, 1) + sideLength(q, bows, 3)) / 2;
-  if (!(w > 0 && h > 0)) return { w: Math.round(longSide * LETTER_RATIO), h: longSide };
-  let ratio = Math.min(w, h) / Math.max(w, h);
-  if (Math.abs(ratio - LETTER_RATIO) / LETTER_RATIO <= 0.06) ratio = LETTER_RATIO;
-  const short = Math.max(1, Math.round(longSide * ratio));
-  return w > h ? { w: longSide, h: short } : { w: short, h: longSide };
+  return sizeFor(w, h, longSide);
+}
+
+/** The long side to flatten a page to: as many pixels as its longest
+ *  edge covers in the photo (stretching a small page further adds work
+ *  and file size, not detail), kept between `min` and `max`. */
+export function pageLongSide(q: Quad, bows: Bows, min = 1400, max = 2200): number {
+  let long = 0;
+  for (let k = 0; k < 4; k++) long = Math.max(long, sideLength(q, bows, k));
+  // !(>=) also catches NaN from corners that don't make a page.
+  return !(long >= min) ? min : long > max ? max : Math.round(long);
 }
 
 /** The frame pulled in toward the page's middle by `share`, as a copier
@@ -211,19 +289,23 @@ export function warpCurved(img: ImageDataLike, q: Quad, bows: Bows, w: number, h
   const maxY = img.height - 1;
   const [a, b, c, d, e, f, g, hh, k] = H;
   const out = new Uint8ClampedArray(w * h * 4);
+  // How far across each column sits (0 to 1): worked out once, not per pixel.
+  const S = new Float64Array(w);
+  for (let x = 0; x < w; x++) S[x] = W1 > 0 ? x / W1 : 0;
   let o = 0;
   for (let y = 0; y < h; y++) {
     const t = H1 > 0 ? y / H1 : 0;
     const lx = L[2 * y], ly = L[2 * y + 1], rx = R[2 * y], ry = R[2 * y + 1];
     for (let x = 0; x < w; x++, o += 4) {
-      const s = W1 > 0 ? x / W1 : 0;
+      const s = S[x];
       // Coons patch: the blend of the four edges, less the blend of the
       // four corners (counted twice).
       const X = (1 - t) * T[2 * x] + t * B[2 * x] + (1 - s) * lx + s * rx - s * W1;
       const Y = (1 - t) * T[2 * x + 1] + t * B[2 * x + 1] + (1 - s) * ly + s * ry - t * H1;
-      const Z = g * X + hh * Y + k;
-      let sx = (a * X + b * Y + c) / Z;
-      let sy = (d * X + e * Y + f) / Z;
+      // One division for the pixel, not two.
+      const iz = 1 / (g * X + hh * Y + k);
+      let sx = (a * X + b * Y + c) * iz;
+      let sy = (d * X + e * Y + f) * iz;
       if (!(sx >= 0)) sx = 0; else if (sx > maxX) sx = maxX;
       if (!(sy >= 0)) sy = 0; else if (sy > maxY) sy = maxY;
       const x0 = sx | 0, y0 = sy | 0;
@@ -415,26 +497,4 @@ export function straighten(img: ImageDataLike): ImageDataLike {
     }
   }
   return { data: out, width: w, height: h };
-}
-
-function boxMean(v: Float32Array, w: number, h: number, r: number): Float32Array {
-  const t = new Float32Array(v.length), o = new Float32Array(v.length);
-  for (let y = 0; y < h; y++) {
-    let s = 0;
-    const row = y * w;
-    for (let x = -r; x <= r; x++) s += v[row + Math.min(w - 1, Math.max(0, x))];
-    for (let x = 0; x < w; x++) {
-      t[row + x] = s / (2 * r + 1);
-      s += v[row + Math.min(w - 1, x + r + 1)] - v[row + Math.max(0, x - r)];
-    }
-  }
-  for (let x = 0; x < w; x++) {
-    let s = 0;
-    for (let y = -r; y <= r; y++) s += t[Math.min(h - 1, Math.max(0, y)) * w + x];
-    for (let y = 0; y < h; y++) {
-      o[y * w + x] = s / (2 * r + 1);
-      s += t[Math.min(h - 1, y + r + 1) * w + x] - t[Math.max(0, y - r) * w + x];
-    }
-  }
-  return o;
 }

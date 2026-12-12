@@ -3,7 +3,7 @@
 // How it learns — every way the team teaches the library's AI, in one
 // place, with how much each has been used. Asked for Dec 10 ("i dont really
 // understand how to train my system"): the loops existed (a thumbs-up
-// steers retrieval, playbook rules, skills, answer tests) but nothing said
+// steers retrieval, AI instructions, skills, answer tests) but nothing said
 // so, and a thumbs-down's words went nowhere. Shown from under every answer
 // (a modal) and on the Intelligence overview (a card); one piece for both.
 //
@@ -13,7 +13,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { BookOpen, FlaskConical, GraduationCap, PenLine, ScrollText, Sparkles, ThumbsUp } from "lucide-react";
+import { BookOpen, FlaskConical, GraduationCap, ListChecks, PenLine, ScrollText, ThumbsUp } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import { Modal, ModalHeader, ModalBody } from "@/components/ui/Modal";
 import { learningCounts } from "@/lib/knowledge";
@@ -61,13 +61,13 @@ export function HowItLearnsList({ compact = false }: { compact?: boolean }) {
       count: n(counts?.taught, "correction", "corrections"),
     },
     {
-      icon: ScrollText, title: "Playbook rules",
+      icon: ScrollText, title: "AI instructions",
       body: "Standing rules for every library answer, like \"always give the EP number\" or \"our site calls it the HDS unit\".",
-      count: n(counts?.rules, "rule on", "rules on"),
-      link: isAdmin ? <Link href="/admin/ai-instructions" className={LINK}>Open the playbook</Link> : null,
+      count: n(counts?.rules, "instruction on", "instructions on"),
+      link: isAdmin ? <Link href="/admin/ai-instructions" className={LINK}>Open AI instructions</Link> : null,
     },
     {
-      icon: Sparkles, title: "Reasoning skills",
+      icon: ListChecks, title: "Reasoning skills",
       body: "How to think through a kind of question: a deviation, picking a material, a calculation. They apply themselves when a question fits.",
       count: n(skillsOn, "skill on", "skills on"),
       link: <Link href="/intelligence/skills" className={LINK}>Open the skill library</Link>,
@@ -106,7 +106,7 @@ export function HowItLearnsList({ compact = false }: { compact?: boolean }) {
         ))}
       </ol>
       <p className="text-body leading-relaxed text-[var(--color-text-muted)]">
-        The AI model itself is never retrained. It learns only from what&apos;s listed here, kept in your workspace, where each one can be seen and undone.
+        The AI model itself is never retrained. It learns only from what&apos;s listed here, kept in your workspace. A correction is changed or taken back on its answer, by the person who gave it.
       </p>
     </div>
   );

@@ -29,37 +29,53 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import { orNotLoaded, OverlayNotLoaded } from "@/components/ui/NotLoaded";
 import Link from "next/link";
 import {
   ArrowLeft, BookOpen, Camera, CheckCircle2, ChevronRight, CircleAlert, Clock, ExternalLink, FileDown, FilePlus2, FileUp,
-  Info, LogIn, Monitor, MoreHorizontal, PenLine, Replace, Search, Send, ShieldCheck, X, ZoomIn, ZoomOut,
+  Info, Loader2, LogIn, Monitor, MoreHorizontal, PenLine, Replace, Search, Send, ShieldCheck, X, ZoomIn, ZoomOut,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import MoreMenu from "@/components/ui/MoreMenu";
+import FormSheet from "@/components/ui/FormSheet";
 import { Modal, ModalBody, ModalHeader } from "@/components/ui/Modal";
 import { VerdictCard, VerdictChecked, VerdictError, VerdictFact, VerdictHead, VerdictLoading, VerdictPage, type VerdictTone } from "@/components/public/Verdict";
 import { field as kitField, label as kitLabel } from "@/components/admin/kit";
-import TakePhotosButton from "@/components/camera/TakePhotosButton";
+import TakePhotosButton, { takePhotosMain } from "@/components/camera/TakePhotosButton";
 import DropZone from "@/components/ui/DropZone";
+import { Spinner } from "@/components/ui/Spinner";
 import FileThumb from "@/components/ui/FileThumb";
-import DocScanner from "@/components/scan/DocScanner";
-import { friendlyError } from "@/lib/friendlyError";
-import { supabase } from "@/lib/supabase";
+import CodeBoxes from "@/components/ui/CodeBoxes";
+import { DocScanner, warmScanner } from "@/components/scan/lazy";
+import { useScanStart } from "@/components/scan/useScanStart";
+import { sayError } from "@/components/projects/sayError";
+import { warm } from "@/lib/warm";
+import { storedUid } from "@/lib/memberCache";
+import { formatBytes } from "@/lib/formatBytes";
 import { returnAfterSignin } from "@/lib/afterSignin";
-import { sortFile } from "@/lib/returnSort";
+import { useBackStep } from "@/hooks/useBackStep";
+import { escapeStackBusy } from "@/hooks/useEscapeClose";
+import { appConfirm } from "@/components/providers/DialogProvider";
 import type { ReturnsPackage, ReturnsPage, ReturnsView } from "@/app/api/package-returns/resolve/route";
-// Types only: the fill screen and pdf-lib load when a form is opened to fill in.
+// Types only: the fill screen and pdf-lib load when a form is opened to fill
+// in (or a PDF holding several forms is dropped and has to be split); the
+// scanner and the sign-in code load when they are needed, so the page a crew
+// opens on a phone stays light.
 import type { Blank, FillDraft } from "@/components/projects/packages/FillAndSign";
 import type { FormBox } from "@/lib/formFields";
 
-const SharedPdfViewer = dynamic(() => import("@/components/viewers/SharedPdfViewer"), { ssr: false });
-const FillAndSign = dynamic(() => import("@/components/projects/packages/FillAndSign"), { ssr: false });
+const SharedPdfViewer = dynamic(orNotLoaded(() => import("@/components/viewers/SharedPdfViewer"), OverlayNotLoaded), { ssr: false });
+const FillAndSign = dynamic(orNotLoaded(() => import("@/components/projects/packages/FillAndSign"), OverlayNotLoaded), { ssr: false });
 
 /** Forms filled in part way on this phone, by package: what was typed, so
  *  Back, a call or a locked screen loses nothing. Signatures are never kept
  *  on the phone (they stay for this visit only), and a draft goes after a
  *  day or once the form is sent. */
 const DRAFTS = "mfgos:fill-drafts";
+/** Does this browser hold a saved sign-in (read from storage, no network)? */
+function savedSignIn(): boolean {
+  try { return !!storedUid(window.localStorage, window.sessionStorage); } catch { return false; }
+}
 type Drafts = Record<string, Record<string, FillDraft>>;
 const DRAFT_DAY = 24 * 60 * 60 * 1000;
 function storedDrafts(): Drafts {
@@ -88,15 +104,26 @@ function keepDraft(pkgKey: string, itemId: string, d: FillDraft | null) {
 }
 
 const RETURN_ACCEPT = "application/pdf,image/jpeg,image/png";
+
+/** What to say when the server answered with no words of its own: by what
+ *  the answer was, so a file that is too big isn't sent again and again. */
+function notThrough(status: number, lead: string): string {
+  if (status === 413) return "That file is too big to send. Send fewer pages at a time.";
+  if (status === 429) return "Too many tries just now. Wait a minute, then try again.";
+  if (status >= 500) return `${lead} The server had a problem. Try again in a minute.`;
+  return `${lead} Try again.`;
+}
 const ADD_NAMES = ["Inspection photos", "Torque record", "Hydro test chart", "Punch list", "Material certs", "Field sketch"];
 const Card = VerdictCard;
+// What Send says when something is missing. The check step reads these back: to mark the field, and to take the words away once it is put right.
+const NAME_FIRST = "Give the new document a name first.";
+const WHICH_FIRST = "Pick which document this is first.";
 
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 const clock = (d = new Date()) => d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 const wosWords = (l: string[]) => `WO ${l.join(", ")}`;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-const mb = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 /** Where the package stands, in a few words, for the facts card. */
@@ -107,20 +134,20 @@ function statusFact(p: ReturnsPackage): { word: string; sub: string | null } {
 }
 
 type Kind = ReturnsPage["kind"];
-/** What a send is for: a page of the package it takes the place of, or new pages. */
+/** What a send is for: a document of the package it takes the place of, or a new one. */
 type Target = { itemId: string; title: string; kind: Kind } | { itemId: "add"; title: string; kind: "add" };
 type Step =
   | { at: "home" }
-  | { at: "pick"; held?: { file: File; pages: number } | null; said?: string | null }
+  | { at: "pick"; held?: { file: File; pages: number; pictures?: string[] } | null; said?: string | null }
   | { at: "capture"; target: Target }
-  | { at: "check"; target: Target; files: File[]; pages?: number; said?: string | null; from?: "fill"; pictures?: string[] }
+  | { at: "check"; target: Target; files: File[]; pages?: number; said?: string | null; codedId?: string | null; from?: "fill"; pictures?: string[] }
   | { at: "sent"; items: Array<{ title: string; what: string }>; time: string; again: "add" | "replace" | "computer" }
   | { at: "computer" }
   | { at: "fill"; itemId?: string };
 
 /** The page a copy goes in as, in words: "the signed Hydro test record". */
 function asWords(t: Target, page?: ReturnsPage): { what: string; place: string } {
-  if (t.kind === "add") return { what: t.title ? `new pages, "${t.title}"` : "new pages", place: "added to the package" };
+  if (t.kind === "add") return { what: t.title ? `a new document, "${t.title}"` : "a new document", place: "added to the package" };
   const had = !!page?.back;
   if (t.kind === "form") return { what: `the signed ${t.title}`, place: had ? "in place of the signed copy in now (that one is kept)" : "in place of the blank" };
   if (t.kind === "drawing") return { what: `a marked-up copy of ${t.title}`, place: had ? "in place of the marked-up copy in now (that one is kept)" : "in its place on the package's record" };
@@ -133,6 +160,53 @@ function pageState(p: ReturnsPage): string {
   if (p.kind === "form") return p.back ? `Signed copy in, ${when(p.back.at)}` : "Blank";
   if (p.kind === "drawing") return p.back ? `Marked-up copy in, ${when(p.back.at)}` : `Drawing${p.rev ? `, rev ${p.rev}` : ""}`;
   return p.back ? `Newer copy in, ${when(p.back.at)}` : p.kind === "photo" ? "Photo" : "Page";
+}
+
+/** One id for each file and the place it goes, made once and kept: the quiet
+ *  retry, and a "send it again" after a lost answer, carry the same one, so
+ *  the server keeps the scan once. */
+const sendIds = new WeakMap<File, Map<string, string>>();
+function sendIdOf(file: File, where: string): string {
+  let mine = sendIds.get(file);
+  if (!mine) { mine = new Map(); sendIds.set(file, mine); }
+  let id = mine.get(where);
+  if (!id) {
+    // randomUUID needs a secure page; anything else gets a long enough made-up one.
+    id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2).padEnd(8, "0")}`;
+    mine.set(where, id);
+  }
+  return id;
+}
+
+// Photos picked together for an Add go as one PDF, a group at a time
+// (lib/photoBatch), so a batch is one send, one row to review and one
+// notice. Only JPEGs (what a camera gives); anything else goes on its own.
+const isPhoto = (f: File) => f.type === "image/jpeg";
+async function planSends(files: File[]): Promise<File[][]> {
+  const { photoGroups } = await import("@/lib/photoBatch");
+  const photos = files.filter(isPhoto);
+  const groups = photoGroups(photos.map((f) => f.size)).map((g) => g.map((i) => photos[i]));
+  return [...groups, ...files.filter((f) => !isPhoto(f)).map((f) => [f])];
+}
+// The PDF made from a group, kept by its first photo: "send it again" sends
+// the same file, so it carries the same send id and the server keeps it once.
+const joinedOnce = new WeakMap<File, { from: File[]; pdf: File }>();
+async function joinedPdf(from: File[]): Promise<File> {
+  const had = joinedOnce.get(from[0]);
+  if (had && had.from.length === from.length && had.from.every((f, i) => f === from[i])) return had.pdf;
+  const [{ jpegSize, JOIN_MAX_BYTES }, { pagesToPdf }] = await Promise.all([import("@/lib/photoBatch"), import("@/lib/scan/toPdf")]);
+  const pages: Array<{ jpeg: Uint8Array; w: number; h: number }> = [];
+  for (const f of from) {
+    const jpeg = new Uint8Array(await f.arrayBuffer());
+    const size = jpegSize(jpeg);
+    if (!size) throw new Error("A photo couldn't be read.");
+    pages.push({ jpeg, w: size.w, h: size.h });
+  }
+  const bytes = await pagesToPdf(pages);
+  if (bytes.byteLength > JOIN_MAX_BYTES + 200_000) throw new Error("Too big to send as one.");
+  const pdf = new File([bytes as BlobPart], `${from.length} photos.pdf`, { type: "application/pdf" });
+  joinedOnce.set(from[0], { from, pdf });
+  return pdf;
 }
 
 /** A send with how far it's got (fetch can't say). One quiet retry when the line drops. */
@@ -159,7 +233,8 @@ function postWithProgress(url: string, form: FormData, onProgress: (f: number) =
 }
 
 /** A big choice: one is the accent (the likely next step), the rest white. */
-function Choice({ icon: Icon, title, sub, onClick, primary, disabled }: { icon: React.ElementType; title: string; sub: string; onClick: () => void; primary?: boolean; disabled?: boolean }) {
+// `brief`: the one line a phone shows under the title, so both choices fit the first screen of a 320 px phone (the rest is said on the next screen).
+function Choice({ icon: Icon, title, sub, brief, onClick, primary, disabled }: { icon: React.ElementType; title: string; sub: string; brief?: string; onClick: () => void; primary?: boolean; disabled?: boolean }) {
   return (
     <button type="button" onClick={onClick} disabled={disabled}
       className={`ui-press w-full text-left flex items-center gap-3 min-h-16 px-4 py-3 rounded-xl disabled:opacity-60 ${primary
@@ -168,7 +243,7 @@ function Choice({ icon: Icon, title, sub, onClick, primary, disabled }: { icon: 
       <Icon aria-hidden className="w-6 h-6 shrink-0" />
       <span className="min-w-0 flex-1">
         <span className="block text-reading font-semibold">{title}</span>
-        <span className={`block text-body ${primary ? "opacity-90" : "text-[var(--color-text-muted)]"}`}>{sub}</span>
+        <span className={`block text-body ${primary ? "opacity-90" : "text-[var(--color-text-muted)]"}`}>{brief ? <><span className="sm:hidden">{brief}</span><span className="max-sm:hidden">{sub}</span></> : sub}</span>
       </span>
       <ChevronRight aria-hidden className="w-5 h-5 shrink-0 opacity-70" />
     </button>
@@ -208,7 +283,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const [open, setOpen] = useState<string | null>(null);
   const [find, setFind] = useState("");
   const [step, setStep] = useState<Step>({ at: "home" });
-  const [scanning, setScanning] = useState<null | { for: "auto" } | { for: "target"; target: Target }>(null);
+  const [scanning, setScanning] = useState<null | (({ for: "auto" } | { for: "target"; target: Target }) & { first?: File })>(null);
+  // The first tap on a Scan button opens the phone's camera itself; the photo is the scanner's first page (components/scan/useScanStart).
+  const camera = useScanStart<{ for: "auto" } | { for: "target"; target: Target }>((what, first) => setScanning({ ...what, first }));
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ n: number; of: number; f: number; saving: boolean } | null>(null);
   const [msg, setMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
@@ -230,28 +307,58 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   });
   const saveWho = (v: typeof who) => { setWho(v); try { window.localStorage.setItem("mfgos:returns-sender", JSON.stringify(v)); } catch { /* a convenience */ } };
   const [editWho, setEditWho] = useState(false);
+  // "Not you?" on a project with no crew code: the name and company, in a sheet.
+  const [whoSheet, setWhoSheet] = useState(false);
   // The field people never see (a robot fills it).
   const [trap, setTrap] = useState("");
   // The first step: the crew code checked (projects with one), and what it opens.
   const [gate, setGate] = useState<"ask" | "checking" | "open">("ask");
   const [gateErr, setGateErr] = useState<{ field?: string; text: string } | null>(null);
+  // A crew code that was refused empties the boxes for the next try (they are drawn again).
+  const [codeTry, setCodeTry] = useState(0);
+  // Refused as it was typed at the first step: the empty boxes take the cursor
+  // back, so the next try starts without a tap (not on arrival, and not when a
+  // send was refused further down the page).
+  const [codeBack, setCodeBack] = useState(false);
+  // Why the first step was refused is said under its fields: brought into
+  // view, since on a small phone it lands below the edge of the screen.
+  const gateErrEl = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (gateErr) gateErrEl.current?.scrollIntoView({ block: "nearest" }); }, [gateErr]);
+  // A code refused on a send, a blank or the latest package goes the same way as one
+  // refused at the first step: out of the boxes (drawn again, empty) and off this phone.
+  const dropCrew = () => {
+    setWho((w) => ({ ...w, crew: "" }));
+    try { window.localStorage.setItem("mfgos:returns-sender", JSON.stringify({ name: who.name, company: who.company, crew: "" })); } catch { /* a convenience */ }
+    setCodeBack(false);
+    setCodeTry((n) => n + 1);
+  };
   const [canView, setCanView] = useState(false);
+  // A name, company and crew code kept from last time are checked on arrival.
+  // Until that answers, the first step is one quiet line, not the form (a
+  // returning crew saw the form flash, and some started typing in it).
+  const [storedCheck, setStoredCheck] = useState(() => who.name.trim().length >= 2 && who.company.trim().length >= 2 && /^\d{6}$/.test(who.crew.trim()));
   // The latest package, built for this phone.
   const [latestPdf, setLatestPdf] = useState<{ url: string; name: string; at: string; pages?: number; left: string[] } | null>(null);
   const [building, setBuilding] = useState(false);
   // Signed in on this phone: members get the latest in the app.
   const [signedIn, setSignedIn] = useState(false);
   const fileIn = useRef<HTMLInputElement>(null);
-  const pickFor = useRef<Target | null>(null);
   // Forms filled in part way here: this visit (signatures too), by package and form.
   const [drafts, setDrafts] = useState<Record<string, FillDraft>>({});
+  // What this phone kept from an earlier visit: read once when the page
+  // opens, not on every draw.
+  const [onPhone, setOnPhone] = useState<Drafts>(storedDrafts);
   // Each form fetched to fill in, kept for this visit (Back and in again is
   // instant; asked twice at once, it's fetched once).
   const fillBlanks = useRef(new Map<string, Promise<Blank>>());
 
   const refresh = useCallback(async () => {
     try {
-      const session = await supabase.auth.getSession().then((r) => r.data.session, () => null);
+      // Signed in? Only a browser that holds a saved sign-in loads the
+      // sign-in code to ask; a crew with no account never waits on it.
+      const session = savedSignIn()
+        ? await import("@/lib/supabase").then(({ supabase }) => supabase.auth.getSession()).then((r) => r.data.session, () => null)
+        : null;
       setSignedIn(!!session);
       const res = await fetch(`/api/package-returns/resolve?${q}`, { cache: "no-store", headers: session?.access_token ? { authorization: `Bearer ${session.access_token}` } : undefined });
       const body = (await res.json().catch(() => null)) as (ReturnsView & { error?: string }) | null;
@@ -261,6 +368,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     } catch { setProblem("This page couldn't be opened just now. Check the signal and try again."); setState("error"); }
   }, [q]);
   useEffect(() => { void refresh(); }, [refresh]);
+  // The scanner's code comes while the page is read, so Scan opens at once.
+  useEffect(() => { if (state === "ok") warmScanner(); }, [state]);
 
   const needCode = !!view?.crewCode;
   const ready = who.name.trim().length >= 2 && who.company.trim().length >= 2 && (!needCode || /^\d{6}$/.test(who.crew.trim()));
@@ -287,12 +396,23 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       const b = (await res.json().catch(() => null)) as { ok?: boolean; view?: boolean; error?: string; field?: string } | null;
       if (!res.ok || !b?.ok) {
         setGate("ask");
-        if (!quiet || b?.field === "crew") setGateErr({ field: b?.field, text: b?.error ?? `That didn't go through (HTTP ${res.status}). Try again.` });
+        if (b?.field === "crew" && res.status === 403) {
+          // A wrong code goes. Left in the boxes it would be checked again at the
+          // first digit changed (every wrong check counts toward the lock), and
+          // kept on the phone it would be tried again on the next visit.
+          setWho((w) => ({ ...w, crew: "" }));
+          try { window.localStorage.setItem("mfgos:returns-sender", JSON.stringify({ name: v.name, company: v.company, crew: "" })); } catch { /* a convenience */ }
+          setCodeBack(!quiet);
+          setCodeTry((n) => n + 1);
+        }
+        // The server's number is for whoever looks into it (the console), not for the crew.
+        if (!b?.error) console.warn("package-returns/unlock answered", res.status);
+        if (!quiet || b?.field === "crew") setGateErr({ field: b?.field, text: b?.error ?? notThrough(res.status, "That didn't go through.") });
         return;
       }
       // Pressed Continue: the choices come into view (on a phone the button sat far below them).
       if (!quiet) toChoices.current = true;
-      setCanView(!!b.view); setGate("open");
+      setCanView(!!b.view); setCodeBack(false); setGate("open");
     } catch {
       setGate("ask");
       setGateErr({ text: "That couldn't be checked: no connection. Check the signal and press Continue again." });
@@ -310,7 +430,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     if (!view || tried.current) return;
     tried.current = true;
     if (!view.crewCode) { setGate("open"); return; }
-    if (ready) void unlock(who, true);
+    // Answered either way: the choices, or the form with the kept name in it (no signal, or the code was changed).
+    if (ready) void unlock(who, true).then(() => setStoredCheck(false));
   }, [view, ready, unlock, who]);
 
   const pkg: ReturnsPackage | null = view?.packages.find((p) => p.key === open) ?? null;
@@ -322,17 +443,83 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   // Another package opened: start at its choices.
   useEffect(() => { setTray([]); setStep({ at: "home" }); setMsg(null); }, [open]);
 
+  // ── The phone's Back ──
+  // Back means "one step back" here, not "leave the page": while a step, the
+  // scanner, the latest package or one work order of several is open, one
+  // entry is held in the browser's history (hooks/useBackStep) and Back runs
+  // that screen's own Back. Home holds none, so Back there leaves as usual.
+  const formCount = pkg ? pkg.pages.filter((p) => p.kind === "form").length : 0;
+  const inProject = view?.scope === "project" && !!pkg;
+  const backStep = () => {
+    // A layer over the page (the scanner, the camera, a sheet, an ask): Back
+    // is its own way out, the one Escape takes, with its own ask.
+    if (escapeStackBusy() || document.querySelector('body > [role="dialog"][aria-modal="true"]')) {
+      const at = document.activeElement instanceof HTMLElement ? document.activeElement : document.body;
+      at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      return;
+    }
+    // The scanner was asked for and its code is still on the way: called off.
+    if (scanning) { setScanning(null); return; }
+    if (latestPdf) { URL.revokeObjectURL(latestPdf.url); setLatestPdf(null); return; }
+    // A send is going: it stays on screen until it has gone or failed.
+    if (busy) return;
+    const home = () => { setMsg(null); setStep({ at: "home" }); };
+    // A scan or a picked file that isn't sent yet goes with its step: asked first.
+    const drop = (then: () => void) => {
+      void appConfirm({ title: "Go back without sending?", message: "It isn't sent yet. Going back drops it: you scan or pick it again.", confirmLabel: "Go back without sending", cancelLabel: "Stay here" })
+        .then((yes) => { if (yes) then(); });
+    };
+    if (step.at === "check") {
+      const t = step.target;
+      // Filled in here: what was typed is kept, so straight back to the form.
+      if (step.from === "fill" && t.kind !== "add") { setMsg(null); setStep({ at: "fill", itemId: t.itemId }); return; }
+      drop(() => { setMsg(null); setStep({ at: "capture", target: t }); });
+      return;
+    }
+    if (step.at === "pick" && step.held) { drop(home); return; }
+    if (step.at === "capture") { setMsg(null); setStep(step.target.kind === "add" ? { at: "home" } : { at: "pick" }); return; }
+    if (step.at === "fill" && step.itemId && formCount > 1) { setMsg(null); setStep({ at: "fill" }); return; }
+    if (step.at !== "home") { home(); return; }
+    // The home of one work order, on a page that lists several: back to the list.
+    if (inProject) { setOpen(null); setMsg(null); }
+  };
+  useBackStep(step.at !== "home" || !!scanning || !!latestPdf || details || inProject, backStep);
+
   const pdfFile = (pdf: Uint8Array, name: string) => new File([pdf as BlobPart], `${name.replace(/[^\w.-]+/g, "_").slice(0, 60) || "scan"}.pdf`, { type: "application/pdf" });
   const targetOf = (p: ReturnsPage): Target => ({ itemId: p.id, title: p.title, kind: p.kind });
   const pageOf = (t: Target) => (t.kind === "add" ? undefined : pkg?.pages.find((p) => p.id === t.itemId));
 
   // ── Filling a form in here ──
+  // The fill screen's code (the PDF libraries come with it) is fetched ahead
+  // in idle time once the choices can offer a form to fill in, and at the
+  // tap at the latest. "failed": it didn't come (weak signal); the list says
+  // so, and the next press tries again.
+  const [fillCode, setFillCode] = useState<"no" | "ready" | "failed">("no");
+  const canFill = !!pkg && pkg.send.open && (!needCode || gate === "open") && pkg.pages.some((p) => p.kind === "form");
+  useEffect(() => { if (canFill) warm("fill-screen", () => import("@/components/projects/packages/FillAndSign")); }, [canFill]);
+  const fillItem = step.at === "fill" ? step.itemId ?? null : null;
+  useEffect(() => {
+    if (!fillItem || fillCode !== "no") return;
+    let alive = true;
+    import("@/components/projects/packages/FillAndSign").then(() => { if (alive) setFillCode("ready"); }, () => { if (alive) setFillCode("failed"); });
+    return () => { alive = false; };
+  }, [fillItem, fillCode]);
   const draftKey = (itemId: string) => `${pkg?.key ?? ""}\u0000${itemId}`;
-  const draftOf = (itemId: string): FillDraft | null => (pkg ? drafts[draftKey(itemId)] ?? storedDrafts()[pkg.key]?.[itemId] ?? null : null);
+  const draftOf = (itemId: string): FillDraft | null => (pkg ? drafts[draftKey(itemId)] ?? onPhone[pkg.key]?.[itemId] ?? null : null);
   const setDraft = (itemId: string, d: FillDraft | null) => {
     if (!pkg) return;
     const k = draftKey(itemId);
     setDrafts((o) => { const n = { ...o }; if (d) n[k] = d; else delete n[k]; return n; });
+    // Sent or started over: the copy read when the page opened goes too, or it would come back.
+    if (!d) {
+      const key = pkg.key;
+      setOnPhone((o) => {
+        if (!o[key]?.[itemId]) return o;
+        const mine = { ...o[key] };
+        delete mine[itemId];
+        return { ...o, [key]: mine };
+      });
+    }
     keepDraft(pkg.key, itemId, d);
   };
   // The form as the office left it (what they filled in is on it), and its
@@ -355,8 +542,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     } catch { throw new Error("The form couldn't be fetched: no connection. Check the signal and try again."); }
     const b = (await res.json().catch(() => null)) as { pdf?: string; fields?: FormBox[]; name?: string; error?: string } | null;
     if (!res.ok || !b?.pdf) {
-      const why = b?.error ?? `The form couldn't be fetched (HTTP ${res.status}). Try again.`;
-      if (/crew code/i.test(why)) { setGate("ask"); setGateErr({ field: "crew", text: why }); }
+      if (!b?.error) console.warn("package-returns/blank answered", res.status);
+      const why = b?.error ?? notThrough(res.status, "The form couldn't be fetched.");
+      if (/crew code/i.test(why)) { if (res.status === 403) dropCrew(); setGate("ask"); setGateErr({ field: "crew", text: why }); }
       throw new Error(why);
     }
     const bin = atob(b.pdf);
@@ -366,31 +554,55 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     const fields = (Array.isArray(b.fields) ? b.fields : []).filter((f) => f && typeof f.name === "string" && ok(f.page) && ok(f.x) && ok(f.y) && ok(f.w) && ok(f.h));
     return { pdf: bytes, fields, name: b.name };
   };
+  // A form opened to fill in: its blank is asked for now, beside the fill
+  // screen's code (two waits side by side, not one after the other).
+  const openFill = (itemId: string) => {
+    setMsg(null);
+    if (fillCode === "failed") setFillCode("no");
+    void fillBlank(itemId).catch(() => undefined);
+    setStep({ at: "fill", itemId });
+  };
 
   // ── Sending: each file its own send, with how far it's got ──
-  const sendFiles = async (target: Target, files: File[], title?: string): Promise<boolean> => {
+  // `stay`: one of several dropped on a computer. It doesn't say Sent by
+  // itself (the rest are still going): the tray says it once, for all of them.
+  const sendFiles = async (target: Target, files: File[], title?: string, opts: { stay?: boolean } = {}): Promise<boolean> => {
     if (!pkg || !files.length) return false;
     if (!ready) { setEditWho(true); setMsg({ tone: "err", text: needCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return false; }
-    if (target.kind === "add" && !(title ?? "").trim()) { setMsg({ tone: "err", text: "Say what the pages are (pick a name or type one), then send." }); return false; }
+    if (target.kind === "add" && !(title ?? "").trim()) { setMsg({ tone: "err", text: "Say what it is (pick a name or type one), then send." }); return false; }
     setBusy(true); setMsg(null);
+    // What goes in each send: a file on its own, or the photos of one Add
+    // joined into one PDF (made when its turn comes).
+    let sends: File[][] = files.map((f) => [f]);
     let done = 0;
     try {
-      for (const [i, file] of files.entries()) {
-        setProgress({ n: i + 1, of: files.length, f: 0, saving: false });
+      if (target.kind === "add" && files.filter(isPhoto).length > 1) sends = await planSends(files).catch(() => sends);
+      for (let i = 0; i < sends.length; i += 1) {
+        setProgress({ n: i + 1, of: sends.length, f: 0, saving: false });
+        let file = sends[i][0];
+        if (sends[i].length > 1) {
+          const pdf = await joinedPdf(sends[i]).catch(() => null);
+          // Couldn't be joined (a photo it can't read, or too big as one): each goes on its own, as before.
+          if (pdf) file = pdf;
+          else { sends.splice(i, 1, ...sends[i].map((f) => [f])); file = sends[i][0]; }
+        }
         const form = new FormData();
         if (code) form.set("c", code); else form.set("t", token ?? "");
         form.set("key", pkg.key);
         form.set("itemId", target.itemId);
-        if (target.kind === "add") form.set("title", files.length > 1 ? `${(title ?? "").trim()} (${i + 1} of ${files.length})` : (title ?? "").trim());
+        if (target.kind === "add") form.set("title", sends.length > 1 ? `${(title ?? "").trim()} (${i + 1} of ${sends.length})` : (title ?? "").trim());
         form.set("name", who.name.trim());
         form.set("company", who.company.trim());
         if (needCode) form.set("crew", who.crew.trim());
         form.set("website", trap);
+        // The same id on the quiet retry and on "send it again": the server keeps the scan once.
+        form.set("sendId", sendIdOf(file, `${pkg.key}|${target.itemId}`));
         form.set("file", file);
-        const r = await postWithProgress("/api/package-returns/upload", form, (f) => setProgress({ n: i + 1, of: files.length, f, saving: f >= 0.999 }));
+        const r = await postWithProgress("/api/package-returns/upload", form, (f) => setProgress({ n: i + 1, of: sends.length, f, saving: f >= 0.999 }));
         if (!r.ok || !r.body?.ok) {
-          const why = typeof r.body?.error === "string" ? r.body.error : `It didn't go through (HTTP ${r.status}).`;
-          if (/crew code/i.test(why)) { setGate("ask"); setGateErr({ field: "crew", text: why }); }
+          if (typeof r.body?.error !== "string") console.warn("package-returns/upload answered", r.status);
+          const why = typeof r.body?.error === "string" ? r.body.error : notThrough(r.status, "It didn't go through.");
+          if (/crew code/i.test(why)) { if (r.status === 403) dropCrew(); setGate("ask"); setGateErr({ field: "crew", text: why }); }
           throw new Error(why);
         }
         done += 1;
@@ -401,16 +613,18 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       setSentHere((s) => [...s, { title: what, time: t }]);
       // A form sent: what was typed on it here is done with.
       if (target.kind !== "add") setDraft(target.itemId, null);
-      setStep({ at: "sent", items: [{ title: what, what: target.kind === "add" ? "New pages for the package" : `${cap(words.what)}, ${words.place}` }], time: t, again: target.kind === "add" ? "add" : "replace" });
+      if (opts.stay) return true;
+      setStep({ at: "sent", items: [{ title: what, what: target.kind === "add" ? "New document for the package" : `${cap(words.what)}, ${words.place}` }], time: t, again: target.kind === "add" ? "add" : "replace" });
       setAddName("");
       void refresh();
       return true;
     } catch (e) {
-      const t = friendlyError(e);
-      setMsg({ tone: "err", text: done ? `${done} of ${files.length} went. ${t} The rest are kept here: send again.` : /wait|too many|paused|locked|closed|replaced|filed|opens once|crew code|isn't in the package/i.test(t) ? t : `${t} It's kept here: send it again.` });
+      // The app's own sentence as written; a raw network or database message is put in plain words.
+      const t = sayError(e, "It didn't go through.");
+      setMsg({ tone: "err", text: done ? `${sends.slice(0, done).flat().length} of ${files.length} went. ${t} The rest are kept here: send again.` : /wait|too many|too big|over 25 MB|paused|locked|closed|replaced|filed|opens once|crew code|isn't in the package|turned off|most it can/i.test(t) ? t : `${t} It's kept here: send it again.` });
       if (done) {
         // What went is out of the list; what's left is kept to send again.
-        setStep((s) => (s.at === "check" ? { ...s, files: s.files.slice(done) } : s));
+        setStep((s) => (s.at === "check" ? { ...s, files: sends.slice(done).flat() } : s));
         void refresh();
       }
       return false;
@@ -423,9 +637,14 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     setMsg(null);
     const forms = pkg.forms.map((f) => ({ id: f.id, title: f.title }));
     const other = new Set<string>();
+    // The sorting code comes with the first drop. On weak signal it may not
+    // come: that is said, and no file is listed as "no code found" by mistake.
+    setSorting("Reading the files");
+    const sorter = await import("@/lib/returnSort").catch(() => null);
+    if (!sorter) { setSorting(null); setMsg({ tone: "err", text: "Could not read the files just now. Check the signal and drop them again." }); return; }
     for (const [i, file] of files.entries()) {
       setSorting(files.length > 1 ? `Reading ${file.name} (${i + 1} of ${files.length})` : `Reading ${file.name}`);
-      const out = await sortFile(file, pkg.key, forms).catch(() => [{ file, formId: null, how: "No form code found" }]);
+      const out = await sorter.sortFile(file, pkg.key, forms).catch(() => [{ file, formId: null, how: "No form code found" }]);
       for (const x of out) if ("otherKey" in x && x.otherKey) other.add(x.otherKey);
       setTray((t) => [...t, ...out.map((x) => {
         const f = x.formId ? pkg.forms.find((y) => y.id === x.formId) : null;
@@ -439,20 +658,27 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const sendTray = async () => {
     if (unsorted) { setMsg({ tone: "err", text: `Say which form ${unsorted === 1 ? "the file" : `the ${unsorted} files`} marked below ${unsorted === 1 ? "is" : "are"}, or take ${unsorted === 1 ? "it" : "them"} out.` }); return; }
     if (!ready) { setEditWho(true); setMsg({ tone: "err", text: needCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return; }
+    // Each file is its own send, and Sent is said once, when every one has
+    // gone. One that fails stops it there: what went leaves the list, the
+    // rest stay with the reason in view, to send again.
     const went: Array<{ title: string; what: string }> = [];
+    const all = tray.length;
+    let failed = false;
     for (const x of tray) {
       if (!x.target) break;
-      const ok = await sendFiles(x.target, [x.file], x.target.kind === "add" ? x.target.title : undefined);
-      if (!ok) break;
-      went.push({ title: x.target.title, what: x.target.kind === "add" ? "New pages" : `The signed ${x.target.title}` });
+      const ok = await sendFiles(x.target, [x.file], x.target.kind === "add" ? x.target.title : undefined, { stay: true });
+      if (!ok) { failed = true; break; }
+      went.push({ title: x.target.title, what: x.target.kind === "add" ? "New document" : `The signed ${x.target.title}` });
       setTray((t) => t.filter((y) => y.id !== x.id));
     }
-    if (went.length > 1) setStep({ at: "sent", items: went, time: clock(), again: "computer" });
+    if (went.length) void refresh();
+    if (failed) { if (went.length) setMsg((m) => (m ? { ...m, text: `${went.length} of ${all} sent. ${m.text}` } : m)); return; }
+    if (went.length) setStep({ at: "sent", items: went, time: clock(), again: "computer" });
   };
 
   // A scan is back. For a page picked first: check it. Scanned first: its
   // code says which form it is; else pick the page.
-  const scanned = (out: { pdf: Uint8Array; pages: number; qr: string | null }) => {
+  const scanned = (out: { pdf: Uint8Array; pages: number; qr: string | null; pictures?: string[] }) => {
     const s = scanning;
     setScanning(null);
     if (!pkg || !s) return;
@@ -461,12 +687,14 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     const coded = m ? pkg.pages.find((p) => p.id === m[2]) : undefined;
     if (s.for === "target") {
       const t = s.target;
-      const said = coded && t.kind !== "add" && coded.id !== t.itemId ? `Its code says this is the ${coded.title}, not the ${t.title}.` : null;
-      setStep({ at: "check", target: t, files: [pdfFile(out.pdf, t.title || "pages")], pages: out.pages, said });
+      // The page its code names, when that isn't the one picked: carried by its id, so the check step never has to read it back out of the sentence.
+      const named = coded && t.kind !== "add" && coded.id !== t.itemId ? coded : null;
+      const said = named ? `Its code says this is the ${named.title}, not the ${t.title}.` : null;
+      setStep({ at: "check", target: t, files: [pdfFile(out.pdf, t.title || "pages")], pages: out.pages, pictures: out.pictures, said, codedId: named?.id ?? null });
       return;
     }
-    if (coded) { setStep({ at: "check", target: targetOf(coded), files: [pdfFile(out.pdf, coded.title)], pages: out.pages, said: `Its code says it's the ${coded.title}.` }); return; }
-    setStep({ at: "pick", held: { file: pdfFile(out.pdf, "scan"), pages: out.pages }, said: "Its code couldn't be read. Which document does it replace?" });
+    if (coded) { setStep({ at: "check", target: targetOf(coded), files: [pdfFile(out.pdf, coded.title)], pages: out.pages, pictures: out.pictures, said: `Its code says it's the ${coded.title}.` }); return; }
+    setStep({ at: "pick", held: { file: pdfFile(out.pdf, "scan"), pages: out.pages, pictures: out.pictures }, said: "Its code couldn't be read. Which document does it replace?" });
   };
 
   // Each form's blank as a PDF, to fill in on a computer (the crew code goes as a header).
@@ -497,6 +725,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const seeLatest = async () => {
     if (!pkg || building) return;
     setBuilding(true); setMsg(null);
+    // The viewer's code comes while the package is being built, not after it.
+    void import("@/components/viewers/SharedPdfViewer").catch(() => undefined);
     try {
       const res = await fetch("/api/package-returns/view", {
         method: "POST", headers: { "content-type": "application/json" },
@@ -504,14 +734,17 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       });
       const b = (await res.json().catch(() => null)) as { ok?: boolean; url?: string; name?: string; pages?: number; problems?: string[]; error?: string; field?: string } | null;
       if (!res.ok || !b?.ok || !b.url) {
-        const why = b?.error ?? `The package couldn't be put together just now (HTTP ${res.status}). Try again.`;
-        if (b?.field === "crew") { setGate("ask"); setGateErr({ field: "crew", text: why }); }
+        if (!b?.error) console.warn("package-returns/view answered", res.status);
+        const why = b?.error ?? notThrough(res.status, "The package couldn't be put together just now.");
+        if (b?.field === "crew") { if (res.status === 403) dropCrew(); setGate("ask"); setGateErr({ field: "crew", text: why }); }
         setMsg({ tone: "err", text: why });
         return;
       }
       const file = await fetch(b.url, { cache: "no-store" });
-      if (!file.ok) { setMsg({ tone: "err", text: `The package couldn't be fetched (HTTP ${file.status}). Try again.` }); return; }
-      const blob = new Blob([await file.arrayBuffer()], { type: "application/pdf" });
+      if (!file.ok) { console.warn("the built package's file answered", file.status); setMsg({ tone: "err", text: notThrough(file.status, "The package couldn't be fetched.") }); return; }
+      // The file as it came (no second copy made in memory), named a PDF whatever the storage called it.
+      const got = await file.blob();
+      const blob = got.type === "application/pdf" ? got : got.slice(0, got.size, "application/pdf");
       if (latestPdf) URL.revokeObjectURL(latestPdf.url);
       setLatestPdf({ url: URL.createObjectURL(blob), name: b.name ?? `${pkg.wos[0] ?? pkg.key} package.pdf`, at: clock(), pages: b.pages, left: (b.problems ?? []).slice(0, 6) });
     } catch {
@@ -565,7 +798,8 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       <input id="pr-web" tabIndex={-1} autoComplete="off" value={trap} onChange={(e) => setTrap(e.target.value)} />
     </div>
   );
-  const whoFields = (errField?: string) => (
+  // `onCode`: all six digits of the crew code are in (the first step checks them there and then).
+  const whoFields = (errField?: string, onCode?: (v: { name: string; company: string; crew: string }) => void) => (
     <div className="grid gap-3">
       <div>
         <label htmlFor="pr-name" className={kitLabel}>Your name</label>
@@ -577,8 +811,10 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       </div>
       {needCode && (
         <div>
-          <label htmlFor="pr-crew" className={kitLabel}>Crew code</label>
-          <input id="pr-crew" value={who.crew} onChange={(e) => saveWho({ ...who, crew: e.target.value.replace(/\D/g, "").slice(0, 6) })} inputMode="numeric" autoComplete="one-time-code" placeholder="6 digits" className={`${kitField} tabular-nums tracking-widest`} aria-invalid={errField === "crew" || undefined} aria-describedby="pr-crew-hint" />
+          <div className={kitLabel}>Crew code</div>
+          <CodeBoxes key={codeTry} fit autoFocus={codeBack && !!onCode} defaultValue={who.crew} disabled={gate === "checking"} invalid={errField === "crew"} label="Crew code, 6 digits" describedBy="pr-crew-hint"
+            onChange={(crew) => saveWho({ ...who, crew })}
+            onDone={(crew) => onCode?.({ ...who, crew })} />
           <p id="pr-crew-hint" className="mt-1 text-caption text-[var(--color-text-muted)]">No code? Ask your project contact. It&apos;s the same for every package on this project.</p>
         </div>
       )}
@@ -586,7 +822,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     </div>
   );
 
-  if (state === "loading") return <VerdictPage tone="neutral"><VerdictLoading words="Checking the package…" /></VerdictPage>;
+  if (state === "loading") return <VerdictPage tone="neutral"><VerdictLoading words="Checking the package…" tall /></VerdictPage>;
   if (state === "error" || !view) {
     return (
       <VerdictPage tone="neutral">
@@ -598,7 +834,12 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   }
 
   // ── Step one on a project with a crew code: who's there, and the code ──
-  const gateCard = needCode && gate !== "open" ? (
+  const gateCard = needCode && gate !== "open" && storedCheck ? (
+    // The code kept on this phone is being checked: no form to start typing in.
+    <Card>
+      <p role="status" className="flex items-center gap-2 text-reading text-[var(--color-text)]"><Spinner size="sm" className="shrink-0" />Checking your crew code</p>
+    </Card>
+  ) : needCode && gate !== "open" ? (
     <Card>
       <div className="flex items-start gap-2.5">
         <ShieldCheck aria-hidden className="w-6 h-6 mt-0.5 shrink-0 text-[var(--color-accent-text)]" />
@@ -608,8 +849,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         </div>
       </div>
       <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); if (ready) void unlock(who); else setGateErr({ text: who.name.trim().length < 2 ? "Put your name." : who.company.trim().length < 2 ? "Put your company." : "The crew code is 6 digits." , field: who.name.trim().length < 2 ? "name" : who.company.trim().length < 2 ? "company" : "crew" }); }}>
-        {whoFields(gateErr?.field)}
-        {gateErr && <p role="alert" className="flex items-start gap-1.5 text-body font-medium text-[var(--state-overdue-text)]"><CircleAlert aria-hidden className="w-4 h-4 mt-0.5 shrink-0" />{gateErr.text}</p>}
+        {/* The code is checked on its sixth digit only when the name and company are in; else Continue does it. Every wrong check counts toward the lock, so it is never checked half ready. */}
+        {whoFields(gateErr?.field, (v) => { if (gate !== "checking" && v.name.trim().length >= 2 && v.company.trim().length >= 2) void unlock(v); })}
+        {gateErr && <p ref={gateErrEl} role="alert" className="scroll-mb-4 flex items-start gap-1.5 text-body font-medium text-[var(--state-overdue-text)]"><CircleAlert aria-hidden className="w-4 h-4 mt-0.5 shrink-0" />{gateErr.text}</p>}
         <Button type="submit" className="w-full" loading={gate === "checking"}>{gate === "checking" ? "Checking the code" : "Continue"}</Button>
         <p className="text-caption text-[var(--color-text-muted)]">Kept on this phone. The project team sees your name and company on everything you send.</p>
       </form>
@@ -625,11 +867,16 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {gateCard ?? (
             <Card>
-              <label htmlFor="pr-find" className={kitLabel}>Find your work order</label>
-              <div className="relative">
-                <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)]" />
-                <input id="pr-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="WO number or equipment, e.g. E-101" className={`${kitField} pl-9`} inputMode="search" autoComplete="off" />
-              </div>
+              {/* The search shows once there is something to find (rule L5): an empty list has only its one line. */}
+              {view.packages.length > 0 && (
+                <>
+                  <label htmlFor="pr-find" className={kitLabel}>Find your work order</label>
+                  <div className="relative">
+                    <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)]" />
+                    <input id="pr-find" value={find} onChange={(e) => setFind(e.target.value)} placeholder="WO number or equipment, e.g. E-101" className={`${kitField} pl-9`} inputMode="search" autoComplete="off" />
+                  </div>
+                </>
+              )}
               <ul className="grid gap-1.5">
                 {shown.map((p) => {
                   const done = p.forms.filter((f) => f.signed).length;
@@ -638,7 +885,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
                       <button type="button" onClick={() => { setOpen(p.key); setMsg(null); }} className="w-full text-left flex items-center gap-3 min-h-14 px-3 py-2 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-surface-2)]">
                         <span className="min-w-0 flex-1">
                           <span className="block text-reading font-semibold text-[var(--color-text)] truncate">{p.wos.length ? `WO ${p.wos.join(", ")}` : p.equipment}</span>
-                          <span className="block text-body text-[var(--color-text-muted)] truncate">{p.equipment}{p.changed ? <span className="font-medium text-[var(--state-overdue-text)]"> · Changed since printed</span> : p.status !== "issued" ? " · Not printed yet" : ""}</span>
+                          <span className="block text-body text-[var(--color-text-muted)] truncate">{p.equipment}{!p.changed && p.status !== "issued" ? " · Not printed yet" : ""}</span>
+                          {/* On a line of its own, never cut off: the one warning that says the paper in hand is out of date. */}
+                          {p.changed && <span className="mt-0.5 flex items-start gap-1 text-body font-medium text-[var(--state-overdue-text)]"><CircleAlert aria-hidden className="w-4 h-4 mt-0.5 shrink-0" />Changed since printed</span>}
                         </span>
                         <span className="shrink-0 text-body tabular-nums text-[var(--color-text-muted)]">{done} of {p.forms.length} back</span>
                         <ChevronRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)]" />
@@ -683,22 +932,22 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   const recommend: "view" | "send" = tone === "stop" && canView ? "view" : "send";
   // Everything you can do with this copy. The likely one is the big button;
   // the others go in one "Other ways" menu.
-  type Way = { key: string; icon: React.ElementType; title: string; sub: string; menu: string; short: string; go: () => void; disabled?: boolean };
+  type Way = { key: string; icon: React.ElementType; title: string; sub: string; brief?: string; menu: string; short: string; go: () => void; disabled?: boolean };
   const ways: Way[] = [];
   if (canView) ways.push({ key: "view", icon: BookOpen, title: building ? "Putting the package together…" : "See the latest package", disabled: building,
     sub: building ? "A few seconds: it's built fresh, as it stands now." : tone === "stop" ? "Your copy is out of date. This is the package as it stands now." : "The package as it stands now, on this phone.",
-    menu: "See the latest package", short: "see the latest", go: () => void seeLatest() });
+    brief: building ? "A few seconds." : "As it stands now.", menu: "See the latest package", short: "see the latest", go: () => void seeLatest() });
   // The two things people come to do, in their words (Dec 11: "which button
   // would you click to replace a document, which to add a new document?"):
   // replace one that's in the package, or add a new one. Both in sight.
   if (sendOpen) ways.push({ key: "send", icon: Replace, title: "Replace a document",
     sub: `A signed form, a marked-up drawing or a newer copy. Pick which one it replaces, then scan it.${blanks ? ` ${blanks} form${blanks === 1 ? " is" : "s are"} still blank.` : ""}`,
-    menu: "Replace a document", short: "replace", go: () => { setMsg(null); setStep({ at: "pick" }); } });
+    brief: "Pick which one, then scan it.", menu: "Replace a document", short: "replace", go: () => { setMsg(null); setStep({ at: "pick" }); } });
   if (fillable) ways.push({ key: "fill", icon: PenLine, title: "Fill in and sign here",
     sub: forms.length === 1 ? `Type into the ${forms[0].title} on this phone and sign with your finger. No paper.` : "Type into a form on this phone and sign with your finger. No paper.",
-    menu: "Fill in and sign on this device", short: "fill in here", go: () => { setMsg(null); setStep(forms.length === 1 ? { at: "fill", itemId: forms[0].id } : { at: "fill" }); } });
+    menu: "Fill in and sign on this device", short: "fill in here", go: () => { if (forms.length === 1) openFill(forms[0].id); else { setMsg(null); setStep({ at: "fill" }); } } });
   if (sendOpen) ways.push({ key: "add", icon: FilePlus2, title: "Add a new document", sub: "Photos, a test chart, anything not in the package. Nothing is replaced.",
-    menu: "Add a new document", short: "add", go: () => { setMsg(null); setAddName(""); setStep({ at: "capture", target: { itemId: "add", title: "", kind: "add" } }); } });
+    brief: "Nothing is replaced.", menu: "Add a new document", short: "add", go: () => { setMsg(null); setAddName(""); setStep({ at: "capture", target: { itemId: "add", title: "", kind: "add" } }); } });
   if (sendOpen && forms.length > 0) ways.push({ key: "computer", icon: Monitor, title: "Fill the forms in on a computer", sub: "Get the blanks there and drop them back.",
     menu: "Fill the forms in on a computer", short: "use a computer",
     // On a phone it sends the link to the computer; on a computer it's the drop-all step.
@@ -767,7 +1016,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         onClick={() => {
           setMsg(null);
           const t = targetOf(p);
-          if (step.at === "pick" && step.held) { setStep({ at: "check", target: t, files: [step.held.file], pages: step.held.pages }); return; }
+          if (step.at === "pick" && step.held) { setStep({ at: "check", target: t, files: [step.held.file], pages: step.held.pages, pictures: step.held.pictures }); return; }
           setStep({ at: "capture", target: t });
         }}
         className="w-full text-left flex items-center gap-3 min-h-14 px-3 py-2 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-surface-2)] disabled:opacity-60">
@@ -793,7 +1042,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         {needCode || (who.name && who.company) ? (
           <p className="flex flex-wrap items-center gap-x-2 text-body text-[var(--color-ink-fg)]/90 text-left">
             <span>{who.name && who.company ? `You're ${who.name}, ${who.company}.` : ""}</span>
-            <button type="button" onClick={() => { setEditWho(true); setStep({ at: "home" }); if (needCode) { setGate("ask"); } }} className="min-h-11 font-semibold underline underline-offset-2">Not you?</button>
+            <button type="button" onClick={() => { if (needCode) { setEditWho(true); setStep({ at: "home" }); setGate("ask"); } else setWhoSheet(true); }} className="min-h-11 font-semibold underline underline-offset-2">Not you?</button>
           </p>
         ) : null}
         {sentHere.length > 0 && (
@@ -807,8 +1056,15 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <p role="status" className="flex items-start gap-2 text-reading text-[var(--color-text)]"><CircleAlert aria-hidden className="w-5 h-5 mt-0.5 shrink-0 text-[var(--state-held-text)]" />{pkg.send.why}</p>
           </Card>
         )}
-        {main && <Choice icon={main.icon} primary title={main.title} sub={main.sub} disabled={main.disabled} onClick={main.go} />}
-        {inSight.map((w) => <Choice key={w.key} icon={w.icon} title={w.title} sub={w.sub} disabled={w.disabled} onClick={w.go} />)}
+        {building && main?.key !== "view" && (
+          // Asked for from the menu, which has closed: the wait is said here, in view (the big button says it itself when it is the one pressed).
+          <p role="status" aria-busy="true" className="flex items-center gap-2 rounded-xl bg-[var(--color-surface)] px-4 py-3 text-left text-body text-[var(--color-text)] ui-float">
+            <Spinner size="sm" className="shrink-0" />
+            <span>Putting the package together. A few seconds.</span>
+          </p>
+        )}
+        {main && <Choice icon={main.icon} primary title={main.title} sub={main.sub} brief={main.brief} disabled={main.disabled} onClick={main.go} />}
+        {inSight.map((w) => <Choice key={w.key} icon={w.icon} title={w.title} sub={w.sub} brief={w.brief} disabled={w.disabled} onClick={w.go} />)}
         {rest.length > 0 && (
           // The other ways, in one menu (a sheet from the bottom on a phone):
           // one obvious thing to do on the page, the rest a tap away.
@@ -827,17 +1083,16 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         {step.said && <p role="status" className="text-body font-medium text-[var(--state-held-text)]">{step.said}</p>}
         <p className="text-body text-[var(--color-text-muted)]">Tap the one it goes in place of. It replaces it in the package once the project team accepts it; the copy in now is kept.</p>
         {!step.held && forms.length > 0 && (
-          // The Button keeps its label on one line; this one wraps (at 320 it
-          // ran off both edges).
-          <Button variant="secondary" className="w-full !h-auto min-h-11 py-2 !whitespace-normal text-left" onClick={() => { setMsg(null); setScanning({ for: "auto" }); }}>
+          // A long label: it wraps (at 320 it ran off both edges).
+          <Button variant="secondary" wrap className="w-full text-left" onClick={() => { setMsg(null); camera.start({ for: "auto" }); }}>
             <Camera className="w-4 h-4 shrink-0" /> <span className="min-w-0">Not sure which? Scan it to find out</span>
           </Button>
         )}
         {forms.length > 0 && <div><h3 className="text-body font-semibold text-[var(--color-text-muted)] mb-1.5">Forms</h3><ul className="grid gap-1.5">{forms.map(pageRow)}</ul></div>}
         {drawings.length > 0 && <div><h3 className="text-body font-semibold text-[var(--color-text-muted)] mb-1.5">Drawings <span className="font-normal">(a marked-up copy)</span></h3><ul className="grid gap-1.5">{drawings.map(pageRow)}</ul></div>}
-        {others.length > 0 && <div><h3 className="text-body font-semibold text-[var(--color-text-muted)] mb-1.5">Other pages <span className="font-normal">(a newer copy)</span></h3><ul className="grid gap-1.5">{others.map(pageRow)}</ul></div>}
+        {others.length > 0 && <div><h3 className="text-body font-semibold text-[var(--color-text-muted)] mb-1.5">Other documents <span className="font-normal">(a newer copy)</span></h3><ul className="grid gap-1.5">{others.map(pageRow)}</ul></div>}
         <button type="button" disabled={busy}
-          onClick={() => { setMsg(null); setAddName(""); const t: Target = { itemId: "add", title: "", kind: "add" }; if (step.held) setStep({ at: "check", target: t, files: [step.held.file], pages: step.held.pages }); else setStep({ at: "capture", target: t }); }}
+          onClick={() => { setMsg(null); setAddName(""); const t: Target = { itemId: "add", title: "", kind: "add" }; if (step.held) setStep({ at: "check", target: t, files: [step.held.file], pages: step.held.pages, pictures: step.held.pictures }); else setStep({ at: "capture", target: t }); }}
           className="w-full text-left flex items-center gap-3 min-h-14 px-3 py-2 rounded-lg border border-dashed border-[var(--color-border-strong)] hover:bg-[var(--color-surface-2)]">
           <FilePlus2 aria-hidden className="w-5 h-5 shrink-0 text-[var(--color-text-muted)]" />
           <span className="min-w-0 flex-1"><span className="block text-reading font-medium text-[var(--color-text)]">None of these: add it as a new document</span><span className="block text-body text-[var(--color-text-muted)]">Nothing is replaced</span></span>
@@ -852,24 +1107,31 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     const add = t.kind === "add";
     work = (
       <StepCard n={add ? 1 : 2} of={add ? 2 : 3} title={add ? "Add a new document" : t.kind === "form" ? `The signed ${t.title}` : t.kind === "drawing" ? `A marked-up copy of ${t.title}` : `A newer copy of ${t.title}`}
-        onBack={() => { setMsg(null); setStep(add ? { at: "home" } : { at: "pick" }); }} backLabel={add ? "Back" : "Pick another page"}>
+        onBack={() => { setMsg(null); setStep(add ? { at: "home" } : { at: "pick" }); }} backLabel={add ? "Back" : "Pick another document"}>
         {page?.waiting && <p className="flex items-start gap-1.5 text-body text-[var(--color-text)]"><Clock aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held-text)]" />One is already waiting for the project team. Send this one only if it&apos;s a better copy: they pick.</p>}
         {page?.back && !page.waiting && <p className="text-body text-[var(--color-text)]">A copy came in {when(page.back.at)}. This one takes its place; that one is kept.</p>}
-        <p className="text-body text-[var(--color-text-muted)]">{add ? "Take photos, scan the pages, or pick the files. They're added to the package; nothing is replaced." : "Lay it flat in good light and scan it, or pick the file if you have it."}</p>
+        <p className="text-body text-[var(--color-text-muted)]">{add ? "Take photos, scan the pages, or pick the files. They're added to the package; nothing is replaced. To scan, lay each page flat on a darker surface with all four corners in the photo." : "Lay it flat on a darker surface in good light, with all four corners in the photo. Or pick the file if you have it."}</p>
+        {/* A computer can drop or paste the file here, and a wrong kind is
+            refused with the reason. The phone keeps exactly these buttons:
+            the zone only shows its edge while a file is dragged. */}
+        <DropZone variant="wrap" accept={RETURN_ACCEPT} kinds="PDF, JPEG or PNG" multiple={add} what={add ? "the files" : `the copy of ${t.title}`}
+          inputRef={fileIn} disabled={busy} className="rounded-lg"
+          onFiles={(fs) => { if (fs.length) setStep({ at: "check", target: t, files: add ? fs : fs.slice(0, 1) }); }}>
         {add ? (
           <div className="grid gap-2">
-            <TakePhotosButton title="Photos for this package" everywhere className="ui-press w-full inline-flex items-center justify-center gap-2 min-h-12 px-4 rounded-lg bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] text-reading font-semibold shadow-[var(--shadow-action)]"
+            <TakePhotosButton title="Photos for this package" everywhere className={`${takePhotosMain} w-full`}
               doneLabel={(n) => `Use ${n} photo${n === 1 ? "" : "s"}`}
               onFiles={(fs) => { if (fs.length) setStep({ at: "check", target: t, files: fs }); }} />
-            <Button variant="secondary" className="w-full" onClick={() => setScanning({ for: "target", target: t })}><FilePlus2 className="w-4 h-4" /> Scan pages</Button>
-            <Button variant="secondary" className="w-full" onClick={() => { pickFor.current = t; fileIn.current?.click(); }}><FileUp className="w-4 h-4" /> Choose files</Button>
+            <Button variant="secondary" className="w-full" onClick={() => camera.start({ for: "target", target: t })}><FilePlus2 className="w-4 h-4" /> Scan pages</Button>
+            <Button variant="secondary" className="w-full" onClick={() => fileIn.current?.click()}><FileUp className="w-4 h-4" /> Choose files</Button>
           </div>
         ) : (
           <div className="grid gap-2">
-            <Button className="w-full" onClick={() => setScanning({ for: "target", target: t })}><Camera className="w-4 h-4" /> Scan it with the camera</Button>
-            <Button variant="secondary" className="w-full" onClick={() => { pickFor.current = t; fileIn.current?.click(); }}><FileUp className="w-4 h-4" /> Choose a file</Button>
+            <Button className="w-full" onClick={() => camera.start({ for: "target", target: t })}><Camera className="w-4 h-4" /> Scan it with the camera</Button>
+            <Button variant="secondary" className="w-full" onClick={() => fileIn.current?.click()}><FileUp className="w-4 h-4" /> Choose a file</Button>
           </div>
         )}
+        </DropZone>
         {message}
       </StepCard>
     );
@@ -877,22 +1139,29 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
     const t = step.target;
     const words = asWords(t, pageOf(t));
     const add = t.kind === "add";
-    const coded = step.said && /not the/.test(step.said) ? pkg.pages.find((p) => step.said!.includes(`the ${p.title},`)) : undefined;
+    // The page the scan's own code names, when it isn't the one picked: by its id (set in scanned()).
+    const codedId = step.codedId;
+    const coded = codedId ? pkg.pages.find((p) => p.id === codedId) : undefined;
     const total = step.files.reduce((a, f) => a + f.size, 0);
+    // Send said what was missing: the words stay only while it still is.
+    const nameMissing = add && !addName.trim() && msg?.text === NAME_FIRST;
+    const settled = (msg?.text === NAME_FIRST && !nameMissing) || (msg?.text === WHICH_FIRST && !coded);
+    // A package with one form opens it straight away: filling it in was step 1 of 2, so this is 2 of 2.
+    const nSteps = add || (step.from === "fill" && forms.length === 1) ? 2 : 3;
     work = (
-      <StepCard n={add ? 2 : 3} of={add ? 2 : 3} title="Check it, then send" onBack={() => { setMsg(null); setStep(step.from === "fill" && !add ? { at: "fill", itemId: t.itemId } : { at: "capture", target: t }); }} backLabel={step.from === "fill" ? "Back to the form" : "Scan or pick again"}>
+      <StepCard n={nSteps} of={nSteps} title="Check it, then send" onBack={() => { setMsg(null); setStep(step.from === "fill" && !add ? { at: "fill", itemId: t.itemId } : { at: "capture", target: t }); }} backLabel={step.from === "fill" ? "Back to the form" : "Scan or pick again"}>
         {step.said && <p role="status" className={`text-body font-medium ${coded ? "text-[var(--state-overdue-text)]" : "text-[var(--color-text)]"}`}>{step.said}</p>}
         {coded && (
-          <div className="grid gap-1.5">
-            <Button variant="secondary" className="w-full justify-start text-left" onClick={() => setStep({ ...step, target: targetOf(coded), said: null })}>Send it as the {coded.title}</Button>
-            <button type="button" onClick={() => setStep({ ...step, said: null })} className="min-h-11 text-left text-body font-medium text-[var(--color-accent-text)] hover:underline">No, it&apos;s the {t.title}</button>
+          <div id="pr-which" className="grid gap-1.5">
+            <Button variant="secondary" wrap className="w-full justify-start text-left" onClick={() => setStep({ ...step, target: targetOf(coded), said: null, codedId: null })}>Send it as the {coded.title}</Button>
+            <button type="button" onClick={() => setStep({ ...step, said: null, codedId: null })} className="min-h-11 text-left text-body font-medium text-[var(--color-accent-text)] hover:underline">No, it&apos;s the {t.title}</button>
           </div>
         )}
         {step.pictures && step.pictures.length > 0 ? (
-          // Filled in here: the form as it will go, to look over before it's sent.
+          // Filled in here or scanned: the pages as they will go, to look over before they're sent.
           <figure className="grid gap-1.5">
             <figcaption className="flex flex-wrap items-center justify-between gap-x-3 text-body text-[var(--color-text)]">
-              <span>This is the filled-in form that goes. Look it over.</span>
+              <span>{step.from === "fill" ? "This is the filled-in form that goes. Look it over." : `This is the scan that goes: ${step.pages ?? step.pictures.length} page${(step.pages ?? step.pictures.length) === 1 ? "" : "s"}, ${formatBytes(total)}. Look it over.`}</span>
               <button type="button" onClick={() => setBigPic((b) => !b)} aria-pressed={bigPic}
                 className="inline-flex items-center gap-1.5 min-h-11 font-medium text-[var(--color-accent-text)] hover:underline">
                 {bigPic ? <ZoomOut aria-hidden className="w-4 h-4" /> : <ZoomIn aria-hidden className="w-4 h-4" />}{bigPic ? "Fit it" : "See it bigger"}
@@ -901,10 +1170,10 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <div className="grid gap-2 max-h-[60vh] overflow-auto overscroll-contain rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] p-2">
               {step.pictures.map((src, i) => (
                 // eslint-disable-next-line @next/next/no-img-element -- a picture drawn on this phone (a data URL)
-                <img key={i} src={src} alt={`${t.title}, page ${i + 1}, filled in`} className={`h-auto bg-[#fff] shadow-sm ${bigPic ? "w-[240%] max-w-none" : "w-full"}`} />
+                <img key={i} src={src} alt={`${t.title || "Scan"}, page ${i + 1}${step.from === "fill" ? ", filled in" : ""}`} className={`h-auto bg-[#fff] shadow-sm ${bigPic ? "w-[240%] max-w-none" : "w-full"}`} />
               ))}
             </div>
-            {(step.pages ?? 0) > step.pictures.length && <p className="text-caption text-[var(--color-text-muted)]">The first {step.pictures.length} pages are shown; all of them go.</p>}
+            {(step.pages ?? 0) > step.pictures.length && <p className="text-caption text-[var(--color-text-muted)]">The first {step.pictures.length} of {step.pages} pages are shown; all {step.pages} go.</p>}
           </figure>
         ) : (
         <ul className="grid gap-1.5" aria-label="What you're sending">
@@ -913,7 +1182,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
               <FileThumb file={f} size={44} />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-body font-medium text-[var(--color-text)]">{add ? f.name : t.title}</span>
-                <span className="block text-caption text-[var(--color-text-muted)]">{step.pages && step.files.length === 1 ? `${step.pages} page${step.pages === 1 ? "" : "s"} · ` : ""}{mb(f.size)}</span>
+                <span className="block text-caption text-[var(--color-text-muted)]">{step.pages && step.files.length === 1 ? `${step.pages} page${step.pages === 1 ? "" : "s"} · ` : ""}{formatBytes(f.size)}</span>
               </span>
               {step.files.length > 1 && <button type="button" disabled={busy} onClick={() => setStep({ ...step, files: step.files.filter((_, j) => j !== i) })} aria-label={`Take out ${f.name}`}
                 className="shrink-0 w-11 h-11 grid place-items-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X aria-hidden className="w-4 h-4" /></button>}
@@ -927,7 +1196,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <div className="mb-2 flex flex-wrap gap-1.5">
               {ADD_NAMES.map((n) => <button key={n} type="button" aria-pressed={addName === n} onClick={() => setAddName(n)} className="ui-chip">{n}</button>)}
             </div>
-            <input id="pr-add" value={addName} onChange={(e) => setAddName(e.target.value.slice(0, 120))} placeholder="e.g. Hydro test chart" className={kitField} />
+            <input id="pr-add" value={addName} onChange={(e) => setAddName(e.target.value.slice(0, 120))} placeholder="e.g. Pressure test chart" className={kitField} aria-invalid={nameMissing || undefined} />
           </div>
         ) : (
           <p className="rounded-lg bg-[var(--color-surface-2)] px-3 py-2 text-reading text-[var(--color-text)]">It goes in as <b className="font-semibold">{words.what}</b>, {words.place}, once the project team accepts it.</p>
@@ -941,20 +1210,38 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             <p className="text-caption text-[var(--color-text-muted)]">Kept on this phone. The project team sees it on everything you send.</p>
           </div>
         )}
-        {progress ? (
-          <div role="status" aria-live="polite" className="grid gap-1.5">
-            <div className="h-2 rounded-full bg-[var(--color-surface-2)] overflow-hidden"><div className="h-full rounded-full bg-[var(--color-accent)] transition-[width] duration-300" style={{ width: `${Math.round((progress.saving ? 1 : progress.f) * 100)}%` }} /></div>
-            <p className="text-body text-[var(--color-text)]">{progress.saving ? "Sent. Saving it for the project team…" : `Sending${progress.of > 1 ? ` ${progress.n} of ${progress.of}` : ""}… ${Math.round(progress.f * 100)}% of ${mb(total)}`}</p>
-          </div>
-        ) : null}
-        {message}
-        {/* The one button that sends: pinned to the foot of the screen while this step is open, so it's never hunted for. */}
+        {/* The one button that sends: pinned to the foot of the screen while this step is open, so it's never hunted for.
+            How far the send is, and why one failed, are pinned with it: on a long step they would sit off the screen. */}
         <div className="sticky bottom-0 z-10 -mx-5 -mb-5 px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] rounded-b-xl bg-[var(--color-surface)] border-t border-[var(--color-border)] grid gap-1.5">
-          <Button className="w-full" loading={busy} disabled={busy || !step.files.length || (add && !addName.trim()) || !!coded && step.said !== null}
-            onClick={() => { setEditWho(false); void sendFiles(t, step.files, add ? addName : undefined); }}>
+          {progress ? (
+            <div role="status" aria-live="polite" className="grid gap-1.5">
+              <div className="h-2 rounded-full bg-[var(--color-surface-2)] overflow-hidden"><div className="h-full rounded-full bg-[var(--color-main)] transition-[width] duration-300" style={{ width: `${Math.round((progress.saving ? 1 : progress.f) * 100)}%` }} /></div>
+              <p className="text-body text-[var(--color-text)]">{progress.saving ? "Sent. Saving it for the project team…" : `Sending${progress.of > 1 ? ` ${progress.n} of ${progress.of}` : ""}… ${Math.round(progress.f * 100)}% of ${formatBytes(total)}`}</p>
+            </div>
+          ) : null}
+          {!settled && message}
+          {/* Send stays pressable (rule V2): a press with something missing says what, here at the button, and goes to it. */}
+          <Button wrap className="w-full" loading={busy}
+            onClick={() => {
+              if (!step.files.length) { setMsg({ tone: "err", text: "Nothing is here to send. Scan or pick it again." }); return; }
+              if (coded) {
+                setMsg({ tone: "err", text: WHICH_FIRST });
+                document.querySelector<HTMLElement>("#pr-which button")?.focus({ preventScroll: true });
+                document.getElementById("pr-which")?.scrollIntoView({ block: "center" });
+                return;
+              }
+              if (add && !addName.trim()) {
+                setMsg({ tone: "err", text: NAME_FIRST });
+                const el = document.getElementById("pr-add");
+                el?.focus({ preventScroll: true });
+                el?.scrollIntoView({ block: "center" });
+                return;
+              }
+              setEditWho(false); void sendFiles(t, step.files, add ? addName : undefined);
+            }}>
             <Send className="w-4 h-4" /> {busy ? "Sending" : step.files.length > 1 ? `Send all ${step.files.length} to the project team` : "Send to the project team"}
           </Button>
-          <p className="text-caption text-[var(--color-text-muted)]">Nothing has gone yet. It goes when you press Send, and the next screen says Sent.</p>
+          {!busy && !progress && (!msg || settled) && <p className="text-caption text-[var(--color-text-muted)]">Nothing has gone yet. It goes when you press Send, and the next screen says Sent.</p>}
         </div>
       </StepCard>
     );
@@ -963,7 +1250,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       <Card>
         <div className="text-center grid justify-items-center gap-2 py-2">
           <CheckCircle2 aria-hidden className="w-16 h-16 text-[var(--state-released)] animate-in zoom-in duration-300" strokeWidth={2.25} />
-          <h2 tabIndex={-1} ref={sentHead} className="text-[28px] leading-tight font-bold text-[var(--color-text)] outline-none">Sent</h2>
+          <h2 tabIndex={-1} ref={sentHead} className="text-title font-bold text-[var(--color-text)] outline-none">Sent</h2>
           <p className="text-reading text-[var(--color-text)]">The project team has it. They were told at {step.time}.</p>
           {who.name && who.company && <p className="text-body text-[var(--color-text-muted)]">From {who.name}, {who.company}.</p>}
         </div>
@@ -1026,9 +1313,9 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
                         setMsg(null);
                       }}
                       className={`${kitField} mt-1`}>
-                      {!x.target && <option value="">Pick the page</option>}
+                      {!x.target && <option value="">Pick the document</option>}
                       {pkg.pages.map((f) => <option key={f.id} value={f.id}>{f.kind === "form" ? f.title : `${f.title} (${f.kind === "drawing" ? "marked-up copy" : "newer copy"})`}</option>)}
-                      <option value="add">New pages, not in the package</option>
+                      <option value="add">A new document, not in the package</option>
                     </select>
                   </span>
                   <button type="button" disabled={busy} onClick={() => setTray((tt) => tt.filter((y) => y.id !== x.id))} aria-label={`Take out ${x.file.name}`} title="Take it out"
@@ -1046,7 +1333,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       </StepCard>
     );
   } else if (step.at === "fill") {
-    const stored = storedDrafts()[pkg.key] ?? {};
+    const stored = onPhone[pkg.key] ?? {};
     const partWay = (id: string) => !!(drafts[draftKey(id)] ?? stored[id]);
     const form = step.itemId ? forms.find((f) => f.id === step.itemId) : undefined;
     work = (
@@ -1055,24 +1342,29 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
         <ul className="grid gap-1.5">
           {forms.map((f) => (
             <li key={f.id}>
-              <button type="button" onClick={() => { setMsg(null); setStep({ at: "fill", itemId: f.id }); }}
+              <button type="button" onClick={() => openFill(f.id)}
                 className="w-full text-left flex items-center gap-3 min-h-14 px-3 py-2 rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-surface-2)]">
                 <span aria-hidden className={`w-2.5 h-2.5 rounded-full shrink-0 ${f.waiting ? "bg-[var(--state-held)]" : f.back ? "bg-[var(--state-released)]" : partWay(f.id) ? "bg-[var(--color-main)]" : "bg-[var(--color-text-faint)]"}`} />
                 <span className="min-w-0 flex-1">
                   <span className="block text-reading font-medium text-[var(--color-text)] break-words">{f.title}</span>
-                  <span className="block text-body text-[var(--color-text-muted)]">{partWay(f.id) ? "Filled in part way on this phone" : pageState(f)}</span>
+                  {fillItem === f.id && fillCode === "no"
+                    ? <span role="status" className="flex items-center gap-1.5 text-body text-[var(--color-text)]"><Loader2 aria-hidden className="w-4 h-4 shrink-0 animate-spin" />Getting the form</span>
+                    : <span className="block text-body text-[var(--color-text-muted)]">{partWay(f.id) ? "Filled in part way on this phone" : pageState(f)}</span>}
                 </span>
                 <ChevronRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-faint)]" />
               </button>
             </li>
           ))}
         </ul>
+        {form && fillCode === "failed" && <p role="alert" className="flex items-start gap-1.5 text-body font-medium text-[var(--state-overdue-text)]"><CircleAlert aria-hidden className="w-4 h-4 mt-0.5 shrink-0" />The form didn&apos;t open. Check the signal and press it again.</p>}
         {message}
       </StepCard>
     );
-    if (form) {
+    // The fill screen goes up once its code is here (until then the list says "Getting the form").
+    if (form && fillCode === "ready") {
       fillLayer = (
         <FillAndSign key={`${pkg.key}:${form.id}`} title={form.title}
+          stepN={forms.length === 1 ? 1 : 2} stepOf={forms.length === 1 ? 2 : 3}
           getBlank={() => fillBlank(form.id)}
           signer={who.name.trim() || undefined}
           draft={draftOf(form.id)}
@@ -1104,21 +1396,28 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
       </div>
       {!inFlow && <VerdictChecked at={checkedAt} onCheck={() => void refresh()} />}
 
-      <input ref={fileIn} type="file" accept={RETURN_ACCEPT} multiple className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => {
-        const fs = Array.from(e.target.files ?? []); e.target.value = "";
-        const t = pickFor.current; pickFor.current = null;
-        if (!t || !fs.length) return;
-        setStep({ at: "check", target: t, files: t.kind === "add" ? fs : fs.slice(0, 1) });
-      }} />
+      {camera.input}
       {scanning && (
-        <DocScanner open
+        <DocScanner open firstFile={scanning.first}
           title={scanning.for === "auto" ? "Scan it to find out which it replaces" : scanning.target.kind === "add" ? "Scan pages to add" : scanning.target.kind === "form" ? `Scan the signed ${scanning.target.title}` : `Scan the copy of ${scanning.target.title}`}
-          mode={scanning.for === "target" && scanning.target.kind !== "form" ? "color" : "bw"}
+          mode={scanning.for === "target" && scanning.target.kind !== "form" ? (scanning.target.kind === "photo" ? "photo" : "color") : "bw"}
           onClose={() => setScanning(null)}
+          doneLabel={scanning.for === "auto" ? () => "Next: see which it replaces" : () => "Next: check it and send"}
           onDone={scanned} />
       )}
       {fillLayer}
       {detailsSheet}
+      {/* "Not you?" with no crew code: the name and company, right there. Kept as typed (like the same fields on the check step), so Done only closes it; the crew code kept on this phone is left as it is. */}
+      <FormSheet open={whoSheet} onClose={() => setWhoSheet(false)} title="Who's sending" subtitle="Kept on this phone. The project team sees it on everything you send." size="sm">
+        <div>
+          <label htmlFor="pr-who-name" className={kitLabel}>Your name</label>
+          <input id="pr-who-name" autoFocus value={who.name} onChange={(e) => saveWho({ ...who, name: e.target.value.slice(0, 60) })} autoComplete="name" className={kitField} />
+        </div>
+        <div>
+          <label htmlFor="pr-who-co" className={kitLabel}>Company</label>
+          <input id="pr-who-co" value={who.company} onChange={(e) => saveWho({ ...who, company: e.target.value.slice(0, 80) })} autoComplete="organization" className={kitField} />
+        </div>
+      </FormSheet>
       {latestPdf && (
         <SharedPdfViewer url={latestPdf.url} title={`${job}: the latest package`}
           sub={`As it stands at ${latestPdf.at}${latestPdf.pages ? `, ${latestPdf.pages} pages` : ""}.${latestPdf.left.length ? ` Not on this copy: ${latestPdf.left.join(" ")}` : ""} A saved copy goes out of date: open it here again before you work from it.`}

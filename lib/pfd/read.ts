@@ -6,6 +6,7 @@ import type { Body, Parts } from "./parts";
 import { layerKind, sortParts } from "./parts";
 import { buildNet, ways, type Net, type Way } from "./flow";
 import { textLines, tidy, wordBoxes, type Word } from "./words";
+import { INSTRUMENT } from "./instrument";
 import type { Box, Prim, Pt } from "./vectors";
 
 /** An equipment tag: letters, a dash, a number, maybe a letter ("E-101A",
@@ -16,8 +17,6 @@ const TAG_PAIR = /^([A-Z]{1,3})-?(\d{1,4}[A-Z]{0,2})\/(\d{0,4}[A-Z]{0,2})$/;
 
 /** A tag written the one way ("E-101A"), or null. Fixes the usual misreads
  *  of CAD lettering (O for 0 in the number, 8 for B at the end). */
-/** Instrument and control valve letters ("FV-101", "LIC-101"): not equipment. */
-const INSTRUMENT = /^(F|L|P|T|H|A)(V|CV|E|T|I|IC|RC|C|Y|S)$/;
 
 export function asTag(raw: string): string | null {
   const t = tidy(raw).replace(/\s+/g, "");
@@ -40,10 +39,10 @@ export function tagsOf(raw: string): string[] {
   return one ? [one] : [];
 }
 
-/** Tags in a "TO V-201" / "FROM P-110" note, and which way. */
+/** Tags in a "TO V-201" / "FROM P-110" / "FM. E-101" note, and which way. */
 export function toFrom(text: string): { dir: "to" | "from"; tags: string[] } | null {
   const t = tidy(text);
-  const m = /\b(TO|FROM)\s+(.+)$/.exec(t);
+  const m = /\b(TO|FROM|FM)\.?\s+(.+)$/.exec(t);
   if (!m) return null;
   const tags: string[] = [];
   for (const bit of m[2].split(/\s+/)) tags.push(...tagsOf(bit));
@@ -51,8 +50,10 @@ export function toFrom(text: string): { dir: "to" | "from"; tags: string[] } | n
 }
 
 export interface PfdThing {
-  /** Stable within the read: "tag:E-101A" for equipment, "sheet:2:V-201" for
-   *  a sheet connector, "end:<page>:<n>" for a loose end. */
+  /** "tag:E-101A" for equipment; "end:<page>:<its note>" for a line's end
+   *  at a sheet connector or loose ("end:2:TO-STORAGE", a "#2" on the
+   *  second with the same note). The same on a second read of the drawing,
+   *  so what people said about a flow stays with it. */
   key: string;
   kind: "equipment" | "connector" | "end";
   /** "E-101A", or the tag a connector names ("V-201"). */
@@ -217,6 +218,21 @@ export function readPage(page: number, size: [number, number], parts: Parts, wor
   // A pipe's end at a sheet connector or loose: what its note names. "TO
   // V-201" makes it V-201; "FROM P-104/105" makes it both pumps. A note that is
   // only instrument letters ("FV", "LC") names nothing.
+  // An end is keyed by what its note says, not by where it falls in the
+  // list of lines: one more line on the sheet would shift every index and
+  // orphan the checks already made on the others.
+  const endKeys = new Map<number, string>();
+  const endSeen = new Map<string, number>();
+  const endKey = (id: number, text: string): string => {
+    const had = endKeys.get(id);
+    if (had) return had;
+    const slug = text.replace(/[^A-Z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "END";
+    const n = (endSeen.get(slug) ?? 0) + 1;
+    endSeen.set(slug, n);
+    const key = `end:${page}:${slug}${n > 1 ? `#${n}` : ""}`;
+    endKeys.set(id, key);
+    return key;
+  };
   const connector = (box: Box, id: number): string[] => {
     const { text, sheet } = noteNear(box);
     const tf = toFrom(text);
@@ -226,8 +242,8 @@ export function readPage(page: number, size: [number, number], parts: Parts, wor
       return key;
     });
     const words_ = text.split(/\s+/).filter((w) => /^[A-Z]{4,}/.test(w) && !/^(MIXING|VALVE|REMOVED|LEGEND|BYPASS|STEAM|CONDENSATE)$/.test(w));
-    if (!sheet && words_.length < 2 && !/\b(TO|FROM)\b/.test(text)) return [];
-    const key = `end:${page}:${id}`;
+    if (!sheet && words_.length < 2 && !/\b(TO|FROM|FM)\b/.test(text)) return [];
+    const key = endKey(id, text);
     if (!things.has(key)) things.set(key, { key, kind: sheet ? "connector" : "end", tag: null, name: text || null, page, box, oos: false, sheet, seen: "note" });
     return [key];
   };

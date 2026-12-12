@@ -51,16 +51,20 @@ export function ErrorNote({
   return (
     <div role="alert" className={`flex items-start gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3.5 ${className}`}>
       <CircleAlert aria-hidden className="w-5 h-5 shrink-0 mt-0.5 text-[var(--state-overdue)]" />
-      <div className="min-w-0 flex-1">
-        <p className="text-reading font-medium text-[var(--color-text)]">{what}</p>
-        <p className="mt-0.5 text-body text-[var(--color-text-muted)]">{todo}</p>
+      {/* The button sits beside the words while they keep 10rem of room; on a
+          narrow phone it drops under them, on the words' own left edge. */}
+      <div className="min-w-0 flex-1 flex flex-wrap items-start gap-x-3 gap-y-2">
+        <div className="min-w-40 flex-1">
+          <p className="text-reading font-medium text-[var(--color-text)]">{what}</p>
+          <p className="mt-0.5 text-body text-[var(--color-text-muted)]">{todo}</p>
+        </div>
+        {onRetry && (
+          <button type="button" onClick={onRetry}
+            className="shrink-0 inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
+            <RotateCcw aria-hidden className="w-3.5 h-3.5" />{retryLabel}
+          </button>
+        )}
       </div>
-      {onRetry && (
-        <button type="button" onClick={onRetry}
-          className="shrink-0 inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors">
-          <RotateCcw aria-hidden className="w-3.5 h-3.5" />{retryLabel}
-        </button>
-      )}
     </div>
   );
 }

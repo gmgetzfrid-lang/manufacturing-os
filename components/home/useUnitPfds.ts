@@ -8,10 +8,12 @@ import React from "react";
 import type { OrgGraph } from "@/lib/orgGraph";
 import { buildEstateTree } from "@/lib/estateTree";
 import { parseDrawingNumber, type Codebook } from "@/lib/codebook";
+import { sharedLoad, lastLoaded, keepLoaded, forgetLoad } from "@/lib/warmLoads";
 import { flowTally, isPfdDoc, loadPfdMaps, numberUnits, placeThings, unitFlow, type FlowAlone, type FlowCtx, type FlowEnd, type FlowLine, type FlowTally, type RegistryPiece, type UnitPfd } from "@/lib/pfdMaps";
 import { pfdHoverLine, type PfdDocRef } from "./PfdFlow";
+import { pfdJobs, PFD_SHOWN_KEY } from "@/lib/pfd/readJob";
 
-const SHOWN_KEY = "site-map:pfd-shown";
+const SHOWN_KEY = PFD_SHOWN_KEY;
 
 function readShown(): Set<string> {
   try { const v = JSON.parse(localStorage.getItem(SHOWN_KEY) ?? "[]"); return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []); } catch { return new Set(); }
@@ -31,17 +33,64 @@ function lineless(fs: ReadonlyArray<{ lines: FlowLine[]; alone: FlowAlone[] }>):
   return { alone: [...alone.values()] };
 }
 
+/** Each unit's document lists, worked out once per graph and codebook
+ *  (the card asks on every render). */
+type DocLists = Map<string, { pfd: PfdDocRef[]; other: PfdDocRef[] }>;
+const DOC_LISTS = new WeakMap<object, { codebook: Codebook | undefined; lists: DocLists }>();
+function docListsOf(units: object, codebook: Codebook | undefined): DocLists {
+  let e = DOC_LISTS.get(units);
+  if (!e || e.codebook !== codebook) { e = { codebook, lists: new Map() }; DOC_LISTS.set(units, e); }
+  return e.lists;
+}
+
+/** Where a read's things are in the registry, kept by its book. */
+const PLACED = new WeakMap<object, { site: object; at: Map<string, string> }>();
+function placedOf(m: UnitPfd, site: { pieces: RegistryPiece[]; numberUnit: ReturnType<typeof numberUnits> }): Map<string, string> {
+  const had = PLACED.get(m.map.book);
+  if (had && had.site === site) return had.at;
+  const at = placeThings(m.map.book.things, m.map.unit_code, site.pieces, site.numberUnit);
+  PLACED.set(m.map.book, { site, at });
+  return at;
+}
+
 export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, codebook: Codebook | undefined) {
-  /** Null: the tables aren't there yet (the feature stays hidden). */
-  const [maps, setMaps] = React.useState<UnitPfd[] | null | undefined>(undefined);
+  // The last read shows at once on a return to Home (lib/warmLoads keeps
+  // it), then a fresh one lands behind it. Null: the tables aren't there
+  // yet (the feature stays hidden). A read that fails is not that: it is
+  // tried once more on its own, then said, with a way to try again.
+  const key = orgId ? `pfd-maps:${orgId}` : null;
+  const [got, setGot] = React.useState<{ key: string; v: UnitPfd[] | null } | null>(null);
+  const maps = got && got.key === key ? got.v : lastLoaded<UnitPfd[] | null>(key);
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const [tries, setTries] = React.useState(0);
   const [shown, setShownSet] = React.useState<Set<string>>(() => (typeof window === "undefined" ? new Set() : readShown()));
   React.useEffect(() => {
-    if (!orgId) return;
+    if (!orgId || !key) return;
     let alive = true;
-    loadPfdMaps(orgId).then((m) => { if (alive) setMaps(m); }, () => { if (alive) setMaps(null); });
-    return () => { alive = false; };
-  }, [orgId]);
+    let timer = 0;
+    const read = (again: boolean) => {
+      sharedLoad(key, () => loadPfdMaps(orgId), { maxAgeMs: 15_000 }).then(
+        (m) => { if (alive) { setGot({ key, v: m }); setFailed(null); } },
+        () => { if (!alive) return; if (again) timer = window.setTimeout(() => read(false), 2000); else setFailed(key); },
+      );
+    };
+    read(true);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [orgId, key, tries]);
+  const retry = React.useCallback(() => { setFailed(null); setTries((n) => n + 1); }, []);
+  /** Change the maps on screen and what's kept for the next visit. */
+  const setMaps = React.useCallback((f: (ms: UnitPfd[]) => UnitPfd[]) => {
+    if (!key) return;
+    setGot((g) => {
+      const v = f((g && g.key === key ? g.v : lastLoaded<UnitPfd[] | null>(key)) ?? []);
+      keepLoaded(key, v); forgetLoad(key);
+      return { key, v };
+    });
+  }, [key]);
 
+  /** The unit whose drawing is being read now, if one of this workspace's. */
+  const readingUnit = React.useSyncExternalStore(pfdJobs.subscribe,
+    () => { const j = pfdJobs.get().job; return j && j.orgId === orgId ? j.unit : null; }, () => null);
   const setShown = React.useCallback((code: string, on: boolean) => {
     setShownSet((s) => {
       const x = new Set(s);
@@ -51,6 +100,9 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
     });
   }, []);
 
+  // One lookup of the graph's points, for everything below.
+  const nodeById = React.useMemo(() => new Map((graph?.nodes ?? []).map((n) => [n.id, n])), [graph]);
+
   // Each unit's equipment, and its drawings: those filed under it (a unit
   // link, or its place in the library tree), else the unit that holds most
   // of the equipment tagged on it. A PFD that names one pump of the next
@@ -58,7 +110,7 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
   const units = React.useMemo(() => {
     const out = new Map<string, { assets: Array<{ id: string; tag: string }>; docs: Set<string> }>();
     if (!graph) return out;
-    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const byId = nodeById;
     const unit = (code: string) => { let u = out.get(code); if (!u) { u = { assets: [], docs: new Set() }; out.set(code, u); } return u; };
     const assetUnit = new Map<string, string>();
     for (const e of graph.edges) {
@@ -98,7 +150,7 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
       for (const [c, n] of t) if (n === most) unit(c).docs.add(d);
     }
     return out;
-  }, [graph]);
+  }, [graph, nodeById]);
 
   // The registry as a drawing is matched to it: each piece's tag, number
   // and unit; and the site's units, to place a note ("TO STORAGE").
@@ -121,26 +173,35 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
     return { pieces, byId, units: unitList, numberUnit: numberUnits(pieces) };
   }, [graph, codebook]);
 
+  // Each unit's document lists are worked out once (the card asks on every
+  // render).
   const docsFor = React.useCallback((code: string): { pfd: PfdDocRef[]; other: PfdDocRef[] } => {
+    const lists = docListsOf(units, codebook);
+    const had = lists.get(code);
+    if (had) return had;
     const u = units.get(code);
     if (!u || !graph) return { pfd: [], other: [] };
     const pfd: PfdDocRef[] = [], other: PfdDocRef[] = [];
-    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const byId = nodeById;
     for (const d of u.docs) {
       const n = byId.get(d);
       if (!n) continue;
-      const ref: PfdDocRef = { id: d.slice(4), label: n.label.replace(/ \([\d,]+\)$/, ""), title: n.sub ?? null };
+      const ref: PfdDocRef = { id: d.slice(4), label: n.label.replace(/ \([\d,]+\)$/, ""), title: n.sub ?? null, rev: n.meta?.rev ?? null };
       const typeLabel = codebook ? parseDrawingNumber(n.label, codebook)?.drawingTypeLabel ?? null : null;
       (isPfdDoc([n.label, n.sub], typeLabel) ? pfd : other).push(ref);
     }
     const by = (a: PfdDocRef, b: PfdDocRef) => a.label.localeCompare(b.label, "en", { numeric: true });
-    return { pfd: pfd.sort(by), other: other.sort(by) };
-  }, [units, graph, codebook]);
+    const out = { pfd: pfd.sort(by), other: other.sort(by) };
+    lists.set(code, out);
+    return out;
+  }, [units, graph, codebook, nodeById]);
 
   // Each drawing's pieces in the registry: by tag in the unit, by the
   // equipment number on the drawing, then another unit's (lib/pfdMaps
   // placeThings). Worked out once per read.
-  const placed = React.useMemo(() => new Map((maps ?? []).map((m) => [m, placeThings(m.map.book.things, m.map.unit_code, site.pieces, site.numberUnit)])), [maps, site]);
+  // A verdict gives a map a new object but the same book: its places are
+  // not worked out again.
+  const placed = React.useMemo(() => new Map((maps ?? []).map((m) => [m, placedOf(m, site)])), [maps, site]);
   const assetOf = React.useCallback((pfd: UnitPfd): Map<string, string> =>
     placed.get(pfd) ?? placeThings(pfd.map.book.things, pfd.map.unit_code, site.pieces, site.numberUnit), [placed, site]);
 
@@ -190,7 +251,7 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
     const m = new Map<string, string[]>();
     if (maps === null || maps === undefined) return m;
     for (const code of units.keys()) {
-      const line = pfdHoverLine(pfdsFor(code), docsFor(code).pfd);
+      const line = code === readingUnit ? "Process flow (Beta): reading its PFD now" : pfdHoverLine(pfdsFor(code), docsFor(code).pfd);
       if (line) m.set(`cbunit:${code}`, [line]);
     }
     if (flows.lines.length && graph) {
@@ -227,10 +288,18 @@ export function useUnitPfds(orgId: string | null, graph: OrgGraph | undefined, c
       }
     }
     return m;
-  }, [maps, units, pfdsFor, docsFor, flows, graph]);
+  }, [maps, units, pfdsFor, docsFor, flows, graph, readingUnit]);
 
-  const onSaved = React.useCallback((p: UnitPfd) => setMaps((ms) => [p, ...(ms ?? []).filter((m) => m.map.id !== p.map.id)]), []);
-  const onRemoved = React.useCallback((id: string) => setMaps((ms) => (ms ?? []).filter((m) => m.map.id !== id)), []);
+  // A read that finished (it runs outside the card that asked for it):
+  // its map joins the list and its flow is switched on.
+  React.useEffect(() => pfdJobs.onSaved((p) => {
+    if (p.map.org_id !== orgId) return;
+    setMaps((ms) => (ms.some((m) => m.map.id === p.map.id) ? ms.map((m) => (m.map.id === p.map.id ? p : m)) : [p, ...ms]));
+    setShown(p.map.unit_code, true);
+  }), [orgId, setMaps, setShown]);
+  // A map checked or read again keeps its place in the list.
+  const onSaved = React.useCallback((p: UnitPfd) => setMaps((ms) => (ms.some((m) => m.map.id === p.map.id) ? ms.map((m) => (m.map.id === p.map.id ? p : m)) : [p, ...ms])), [setMaps]);
+  const onRemoved = React.useCallback((id: string) => setMaps((ms) => ms.filter((m) => m.map.id !== id)), [setMaps]);
 
-  return { ready: maps !== null && maps !== undefined, pfdsFor, docsFor, assetOf, ownOf, flowCtx, flows, unitFlowFor, hoverLines, shown, setShown, onSaved, onRemoved };
+  return { ready: maps !== null && maps !== undefined, failed: failed === key && !!key && maps === undefined, retry, pfdsFor, docsFor, assetOf, ownOf, flowCtx, flows, unitFlowFor, hoverLines, shown, setShown, onSaved, onRemoved };
 }

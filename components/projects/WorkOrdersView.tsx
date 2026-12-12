@@ -391,7 +391,7 @@ export default function WorkOrdersView({ milestones, cancelled = [], childrenByP
         {classShown && (
           <div className="min-w-0 self-end max-sm:w-full">
             {/* Each select carries its own label ("Unit", "Type"). */}
-            <WoClassSelects c={wc} units={units} types={types} onUnits={setUnits} onTypes={setTypes} className="max-sm:w-full" />
+            <WoClassSelects c={wc} units={units} types={types} onUnits={setUnits} onTypes={setTypes} className="max-sm:w-full" stacked />
           </div>
         )}
         </FilterSheet>

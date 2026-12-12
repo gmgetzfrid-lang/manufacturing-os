@@ -121,7 +121,10 @@ async function handler(req: NextRequest) {
         headers: { Authorization: `Bearer ${cronSecret}` },
       });
       if (!res.ok) { result.errors.push(`notifications: HTTP ${res.status}`); break; }
-      const body = (await res.json().catch(() => null)) as { sent?: number; processed?: number } | null;
+      const body = (await res.json().catch(() => null)) as { sent?: number; processed?: number; error?: string } | null;
+      // What the sender couldn't do (people's email settings not read, so
+      // their emails wait) goes on the report, once.
+      if (body?.error && !result.errors.some((x) => x.startsWith("notifications: "))) result.errors.push(`notifications: ${body.error}`);
       const batch = body?.sent ?? body?.processed ?? 0;
       drained += batch;
       if (batch === 0) break; // queue empty
@@ -234,7 +237,8 @@ async function handler(req: NextRequest) {
         headers: { Authorization: `Bearer ${cronSecret}` },
       });
       if (!res.ok) break;
-      const body = (await res.json().catch(() => null)) as { sent?: number; processed?: number } | null;
+      const body = (await res.json().catch(() => null)) as { sent?: number; processed?: number; error?: string } | null;
+      if (body?.error && !result.errors.some((x) => x.startsWith("notifications: "))) result.errors.push(`notifications: ${body.error}`);
       if ((body?.sent ?? body?.processed ?? 0) === 0) break;
     }
   } catch { /* the daily drain will catch up */ }

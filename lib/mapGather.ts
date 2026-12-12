@@ -23,9 +23,9 @@
 // long side runs across the view, along the floor's ring, and the camera
 // looks at it from outside the site.
 
-import { roomOf, spreadRing, type GlobeInfo } from "@/lib/estate3d";
+import { spreadRing, type GlobeInfo } from "@/lib/estate3d";
 import type { MapShapeName } from "@/lib/mapShapes";
-import { layTrace, type FlowHint, type TraceInput, type TraceLayout } from "@/lib/flowLayout";
+import type { FlowHint, TraceInput, TraceLayout } from "@/lib/flowLayout";
 import { ROLE } from "@/components/graph/graphTheme";
 import type { MapIcon } from "@/components/graph/mapSymbols";
 
@@ -271,8 +271,9 @@ export interface IslandFlows {
   mixes?: (id: string) => boolean;
   portrait?: boolean;
   /** The layout, worked out ahead (off the page's thread): null while it
-   *  isn't ready (the island stays as it is till then). Without this it is
-   *  worked out on the spot. */
+   *  isn't ready (the island stays as it is till then). Without this there
+   *  is no flow island: the layout code is big, so only a screen that shows
+   *  a flow loads it. */
   layout?: (input: TraceInput) => TraceLayout | null;
 }
 
@@ -376,7 +377,7 @@ export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: 
   const A = g.pos[pickId];
   const input = flowInput(g, pickId, flows);
   if (!A || !input) return null;
-  const L = flows.layout ? flows.layout(input) : layTrace(input);
+  const L = flows.layout?.(input) ?? null;
   if (!L) return null;
   const { branch, assets, byHolder, holders, byName } = branchOf(g, pickId);
   const mine = new Set([...assets, ...(flows.ends ?? []).map((e) => e.id)]);
@@ -427,8 +428,7 @@ export function flowPlan(g: Shaped, pickId: string, shape: MapShapeName, flows: 
 }
 
 /** The map with the pick's island in place: what it gathers moves there,
- *  documents hanging off them move with them, and each point's room is
- *  measured again. The same map when there's nothing to gather. With a
+ *  documents hanging off them move with them. The same map when there's nothing to gather. With a
  *  unit's flow shown, its island is laid out the way the flow runs. */
 export function gather<G extends Shaped>(g: G, pickId: string | null | undefined, shape: MapShapeName, aspect = 1, pitch = GATHER_PITCH, flows?: IslandFlows): G & { island?: Set<string>; flowIsland?: FlowIsland } {
   if (!pickId) return g;
@@ -469,10 +469,9 @@ export function gather<G extends Shaped>(g: G, pickId: string | null | undefined
     const d = up ? moved.get(up) : undefined;
     if (d) pos[id] = [g.pos[id][0] + d[0], g.pos[id][1] + d[1], g.pos[id][2] + d[2]];
   }
-  const room = roomOf(pos, Object.keys(pos));
-  const info = new Map<string, GlobeInfo>();
-  for (const [id, i] of g.info) info.set(id, room.has(id) ? { ...i, room: room.get(id) } : i);
-  for (const [id, i] of endInfo) info.set(id, room.has(id) ? { ...i, room: room.get(id) } : i);
+  // The same facts object when no flow ends join it: what reads it further
+  // down is not worked out again for a move that changed no facts.
+  const info = endInfo.size ? new Map([...g.info, ...endInfo]) : g.info;
   const out = { ...g, pos, info, island: new Set(plan.keys()), ...(fp ? { flowIsland: fp.flow } : {}) };
   if (endNodes.length) {
     const nodes = (g as { nodes?: unknown[] }).nodes;

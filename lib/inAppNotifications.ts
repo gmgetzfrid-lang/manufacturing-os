@@ -288,6 +288,29 @@ export async function reopenScanNotices(pendingIds: string[]): Promise<void> {
     .eq("kind", "package_return").in("metadata->>pendingId", pendingIds);
 }
 
+/** A material line that is checked, used or cancelled has nothing left to
+ *  remind anyone about. */
+export const MATERIAL_DONE: ReadonlySet<string> = new Set(["checked", "used", "cancelled"]);
+
+/** The material lines a notice is about: the one line of a single notice,
+ *  or every line of a night's grouped reminder (metadata.stages). */
+export function materialLinesOf(r: Pick<NotificationRow, "resourceType" | "resourceId" | "metadata">): string[] {
+  const stages = r.metadata?.stages;
+  if (stages && typeof stages === "object") return Object.keys(stages);
+  return r.resourceType === "project_material" && r.resourceId ? [r.resourceId] : [];
+}
+
+/** A line just marked checked, used or cancelled: the doer's own unread
+ *  notices about that line are read at once, as clearScanNotices does for a
+ *  scan. Everyone else's, and a night's grouped reminder (it may hold other
+ *  lines), clear the next time the list loads (useTicketNotifications). */
+export async function clearMaterialNotices(userId: string, lineIds: string[]): Promise<void> {
+  if (!lineIds.length) return;
+  await supabase.from("notifications").update({ read_at: new Date().toISOString() })
+    .eq("user_id", userId).in("kind", ["material_verify", "material_assigned"])
+    .eq("resource_type", "project_material").in("resource_id", lineIds).is("read_at", null);
+}
+
 /** Mark every unread notification read, except the ones waiting on a
  *  decision (those clear when opened). Pass the active workspace's orgId to
  *  clear only that workspace — without it, a user who belongs to several

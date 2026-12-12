@@ -4,10 +4,14 @@
 // "1 - Index & Use, 10 - Material Requirements, ..., 19, 2 - Documentation
 // Requirements". Pure.
 
+// Made once: localeCompare with options builds a new collator on every
+// call, and sorting a library's folders makes thousands of calls.
+const BY_COUNT = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const EXACT = new Intl.Collator();
+
 /** Names in counting order: "2 - Piping" before "10 - Material", and
  *  "Pump" beside "pump". */
-export const naturalCompare = (a: string, b: string): number =>
-  a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }) || a.localeCompare(b);
+export const naturalCompare = (a: string, b: string): number => BY_COUNT.compare(a, b) || EXACT.compare(a, b);
 
 export interface OrderedFolder { name: string; sortOrder?: number | null }
 
@@ -37,6 +41,26 @@ export function nextFolderSort(cur: FolderSort | null, key: FolderSortKey): Fold
   if (cur.dir === firstFolderDir(key)) return { key, dir: cur.dir === "asc" ? "desc" : "asc" };
   return null;
 }
+
+/** One order the folder table can be in, with the words that name it. */
+export interface FolderSortChoice { v: string; label: string; sort: FolderSort | null }
+
+/** Every order the table can be in: as filed, and each column both ways.
+ *  The narrow table's Sort picker lists these, so whatever a column header
+ *  can set, the picker can name (a test holds the two together). */
+export const FOLDER_SORT_CHOICES: FolderSortChoice[] = [
+  { v: "", label: "As filed", sort: null },
+  { v: "name-asc", label: "Name, A to Z", sort: { key: "name", dir: "asc" } },
+  { v: "name-desc", label: "Name, Z to A", sort: { key: "name", dir: "desc" } },
+  { v: "files-desc", label: "Most files", sort: { key: "files", dir: "desc" } },
+  { v: "files-asc", label: "Fewest files", sort: { key: "files", dir: "asc" } },
+  { v: "subfolders-desc", label: "Most subfolders", sort: { key: "subfolders", dir: "desc" } },
+  { v: "subfolders-asc", label: "Fewest subfolders", sort: { key: "subfolders", dir: "asc" } },
+  { v: "changed-desc", label: "Changed lately", sort: { key: "changed", dir: "desc" } },
+  { v: "changed-asc", label: "Changed longest ago", sort: { key: "changed", dir: "asc" } },
+  { v: "created-desc", label: "Newest folders", sort: { key: "created", dir: "desc" } },
+  { v: "created-asc", label: "Oldest folders", sort: { key: "created", dir: "asc" } },
+];
 
 /** Folders in the table's order: as filed (null), or by a column. A folder
  *  with nothing for that column (no files, so no last change) goes last

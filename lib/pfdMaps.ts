@@ -15,6 +15,7 @@ import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { normalizeTag } from "@/lib/codebook";
 import type { PfdBook, PfdBookBypass, PfdBookLink, PfdBookThing } from "@/lib/pfd/book";
+import { INSTRUMENT } from "@/lib/pfd/instrument";
 
 export type PfdVerdict = "right" | "wrong";
 
@@ -53,7 +54,36 @@ export interface PfdItemRow {
   checked_at: string | null;
 }
 
-export interface UnitPfd { map: PfdMapRow; items: PfdItemRow[] }
+export interface UnitPfd {
+  map: PfdMapRow; items: PfdItemRow[];
+  /** The document has a newer revision on file than the one this was read from. */
+  moved?: boolean;
+}
+
+/** Checked: every claim of every one of these maps has a verdict (and
+ *  there is at least one). The one rule the card, the hover line and the
+ *  trace bar all go by; the map row's status column is only a copy of it. */
+export function pfdsChecked(pfds: ReadonlyArray<Pick<UnitPfd, "items">>): boolean {
+  let n = 0;
+  for (const p of pfds) for (const i of p.items) { if (!i.verdict) return false; n++; }
+  return n > 0;
+}
+
+/** Two values the same, whatever order their keys come in (the database
+ *  hands a claim's keys back in its own order). */
+export function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const y = b as unknown[];
+    return a.length === y.length && a.every((v, i) => sameData(v, y[i]));
+  }
+  // A key that is undefined is one that isn't there (JSON drops it).
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  const kx = Object.keys(x).filter((k) => x[k] !== undefined), ky = Object.keys(y).filter((k) => y[k] !== undefined);
+  return kx.length === ky.length && kx.every((k) => sameData(x[k], y[k]));
+}
 
 const missing = (e: { code?: string; message?: string } | null) =>
   !!e && (e.code === "42P01" || e.code === "PGRST205" || /does not exist|schema cache/i.test(e.message ?? ""));
@@ -83,16 +113,35 @@ export function isPfdDoc(text: ReadonlyArray<string | null | undefined>, drawing
 /** Every map in the workspace with its claims. Null before the tables
  *  exist (the feature stays hidden until then). */
 export async function loadPfdMaps(orgId: string): Promise<UnitPfd[] | null> {
-  const { data: maps, error } = await supabase.from("pfd_maps").select("*").eq("org_id", orgId).order("updated_at", { ascending: false }).limit(200);
-  if (error) { if (missing(error)) return null; throw new Error(error.message); }
-  const rows = (maps as PfdMapRow[] | null) ?? [];
+  // The maps and their claims at once (the claims are read by workspace,
+  // not by map, so neither waits on the other). Each map also says which
+  // revision of its document is on file now.
+  const readMaps = async () => {
+    const withDoc = await supabase.from("pfd_maps").select("*, doc:documents(current_version_id)").eq("org_id", orgId).order("updated_at", { ascending: false }).limit(200);
+    if (!withDoc.error || missing(withDoc.error)) return withDoc;
+    return supabase.from("pfd_maps").select("*").eq("org_id", orgId).order("updated_at", { ascending: false }).limit(200);
+  };
+  const [{ data: maps, error }, { rows: items, error: e2 }] = await Promise.all([
+    readMaps(),
+    fetchAllRows<PfdItemRow>((from, to) => supabase.from("pfd_map_items").select("*").eq("org_id", orgId).order("id").range(from, to)),
+  ]);
+  if (error) { if (missing(error)) return null; throw error; }
+  const rows = (maps as Array<PfdMapRow & { doc?: { current_version_id: string | null } | null }> | null) ?? [];
   if (!rows.length) return [];
-  const { rows: items, error: e2 } = await fetchAllRows<PfdItemRow>((from, to) =>
-    supabase.from("pfd_map_items").select("*").eq("org_id", orgId).order("id").range(from, to));
   if (e2) throw new Error(e2);
   const by = new Map<string, PfdItemRow[]>(rows.map((m) => [m.id, []]));
   for (const it of [...items].sort((a, b) => a.key.localeCompare(b.key))) by.get(it.map_id)?.push(it);
-  return rows.map((map) => ({ map, items: by.get(map.id) ?? [] }));
+  return rows.map(({ doc, ...map }) => ({
+    map, items: by.get(map.id) ?? [],
+    ...(doc?.current_version_id && map.version_id && doc.current_version_id !== map.version_id ? { moved: true } : {}),
+  }));
+}
+
+/** One map's claims as they are now (someone else may have checked some
+ *  since this tab read them). */
+export async function freshPfd(pfd: UnitPfd): Promise<UnitPfd> {
+  const items = (await mapItems(pfd.map.id)).sort((a, b) => a.key.localeCompare(b.key));
+  return { ...pfd, items };
 }
 
 /** Every claim on one map, paged (one request stops at 1,000 rows). */
@@ -112,6 +161,49 @@ export function bookItems(book: PfdBook): Array<{ key: string; kind: "link" | "b
   ];
 }
 
+/** What a claim says, whatever it is keyed by: its two ends by tag, or by
+ *  sheet and note for an end that has no tag. Null when an end has neither
+ *  (nothing to match it by). */
+function claimSays(kind: "link" | "bypass", data: PfdBookLink | PfdBookBypass, things: ReadonlyMap<string, PfdBookThing>): string | null {
+  if (kind === "bypass") return `bypass:${tagKey((data as PfdBookBypass).tag)}`;
+  const l = data as PfdBookLink;
+  const end = (key: string): string | null => {
+    const t = things.get(key);
+    if (t?.tag) return `tag:${tagKey(t.tag)}`;
+    if (key.startsWith("tag:")) return `tag:${tagKey(key.slice(4))}`;
+    const note = (t?.name ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+    const page = t?.seen?.[0]?.page ?? l.seen?.[0]?.page ?? 0;
+    return note ? `note:${page}:${note}` : null;
+  };
+  const a = end(l.from), b = end(l.to);
+  return a && b ? `${a}>${b}${l.nc ? ":nc" : ""}` : null;
+}
+
+/** Checked (or hand-added) claims of the last read that the new read makes
+ *  under another key: [the old row, the new claim], only where one old
+ *  claim and one new claim say the same thing. */
+export function carryOver<T extends Pick<PfdItemRow, "key" | "kind" | "data" | "verdict" | "added">, F extends { key: string; kind: "link" | "bypass"; data: PfdBookLink | PfdBookBypass }>(
+  had: ReadonlyArray<T>, oldThings: ReadonlyArray<PfdBookThing>, fresh: ReadonlyArray<F>, newThings: ReadonlyArray<PfdBookThing>,
+): Array<[T, F]> {
+  const made = new Set(fresh.map((f) => f.key)), kept = new Set(had.map((h) => h.key));
+  const oldBy = new Map(oldThings.map((t) => [t.key, t])), newBy = new Map(newThings.map((t) => [t.key, t]));
+  const lost = new Map<string, T[]>(), found = new Map<string, F[]>();
+  for (const h of had) {
+    if (made.has(h.key) || (!h.verdict && !h.added)) continue;
+    const s = claimSays(h.kind, h.data, oldBy);
+    if (s) lost.set(s, [...(lost.get(s) ?? []), h]);
+  }
+  if (!lost.size) return [];
+  for (const f of fresh) {
+    if (kept.has(f.key)) continue;
+    const s = claimSays(f.kind, f.data, newBy);
+    if (s && lost.has(s)) found.set(s, [...(found.get(s) ?? []), f]);
+  }
+  const out: Array<[T, F]> = [];
+  for (const [s, hs] of lost) { const fs = found.get(s); if (hs.length === 1 && fs?.length === 1) out.push([hs[0], fs[0]]); }
+  return out;
+}
+
 /** Save a read of a unit's PFD. A second read of the same document keeps
  *  what people already said about each claim it still makes; claims it no
  *  longer makes go unless someone checked them. */
@@ -127,6 +219,7 @@ export async function saveUnitPfd(input: {
     .eq("org_id", input.orgId).eq("unit_code", input.unitCode).eq("document_id", input.documentId).maybeSingle();
   if (fe) throw new Error(fe.message);
   let map: PfdMapRow;
+  const oldThings = ((found as PfdMapRow | null)?.book?.things ?? []) as PfdBookThing[];
   if (found) {
     const { data, error } = await supabase.from("pfd_maps").update({
       version_id: input.versionId, revision: input.revision, reader: input.book.reader, book: rest, updated_at: now,
@@ -146,28 +239,42 @@ export async function saveUnitPfd(input: {
   const had = await mapItems(map.id);
   const old = new Map(had.map((r) => [r.key, r]));
   const fresh = bookItems(input.book);
+  // A claim someone checked whose key the new read doesn't make, but which
+  // says the same thing (the same two ends by tag or note, on the same
+  // sheet): the check moves to the new key. A line's end used to be keyed
+  // by where it fell in the list, which one added line would shift.
+  for (const [from, to] of carryOver(had, oldThings, fresh, input.book.things)) {
+    const { error } = await supabase.from("pfd_map_items").update({ key: to.key, data: to.data }).eq("id", from.id);
+    if (error) throw error;
+    old.delete(from.key);
+    old.set(to.key, { ...from, key: to.key, data: to.data });
+  }
   const keep = new Set(fresh.map((f) => f.key));
   const add = fresh.filter((f) => !old.has(f.key)).map((f) => ({ map_id: map.id, org_id: input.orgId, key: f.key, kind: f.kind, data: f.data }));
   for (let i = 0; i < add.length; i += 500) {
     const { error } = await supabase.from("pfd_map_items").insert(add.slice(i, i + 500));
     if (error) throw new Error(error.message);
   }
-  // Claims still made: their evidence follows the new read.
-  for (const f of fresh) {
-    const o = old.get(f.key);
-    if (!o || JSON.stringify(o.data) === JSON.stringify(f.data)) continue;
-    const { error } = await supabase.from("pfd_map_items").update({ data: f.data }).eq("id", o.id);
-    if (error) throw new Error(error.message);
+  // Claims still made: their evidence follows the new read. Only the ones
+  // whose evidence changed are written (a second read of the same file
+  // changes none), a few at a time.
+  const changed = fresh.filter((f) => { const o = old.get(f.key); return !!o && !sameData(o.data, f.data); });
+  for (let i = 0; i < changed.length; i += 8) {
+    const got = await Promise.all(changed.slice(i, i + 8).map((f) =>
+      supabase.from("pfd_map_items").update({ data: f.data }).eq("id", old.get(f.key)!.id)));
+    const bad = got.find((g) => g.error);
+    if (bad?.error) throw bad.error;
   }
   const stale = [...old.values()].filter((o) => !keep.has(o.key) && !o.verdict && !o.added).map((o) => o.id);
-  if (stale.length) {
-    const { error } = await supabase.from("pfd_map_items").delete().in("id", stale);
-    if (error) throw new Error(error.message);
+  for (let i = 0; i < stale.length; i += 200) {
+    const { error } = await supabase.from("pfd_map_items").delete().in("id", stale.slice(i, i + 200));
+    if (error) throw error;
   }
   const all = (await mapItems(map.id)).sort((a, b) => a.key.localeCompare(b.key));
-  const status = all.length > 0 && all.every((i) => i.verdict) ? "verified" : "unverified";
+  const status = pfdsChecked([{ items: all }]) ? "verified" : "unverified";
   if (status !== map.status) {
-    await supabase.from("pfd_maps").update({ status, verified_at: status === "verified" ? now : null }).eq("id", map.id);
+    const { error } = await supabase.from("pfd_maps").update({ status, verified_at: status === "verified" ? now : null }).eq("id", map.id);
+    if (error) throw error;
     map = { ...map, status, verified_at: status === "verified" ? now : null };
   }
   return { map, items: all };
@@ -179,15 +286,23 @@ export async function saveUnitPfd(input: {
 export async function checkPfdItem(pfd: UnitPfd, item: PfdItemRow, verdict: PfdVerdict | null, note: string | null, actor: {
   userId: string; userName: string | null; docName: string | null;
   assetOf: (thingKey: string) => string | null;
-}): Promise<UnitPfd> {
+}): Promise<UnitPfd & { said?: string }> {
   const now = new Date().toISOString();
   const { data, error } = await supabase.from("pfd_map_items").update({
     verdict, note: note?.trim() || null,
     checked_by: verdict ? actor.userId : null, checked_by_name: verdict ? actor.userName : null, checked_at: verdict ? now : null,
-  }).eq("id", item.id).select("*").single();
-  if (error) throw new Error(error.message);
-  const items = pfd.items.map((i) => (i.id === item.id ? (data as PfdItemRow) : i));
-  const status = items.length > 0 && items.every((i) => i.verdict) ? "verified" : "unverified";
+  }).eq("id", item.id).select("*").maybeSingle();
+  if (error) throw error;
+  // No row came back: the claim is gone (the drawing was read again), or
+  // this person can't check it.
+  if (!data) throw new Error("That flow couldn't be saved. The drawing may have been read again since you opened this: close this and open it again.");
+  let items = pfd.items.map((i) => (i.id === item.id ? (data as PfdItemRow) : i));
+  // Before the map is called checked, its claims are read again: another
+  // checker, or a re-read, may have left some open that this tab never saw.
+  if (pfdsChecked([{ items }]) && pfd.map.status !== "verified") {
+    try { items = (await mapItems(pfd.map.id)).sort((a, b) => a.key.localeCompare(b.key)); } catch { /* this tab's list stands */ }
+  }
+  const status = pfdsChecked([{ items }]) ? "verified" : "unverified";
   let map = pfd.map;
   if (status !== map.status) {
     const { error: me } = await supabase.from("pfd_maps").update({ status, verified_at: status === "verified" ? now : null, updated_at: now }).eq("id", map.id);
@@ -195,27 +310,57 @@ export async function checkPfdItem(pfd: UnitPfd, item: PfdItemRow, verdict: PfdV
   }
   // The plant's confirmed flows: a directed, normal flow between two
   // pieces of registry equipment.
+  let said: string | undefined;
   if (verdict && item.kind === "link") {
     const l = item.data as PfdBookLink;
     const from = actor.assetOf(l.from), to = actor.assetOf(l.to);
     if (from && to && from !== to && !l.undirected && !l.nc && !l.oos) {
-      const { error: fe } = await supabase.from("process_flows").insert({
-        org_id: map.org_id, from_kind: "asset", from_ref: from, to_kind: "asset", to_ref: to,
-        label: l.stream ?? null, status: verdict === "right" ? "confirmed" : "dismissed", origin: "ai",
-        evidence: { docName: actor.docName ?? undefined, note: `Checked on the PFD map${note?.trim() ? `: ${note.trim()}` : ""}` },
-        created_by: actor.userId, created_by_name: actor.userName,
-      });
-      // Already decided there (a person drew it, or dismissed it): theirs stands.
-      if (fe && fe.code !== "23505" && !missing(fe)) console.warn("process flow not recorded:", fe.message);
+      said = await tellProcessFlows({ orgId: map.org_id, from, to, stream: l.stream ?? null, verdict, note, actor });
     }
   }
-  return { map, items };
+  return { ...pfd, map, items, ...(said ? { said } : {}) };
+}
+
+/** A verdict on a flow between two pieces of registry equipment, passed
+ *  on to the plant's process flows. A flow the app proposed or already
+ *  recorded follows the newest verdict (Right then Wrong ends dismissed);
+ *  one a person drew by hand stands. Returns words for the checker when
+ *  the plant's flow couldn't follow. */
+async function tellProcessFlows(x: {
+  orgId: string; from: string; to: string; stream: string | null; verdict: PfdVerdict; note: string | null;
+  actor: { userId: string; userName: string | null; docName: string | null };
+}): Promise<string | undefined> {
+  const want = x.verdict === "right" ? "confirmed" : "dismissed";
+  const evidence = { docName: x.actor.docName ?? undefined, note: `Checked on the PFD map${x.note?.trim() ? `: ${x.note.trim()}` : ""}` };
+  const { error: fe } = await supabase.from("process_flows").insert({
+    org_id: x.orgId, from_kind: "asset", from_ref: x.from, to_kind: "asset", to_ref: x.to,
+    label: x.stream, status: want, origin: "ai", evidence,
+    created_by: x.actor.userId, created_by_name: x.actor.userName,
+  });
+  if (!fe || missing(fe)) return undefined;
+  if (fe.code !== "23505") { console.warn("process flow not recorded:", fe.message); return "Saved here. The unit's process flow list couldn't be updated; try this one again later."; }
+  // Already a row for this pair.
+  const { data: had } = await supabase.from("process_flows").select("id, status, origin")
+    .eq("org_id", x.orgId).eq("from_kind", "asset").eq("from_ref", x.from).eq("to_kind", "asset").eq("to_ref", x.to).maybeSingle();
+  const row = had as { id: string; status: string; origin: string } | null;
+  if (!row || row.status === want) return undefined;
+  // A person drew it (or drew it and it stands): theirs is not changed from here.
+  if (row.origin !== "ai") return x.verdict === "wrong" ? "Saved here. Someone drew this flow by hand in the unit's process flows, so it stays there until they take it off." : undefined;
+  const { data: done, error: ue } = await supabase.from("process_flows").update({
+    status: want, decided_by: x.actor.userId, decided_by_name: x.actor.userName, decided_at: new Date().toISOString(), evidence,
+  }).eq("id", row.id).select("id");
+  if (ue || !done?.length) {
+    return `Saved here. The unit's process flow list still has it as ${row.status === "confirmed" ? "confirmed" : row.status}: an admin or document control can change it there.`;
+  }
+  return undefined;
 }
 
 /** Take a read off the map (checkers). */
 export async function removeUnitPfd(mapId: string): Promise<void> {
-  const { error } = await supabase.from("pfd_maps").delete().eq("id", mapId);
-  if (error) throw new Error(error.message);
+  const { data, error } = await supabase.from("pfd_maps").delete().eq("id", mapId).select("id");
+  if (error) throw error;
+  // Nothing came back: the database kept it (only checkers remove a map).
+  if (!data?.length) throw new Error(`It wasn't removed. ${PFD_CHECKERS} can remove a map.`);
 }
 
 // ─── Reading it back ────────────────────────────────────────────────────────
@@ -238,6 +383,9 @@ export function thingName(book: Pick<PfdMapBook, "things">, key: string): string
   const t = book.things.find((x) => x.key === key);
   if (t?.tag) return t.tag;
   if (t?.name) return t.name.length > 40 ? `${t.name.slice(0, 38)}…` : t.name;
+  // A line's end the latest read no longer has (a claim someone checked
+  // is kept): said in words, never as its raw key.
+  if (key.startsWith("end:")) return "a line end not in the latest read";
   return key.replace(/^tag:/, "");
 }
 
@@ -271,15 +419,6 @@ export function tagKey(tag: string): string {
 const tagLetters = (tag: string) => /^[A-Z]+/.exec(tagKey(tag))?.[0] ?? "";
 const numKey = (n: string) => n.trim().toUpperCase().replace(/\s+/g, "");
 
-/** Equipment the drawing names, matched to the registry by tag. */
-export function matchThings(things: ReadonlyArray<Pick<PfdBookThing, "key" | "tag">>, assets: ReadonlyArray<{ id: string; tag: string }>): Map<string, string> {
-  const byTag = new Map<string, string>();
-  for (const a of assets) if (a.tag) byTag.set(tagKey(a.tag), a.id);
-  const out = new Map<string, string>();
-  for (const t of things) if (t.tag) { const id = byTag.get(tagKey(t.tag)); if (id) out.set(t.key, id); }
-  return out;
-}
-
 /** A piece of the registry, as a drawing is matched to it: its equipment
  *  number ("1030.01") and its unit's code. */
 export interface RegistryPiece { id: string; tag: string; code?: string | null; unit?: string | null }
@@ -311,8 +450,6 @@ function notePlace(note: string): string | null {
   return m ? m[1].trim() : null;
 }
 const NOTE_TAG = /^([A-Z]{1,3})-+(\d{1,4}[A-Z]{0,2})$/;
-/** Instrument and control valve letters ("FV-101", "TV-102"): not equipment. */
-const INSTRUMENT = /^(F|L|P|T|H|A)(V|CV|E|T|I|IC|RC|C|Y|S)$/;
 /** The one piece of equipment a note names ("REFLUX FM. E-101"), if one. */
 function noteTag(note: string): string | null {
   const place = notePlace(note);
@@ -417,22 +554,6 @@ function spotsOf(pfd: UnitPfd): Map<string, Spot> {
   for (const t of pfd.map.book.things) { const s = t.seen?.[0]; if (s) spot.set(t.key, [s.page, (s.box[0] + s.box[2]) / 2, (s.box[1] + s.box[3]) / 2]); }
   return spot;
 }
-/** The flows between two pieces of registry equipment, not ones a person
- *  said are wrong. Record ids "asset:<id>". */
-export function flowArcs(pfd: UnitPfd, assetOf: Map<string, string>): FlowLine[] {
-  const out: FlowLine[] = [];
-  const spot = spotsOf(pfd);
-  for (const it of pfd.items) {
-    if (it.kind !== "link" || it.verdict === "wrong") continue;
-    const l = it.data as PfdBookLink;
-    if (l.nc || l.oos) continue;
-    const a = assetOf.get(l.from), b = assetOf.get(l.to);
-    if (!a || !b || a === b) continue;
-    out.push({ key: `${pfd.map.id}:${it.key}`, a: `asset:${a}`, b: `asset:${b}`, color: l.color, checked: it.verdict === "right", undirected: l.undirected, stream: l.stream ?? null, at: { a: spot.get(l.from), b: spot.get(l.to) } });
-  }
-  return out;
-}
-
 /** Something a unit's flow comes from or goes to outside its own
  *  equipment: a place a note on the drawing names ("PRODUCT TO STORAGE"),
  *  another unit's equipment, or equipment the registry doesn't have. It

@@ -30,6 +30,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { handleKnowledgeAsk } from "@/lib/ask/knowledgeAskHandler";
 import { handleOrchestrator } from "@/lib/ask/orchestratorHandler";
 import type { AskEvent, AskHandlerResult } from "@/lib/ask/types";
+import { QUESTION_MAX } from "@/lib/askLimits";
 import { prepareAttachments, type AttachmentRef, type PreparedAttachments } from "@/lib/attachmentRead";
 
 export const runtime = "nodejs";
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
   const scope = SCOPES.includes(body.scope as Scope) ? (body.scope as Scope) : "library";
   const libraryId = typeof body.libraryId === "string" && body.libraryId ? body.libraryId : null;
   const threadIdIn = typeof body.threadId === "string" && /^[0-9a-f-]{36}$/i.test(body.threadId) ? body.threadId : null;
-  const question = String(body.question ?? "").trim().slice(0, 2000);
+  const question = String(body.question ?? "").trim().slice(0, QUESTION_MAX);
   if (!orgId || !question) return Response.json({ error: "orgId and question are required" }, { status: 400 });
   if (scope !== "tools" && !libraryId) return Response.json({ error: "libraryId is required for this scope" }, { status: 400 });
 

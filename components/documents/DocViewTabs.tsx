@@ -124,7 +124,7 @@ export default function DocViewTabs({
     items[to]?.focus();
   };
 
-  const tabCls = (on: boolean) => `shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 border-b-2 text-body transition-colors ${
+  const tabCls = (on: boolean) => `ui-hit ui-hit-tab shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 h-10 pointer-coarse:h-11 border-b-2 text-body transition-colors ${
     on
       ? "border-[var(--color-current)] text-[var(--color-text)] font-medium"
       : "border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]"

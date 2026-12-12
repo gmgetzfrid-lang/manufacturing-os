@@ -22,6 +22,7 @@ import { Loader2, Eye, Download, ShieldCheck, FileText } from "lucide-react";
 import { PageHero, PageBody, Card } from "@/components/ui/PageHero";
 import { Problem, shortDateTime } from "@/components/admin/kit";
 import { Button } from "@/components/ui/Button";
+import DigitBoxes from "@/components/ui/CodeBoxes";
 import CopyId from "@/components/ui/CopyId";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { PublicBar } from "@/components/marketing/PublicChrome";
@@ -302,59 +303,15 @@ function Shell({ kicker, title, sub, children }: { kicker: React.ReactNode; titl
   );
 }
 
-/** Six boxes, one digit each: the number keyboard on a phone, paste fills
- *  them all, Backspace steps back. Opens itself when the sixth is typed. */
+/** The code screen's form: the six boxes (components/ui/CodeBoxes, shared
+ *  with the crew code on a package's QR page), what went wrong, and Open.
+ *  It opens itself when the sixth digit is in. */
 function CodeBoxes({ onDone, busy, error, onTyping }: { onDone: (code: string) => void; busy: boolean; error: string | null; onTyping: () => void }) {
-  const [digits, setDigits] = useState<string[]>(["", "", "", "", "", ""]);
-  const refs = useRef<Array<HTMLInputElement | null>>([]);
-  useEffect(() => { refs.current[0]?.focus(); }, []);
-  const set = (i: number, raw: string) => {
-    const only = raw.replace(/\D/g, "");
-    onTyping();
-    if (only.length > 1) {
-      // Pasted, or the phone filled it from a message.
-      const next = [...digits];
-      for (let k = 0; k < 6 - i && k < only.length; k++) next[i + k] = only[k];
-      setDigits(next);
-      const filled = next.join("");
-      refs.current[Math.min(5, i + only.length)]?.focus();
-      if (/^\d{6}$/.test(filled)) onDone(filled);
-      return;
-    }
-    const next = [...digits];
-    next[i] = only;
-    setDigits(next);
-    if (only && i < 5) refs.current[i + 1]?.focus();
-    const filled = next.join("");
-    if (/^\d{6}$/.test(filled)) onDone(filled);
-  };
-
-  const code = digits.join("");
+  const [code, setCode] = useState("");
   return (
     <form onSubmit={(e) => { e.preventDefault(); onDone(code); }}>
       <div className="text-body font-medium text-[var(--color-text)]">Code</div>
-      <div className="mt-3 flex items-center gap-2 sm:gap-3" role="group" aria-label="6-digit code">
-        {digits.map((v, i) => (
-          <React.Fragment key={i}>
-            {i === 3 && <span aria-hidden className="w-1 sm:w-2" />}
-            <input
-              ref={(el) => { refs.current[i] = el; }}
-              value={v}
-              onChange={(e) => set(i, e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Backspace" && !digits[i] && i > 0) { refs.current[i - 1]?.focus(); }
-                if (e.key === "ArrowLeft" && i > 0) refs.current[i - 1]?.focus();
-                if (e.key === "ArrowRight" && i < 5) refs.current[i + 1]?.focus();
-              }}
-              onFocus={(e) => e.currentTarget.select()}
-              inputMode="numeric" pattern="[0-9]*" autoComplete={i === 0 ? "one-time-code" : "off"}
-              maxLength={6} disabled={busy}
-              aria-label={`Digit ${i + 1}`}
-              className={`w-11 h-14 sm:w-14 sm:h-16 text-center font-display tabular-nums text-[26px] sm:text-[30px] font-semibold rounded-lg border bg-[var(--color-surface)] text-[var(--color-text)] disabled:opacity-60 ${error ? "border-[var(--state-overdue)]" : "border-[var(--color-border-control)]"}`}
-            />
-          </React.Fragment>
-        ))}
-      </div>
+      <DigitBoxes className="mt-3" autoFocus disabled={busy} invalid={!!error} onChange={(c) => { setCode(c); onTyping(); }} onDone={onDone} />
       {error && <Problem className="mt-3">{error}</Problem>}
       <Button type="submit" disabled={!/^\d{6}$/.test(code)} loading={busy} className="mt-4 w-full sm:w-auto sm:min-w-[160px]">
         {busy ? "Opening" : "Open"}

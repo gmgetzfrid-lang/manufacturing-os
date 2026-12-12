@@ -25,10 +25,10 @@ import {
 } from "lucide-react";
 import FileThumb from "@/components/ui/FileThumb";
 import DropZone from "@/components/ui/DropZone";
-import { useIsMobile } from "@/hooks/useIsMobile";
+import { useIsDesk } from "@/hooks/useIsMobile";
 import { SourcesMenu, AnswerMenu, SkillHint, ContextGauge } from "./AskControls";
 import type { AnswerSkill } from "@/lib/answerSkills";
-import { ATTACHMENT_LIMITS, ATTACHMENT_ACCEPT, type ChatScope, type ChatAttachment } from "@/lib/chatClient";
+import { ATTACHMENT_LIMITS, ATTACHMENT_ACCEPT, ATTACHMENT_KINDS, ATTACHMENT_STAYS, type ChatScope, type ChatAttachment } from "@/lib/chatClient";
 import TakePhotosButton from "@/components/camera/TakePhotosButton";
 import type { KnowledgeLibrary, AnswerContext } from "@/lib/knowledge";
 import { SCOPE_META, fmtBytes } from "./shared";
@@ -99,10 +99,14 @@ export default function Composer({
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const isMobile = useIsMobile();
+  // The short hint is the first one drawn, and the only one on a phone: it
+  // fits one line at any width. The long one was drawn first and wrapped to
+  // several lines on a phone, so the box opened tall and then shrank (a
+  // jump of about 140 px). A desk swaps the long hint in, on the same line.
+  const desk = useIsDesk();
   const placeholder = disabledReason
-    ?? (busy && onSteer ? (isMobile ? "Type a note to steer it" : "Type a note to steer this answer: it starts again with your note")
-    : isMobile ? SCOPE_META[scope].short : SCOPE_META[scope].placeholder);
+    ?? (busy && onSteer ? (desk ? "Type a note to steer this answer: it starts again with your note" : "Type a note to steer it")
+    : desk ? SCOPE_META[scope].placeholder : SCOPE_META[scope].short);
 
   // Auto-grow: measure, cap at ~8 lines, then scroll inside. Measured again
   // when the box changes width (a first measure taken before the layout
@@ -152,7 +156,7 @@ export default function Composer({
   return (
     // The whole box takes files: dropped, pasted, or from the paperclip
     // (this zone's picker) and Photo.
-    <DropZone variant="wrap" multiple accept={COMPOSER_ACCEPT} kinds="PDFs, images, Word, Excel or text" what="files"
+    <DropZone variant="wrap" multiple accept={COMPOSER_ACCEPT} kinds={ATTACHMENT_KINDS} what="files"
       disabled={busy} inputRef={fileRef}
       letGo={(n) => `Let go to attach ${n === 1 ? "it" : `${n} files`} to this question`}
       onFiles={onAddFiles}
@@ -223,7 +227,7 @@ export default function Composer({
       {/* A container, so the row drops its extras by its own width (the chat
           column narrows when a document opens beside it), not the screen's. */}
       <div className="@container/tools flex items-center gap-1 px-2 pb-2 max-[359px]:gap-0.5 max-[359px]:px-1">
-        <button type="button" onClick={() => fileRef.current?.click()} disabled={busy} title="Attach an image or PDF (for this question only)" aria-label="Attach a file"
+        <button type="button" onClick={() => fileRef.current?.click()} disabled={busy} title={`Attach a file: ${ATTACHMENT_KINDS}. ${ATTACHMENT_STAYS}`} aria-label="Attach a file"
           className="h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 transition-colors">
           <Paperclip className="w-4 h-4" />
         </button>
@@ -255,7 +259,8 @@ export default function Composer({
 
         {instructionsActive && (
           <button type="button" onClick={onToggleInstructions} title="Instructions apply to this conversation" aria-label={`${instructionCount} instructions apply`}
-            className="h-8 pointer-coarse:h-11 inline-flex items-center gap-1 px-2 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
+            // On a narrow row the Answer menu's "Instructions (n)" row is the way in: this one steps aside so Send keeps its place.
+            className={`h-8 pointer-coarse:h-11 inline-flex items-center gap-1 px-2 rounded-lg text-body font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] ${scope === "library" && onAnswerMode ? "@max-[22rem]/tools:hidden" : ""}`}>
             <SlidersHorizontal className="w-3.5 h-3.5" /> {instructionCount}
           </button>
         )}

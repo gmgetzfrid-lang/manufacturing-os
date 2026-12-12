@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({ supabase: {} }));
 
-import { traceLayout, traceTimes, type FlowEdge, type Pt, type TraceLayout } from "@/lib/flowLayout";
+import { layTrace, traceLayout, traceTimes, type FlowEdge, type Pt, type TraceLayout } from "@/lib/flowLayout";
 import { flowTally, flowTallyWords, numberUnits, placeThings, tagKey, unitFlow, unitShort, type UnitPfd, type PfdItemRow } from "@/lib/pfdMaps";
 import { traceWords } from "@/components/home/FlowTraceBar";
 import { flowInput, flowPlan, type IslandFlows } from "@/lib/mapGather";
@@ -420,7 +420,10 @@ describe("a unit's island laid out by its flow", () => {
     expect(flowInput(g, "u", { ...flows, edges: [{ a: "p", b: "e" }, { a: "v", b: "v5", shut: true }] })).toBeNull();
   });
   it("stands every piece in the one picture, none in a row under it, and draws the closed line dotted", () => {
-    const fp = flowPlan(g, "u", "tower", flows)!;
+    // The layout is handed in (the map works it out off the page's thread);
+    // without one there is no flow island.
+    expect(flowPlan(g, "u", "tower", flows)).toBeNull();
+    const fp = flowPlan(g, "u", "tower", { ...flows, layout: layTrace })!;
     for (const id of ["p", "pa", "e", "x", "v", "v5", "v6", "c9"]) expect(fp.flow.layout.at.has(id), id).toBe(true);
     expect(fp.flow.lines.find((l) => l.b === "v5")?.shut).toBe(true);
     expect(fp.flow).not.toHaveProperty("notes");

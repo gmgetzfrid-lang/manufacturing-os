@@ -77,6 +77,9 @@ export interface FormBox {
 
 /** A drawn signature: a PNG as a data URL, kept small. */
 export const SIGNATURE_MAX = 120_000;
+/** What a newly drawn signature is cut down to, so three or four fit on one
+ *  form. Ones kept before this, up to SIGNATURE_MAX, still load. */
+export const SIGNATURE_AIM = 40_000;
 export type SignaturePng = `data:image/png;base64,${string}`;
 export const isSignature = (v: unknown): v is SignaturePng =>
   typeof v === "string" && v.length <= SIGNATURE_MAX && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(v);
@@ -495,6 +498,14 @@ export async function drawLater(doc: PDFDocument, items: DrawLater[]): Promise<v
  *  alone; a changed one is papered over first. */
 export async function drawFields(bytes: Uint8Array, boxes: FormBox[], values: FillValues): Promise<Uint8Array> {
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  await drawFieldsOnDoc(doc, boxes, values);
+  return doc.save();
+}
+
+/** The same, on a PDF that's already open. Nothing is read or saved here:
+ *  the caller does each once when more goes on the same copy (the viewer's
+ *  Download and Print, where the marks go over what's typed). */
+export async function drawFieldsOnDoc(doc: PDFDocument, boxes: FormBox[], values: FillValues): Promise<void> {
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const pages = doc.getPages();
   const pics = new Map<string, PDFImage | null>();
@@ -524,5 +535,4 @@ export async function drawFields(bytes: Uint8Array, boxes: FormBox[], values: Fi
     }
     if (typeof v === "string" && v.trim()) drawWords(page, font, b, v);
   }
-  return doc.save();
 }

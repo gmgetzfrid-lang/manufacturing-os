@@ -23,7 +23,7 @@ import ProjectAsk from "@/components/projects/ProjectAsk";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
-  Pause, Play,
+  Pause, Play, Loader2,
   CheckCircle2, XCircle, Archive as ArchiveIcon, Layers, Send, Settings2, ChevronDown,
   Users, FileText, Activity as ActivityIcon,
   Hash, Trash2, Plus, Flag, X, Download, Target, ShieldCheck, Pencil, CircleDollarSign, Package, Lock,
@@ -49,20 +49,16 @@ import type { Milestone } from "@/types/schema";
 import { requestSetup } from "@/lib/scheduleSetup";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { canReopen } from "@/lib/projectStatus";
-import IntakePanel from "@/components/projects/IntakePanel";
-import ProjectDocumentsCard from "@/components/projects/ProjectDocumentsCard";
-import ProjectScopePanel from "@/components/projects/ProjectScopePanel";
-import EditProjectModal from "@/components/projects/EditProjectModal";
+// Each tab and panel loads when it is first shown (components/projects/tabs).
+import {
+  CloseoutTab, CostsTab, EditProjectModal, EventOrganization, IntakePanel, MaterialsRegister, ProjectDocumentsCard, ProjectScopePanel,
+  QualityTab, QuickNoteComposer, ScheduleTab, ScopeList, TimelineFeed, TransferOwnershipModal, warmOtherTabs, warmProjectTabs,
+} from "@/components/projects/tabs";
 import { ScheduleTzProvider } from "@/components/projects/ScheduleTzContext";
-import { TransferOwnershipModal } from "@/components/projects/TransferOwnership";
-import CostsTab from "@/components/projects/CostsTab";
-import QualityTab from "@/components/projects/QualityTab";
-import MaterialsRegister from "@/components/projects/MaterialsRegister";
-import EventOrganization from "@/components/projects/EventOrganization";
 import ProjectCoach from "@/components/projects/ProjectCoach";
 import ProjectNeeds from "@/components/projects/ProjectNeeds";
-import ScopeList, { type LifeStep, type ScopeNext } from "@/components/projects/setup/ScopeList";
-import { loadScope, scheduleFacts, SCOPE_CHANGED, OPEN_SCHEDULE_IMPORT } from "@/lib/scopeStore";
+import type { LifeStep, ScopeNext } from "@/components/projects/setup/ScopeList";
+import { loadScope, scheduleFacts, SCOPE_CHANGED, OPEN_SCHEDULE_IMPORT, type ScheduleFacts, type ScopeState } from "@/lib/scopeStore";
 import { isPlanPart, PLAN_SHOW, type PlanPart } from "@/lib/planView";
 import { Segmented } from "@/components/ui/Segmented";
 import { planningPath, NEXT_WORDS, STEP_NOUN, type PathStep } from "@/lib/planningPath";
@@ -77,7 +73,6 @@ import { FindingsReviewModal, FindingsGate } from "@/components/projects/Finding
 import { gatherProjectSnapshot } from "@/lib/projectSnapshot";
 import type { ProjectStateSnapshot } from "@/lib/projectHealth";
 import { exportProjectToCsv } from "@/lib/projectExport";
-import QuickNoteComposer from "@/components/notes/QuickNoteComposer";
 import FormSheet from "@/components/ui/FormSheet";
 import PresenceIndicator from "@/components/ui/PresenceIndicator";
 import { useRole } from "@/components/providers/RoleContext";
@@ -98,11 +93,10 @@ import {
 } from "@/lib/projects";
 import { getProjectTimeline, type TimelineEvent } from "@/lib/timeline";
 import { openProjectEvidencePack } from "@/lib/evidencePack";
-import TimelineFeed from "@/components/documents/TimelineFeed";
-import ScheduleTab, { loadSchedule } from "@/components/projects/ScheduleTab";
+import { loadSchedule, scheduleKey } from "@/lib/scheduleLoad";
 import MoreMenu from "@/components/ui/MoreMenu";
-import CloseoutTab, { useCloseOpen, PathSteps, type CloseOpen, type PathRow } from "@/components/projects/CloseoutTab";
-import { openReportNext } from "@/components/projects/ReportsView";
+import { useCloseOpen, PathSteps, type CloseOpen, type PathRow } from "@/components/projects/closeOpen";
+import { openReportNext } from "@/components/projects/reportOpen";
 import type { ReportId } from "@/lib/reportLinks";
 import { workState } from "@/lib/closeoutStatus";
 import { phaseOnDay } from "@/lib/projectPhases";
@@ -115,6 +109,7 @@ const COOWNER_SQL_NOTE = "Co-owner needs a database change first: run supabase/m
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import { supabase } from "@/lib/supabase";
 import { lastLoaded, keepLoaded } from "@/lib/warmLoads";
+import { roomLastTime } from "@/lib/roomLastTime";
 import type {
   Project, ProjectMember, ProjectMemberRole, ProjectActivity, CheckoutSession, ProjectStatus, Timestamp,
 } from "@/types/schema";
@@ -193,7 +188,7 @@ function ProjectDetail() {
   const [kept] = useState(() => lastLoaded<ProjectKept>(keptKey));
   const [project, setProject] = useState<Project | null>(kept?.project ?? null);
   const [members, setMembers] = useState<ProjectMember[]>(kept?.members ?? []);
-  const [activity, setActivity] = useState<ProjectActivity[]>(kept?.activity ?? []);
+  const [, setActivity] = useState<ProjectActivity[]>(kept?.activity ?? []);
   // Phase 3 — unified project timeline (project_activity + linked
   // document audit_logs + linked document_versions). Drives the
   // Activity tab; `activity` is still kept for the count badge.
@@ -211,6 +206,10 @@ function ProjectDetail() {
   const search = useSearchParams();
   // null until the project says where to open: Plan until work starts, then Today.
   const [asked, setTabState] = useState<Tab | null>(() => tabOf(search?.get("tab")));
+  // The tabs' code: the one the link asks for now, the rest once the header
+  // is in (components/projects/tabs), so the page draws before all of it is in.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, for the tab the page opened on
+  useEffect(() => { warmProjectTabs(asked); }, []);
   const setTab = useCallback((t: Tab) => {
     setTabState(t);
     try {
@@ -275,36 +274,34 @@ function ProjectDetail() {
   const warehouseOnly = hasAnyRole(["Warehouse"]) && !hasAnyRole(["Admin", "DocCtrl", "Manager", "Supervisor"]);
   const tab: Tab | null = asked ?? (project && warehouseOnly ? "materials" : project && stepRows ? (workDone ? "closeout" : nextToSchedule ? "plan" : started ? "today" : "plan") : null);
   // The Plan tab shows one part at a time (lib/planView): the one asked for
-  // in the link (?part=), else the last one used on this project, else Overview.
+  // in the link (?part=), else the one the person last picked in this browser
+  // tab, else Overview (a new visit opens on Overview).
   const [planPart, setPlanPartState] = useState<PlanPart>(() => {
     const asked = search?.get("part");
     if (isPlanPart(asked)) return asked;
     if (asked === "packages") return "scope";
-    try { const kept = window.localStorage.getItem(`plan.part:${projectId}`); if (isPlanPart(kept)) return kept; } catch { /* a convenience */ }
+    try { const kept = window.sessionStorage.getItem(`plan.part:${projectId}`); if (isPlanPart(kept)) return kept; } catch { /* a convenience */ }
     return "overview";
   });
   const setPlanPart = useCallback((p: PlanPart) => {
     setPlanPartState(p);
-    try { window.localStorage.setItem(`plan.part:${projectId}`, p); } catch { /* a convenience */ }
+    // Only the person's own pick (the switcher) is remembered, and only for
+    // this visit: a jump the app made for one job is not where it opens next.
+    try { window.sessionStorage.setItem(`plan.part:${projectId}`, p); } catch { /* a convenience */ }
   }, [projectId]);
   const planPartRef = useRef(planPart);
   useEffect(() => { planPartRef.current = planPart; }, [planPart]);
   // A button in one part that leads to another (the path's "Approve the
   // packages") asks for it; "Import the schedule" opens the Tasks part first,
-  // then the import (the schedule hears it once it's there).
-  const importAsked = useRef(false);
+  // then the import (the schedule takes the kept ask once it's there).
   useEffect(() => {
-    const show = (e: Event) => { const p = (e as CustomEvent<unknown>).detail; if (isPlanPart(p)) setPlanPart(p); };
-    const imp = () => { if (planPartRef.current !== "tasks") { importAsked.current = true; setPlanPart("tasks"); } };
+    // The app's own jumps: shown, not remembered.
+    const show = (e: Event) => { const p = (e as CustomEvent<unknown>).detail; if (isPlanPart(p)) setPlanPartState(p); };
+    const imp = () => { if (planPartRef.current !== "tasks") setPlanPartState("tasks"); };
     window.addEventListener(PLAN_SHOW, show);
     window.addEventListener(OPEN_SCHEDULE_IMPORT, imp);
     return () => { window.removeEventListener(PLAN_SHOW, show); window.removeEventListener(OPEN_SCHEDULE_IMPORT, imp); };
-  }, [setPlanPart]);
-  useEffect(() => {
-    if (planPart !== "tasks" || !importAsked.current) return;
-    importAsked.current = false;
-    window.dispatchEvent(new Event(OPEN_SCHEDULE_IMPORT));
-  }, [planPart]);
+  }, []);
   const [commentDraft, setCommentDraft] = useState("");
   const [posting, setPosting] = useState(false);
   // A comment being written comes back after a reload.
@@ -362,6 +359,8 @@ function ProjectDetail() {
   const allStepsKey = projectAllStepsKey(projectId, activeOrgId, uid);
   const [allSteps, setAllSteps] = useState<Milestone[] | null>(() => lastLoaded<Milestone[]>(allStepsKey) ?? null);
   const [stepsKey, setStepsKey] = useState(0);
+  // `at`: when that read answered (0 while it is on its way).
+  const firstSchedule = React.useRef<{ key: string; p: Promise<Milestone[]>; at: number } | null>(null);
   useEffect(() => {
     const on = () => setStepsKey((k) => k + 1);
     window.addEventListener("schedule:changed", on);
@@ -371,9 +370,13 @@ function ProjectDetail() {
     if (!project?.orgId || !projectId) return;
     let live = true;
     const t = setTimeout(() => {
-      // The same read as the schedule's (one request, shared); a change
-      // asks it anew.
-      loadSchedule(project.orgId, projectId, uid, { fresh: stepsKey > 0 })
+      // The read this page started with its first reads (below), however
+      // long the project took to answer; a change asks the schedule anew.
+      // An answer gone old is not taken (the project failed and was tried
+      // again much later): the schedule is read again.
+      const first = stepsKey ? null : firstSchedule.current;
+      const taken = first && first.key === scheduleKey(project.orgId, projectId, uid) && (!first.at || Date.now() - first.at < 20_000) ? first.p : null;
+      (taken ?? loadSchedule(project.orgId, projectId, uid, { fresh: stepsKey > 0 }))
         .then((m) => {
           if (!live) return;
           const active = m.filter((x) => !x.cancelledAt);
@@ -385,11 +388,17 @@ function ProjectDetail() {
     return () => { live = false; clearTimeout(t); };
   }, [project?.orgId, projectId, stepsKey, allStepsKey, uid]);
   // The schedule is read with the page's first reads, not after them: the
-  // workspace is known before the project answers (the read above and the
-  // schedule tab pick this one up).
+  // workspace is known before the project answers. The read above takes
+  // this very read (a shared load's short window alone ran out on a slow
+  // phone, and the whole schedule was read twice, the header waiting on
+  // the second); the schedule tab picks it up while it is new. A read that
+  // failed is let go, so the read above asks again.
   useEffect(() => {
     if (!activeOrgId || !projectId) return;
-    void loadSchedule(activeOrgId, projectId, uid).catch(() => undefined);
+    const p = loadSchedule(activeOrgId, projectId, uid);
+    const mine = { key: scheduleKey(activeOrgId, projectId, uid), p, at: 0 };
+    firstSchedule.current = mine;
+    p.then(() => { mine.at = Date.now(); }, () => { if (firstSchedule.current === mine) firstSchedule.current = null; });
   }, [activeOrgId, projectId, uid]);
   const shiftTimes = useShiftTimes(projectId);
   const criticalMode = useCriticalMode(projectId);
@@ -587,31 +596,70 @@ function ProjectDetail() {
   // Read until the work starts: an imported schedule doesn't end planning
   // (the RFQ and the award can still be ahead).
   const unscheduled0 = !!stepRows && !!standings && standings.every((s) => s.state === "no schedule" || s.state === "not started");
-  const [planning, setPlanning] = useState<{ wos: number; typed: boolean; pk: { total: number; built: number; approved: number }; pkgSkipped: boolean; next: PathStep | null; step: number; done: number; after: string[] } | null>(null);
+  type PlanningNow = { wos: number; typed: boolean; pk: { total: number; built: number; approved: number }; pkgSkipped: boolean; next: PathStep | null; step: number; done: number; after: string[] };
+  // Opened before in this sign-in: the next step it showed, at once (read
+  // afresh below), so its card doesn't land late and push the tabs down.
+  const planningKey0 = `project-planning:${projectId}|${activeOrgId ?? ""}|${uid ?? ""}`;
+  const [planning, setPlanning] = useState<PlanningNow | null>(() => lastLoaded<PlanningNow>(planningKey0) ?? null);
+  // The read came back (or failed): the header stops waiting on it.
+  const [planningRead, setPlanningRead] = useState(false);
   // Read again when the scope is saved on the Plan tab (lib/scopeStore).
   const [scopeRev, setScopeRev] = useState(0);
+  // A package built, edited or approved has its own count: only the packages
+  // are read again, and the header recounts from the scope and the schedule's
+  // facts it already has (each package edit re-read all three).
+  const [pkgRev, setPkgRev] = useState(0);
   useEffect(() => {
-    const on = () => setScopeRev((r) => r + 1);
-    window.addEventListener(SCOPE_CHANGED, on);
-    window.addEventListener(PACKAGES_CHANGED, on);
-    return () => { window.removeEventListener(SCOPE_CHANGED, on); window.removeEventListener(PACKAGES_CHANGED, on); };
-  }, []);
+    // Each says which project changed: another project's is not this page's.
+    const onScope = (e: Event) => { if ((e as CustomEvent<unknown>).detail === projectId) setScopeRev((r) => r + 1); };
+    const onPkg = (e: Event) => { if ((e as CustomEvent<{ projectId?: string } | null>).detail?.projectId === projectId) setPkgRev((r) => r + 1); };
+    window.addEventListener(SCOPE_CHANGED, onScope);
+    window.addEventListener(PACKAGES_CHANGED, onPkg);
+    return () => { window.removeEventListener(SCOPE_CHANGED, onScope); window.removeEventListener(PACKAGES_CHANGED, onPkg); };
+  }, [projectId]);
+  // Opening Plan reads the scope and the schedule's facts again (the award
+  // count comes with them); going between the other tabs reads nothing.
+  const onPlanTab = tab === "plan";
+  const [wasOnPlan, setWasOnPlan] = useState(onPlanTab);
+  const [planOpens, setPlanOpens] = useState(0);
+  if (onPlanTab !== wasOnPlan) { setWasOnPlan(onPlanTab); if (onPlanTab) setPlanOpens(planOpens + 1); }
+  // A schedule coming in (an import) or going (a clear) reads them again too.
+  const hasSchedule = !!standings?.some((s) => s.state !== "no schedule");
+  // The read of the scope and facts the header counts from, and what it was for.
+  const planKept = useRef<{ key: string; read: Promise<[ScopeState | null, ScheduleFacts | null]> } | null>(null);
   useEffect(() => {
-    if (!unscheduled0 || !project?.id) return;
+    if (!unscheduled0 || !project?.id) { planKept.current = null; return; }
     let on = true;
     // The packages themselves say how many are built and approved (Dec 11:
     // the list's marks said "0 of 58 built" with 10 built).
     const orgId = project.orgId;
-    void Promise.all([loadScope(project.id), scheduleFacts(project.id).catch(() => null), orgId ? loadPackages(orgId, project.id).catch(() => null) : null]).then(([s, f, pk]) => {
+    // The scope and the schedule's facts are read when the scope is saved,
+    // when Plan is opened and when a schedule comes in or goes, then kept: a
+    // package change reads only the packages. The read itself is kept, so
+    // changes made while it is still on its way share it.
+    const readKey = `${project.id}|${scopeRev}|${planOpens}|${hasSchedule ? 1 : 0}`;
+    const prior = planKept.current;
+    let read = prior && prior.key === readKey ? prior.read : null;
+    if (!read) {
+      const reading: Promise<[ScopeState | null, ScheduleFacts | null]> = Promise.all([loadScope(project.id), scheduleFacts(project.id).catch(() => null)]);
+      // A read that failed is not kept: the next change reads again.
+      reading.catch(() => { if (planKept.current?.read === reading) planKept.current = null; });
+      planKept.current = { key: readKey, read: reading };
+      read = reading;
+    }
+    void Promise.all([read, orgId ? loadPackages(orgId, project.id).catch(() => null) : null]).then(([[s, f], pk]) => {
       if (!on) return;
       // No work added yet: still a path, with adding the work first.
       const p = planningPath(s, f, pk?.packages);
       // What follows the next step, leaving out the steps this job doesn't need.
-      setPlanning({ wos: s?.items.length ?? 0, typed: !!s?.items.length && s.items.every((x) => isTypedItem(x.wo)), pk: packageCountsLive(s?.items ?? [], pk?.packages), pkgSkipped: !!p.steps[1]?.skipped,
-        next: p.next >= 0 ? p.steps[p.next] : null, step: p.next + 1, done: p.steps.filter((x) => x.done).length, after: p.next >= 0 ? p.steps.slice(p.next + 1).filter((x) => !x.skipped).map((x) => STEP_NOUN[x.key]) : [] });
-    }, () => undefined);
+      const now: PlanningNow = { wos: s?.items.length ?? 0, typed: !!s?.items.length && s.items.every((x) => isTypedItem(x.wo)), pk: packageCountsLive(s?.items ?? [], pk?.packages), pkgSkipped: !!p.steps[1]?.skipped,
+        next: p.next >= 0 ? p.steps[p.next] : null, step: p.next + 1, done: p.steps.filter((x) => x.done).length, after: p.next >= 0 ? p.steps.slice(p.next + 1).filter((x) => !x.skipped).map((x) => STEP_NOUN[x.key]) : [] };
+      setPlanning(now);
+      setPlanningRead(true);
+      keepLoaded(planningKey0, now);
+    }, () => { if (on) setPlanningRead(true); });
     return () => { on = false; };
-  }, [unscheduled0, project?.id, project?.orgId, tab, scopeRev]);
+  }, [unscheduled0, project?.id, project?.orgId, planOpens, hasSchedule, scopeRev, pkgRev, planningKey0]);
 
   // "On now" in others' side menus: which project this person is in.
   useEffect(() => {
@@ -622,10 +670,41 @@ function ProjectDetail() {
 
   const goBack = () => { if (window.history.length > 1) router.back(); else router.push("/projects"); };
 
+  // The header's pieces load on their own clocks (where the steps stand,
+  // then the planning path's next step): the height it had last time on
+  // this device is held until they are in, so the tabs and the page under
+  // them don't jump down twice (PageHero `room`).
+  // A read that failed settles it too: nothing is held, or outlined, for good.
+  const topRoom = {
+    key: uid && projectId ? `project-top:${projectId}:${asked ?? "auto"}:${uid}` : null,
+    settled: !!project && (!!stepRows || !!stepsErr) && !!standings && (!unscheduled0 || !!planning || planningRead),
+  };
+  // The other tabs' code, once the header is in (should it never settle:
+  // after a while).
+  useEffect(() => {
+    if (topRoom.settled) { warmOtherTabs(); return; }
+    const t = window.setTimeout(warmOtherTabs, 8000);
+    return () => window.clearTimeout(t);
+  }, [topRoom.settled]);
+  // Nothing held from last time (a first visit on this device): the pieces
+  // still to come are drawn as their outline, in about the room they take.
+  const topHeld = React.useMemo(() => !!roomLastTime(topRoom.key)?.top, [topRoom.key]);
+  // (Keyed, like the other outlines below: the real pieces are new boxes,
+  // not these moved.)
+  const nextOutline = <div key="outline-next" aria-hidden className="ui-skeleton mt-5 h-[230px] min-[360px]:h-[190px] sm:h-[128px] rounded-2xl" />;
+
   // A refresh keeps the project on screen; only a first read shows the outline.
   if (loading && !project) return (
     <div className={FRAME}>
-      <PageHero back={{ onClick: goBack, label: "Back to projects" }} kicker="Projects" title="Project" />
+      <PageHero back={{ onClick: goBack, label: "Back to projects" }} kicker="Projects" title="Project" slimOnPhone room={topRoom}>
+        {/* What comes, in the room it takes: on Plan the line of phases and
+            the next step; then the tabs. */}
+        {asked === "plan" && <div key="outline-phases" aria-hidden className="ui-skeleton h-[110px] md:h-[45px] rounded-lg" />}
+        {asked === "plan" && !topHeld && nextOutline}
+        <div key="outline-tabs" aria-hidden className="mt-4 sm:mt-6 h-[45px] flex items-center gap-5 border-b border-[var(--color-border)]">
+          {[40, 40, 44, 56, 68].map((w, i) => <span key={i} className="ui-skeleton h-4" style={{ width: w }} />)}
+        </div>
+      </PageHero>
       <PageBody><SkeletonRows rows={6} what="the project" /></PageBody>
     </div>
   );
@@ -859,7 +938,13 @@ function ProjectDetail() {
     : project.status === "paused" && next ? <button type="button" onClick={next.run} className={heroPrimary}>{next.label}</button>
     : sn ? (sn.href
       ? <Link href={sn.href} className={heroPrimary}>{sn.label}</Link>
-      : <button type="button" onClick={sn.run} disabled={sn.busy} className={heroPrimary}>{sn.label}</button>)
+      : <button type="button" onClick={sn.run} disabled={sn.busy} aria-busy={sn.busy || undefined}
+          // Working (building the packages, attaching a file): the button says
+          // so itself, with the shared Button's busy look, not just paler.
+          className={`${heroPrimary}${sn.busy ? " disabled:!opacity-80 disabled:!cursor-progress" : ""}`}>
+          {sn.busy && <Loader2 aria-hidden className="w-4 h-4 shrink-0 animate-spin" />}
+          {sn.busy ? (sn.busyLabel ?? sn.label) : sn.label}
+        </button>)
       : next && next.tab !== "plan" ? <button type="button" onClick={next.run} className={heroPrimary}>{next.label}</button> : null;
   // The main button on the header: on Work (Plan's is in the next-step card).
   const heroAction = tab === "work" || !tab ? primary : undefined;
@@ -969,7 +1054,7 @@ function ProjectDetail() {
           {/* Name, description and dates are changed right here. */}
           {canManage && (
             <button type="button" onClick={() => setShowEdit(true)} aria-label="Edit the project's name, description and dates"
-              className="shrink-0 inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 px-2 -mx-1 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]">
+              className="ui-hit shrink-0 inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 px-2 -mx-1 rounded-md text-body font-medium text-[var(--color-accent-text)] hover:bg-[var(--color-surface-2)]">
               <Pencil aria-hidden className="w-3.5 h-3.5" /><span className="max-sm:sr-only"> Edit</span>
             </button>
           )}
@@ -981,6 +1066,7 @@ function ProjectDetail() {
         slim={!onPlan}
         slimOnPhone
         stick
+        room={topRoom}
         primary={heroAction}
         tools={<>
           {project.id && project.orgId && uid && (
@@ -1078,6 +1164,9 @@ function ProjectDetail() {
             {nextBtn && <div className="max-sm:[&>*]:w-full max-sm:[&>*]:!whitespace-normal max-sm:[&>*]:!h-auto max-sm:[&>*]:min-h-11 max-sm:[&>*]:py-2.5">{nextBtn}</div>}
           </section>
         )}
+        {/* Where it stands is still being read: the next step's room, as
+            its outline (a first visit; later the header holds its height). */}
+        {onPlan && !askStep && !showNext && !reviewFirst && !topRoom.settled && !topHeld && nextOutline}
         {/* Scans back from the field: waiting on you, whatever tab is open. */}
         {reviewFirst && project.id && (
           <ScansToReviewCard scans={scans} projectId={project.id} tz={tz} accent={onPlan && !askStep} className="ui-reveal mt-5" />
@@ -1558,7 +1647,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
       type="button"
       onClick={onClick}
       aria-current={active ? "page" : undefined}
-      className={`shrink-0 h-11 text-reading font-semibold inline-flex items-center gap-1.5 border-b-2 whitespace-nowrap transition-colors ${
+      className={`ui-hit ui-hit-tab shrink-0 h-11 text-reading font-semibold inline-flex items-center gap-1.5 border-b-2 whitespace-nowrap transition-colors ${
         active ? "border-[var(--color-current)] text-[var(--color-text)]" : "border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]"
       }`}
     >
@@ -1861,7 +1950,7 @@ function MembersTab({
                   </div>
                 ) : (
                   <button type="button" onClick={() => setEditingResp((p) => ({ ...p, [m.userId]: m.responsibility ?? "" }))}
-                    className="text-left text-body text-[var(--color-text)] hover:text-[var(--color-accent-text)]">
+                    className="text-left text-body text-[var(--color-text)] hover:text-[var(--color-accent-text)] pointer-coarse:py-3 pointer-coarse:-my-3">
                     {m.responsibility ? m.responsibility : <span className="text-[var(--color-accent-text)] hover:underline underline-offset-2">Add what they&apos;re responsible for</span>}
                   </button>
                 )

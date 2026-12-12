@@ -21,6 +21,7 @@ import { useScheduleTz } from "@/components/projects/ScheduleTzContext";
 import { dayKey, fmtInTz } from "@/lib/scheduleTz";
 import { useLetterhead } from "@/lib/letterheadStore";
 import { REPORTS, type ReportId, type ReportLink, type ShiftPick } from "@/lib/reportLinks";
+import { askedOpen, lastOpen } from "@/components/projects/reportOpen";
 import type { ExportDoc } from "@/lib/reportExport";
 import { copyUpdateForEmail, copyRich, sendParts, printHtml, sendPrintDocument, updateToSend, updateDocx, updateFileName, saveFile, setSendScope } from "@/lib/updatePrint";
 import { supabase } from "@/lib/supabase";
@@ -77,17 +78,10 @@ interface Props {
   onLinkUsed?: () => void;
 }
 
-// The report last open on each project (this visit): back on Reports, it's
-// still there.
-const lastOpen = new Map<string, ReportId>();
-// A report asked for from another tab (Close-out's "Close-out report"):
-// opened straight, on a phone too.
-const askedOpen = new Set<string>();
 const upper = (x: string) => (x ? x[0].toUpperCase() + x.slice(1) : x);
 /** A meeting's update as it goes out: the sections picked; the close-out
  *  with its answer first and its repeats folded (lib/phaseReport closeoutPrint). */
 const toSend = (d: ExportDoc, m: MeetingKind) => (m === "closeout" ? closeoutPrint(updateToSend(d, m)) : updateToSend(d, m));
-export function openReportNext(projectId: string, id: ReportId): void { lastOpen.set(projectId, id); askedOpen.add(projectId); }
 
 const SHOWS: Array<[Show, string]> = [["all", "All"], ["open", "Open"], ["behind", "Behind"], ["critical", "Critical path"], ["notStarted", "Not started"], ["held", "Held"], ["done", "Done"], ["added", "Discovery & added"]];
 const MEETING_OF: Partial<Record<ReportId, MeetingKind>> = { turnover: "turnover", kickoff: "kickoff", closeout: "closeout" };

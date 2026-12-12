@@ -109,10 +109,12 @@ export function EquipmentPicker({ target, milestones, onClose }: { target: Miles
   const [adding, setAdding] = useState<{ tag: string; unit: string; code: string; touched: boolean; what: string } | null>(null);
   const actor = { id: scope.userId, name: scope.userName };
 
-  const units: UnitChoice[] = data?.projectUnits ?? [];
-  const unitCodes = units.map((u) => u.code);
+  // Kept the same from one draw to the next, so the lists built from them
+  // below are built once per change and not on every draw.
+  const units: UnitChoice[] = useMemo(() => data?.projectUnits ?? [], [data]);
+  const unitCodes = useMemo(() => units.map((u) => u.code), [units]);
   const unitLabel = (code: string | null | undefined) => unitName(units.find((u) => u.code === code) ?? data?.units.find((u) => u.code === code) ?? (code ? { code, label: `Unit ${code}` } : null));
-  const registry: PickAsset[] = data?.registry ?? [];
+  const registry: PickAsset[] = useMemo(() => data?.registry ?? [], [data]);
   const ask = requestOf(saveOn) ?? requestOf(owner);
   const current = equipmentOf(saveOn, byId);
   // What the work order's name says it's on (E-12 - Transmix Feed…).

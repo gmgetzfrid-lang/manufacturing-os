@@ -51,6 +51,8 @@ export interface SignedCopy {
   acceptedBy?: string; acceptedAt?: string;
   /** The waiting scan it came in as (so its notice can say it's done, and Undo can put it back). */
   pendingId?: string;
+  /** The sender's own id for that send (PendingReturn.sendId), kept so a late retry still finds it. */
+  sendId?: string;
 }
 
 /** A scan sent from the package's QR (or a contractor's returns link),
@@ -65,6 +67,9 @@ export interface PendingReturn {
   at: string;
   /** Who sent it, as they gave it (no account), and from where. */
   from: { name: string; company: string; via: "qr" | "link" };
+  /** The phone's own id for this send: one per file, the same on a retry, so
+   *  a repeat on weak signal is kept once. A page loaded before this sends none. */
+  sendId?: string;
 }
 
 /** How the project's packages take scans from outside (set by the team). */
@@ -213,6 +218,21 @@ export function draftPackage(group: ScopeWO[], kit: PackageKit, at = new Date().
   };
 }
 
+/** A draft from the kit for every group that has no package yet. A group
+ *  whose work orders carry an attached package file is left alone: it has
+ *  its package, and a draft over it would count it as a draft again.
+ *  Returns the packages and the work orders now in a new draft. */
+export function draftGroups(packages: Record<string, WoPackage>, groups: Map<string, ScopeWO[]>, kit: PackageKit, at?: string): { packages: Record<string, WoPackage>; made: string[] } {
+  const next = { ...packages };
+  const made: string[] = [];
+  for (const [k, g] of groups) {
+    if (next[k] || g.some((x) => x.pkg)) continue;
+    next[k] = draftPackage(g, kit, at, k);
+    made.push(...g.map((x) => x.wo));
+  }
+  return { packages: next, made };
+}
+
 /** A kit form as a package item. */
 export function kitItem(f: KitForm): PkgItem {
   return { id: newItemId(), kind: "form", title: f.title, formId: f.id, pages: f.pages, ...(f.returns === false ? { ref: true } : {}) };
@@ -312,9 +332,10 @@ export const FILL_MAX = 160_000;
 /** Values typed into the package's blank forms, by item then field name,
  *  merged over what each form had: a value typed again replaces the last
  *  ("" empties a box). Values that aren't text, a tick or a drawn
- *  signature are dropped, and so is a form whose values would run past
- *  FILL_MAX. Items no longer in the package are skipped. */
-export function setFills(p: WoPackage, fills: Record<string, Record<string, string | boolean>>, by: string, at: string): WoPackage {
+ *  signature are dropped. A form whose values would run past FILL_MAX is
+ *  left as it was, and its title is added to `refused` so the caller can
+ *  say so. Items no longer in the package are skipped. */
+export function setFills(p: WoPackage, fills: Record<string, Record<string, string | boolean>>, by: string, at: string, refused?: string[]): WoPackage {
   const ok = (v: unknown): v is string | boolean => typeof v === "boolean" || (typeof v === "string" && (v.length <= 4000 || (v.length <= 120_000 && /^data:image\/png;base64,/.test(v))));
   let changed = false;
   const items = p.items.map((it) => {
@@ -322,7 +343,10 @@ export function setFills(p: WoPackage, fills: Record<string, Record<string, stri
     if (!typed || it.kind !== "form") return it;
     const next: Record<string, string | boolean> = { ...(it.fill ?? {}) };
     for (const [name, v] of Object.entries(typed)) if (name && name.length <= 300 && ok(v)) next[name] = v;
-    if (JSON.stringify(next).length > FILL_MAX || JSON.stringify(next) === JSON.stringify(it.fill ?? {})) return it;
+    const json = JSON.stringify(next);
+    if (json === JSON.stringify(it.fill ?? {})) return it;
+    // Too much to keep: left as it was, and said (it used to go without a word).
+    if (json.length > FILL_MAX) { refused?.push(it.title); return it; }
     changed = true;
     return { ...it, fill: next, fillAt: at, fillBy: by };
   });
@@ -380,13 +404,27 @@ export const copyWord = (i: Pick<PkgItem, "kind">): { one: string; the: string }
 export function acceptPending(p: WoPackage, id: string, by: string, at = new Date().toISOString()): WoPackage {
   const x = (p.pending ?? []).find((r) => r.id === id);
   if (!x) return p;
-  const signed: SignedCopy = { path: x.path, pages: x.pages, at: x.at, by: `${x.from.name}, ${x.from.company}`, via: "link", mime: "application/pdf", from: { name: x.from.name, company: x.from.company }, acceptedBy: by, acceptedAt: at, pendingId: x.id };
+  const signed: SignedCopy = { path: x.path, pages: x.pages, at: x.at, by: `${x.from.name}, ${x.from.company}`, via: "link", mime: "application/pdf", from: { name: x.from.name, company: x.from.company }, acceptedBy: by, acceptedAt: at, pendingId: x.id, ...(x.sendId ? { sendId: x.sendId } : {}) };
   const pending = (p.pending ?? []).filter((r) => r.id !== id);
   const target = x.itemId === "add" ? undefined : p.items.find((i) => i.id === x.itemId && replaceable(i));
   if (!target) {
     return { ...p, pending, items: [...p.items, { id: newItemId(), kind: "file", title: x.title, path: x.path, mime: "application/pdf", pages: x.pages, signed }] };
   }
   return { ...p, pending, items: p.items.map((i) => (i.id !== target.id ? i : { ...i, signed, history: i.signed ? [...(i.history ?? []), i.signed] : i.history })) };
+}
+
+/** A send the package already holds, by the sender's own id for it: still
+ *  waiting, accepted into a page, or kept with a page's earlier copies. A
+ *  retry on weak signal finds itself here and isn't kept twice. (A rejected
+ *  scan is deleted, so sending that one again is a new send.) */
+export function findSend(p: WoPackage, sendId: string): { id: string; at: string; pages: number; title: string } | null {
+  const waiting = (p.pending ?? []).find((r) => r.sendId === sendId);
+  if (waiting) return { id: waiting.id, at: waiting.at, pages: waiting.pages, title: waiting.title };
+  for (const i of p.items) {
+    const copy = [i.signed, ...(i.history ?? [])].find((c) => c?.sendId === sendId);
+    if (copy) return { id: copy.pendingId ?? "", at: copy.at, pages: copy.pages, title: i.title };
+  }
+  return null;
 }
 
 /** A scan that came in as pages of its own (not in place of a page). */
@@ -456,9 +494,6 @@ export const kitPath = (orgId: string, ext: string) => `orgs/${orgId}/package-ki
 export const packageFilePath = (orgId: string, projectId: string, key: string, ext: string) => `orgs/${orgId}/packages/${projectId}/${encodeURIComponent(key)}/${rand()}.${ext}`;
 
 
-/** Told on this page when a project's packages change (the scope list, the
- *  builder, the step card all read the same). */
-export const PACKAGES_CHANGED = "wo-packages:changed";
-export function sayPackagesChanged(projectId: string) {
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(PACKAGES_CHANGED, { detail: { projectId } }));
-}
+// The packages-changed signal lives on its own (lib/packagesChanged), so
+// the app's frame can tell it without loading this file.
+export { PACKAGES_CHANGED, sayPackagesChanged } from "@/lib/packagesChanged";

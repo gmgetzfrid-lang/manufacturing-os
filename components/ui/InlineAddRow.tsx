@@ -13,6 +13,9 @@ import React, { useId, useRef, useState } from "react";
 import { Plus, Check } from "lucide-react";
 import { controlClass } from "@/components/ui/Field";
 import { useDraft } from "@/hooks/useDraft";
+import { useInSheet } from "@/components/ui/InSheet";
+import { Button } from "@/components/ui/Button";
+import { MoreDetails } from "@/components/ui/MoreDetails";
 
 export interface AddField {
   key: string;
@@ -31,6 +34,12 @@ export interface AddField {
   list?: string[];
   required?: boolean;
   inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
+  /** In a sheet: half the row even on a phone, for a box that holds a few
+   *  characters (size, quantity). Two in a row sit side by side. */
+  half?: boolean;
+  /** Optional and seldom filled: folded behind "More details" with the
+   *  others marked so, under the boxes that are always there. */
+  more?: boolean;
 }
 
 /** What a save or paste says back: a plain string is a problem to fix;
@@ -48,8 +57,9 @@ export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", wha
   /** Save one line. Throw (or return a message) to keep the boxes as typed. */
   onAdd: (values: Record<string, string>) => Promise<AddResult>;
   /** Lines pasted from a spreadsheet, each split into its cells, in the
-   *  order of `fields`. Without it, a paste is plain text. */
-  onPasteRows?: (rows: string[][]) => Promise<AddResult>;
+   *  order of `fields`. Without it, a paste is plain text. `progress` puts
+   *  what the save is doing on the button ("Adding 12 lines"). */
+  onPasteRows?: (rows: string[][], progress: (text: string) => void) => Promise<AddResult>;
   /** The button's words; from what's typed when it depends on it ("Add to WO 1001"). */
   addLabel?: string | ((values: Record<string, string>) => string);
   /** The word for one line in messages ("material", "punch item"). */
@@ -63,6 +73,8 @@ export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", wha
   const [v, setV] = useState<Record<string, string>>(blank);
   const draft = useDraft<Record<string, string>>(draftKey ?? null, v, setV, (x) => !Object.values(x).some((y) => y?.trim()));
   const [busy, setBusy] = useState(false);
+  // What a paste is doing now, said on the button.
+  const [doing, setDoing] = useState<string | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const first = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -95,35 +107,53 @@ export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", wha
     if (!rows.length) return;
     setBusy(true); setNote(null);
     try {
-      const msg = await onPasteRows(rows);
+      const msg = await onPasteRows(rows, setDoing);
       setNote(typeof msg === "string" && msg ? { ok: false, text: msg }
         : msg && typeof msg === "object" ? msg
         : { ok: true, text: `Added ${rows.length} ${what}${rows.length === 1 ? "" : "s"}.` });
     } catch (err) {
       setNote({ ok: false, text: (err as Error).message || "The pasted lines weren't added. Try again." });
-    } finally { setBusy(false); }
+    } finally { setBusy(false); setDoing(null); }
   };
 
   const label = typeof addLabel === "function" ? addLabel(v) : addLabel;
-  const button = (
+  // In a sheet (a dialog on a computer) the page-wide row doesn't fit: the
+  // boxes go two across, the first and the button on rows of their own.
+  const inSheet = useInSheet();
+  // In a sheet this button is the one that does the work, so it is the
+  // accent button and Done in the footer stays quiet (two outline buttons
+  // read the same). On a page it stays an outline: the page has its own
+  // main button.
+  const button = inSheet ? (
+    <Button type="submit" variant="primary" loading={busy} disabled={disabled}
+      className="w-full !h-auto min-h-10 pointer-coarse:min-h-11 py-2 !whitespace-normal">
+      {!busy && <Plus aria-hidden className="w-4 h-4 shrink-0" />}
+      {busy ? (doing ?? "Adding") : label}
+    </Button>
+  ) : (
     <button
       type="submit"
       disabled={disabled || busy}
       className={`ui-press shrink-0 inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50 ${ownRow ? "max-sm:w-full min-w-0" : ""}`}
     >
-      <Plus aria-hidden className="w-4 h-4 shrink-0" /> <span className="truncate">{busy ? "Adding" : label}</span>
+      <Plus aria-hidden className="w-4 h-4 shrink-0" /> <span className="truncate">{busy ? (doing ?? "Adding") : label}</span>
     </button>
   );
 
-  return (
-    <div>
-      <form
-        onSubmit={(e) => { e.preventDefault(); void add(); }}
-        className={`flex flex-wrap ${wrap ? "gap-x-2 gap-y-3" : "sm:flex-nowrap gap-2"} items-end`}
-        aria-label={`Add ${/^[aeiou]/i.test(what) ? "an" : "a"} ${what}`}
-      >
-        {fields.map((f, i) => (
-          <label key={f.key} className={`flex flex-col gap-1 min-w-0 ${f.width ?? (i === 0 ? "flex-1 min-w-[12rem]" : "w-full sm:w-36")}`}>
+  // The boxes folded behind "More details" (`more`); the rest are always there.
+  const extra = fields.filter((f) => f.more);
+  // Where a box sits. On the page: its own width. In a sheet: two across, a
+  // whole row each on a phone unless marked `half`; the first box, and a
+  // last one left with no neighbour, take a whole row.
+  const place = (f: AddField, i: number): string => {
+    if (!inSheet) return f.width ?? (i === 0 ? "flex-1 min-w-[12rem]" : "w-full sm:w-36");
+    const list = fields.filter((x) => !x.more === !f.more), n = list.indexOf(f), lead = !f.more;
+    const whole = (lead && n === 0) || (n === list.length - 1 && list.length % 2 === (lead ? 0 : 1));
+    return whole ? "col-span-2" : f.half ? "" : "col-span-2 sm:col-span-1";
+  };
+  // Every box is built here, once; the folded ones are drawn inside the fold.
+  const boxes = fields.map((f, i) => (
+          <label key={f.key} className={`flex flex-col gap-1 min-w-0 ${place(f, i)}`}>
             {/* The box's name stays in sight while typing (rule F2). */}
             <span className="text-body font-medium text-[var(--color-text-muted)] truncate">{f.label}{f.required ? "" : <span className="font-normal"> (optional)</span>}</span>
             {f.type === "select" ? (
@@ -154,8 +184,33 @@ export function InlineAddRow({ fields, onAdd, onPasteRows, addLabel = "Add", wha
             )}
             {f.list?.length ? <datalist id={`${id}-${f.key}`}>{f.list.map((o) => <option key={o} value={o} />)}</datalist> : null}
           </label>
-        ))}
-        {ownRow ? (
+  ));
+
+  return (
+    <div>
+      <form
+        onSubmit={(e) => { e.preventDefault(); void add(); }}
+        className={inSheet ? "grid grid-cols-2 gap-3 items-end" : `flex flex-wrap ${wrap ? "gap-x-2 gap-y-3" : "sm:flex-nowrap gap-2"} items-end`}
+        aria-label={`Add ${/^[aeiou]/i.test(what) ? "an" : "a"} ${what}`}
+      >
+        {boxes.filter((_, i) => !fields[i].more)}
+        {/* The seldom-filled boxes, folded: the line says how many are there
+            and how many hold something. A draft brought back opens it when
+            one of them is filled (the key starts it again). */}
+        {extra.length > 0 && (
+          <div className={inSheet ? "col-span-2" : "basis-full"}>
+            <MoreDetails key={draft.restored ? "restored" : "typed"} filled={extra.filter((f) => v[f.key]?.trim()).length} total={extra.length}>
+              <div className={inSheet ? "grid grid-cols-2 gap-3 items-end" : "flex flex-wrap gap-x-2 gap-y-3 items-end"}>
+                {boxes.filter((_, i) => fields[i].more)}
+              </div>
+            </MoreDetails>
+          </div>
+        )}
+        {inSheet ? (
+          <div className="col-span-2 flex">
+            {button}
+          </div>
+        ) : ownRow ? (
           <div className="basis-full flex">
             {button}
           </div>

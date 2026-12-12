@@ -20,7 +20,8 @@
 // (else they retry on the fresh copy), so two people don't undo each other.
 
 import { supabase } from "@/lib/supabase";
-import { EMPTY_KIT, EMPTY_PROJECT_PACKAGES, KIT_KEY, draftPackage, packagesKey, type PackageKit, type ProjectPackages, type WoPackage } from "@/lib/woPackagesCore";
+import { keepLoaded } from "@/lib/warmLoads";
+import { EMPTY_KIT, EMPTY_PROJECT_PACKAGES, KIT_KEY, draftGroups, packagesKey, type PackageKit, type ProjectPackages, type WoPackage } from "@/lib/woPackagesCore";
 
 export * from "@/lib/woPackagesCore";
 
@@ -82,6 +83,10 @@ export function updateKit(orgId: string, by: string | undefined, fn: (k: Package
 const reading = new Map<string, Promise<ProjectPackages>>();
 const justSaved = new Map<string, { at: number; data: ProjectPackages }>();
 const JUST_SAVED_MS = 4000;
+/** Where a project's packages, as last read or saved here, are kept
+ *  (lib/warmLoads; signing out forgets them): a card opened again draws
+ *  from them at once while it reads afresh. */
+export const packagesKept = (orgId: string, projectId: string) => `packages:${orgId}|${projectId}`;
 const fullPackages = (data: ProjectPackages | null): ProjectPackages => ({ ...EMPTY_PROJECT_PACKAGES, ...(data ?? {}), packages: data?.packages ?? {} });
 
 export async function loadPackages(orgId: string, projectId: string): Promise<ProjectPackages> {
@@ -90,14 +95,16 @@ export async function loadPackages(orgId: string, projectId: string): Promise<Pr
   if (fresh && Date.now() - fresh.at < JUST_SAVED_MS) return fresh.data;
   let p = reading.get(k);
   if (!p) {
-    p = readConfig<ProjectPackages>(orgId, packagesKey(projectId)).then(({ data }) => fullPackages(data)).finally(() => reading.delete(k));
+    p = readConfig<ProjectPackages>(orgId, packagesKey(projectId)).then(({ data }) => { const all = fullPackages(data); keepLoaded(packagesKept(orgId, projectId), all); return all; }).finally(() => reading.delete(k));
     reading.set(k, p);
   }
   return p;
 }
 export async function updatePackages(orgId: string, projectId: string, fn: (p: ProjectPackages) => ProjectPackages): Promise<ProjectPackages> {
   const next = await mutateConfig(orgId, packagesKey(projectId), EMPTY_PROJECT_PACKAGES, (p) => fn(fullPackages(p)));
-  justSaved.set(seenKey(orgId, packagesKey(projectId)), { at: Date.now(), data: fullPackages(next) });
+  const all = fullPackages(next);
+  justSaved.set(seenKey(orgId, packagesKey(projectId)), { at: Date.now(), data: all });
+  keepLoaded(packagesKept(orgId, projectId), all);
   return next;
 }
 /** Read the packages from the database again, whatever this page last saw
@@ -119,12 +126,14 @@ export function updatePackage(orgId: string, projectId: string, key: string, fn:
 /** Build every package the scope doesn't have yet, from the kit. Returns
  *  the work orders now in a package (for marking them on the scope). */
 export async function draftMissing(orgId: string, projectId: string, groups: Map<string, import("@/lib/woIntake").ScopeWO[]>, kit: PackageKit): Promise<string[]> {
-  const made: string[] = [];
+  // The rule is draftGroups (lib/woPackagesCore, tested): no draft over a
+  // package that is there, or over an attached file. The change can be run
+  // again (someone else saved in between), so `made` is the last run's.
+  let made: string[] = [];
   await updatePackages(orgId, projectId, (p) => {
-    const next = { ...p.packages };
-    made.length = 0;
-    for (const [k, g] of groups) if (!next[k]) { next[k] = draftPackage(g, kit, undefined, k); made.push(...g.map((x) => x.wo)); }
-    return { ...p, packages: next };
+    const d = draftGroups(p.packages, groups, kit);
+    made = d.made;
+    return { ...p, packages: d.packages };
   });
   return made;
 }

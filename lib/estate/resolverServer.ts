@@ -16,8 +16,11 @@
 // What a document covers comes first (lib/estate/reach): a site-wide or
 // comparison folder or document is never tied to a unit or equipment by
 // the machine (owner, Dec 8: engineering practices showed as gaps in
-// Storage because "Storage" is a unit's name). Its old machine ties are
-// taken away on the next run that looks at it.
+// Storage because "Storage" is a unit's name). Once a person has set it so,
+// the unit and equipment ties the machine made before are taken away on
+// the next run that looks at it (lib/estate/settle). On a guess from the
+// library's name only its unit tie goes: tags taken off on a wrong guess
+// would not come back by themselves.
 
 import { readCallout, decodeId } from "@/lib/equipmentSweep";
 import { idKey } from "@/lib/equipmentPick";
@@ -30,7 +33,7 @@ import { resolveTarget, type ResolveContext, type ResolveTarget, type ProposedEd
 import { nid } from "./ids";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { folderUnitsFrom, settleStored, type StoredEdge } from "./settle";
-import { COVERS, docReach, dropQuietTies, folderReach, reachFromNode, type Reach, type ReachWorld } from "./reach";
+import { COVERS, docReach, dropQuietTies, folderReach, quietReach, QUIET_SKIP, reachFromNode, type Reach, type ReachWorld } from "./reach";
 
 export interface ResolveRunInput {
   orgId: string;
@@ -72,13 +75,19 @@ function aliasFromRow(r: Record<string, unknown>): FinderAlias {
   };
 }
 
-export async function loadResolveContext(admin: SupabaseClient, orgId: string): Promise<ResolveContext & { folders: Map<string, { id: string; libraryId: string; parentId: string | null; name: string }>; folderUnitByPerson: Set<string>; reach: ReachWorld }> {
+export async function loadResolveContext(admin: SupabaseClient, orgId: string): Promise<ResolveContext & { folders: Map<string, { id: string; libraryId: string; parentId: string | null; name: string }>; folderUnitByPerson: Set<string>; reach: ReachWorld; problems: string[] }> {
   const [book, aliasesRes, projectsRes, assetsRes, foldersRes, edgesRes, libsRes, coversRes] = await Promise.all([
     loadCodebook(orgId, admin),
     admin.from("finder_aliases").select("*").eq("org_id", orgId),
     admin.from("projects").select("id, name").eq("org_id", orgId).limit(2000),
     admin.from("assets").select("id, tag, code, unit_code, origin, created_at").eq("org_id", orgId).limit(20000),
-    admin.from("collections").select("*").eq("org_id", orgId),
+    // Every folder, paged (one request stops at 1,000 rows and says nothing):
+    // what a document covers is found by walking up its folders, so a folder
+    // left out here hides the setting above it.
+    fetchAllRows<{ id: string; library_id: string; parent_id: string | null; name: string | null; deleted_at?: string | null }>((from, to) =>
+      // select("*"), on purpose: naming deleted_at fails on a database that
+      // has not run that migration, and a failed folders read stops the run.
+      admin.from("collections").select("*").eq("org_id", orgId).order("id").range(from, to)),
     // Every applied folder link, paged: a single read stops at 1,000 rows without saying so.
     fetchAllRows<{ a: string; b: string; type: string; origin: string | null }>((from, to) => admin.from("estate_edges").select("a, b, type, origin").eq("org_id", orgId).eq("status", "applied")
       .in("type", ["belongs_to_unit", "in_project", "about_asset"]).like("a", "folder:%").order("id").range(from, to)),
@@ -115,7 +124,7 @@ export async function loadResolveContext(admin: SupabaseClient, orgId: string): 
     assetsByCode.set(p.code, { id: best.id, tag: best.tag });
   }
   const folders = new Map<string, { id: string; libraryId: string; parentId: string | null; name: string }>();
-  for (const c of (foldersRes.data as Record<string, unknown>[] | null) ?? []) {
+  for (const c of foldersRes.rows) {
     if (c.deleted_at) continue;
     folders.set(String(c.id), { id: String(c.id), libraryId: String(c.library_id), parentId: (c.parent_id as string | null) ?? null, name: String(c.name ?? "Folder") });
   }
@@ -136,7 +145,16 @@ export async function loadResolveContext(admin: SupabaseClient, orgId: string): 
     folderParent: new Map([...folders.values()].map((f) => [f.id, f.parentId])),
     settings,
   };
+  // A read that failed leaves the picture incomplete: the run that records
+  // and removes links must not act on it.
+  const problems = [
+    foldersRes.error ? `folders: ${foldersRes.error}` : "",
+    edgesRes.error ? `folder links: ${edgesRes.error}` : "",
+    libsRes.error ? `libraries: ${libsRes.error.message}` : "",
+    coversRes.error ? `what documents cover: ${coversRes.error}` : "",
+  ].filter(Boolean);
   return {
+    problems,
     units: book.units.map((u) => ({ code: u.code, label: u.label })),
     aliases, projects, assets, assetsByCode, assetsByName, book, folderUnits, folderProjects, folderAssets, folders, folderUnitByPerson, reach,
     unitFromDrawingNumber: (raw) => {
@@ -163,6 +181,11 @@ function chainOf(folderId: string | null, folders: Map<string, { id: string; par
 export async function resolveEstate(admin: SupabaseClient, input: ResolveRunInput): Promise<ResolveRunResult> {
   const res: ResolveRunResult = { folders: 0, documents: 0, applied: 0, pending: 0, unchanged: 0, demoted: 0, removed: 0, notes: [] };
   const ctx = await loadResolveContext(admin, input.orgId);
+  if (ctx.problems.length) {
+    // Record nothing and remove nothing on half a picture; the next run tries again.
+    res.notes.push(...ctx.problems.map((p) => `Not run, a read failed (${p}).`));
+    return res;
+  }
   if (!ctx.units.length) res.notes.push("No units in the Site Codebook - unit links need one.");
 
   const proposals: ProposedEdge[] = [];
@@ -176,6 +199,9 @@ export async function resolveEstate(admin: SupabaseClient, input: ResolveRunInpu
   else if (input.libraryIds?.length) { const libs = new Set(input.libraryIds); inRun = new Set([...ctx.folders.values()].filter((f) => libs.has(f.libraryId)).map((f) => f.id)); }
   else if (!input.all) inRun = new Set();
   const resolved = new Set<string>();
+  // Worked out this run, and set by a person to Whole site or For
+  // comparison (never a guess from the library's name; see the header).
+  const quietSaid = new Set<string>();
   const folderList = [...ctx.folders.values()];
   const depth = (f: { id: string }) => chainOf(f.id, ctx.folders).ids.length;
   folderList.sort((a, b) => depth(a) - depth(b));
@@ -183,9 +209,13 @@ export async function resolveEstate(admin: SupabaseClient, input: ResolveRunInpu
     const chain = chainOf(f.parentId, ctx.folders);
     const t: ResolveTarget = { kind: "folder", id: f.id, name: f.name, path: chain.names, pathIds: chain.ids };
     const self = nid.folder(f.id);
-    const edges = dropQuietTies(resolveTarget(t, ctx), self, folderReach(ctx.reach, f.id, f.libraryId).reach);
+    const covers = folderReach(ctx.reach, f.id, f.libraryId);
+    const edges = dropQuietTies(resolveTarget(t, ctx), self, covers.reach);
     const record = !inRun || inRun.has(f.id);
-    if (record) { proposals.push(...edges); resolved.add(self); res.folders++; }
+    if (record) {
+      proposals.push(...edges); resolved.add(self); res.folders++;
+      if (quietReach(covers.reach) && covers.from !== "guess") quietSaid.add(self);
+    }
     // What this folder passes down: a person's link stands; otherwise only
     // what is proven now (a link worked out earlier and no longer proven
     // passes nothing down).
@@ -250,8 +280,10 @@ export async function resolveEstate(admin: SupabaseClient, input: ResolveRunInpu
       pageCodes: pageCodes.get(d.id), pageUnit: [...(pageUnits.get(d.id)?.entries() ?? [])].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
     };
     const self = nid.doc(d.id);
-    proposals.push(...dropQuietTies(resolveTarget(t, ctx), self, docReach(ctx.reach, { id: d.id, libraryId: d.library_id, folderId: d.collection_id }).reach));
+    const covers = docReach(ctx.reach, { id: d.id, libraryId: d.library_id, folderId: d.collection_id });
+    proposals.push(...dropQuietTies(resolveTarget(t, ctx), self, covers.reach));
     resolved.add(self);
+    if (quietReach(covers.reach) && covers.from !== "guess") quietSaid.add(self);
     res.documents++;
   }
 
@@ -294,9 +326,20 @@ export async function resolveEstate(admin: SupabaseClient, input: ResolveRunInpu
       if (error) { res.notes.push(`estate_edges: ${error.message}`); readOk = false; break; }
       stored.push(...((data as Row[] | null) ?? []).map(toStored));
     }
+    // The equipment ties on what a person set to Whole site or For
+    // comparison, so the machine's can be taken away (lib/estate/settle).
+    // Paged: one drawing can carry hundreds of tags.
+    const quietTypes = [...QUIET_SKIP].filter((t) => t !== "belongs_to_unit");
+    const quietIds = [...quietSaid];
+    for (let i = 0; i < quietIds.length && readOk; i += 80) {
+      const part = await fetchAllRows<Row>((from, to) => admin.from("estate_edges").select(cols).eq("org_id", input.orgId)
+        .in("type", quietTypes).in("status", ["applied", "pending"]).in("a", quietIds.slice(i, i + 80)).order("id").range(from, to));
+      if (part.error) { res.notes.push(`estate_edges: ${part.error}`); readOk = false; break; }
+      stored.push(...part.rows.map(toStored));
+    }
   }
   // Nothing is stepped down or taken away on a partial read.
-  const settle = readOk ? settleStored(stored, proposals, resolved, gone) : { demote: [], promote: [], remove: [], gone: [] };
+  const settle = readOk ? settleStored(stored, proposals, resolved, gone, quietSaid) : { demote: [], promote: [], remove: [], gone: [] };
   for (const d of settle.demote) {
     const { error } = await admin.from("estate_edges").update({ status: "pending", tier: d.tier, confidence: d.confidence, summary: d.summary, origin: d.origin, evidence: d.evidence }).eq("id", d.id).eq("org_id", input.orgId);
     if (error) { res.notes.push(`estate_edges: ${error.message}`); break; }

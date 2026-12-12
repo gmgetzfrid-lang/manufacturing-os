@@ -31,12 +31,16 @@ export function VerdictPage({ tone, children }: { tone: VerdictTone; children: R
   );
 }
 
-/** While it's being checked. */
-export function VerdictLoading({ words }: { words: string }) {
+/** While it's being checked: the page's own shape drawn faint (the mark,
+ *  the answer's line, the facts card), so nothing jumps when the answer
+ *  lands. `tall` for a page whose card runs past a phone's screen. */
+export function VerdictLoading({ words, tall }: { words: string; tall?: boolean }) {
   return (
-    <div className="text-[var(--color-ink-fg)]/90">
-      <Loader2 className="w-14 h-14 mx-auto animate-spin mb-4" />
-      <div className="text-body font-medium">{words}</div>
+    <div role="status" className="text-[var(--color-ink-fg)]/90">
+      <Loader2 aria-hidden className="w-24 h-24 max-[359px]:w-16 max-[359px]:h-16 mx-auto animate-spin mb-4 opacity-80" strokeWidth={1.5} />
+      <div className="min-h-[41px] mb-3 flex items-center justify-center text-reading font-medium">{words}</div>
+      <div aria-hidden className="mx-auto mb-6 h-6 w-2/3 rounded-full bg-[var(--color-ink-fg)]/10" />
+      <div aria-hidden className={`rounded-xl bg-[var(--color-ink-fg)]/10 ${tall ? "h-[26rem]" : "h-52"}`} />
     </div>
   );
 }
@@ -61,7 +65,7 @@ export function VerdictHead({ mark, title, children }: { mark?: "check" | "x" | 
   const Icon = mark === "check" ? CheckCircle2 : mark === "x" ? XCircle : mark === "question" ? ShieldQuestion : null;
   return (
     <>
-      {Icon && <Icon className="w-24 h-24 mx-auto text-[var(--color-ink-fg)] mb-4 animate-in zoom-in duration-300" strokeWidth={2.5} />}
+      {Icon && <Icon className="w-24 h-24 max-[359px]:w-16 max-[359px]:h-16 mx-auto text-[var(--color-ink-fg)] mb-4 animate-in zoom-in duration-300" strokeWidth={2.5} />}
       <h1 className="text-[40px] font-bold text-[var(--color-ink-fg)] leading-[1.03] tracking-[-0.03em] mb-3">{title}</h1>
       {children && <p className="text-[var(--color-ink-fg)]/90 text-reading font-medium mb-6">{children}</p>}
     </>

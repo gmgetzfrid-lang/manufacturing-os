@@ -84,7 +84,7 @@ export function SubTabs<T extends string>({ items, value, onChange, label, class
             <button key={t.id} ref={(el) => { if (el) refs.current.set(t.id, el); else refs.current.delete(t.id); }}
               type="button" role="tab" aria-selected={on} tabIndex={on ? 0 : -1} title={t.title}
               onClick={() => pick(t.id)} onKeyDown={(e) => onKey(e, i)}
-              className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 ${h} border-b-2 text-body transition-colors ${
+              className={`ui-hit ui-hit-tab shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 ${h} border-b-2 text-body transition-colors ${
                 on ? "border-[var(--color-current)] text-[var(--color-text)] font-medium"
                   : "border-transparent text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)]"
               } ${t.className ?? ""}`}>

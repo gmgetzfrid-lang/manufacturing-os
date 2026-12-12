@@ -67,8 +67,9 @@ export interface SiteMapProps {
   sideRoom?: { right: number; bottom: number } | null;
   /** Trace this point's branch (a list row pointed at), no camera move. */
   traceId?: string | null;
-  /** Extra hover-card lines by record id. */
-  meta?: Map<string, string[]>;
+  /** Extra hover-card lines by record id. Only ever read with get: a Map,
+   *  or a small overlay looked up in front of one. */
+  meta?: { get(id: string): string[] | undefined };
   /** Names on the map. Off, only what you pick or point at is named. */
   labels?: boolean;
   /** false = Pause motion: no idle turn, no ripples that start by

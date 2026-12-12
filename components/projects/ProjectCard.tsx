@@ -170,7 +170,9 @@ function MiniTimeline({ spans, win, today }: { spans: Span[]; win: { a: string; 
 export const WORK_CAP = 30;
 const FRESH_MS = 120_000;
 
-type Meta = { scope: ScopeState | null; awarded: number; crew: StackPerson[]; packages: Record<string, WoPackage> | null };
+type Meta = { scope: ScopeState | null; awarded: number; crew: StackPerson[]; packages: Record<string, WoPackage> | null;
+  /** The packages read failed: their numbers are not known (not "none built"). */
+  pkgUnread?: boolean };
 const metaCache = new Map<string, { at: number; v: Meta }>();
 const workCache = new Map<string, { at: number; v: Promise<{ work: CardWork | null; path: { wos: string[]; named: string[]; steps: number } | null }> }>();
 
@@ -202,6 +204,8 @@ async function readMeta(projects: Project[], live: Set<string>): Promise<Map<str
     liveIds.length ? Promise.resolve(supabase.from("project_parties").select("project_id").in("project_id", liveIds).not("contract_value", "is", null)).catch(() => null) : null,
     liveIds.length && orgIds.length ? Promise.resolve(supabase.from("org_configurations").select("key, packages:data->packages").in("org_id", orgIds).in("key", liveIds.map(packagesKey))).catch(() => null) : null,
   ]);
+  // A failed read is not "no packages": the cards say they weren't read.
+  const pkFailed = liveIds.length > 0 && orgIds.length > 0 && (!pk || !!pk.error);
   const pkgsOf = new Map<string, Record<string, WoPackage>>();
   for (const r of ((pk && !pk.error ? pk.data : null) ?? []) as Array<{ key: string; packages?: Record<string, WoPackage> | null; data?: { packages?: Record<string, WoPackage> | null } | null }>) {
     const got = r.packages ?? r.data?.packages;
@@ -223,7 +227,7 @@ async function readMeta(projects: Project[], live: Set<string>): Promise<Map<str
   const out = new Map<string, Meta>();
   for (const p of projects) {
     if (!p.id) continue;
-    out.set(p.id, { scope: scopes.get(p.id) ?? null, awarded: awarded.get(p.id) ?? 0, crew: crewOf(p, members.get(p.id) ?? []), packages: pkgsOf.get(p.id) ?? null });
+    out.set(p.id, { scope: scopes.get(p.id) ?? null, awarded: awarded.get(p.id) ?? 0, crew: crewOf(p, members.get(p.id) ?? []), packages: pkgsOf.get(p.id) ?? null, pkgUnread: pkFailed && live.has(p.id) });
   }
   return out;
 }
@@ -270,7 +274,8 @@ export function useProjectCardFacts(orgId: string | null | undefined, projects: 
       const want = ps.filter((p) => !fresh(metaCache.get(p.id!)));
       if (want.length) {
         const got = await readMeta(want, live).catch(() => new Map<string, Meta>());
-        for (const [id, v] of got) metaCache.set(id, { at: Date.now(), v });
+        // Packages not read: used for this draw, and read again on the next.
+        for (const [id, v] of got) metaCache.set(id, { at: v.pkgUnread ? 0 : Date.now(), v });
       }
       if (!alive) return;
       for (const p of ps) {
@@ -285,7 +290,7 @@ export function useProjectCardFacts(orgId: string | null | undefined, projects: 
           const m = metaCache.get(id)?.v;
           const r = await readWork(orgId, p).catch(() => null);
           if (!r) { put(id, { read: true }); continue; }
-          put(id, { work: r.work, plan: planFacts(m?.scope ?? null, r.path ? { ...r.path, awarded: m?.awarded ?? 0 } : (m?.awarded ? { wos: [], named: [], steps: 0, awarded: m.awarded } : null), m?.packages), read: true });
+          put(id, { work: r.work, plan: planFacts(m?.scope ?? null, r.path ? { ...r.path, awarded: m?.awarded ?? 0 } : (m?.awarded ? { wos: [], named: [], steps: 0, awarded: m.awarded } : null), m?.packages, !!m?.pkgUnread), read: true });
         }
       };
       await Promise.all([worker(), worker(), worker()]);

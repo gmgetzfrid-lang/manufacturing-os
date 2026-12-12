@@ -13,7 +13,7 @@ import { SkeletonRows } from "@/components/ui/Skeleton";
 import ErrorNote from "@/components/ui/ErrorNote";
 import { useRole } from "@/components/providers/RoleContext";
 import { PageShell } from "@/components/ui/PageShell";
-import { PageHero, PageBody, Card, heroQuiet } from "@/components/ui/PageHero";
+import { PageHero, PageBody, heroQuiet } from "@/components/ui/PageHero";
 import { bandSeg, bandSegItem, bandSelect } from "@/components/admin/band";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import DocViewTabs from "@/components/documents/DocViewTabs";

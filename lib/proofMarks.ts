@@ -45,42 +45,69 @@ export function quotesByPage(list: Array<{ page: number; quote: string | null | 
   return m;
 }
 
+/** Which cited passage a text-layer item belongs to (`at`, its place in the
+ *  page's list) and how strongly: 2 a solid match, 1 a match by its words
+ *  only (fragmented layers). null when it is part of none. */
+export function proofMatch(str: string, pq: PageQuote[] | undefined): { level: 1 | 2; at: number } | null {
+  if (!pq || pq.length === 0) return null;
+  const norm = normalizeText(str);
+  if (norm.length >= 10) {
+    const at = pq.findIndex((q) => q.norm.includes(norm));
+    if (at >= 0) return { level: 2, at };
+  }
+  const span = pq.findIndex((q) => q.norm.length >= 12 && q.norm.length <= 400
+    && (norm.includes(q.norm) || straddles(norm, q.norm)));
+  if (span >= 0) return { level: 2, at: span };
+  const words = norm.split(" ").filter((w) => w.length >= 4);
+  if (words.length > 0 && words.some((w) => w.length >= 5)) {
+    const at = pq.findIndex((q) => words.every((w) => q.words.has(w)));
+    if (at >= 0) return { level: 1, at };
+  }
+  return null;
+}
+
 /** How strongly a text-layer item is part of a cited passage: 2 a solid
  *  match, 1 a match by its words only (fragmented layers), 0 none. */
 export function proofLevel(str: string, pq: PageQuote[] | undefined): 0 | 1 | 2 {
-  if (!pq || pq.length === 0) return 0;
-  const norm = normalizeText(str);
-  if ((norm.length >= 10 && pq.some((q) => q.norm.includes(norm)))
-    || pq.some((q) => q.norm.length >= 12 && q.norm.length <= 400
-      && (norm.includes(q.norm) || straddles(norm, q.norm)))) return 2;
-  const words = norm.split(" ").filter((w) => w.length >= 4);
-  if (words.length > 0 && words.some((w) => w.length >= 5)
-    && pq.some((q) => words.every((w) => q.words.has(w)))) return 1;
-  return 0;
+  return proofMatch(str, pq)?.level ?? 0;
 }
 
-export const PROOF_MARK = (level: 1 | 2, safe: string) =>
-  `<mark style="background: rgba(250, 204, 21, ${level === 2 ? 0.55 : 0.45}); color: transparent; border-radius: 2px;">${safe}</mark>`;
-export const FIND_MARK = (safe: string, strong = false) =>
-  `<mark style="background: ${strong ? "rgba(37, 99, 235, 0.42)" : "rgba(100, 116, 139, 0.45)"}; color: transparent; border-radius: 2px;">${safe}</mark>`;
+// Marks are drawn on the page itself, and the paper is always white: these
+// colors are fixed on purpose (they do not follow the theme).
+export const FIND_WEAK = "rgba(100, 116, 139, 0.45)";
+export const FIND_STRONG = "rgba(37, 99, 235, 0.42)";
 
-/** An item's HTML with every case-insensitive occurrence of `term` marked.
- *  null when the term isn't in it as typed. */
+/** A proof mark. `at` names which cited passage it belongs to, so a viewer
+ *  can scroll to that passage's words. */
+export const PROOF_MARK = (level: 1 | 2, safe: string, at?: number) =>
+  `<mark data-proof="${at ?? ""}" style="background: color-mix(in srgb, var(--proof-mark) ${level === 2 ? 55 : 45}%, transparent); color: transparent; border-radius: 2px;">${safe}</mark>`;
+export const FIND_MARK = (safe: string, strong = false) =>
+  `<mark data-find style="background: ${strong ? FIND_STRONG : FIND_WEAK}; color: transparent; border-radius: 2px;">${safe}</mark>`;
+
+/** The search term as a pattern over the page's own letters. Pages and
+ *  terms are compared as lower-case words and digits (normalizeText), so
+ *  the pattern lets any run of other characters stand between the words:
+ *  "P 101" finds "P-101", the same way the count does. */
+function termPattern(term: string): RegExp | null {
+  const norm = normalizeText(term);
+  if (norm.length < 2) return null;
+  return new RegExp(norm.split(" ").map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^a-z0-9]+"), "gi");
+}
+
+/** An item's HTML with every occurrence of `term` marked, matched the way
+ *  countHits counts. null when the term isn't in it. */
 export function markOccurrences(str: string, term: string, strong = false): string | null {
-  const t = term.trim();
-  if (t.length < 2) return null;
-  const lower = str.toLowerCase();
-  const needle = t.toLowerCase();
-  let at = lower.indexOf(needle);
-  if (at < 0) return null;
+  const re = termPattern(term);
+  if (!re) return null;
   let out = "";
   let from = 0;
-  while (at >= 0) {
-    out += escapeHtml(str.slice(from, at)) + FIND_MARK(escapeHtml(str.slice(at, at + t.length)), strong);
-    from = at + t.length;
-    at = lower.indexOf(needle, from);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(str))) {
+    if (m[0].length === 0) { re.lastIndex++; continue; }
+    out += escapeHtml(str.slice(from, m.index)) + FIND_MARK(escapeHtml(m[0]), strong);
+    from = m.index + m[0].length;
   }
-  return out + escapeHtml(str.slice(from));
+  return from === 0 ? null : out + escapeHtml(str.slice(from));
 }
 
 /** How many times `normTerm` (normalized) occurs in a page's normalized text. */

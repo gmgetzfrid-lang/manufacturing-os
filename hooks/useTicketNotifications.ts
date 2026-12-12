@@ -1,16 +1,16 @@
-import { sharedLoad, lastLoaded } from "@/lib/warmLoads";
+import { sharedLoad, lastLoaded, forgetLoad } from "@/lib/warmLoads";
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useRole } from '@/components/providers/RoleContext';
 import type { Role, Ticket } from '@/types/schema';
 import {
-  listMyNotifications, markRead, markAllRead, markManyRead, foldReminders, DECISION_KINDS, type NotificationRow,
+  listMyNotifications, markRead, markAllRead, markManyRead, foldReminders, DECISION_KINDS, materialLinesOf, MATERIAL_DONE, type NotificationRow,
 } from '@/lib/inAppNotifications';
 import {
   isActionRequired, attentionLabel, isManagementRole, isEngineerRole,
 } from '@/lib/ticketAttention';
 import { askForNotification, withAsk } from '@/lib/asks';
-import { sayPackagesChanged } from '@/lib/woPackagesCore';
+import { PACKAGES_CHANGED, sayPackagesChanged } from '@/lib/packagesChanged';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Single source of truth for "what needs my attention right now".
@@ -32,6 +32,11 @@ import { sayPackagesChanged } from '@/lib/woPackagesCore';
 // (and re-pull it on every realtime change). Newest-first, so the most
 // recently active tickets — the ones likely to need attention — are kept.
 const OPEN_TICKET_CAP = 500;
+
+// Only what the feed and Home use. A whole request carries its comments,
+// history and attachments, and up to 500 of them came down on every read.
+// fromDbTicket fills what isn't asked for with empty values.
+const FEED_TICKET_COLS = 'id, org_id, ticket_id, title, status, requester_id, requester_name, requester_email, assigned_drafter_id, assigned_engineer_id, unread_by, last_modified, created_at';
 
 function fromDbTicket(row: Record<string, unknown>): Ticket {
   return {
@@ -104,6 +109,7 @@ export function sectionForKind(kind: NotificationRow['kind'] | 'ticket'): Attent
     case 'material_verify':
     case 'material_status':
     case 'material_assigned':
+    case 'package_stale':
       return 'projects';
     default:
       return 'other';
@@ -146,6 +152,38 @@ function emptySectionCounts(): SectionCounts {
   };
 }
 
+// The scans still waiting for a review in one project, kept for a minute.
+// Knowing them means reading the project's whole packages file, and while a
+// scan waits the feed is read many times a minute. A change to the project's
+// packages on this page drops the kept answer.
+interface WaitingScans { at: number; ids: Set<string> | null }
+const SCANS_KEPT_MS = 60_000;
+const scanKeys = new Map<string, string>();  // project id -> the key its answer is kept under
+let scansHeard = false;
+function waitingScans(orgId: string, projectId: string, fresh = false): Promise<WaitingScans> {
+  const key = `scans:${orgId}|${projectId}`;
+  scanKeys.set(projectId, key);
+  if (!scansHeard && typeof window !== 'undefined') {
+    scansHeard = true;
+    window.addEventListener(PACKAGES_CHANGED, (e) => {
+      const kept = scanKeys.get((e as CustomEvent<{ projectId?: string }>).detail?.projectId ?? '');
+      if (kept) forgetLoad(kept);
+    });
+  }
+  return sharedLoad<WaitingScans>(key, async () => {
+    const at = Date.now();
+    const { data, error } = await supabase.from('org_configurations').select('key, data')
+      .eq('org_id', orgId).eq('key', `wo_packages:${projectId}`);
+    if (error) throw error;
+    const rows = (data || []) as Array<{ data: { packages?: Record<string, { pending?: Array<{ id?: string }> }> } | null }>;
+    // No row came back: the packages couldn't be read (no access).
+    if (rows.length === 0) return { at, ids: null };
+    const ids = new Set<string>();
+    for (const row of rows) for (const p of Object.values(row.data?.packages ?? {})) for (const x of p?.pending ?? []) if (x?.id) ids.add(x.id);
+    return { at, ids };
+  }, fresh ? { fresh: true } : { maxAgeMs: SCANS_KEPT_MS });
+}
+
 /** What the attention feed is built from: the tickets that may need me and
  *  my unread notifications, with stale workflow alerts taken out. */
 export interface AttentionLoad { tickets: Ticket[]; notifs: NotificationRow[]; problems: string[] }
@@ -167,15 +205,15 @@ export async function loadAttention(orgId: string, uid: string, roles: Role[]): 
   const seesAllOpen = isManagementRole(roles) || isEngineerRole(roles) || roles.includes('DocCtrl');
   const loadList = async (): Promise<{ list: Ticket[]; complete: boolean }> => {
     if (seesAllOpen) {
-      const { data, error } = await supabase.from('tickets').select('*').eq('org_id', orgId).neq('status', 'CLOSED').order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP);
+      const { data, error } = await supabase.from('tickets').select(FEED_TICKET_COLS).eq('org_id', orgId).neq('status', 'CLOSED').order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP);
       note(error);
       const list = (data || []).map((r) => fromDbTicket(r as Record<string, unknown>));
       return { list, complete: !error && list.length < OPEN_TICKET_CAP };
     }
     if (roles.includes('Drafter')) {
       const [assigned, pool] = await Promise.all([
-        supabase.from('tickets').select('*').eq('org_id', orgId).eq('assigned_drafter_id', uid).order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP),
-        supabase.from('tickets').select('*').eq('org_id', orgId).eq('status', 'PENDING_ASSIGNMENT').order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP),
+        supabase.from('tickets').select(FEED_TICKET_COLS).eq('org_id', orgId).eq('assigned_drafter_id', uid).order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP),
+        supabase.from('tickets').select(FEED_TICKET_COLS).eq('org_id', orgId).eq('status', 'PENDING_ASSIGNMENT').order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP),
       ]);
       note(assigned.error); note(pool.error);
       const map = new Map<string, Ticket>();
@@ -185,7 +223,7 @@ export async function loadAttention(orgId: string, uid: string, roles: Role[]): 
       }
       return { list: Array.from(map.values()), complete: false };
     }
-    const { data, error } = await supabase.from('tickets').select('*').eq('org_id', orgId).eq('requester_id', uid).neq('status', 'CLOSED').order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP);
+    const { data, error } = await supabase.from('tickets').select(FEED_TICKET_COLS).eq('org_id', orgId).eq('requester_id', uid).neq('status', 'CLOSED').order('last_modified', { ascending: false }).limit(OPEN_TICKET_CAP);
     note(error);
     return { list: (data || []).map((r) => fromDbTicket(r as Record<string, unknown>)), complete: false };
   };
@@ -219,20 +257,60 @@ export async function loadAttention(orgId: string, uid: string, roles: Role[]): 
   //     is read here, the same as a request that moved on.
   const scans = n.filter((r) => r.kind === 'package_return' && r.resourceId && typeof r.metadata?.pendingId === 'string');
   if (scans.length > 0) {
+    const began = Date.now();
     const projects = [...new Set(scans.map((r) => r.resourceId as string))];
-    const { data: rows, error } = await supabase.from('org_configurations').select('key, data')
-      .eq('org_id', orgId).in('key', projects.map((id) => `wo_packages:${id}`));
-    if (error) note(error);
-    else {
-      const waiting = new Set<string>();
-      const read = new Set<string>();
-      for (const row of (rows || []) as Array<{ key: string; data: { packages?: Record<string, { pending?: Array<{ id?: string }> }> } | null }>) {
-        read.add(row.key.slice('wo_packages:'.length));
-        for (const p of Object.values(row.data?.packages ?? {})) for (const x of p?.pending ?? []) if (x?.id) waiting.add(x.id);
+    // Per project, the scans still waiting (kept for a minute: waitingScans).
+    // A kept answer can say "still waiting", never "done": a scan that came
+    // in after it was read isn't in it. So before a notice is called done on
+    // a kept answer, the project is read again.
+    const lists = await Promise.all(projects.map(async (projectId) => {
+      const mine = scans.filter((r) => r.resourceId === projectId);
+      const gone = (ids: Set<string>) => mine.filter((r) => !ids.has(r.metadata!.pendingId as string));
+      try {
+        let w = await waitingScans(orgId, projectId);
+        if (w.ids && w.at < began && gone(w.ids).length > 0) w = await waitingScans(orgId, projectId, true);
+        // A project whose packages couldn't be read (no access) is never
+        // called done.
+        return w.ids ? gone(w.ids).map((r) => r.id) : [];
+      } catch (e) {
+        note(e as { message?: string });
+        return [];
       }
-      // Only projects whose packages could be read: one that couldn't (no
-      // access) is never called done.
-      const done = scans.filter((r) => read.has(r.resourceId as string) && !waiting.has(r.metadata!.pendingId as string)).map((r) => r.id);
+    }));
+    const done = lists.flat();
+    if (done.length > 0) {
+      const doneSet = new Set(done);
+      void markManyRead(done).catch(() => { /* best-effort cleanup */ });
+      n = n.filter((r) => !doneSet.has(r.id));
+    }
+  }
+
+  // 2c) A material reminder, or "you own this line", stays due until the
+  //     line is dealt with. Once the line (every line, for a night's grouped
+  //     reminder) is checked, used or cancelled, by anyone, the notice is
+  //     read here: the bell kept calling a gasket late after it was checked.
+  const mats = n.filter((r) => r.kind === 'material_verify' || r.kind === 'material_assigned')
+    .map((r) => ({ id: r.id, lines: materialLinesOf(r) }))
+    .filter((m) => m.lines.length > 0);
+  // Only ids the table holds: a line kept in the project's settings has an
+  // id starting "s-", and asking for it would fail the whole read.
+  const tableId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const lineIds = [...new Set(mats.flatMap((m) => m.lines))].filter((id) => tableId.test(id));
+  if (lineIds.length > 0) {
+    // 100 at a time, so a long night's list still fits in one address.
+    const asks: string[][] = [];
+    for (let i = 0; i < lineIds.length; i += 100) asks.push(lineIds.slice(i, i + 100));
+    const reads = await Promise.all(asks.map((ids) => supabase.from('project_materials').select('id, status').in('id', ids)));
+    const failed = reads.find((x) => x.error)?.error;
+    // Without the statuses nothing can be called done (the same as 2b). A
+    // workspace with no materials table yet is not a problem to report.
+    if (failed) { if (!/does not exist|schema cache|could not find the table/i.test(failed.message)) note(failed); }
+    else {
+      const statusOf = new Map<string, string>();
+      for (const x of reads) for (const row of (x.data || []) as Array<{ id: string; status: string }>) statusOf.set(row.id, row.status);
+      // A line that didn't come back may be one this person can't read: it
+      // is never called done.
+      const done = mats.filter((m) => m.lines.every((id) => MATERIAL_DONE.has(statusOf.get(id) ?? ''))).map((m) => m.id);
       if (done.length > 0) {
         const doneSet = new Set(done);
         void markManyRead(done).catch(() => { /* best-effort cleanup */ });
@@ -326,8 +404,15 @@ export type FeedNews = 'notice' | 'ticket' | 'catchup';
 // the newest notice and the newest change to a request: one row each, not
 // the feed) runs every 30 s while the tab is in view, every 15 s while the
 // live channel is down. A channel that stays down is started again.
+// A pushed change used to be read twice: the push reloaded the feed, then
+// the next check saw the same change and read it all again. So a few
+// seconds after the last push a check only writes down what is there. And a
+// look back at the tab within a minute, with the live channel up, asks the
+// light check first; away longer, the feed is read again as before.
 export const FEED_CHECK_MS = 30_000;
 const FEED_CHECK_DOWN_MS = 15_000;
+const FEED_SETTLE_MS = 4_000;
+const FEED_SHORT_AWAY_MS = 60_000;
 
 // ONE realtime channel per tab for the feed, shared by every reader of it
 // (the side menu, the bell, Home, the inbox...): each reader used to open
@@ -348,6 +433,9 @@ function openFeed(orgId: string, uid: string): FeedChannel {
   let tick: ReturnType<typeof setTimeout> | null = null;
   let mark: string | null = null;  // what the last check saw
   let lastCatchup = 0;
+  let settle: ReturnType<typeof setTimeout> | null = null;  // a push came: a write-down check is due
+  let leftAt = 0;     // when the tab was last hidden or lost focus
+  let lastLight = 0;  // when a look back last ran the light check
 
   const catchUp = (minGapMs = 0) => {
     const now = Date.now();
@@ -362,8 +450,8 @@ function openFeed(orgId: string, uid: string): FeedChannel {
     // A fresh name each time: a channel being removed keeps its name for a moment.
     const ch = supabase
       .channel(`attention-${orgId}-${uid}-${++feedChannelSeq}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets', filter: `org_id=eq.${orgId}` }, () => fire('ticket'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, () => fire('notice'));
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets', filter: `org_id=eq.${orgId}` }, () => pushed('ticket'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, () => pushed('notice'));
     channel = ch;
     ch.subscribe((status) => {
       if (closed || channel !== ch) return;
@@ -387,8 +475,13 @@ function openFeed(orgId: string, uid: string): FeedChannel {
   };
 
   // The light check. Three facts, one row each; a change reads the feed.
-  const check = async () => {
+  // `record` only writes down what is there now: a push has just reloaded
+  // the feed. While that is due a plain check stands back, or it would see
+  // the push as a change and read the feed a second time.
+  const check = async (record = false) => {
     if (closed || document.visibilityState !== 'visible') return;
+    if (!record && settle) return;
+    const began = Date.now();
     const [n, t] = await Promise.all([
       supabase.from('notifications').select('id', { count: 'exact' }).eq('user_id', uid).eq('org_id', orgId)
         .is('read_at', null).order('created_at', { ascending: false }).limit(1),
@@ -399,8 +492,32 @@ function openFeed(orgId: string, uid: string): FeedChannel {
     const newest = (n.data?.[0] as { id?: string } | undefined)?.id ?? '';
     const req = t.data?.[0] as { id?: string; last_modified?: string } | undefined;
     const now = `${n.count ?? 0}|${newest}|${req?.id ?? ''}@${req?.last_modified ?? ''}`;
-    if (mark !== null && now !== mark) catchUp();
+    if (record) {
+      // A slow answer: the device slept on the way. What came in meanwhile
+      // must still count as a change, so nothing is written down.
+      if (Date.now() - began > 10_000) return;
+    } else {
+      // A push landed while this was reading: its own check writes it down.
+      if (settle) return;
+      if (mark !== null && now !== mark) catchUp();
+    }
     mark = now;
+  };
+  // A change pushed by the database: the readers reload, and once the pushes
+  // stop a check writes down what the feed looks like now.
+  const pushed = (how: FeedNews) => {
+    fire(how);
+    if (closed || document.visibilityState !== 'visible') return;
+    if (settle) clearTimeout(settle);
+    const due = Date.now() + FEED_SETTLE_MS;
+    const mine: ReturnType<typeof setTimeout> = setTimeout(() => {
+      const done = () => { if (settle === mine) settle = null; };
+      // Fired late: the device slept. Nothing is written down, so the next
+      // check sees what came in while it did.
+      if (Date.now() - due > 2_000) { done(); return; }
+      void check(true).catch(() => { /* the next check tries again */ }).finally(done);
+    }, FEED_SETTLE_MS);
+    settle = mine;
   };
   const plan = () => {
     if (closed) return;
@@ -411,17 +528,38 @@ function openFeed(orgId: string, uid: string): FeedChannel {
     }, up ? FEED_CHECK_MS : FEED_CHECK_DOWN_MS);
   };
 
+  // Looked at again. Away under a minute, with the live channel up and a
+  // reading to compare with: the light check says whether anything changed.
+  // Otherwise the feed is read again. That full read stays for the longer
+  // absence: it is also what clears a scan someone else reviewed, which the
+  // light check can't see.
+  const back = (minGapMs: number) => {
+    const now = Date.now();
+    if (!(up && mark !== null && leftAt > 0 && now - leftAt < FEED_SHORT_AWAY_MS)) { catchUp(minGapMs); return; }
+    // Coming back says both "visible" and "focus": one check serves both.
+    if (now - lastLight < 2_000) return;
+    lastLight = now;
+    void check().catch(() => { /* the next check tries again */ });
+  };
   const onVisible = () => {
-    if (document.visibilityState !== 'visible') return;
-    catchUp(5_000);
+    if (document.visibilityState !== 'visible') {
+      leftAt = Date.now();
+      // Out of view nothing is written down: the check on the way back
+      // compares with what was last seen.
+      if (settle) { clearTimeout(settle); settle = null; }
+      return;
+    }
+    back(5_000);
     plan();
     if (!up && !rejoin) join();
   };
-  const onFocus = () => catchUp(10_000);
+  const onFocus = () => back(10_000);
+  const onBlur = () => { leftAt = Date.now(); };
   const onOnline = () => { catchUp(); if (!up) join(); };
   const onShow = (e: PageTransitionEvent) => { if (e.persisted) catchUp(); };
   document.addEventListener('visibilitychange', onVisible);
   window.addEventListener('focus', onFocus);
+  window.addEventListener('blur', onBlur);
   window.addEventListener('online', onOnline);
   window.addEventListener('pageshow', onShow);
 
@@ -435,8 +573,10 @@ function openFeed(orgId: string, uid: string): FeedChannel {
       closed = true;
       if (tick) clearTimeout(tick);
       if (rejoin) clearTimeout(rejoin);
+      if (settle) clearTimeout(settle);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('pageshow', onShow);
       if (channel) { const old = channel; channel = null; void supabase.removeChannel(old); }
@@ -476,7 +616,9 @@ const knownNotices = new Map<string, Set<string>>();
 const lookedAt = new WeakSet<AttentionLoad>();
 const ARRIVAL_WINDOW_MS = 15 * 60_000;
 
-function noteArrivals(key: string, v: AttentionLoad) {
+/** Look at one answer of a feed and say what has just arrived. (Exported
+ *  for its test.) */
+export function noteArrivals(key: string, v: AttentionLoad) {
   if (lookedAt.has(v)) return;
   lookedAt.add(v);
   const known = knownNotices.get(key);
@@ -555,7 +697,7 @@ export function useTicketNotifications() {
     // it now, once for all of them.
     const off = subscribeFeed(activeOrgId, uid, (how) => {
       if (!alive) return;
-      void take(how === 'catchup' ? sharedLoad(key, load, { maxAgeMs: 3_000 }) : refreshSoon(key, load, how === 'notice'));
+      void take(how === 'catchup' ? sharedLoad(key, load, { startedWithinMs: 3_000 }) : refreshSoon(key, load, how === 'notice'));
     });
 
     return () => { alive = false; off(); };

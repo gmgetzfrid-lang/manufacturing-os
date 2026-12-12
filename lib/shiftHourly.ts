@@ -344,11 +344,16 @@ export function hourlyRows(n: HourlyNotes | null | undefined, slots: HourSlot[],
   }).filter((r) => !r.slot.tail || r.lines.length > 0 || r.progress.length > 0);
   // The parts of an hour a break splits show only with something in them;
   // with nothing, the break's row stands for them (to type into or add
-  // work at: the part after it, else before it).
+  // work at: the part after it, else before it). Until its break begins,
+  // the part before it is the hour the clock is in: it shows like any
+  // other hour, so there is a row to write in.
   const empty = (r: HourlyRow) => !r.lines.length && !r.progress.length;
+  const breakRows = new Set(rows.filter((r) => r.slot.kind === "break").map((r) => r.slot.key));
+  const breakAt = new Map(slots.filter((x) => x.kind === "break").map((x) => [x.key, x.start] as const));
+  const breakAhead = (r: HourlyRow) => r.slot.part === "before" && r.slot.brk != null && !breakRows.has(r.slot.brk) && (breakAt.get(r.slot.brk) ?? -Infinity) > upTo;
   const out: HourlyRow[] = [];
   for (const r of rows) {
-    if (r.slot.part && empty(r)) continue;
+    if (r.slot.part && empty(r) && !breakAhead(r)) continue;
     if (r.slot.kind === "break") {
       const near = rows.filter((x) => x.slot.brk === r.slot.key && empty(x));
       const hour = (near.find((x) => x.slot.part === "after") ?? near[0])?.slot;
@@ -389,6 +394,38 @@ export interface HourlyRow {
   stale?: boolean;
   /** Those lines. */
   mismatch?: string[];
+}
+
+/** The hour being written now: the newest work hour on the log (the hour
+ *  a break's row stands for, when the break is the newest), while the
+ *  shift can still be changed (`edit`) and the clock is inside it (short of
+ *  its last hour's end, or a crew held over is still on, short of `cap`).
+ *  A past or locked shift has none. */
+export function hourBeingWritten(rows: HourlyRow[], o: { edit: boolean; upTo: number; slots: HourSlot[]; cap?: number }): string | null {
+  if (!o.edit || !o.slots.length) return null;
+  const end = Math.max(...o.slots.map((x) => x.end));
+  // A crew held over and not sent home yet: its overtime runs up to now.
+  const heldOn = o.slots.some((x) => x.key === "ot") && !o.slots.some((x) => x.key === "ot:end");
+  if (!(o.upTo < end) && !(heldOn && o.cap != null && o.upTo < o.cap)) return null;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    // A break standing for its empty hour: that hour is the one being written.
+    if (r.slot.kind === "break" && r.hour) return r.hour.kind === "work" ? r.hour.key : null;
+    if (r.slot.kind !== "work") continue;
+    // A later hour that a break splits has begun and has no row: none is
+    // offered (never the hour before it).
+    return o.slots.some((x) => x.part === "before" && x.start > r.slot.start && x.start <= o.upTo) ? null : r.slot.key;
+  }
+  return null;
+}
+
+/** The hours a phone folds away behind one line ("Show the 9 empty
+ *  hours"): work hours with nothing in them. Never the one being typed
+ *  into (`editing`), nor the one being written now (`keep`, from
+ *  hourBeingWritten): that hour is what the crew opened the log for. */
+export function emptyHours(rows: HourlyRow[], o: { editing?: string | null; keep?: string | null } = {}): boolean[] {
+  return rows.map((r) => r.slot.kind === "work" && !r.typed && !r.text.trim() && !r.lines.length && !r.progress.length && !r.closed.length
+    && r.slot.key !== o.editing && r.slot.key !== o.keep);
 }
 
 /** Two lines that say the same, bold and spacing aside. */

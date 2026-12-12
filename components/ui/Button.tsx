@@ -10,6 +10,9 @@
 //   danger      red words on a secondary button; always confirm first
 //   ghost       no edge (toolbars, icon rows)
 // 40 px tall, 44 on touch screens, radius 8. Focus is the app-wide ring.
+// One line by default (toolbars and button rows count on it). `wrap` is
+// for a long label in a narrow card: it runs onto more lines, 44 px at
+// least, and lines up left when the button is given justify-start.
 //
 // Every tap answers: `loading` puts a spinner inside the button (and
 // blocks a second tap); `done` turns it into a check and a past-tense
@@ -37,6 +40,12 @@ const SIZES: Record<ButtonSize, string> = {
   md: "h-10 pointer-coarse:h-11 px-4 text-reading gap-2",
 };
 
+// `wrap`: as tall as its words need, never under 44 px.
+const WRAP_SIZES: Record<ButtonSize, string> = {
+  sm: "min-h-11 py-2 px-3 text-body gap-1.5",
+  md: "min-h-11 py-2 px-4 text-reading gap-2",
+};
+
 /** How long the done state shows before the button goes back. */
 export const DONE_MS = 1500;
 
@@ -50,10 +59,13 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   done?: boolean;
   /** The past-tense word for the done state ("Sent", "Saved", "Locked"). */
   doneLabel?: string;
+  /** A long label may run onto more lines (never under 44 px tall). Off by
+   *  default: a button is one line. */
+  wrap?: boolean;
 }
 
 export function Button({
-  variant = "primary", size = "md", loading, done, doneLabel = "Done", disabled, className = "", children, ...rest
+  variant = "primary", size = "md", loading, done, doneLabel = "Done", wrap, disabled, className = "", children, ...rest
 }: ButtonProps) {
   // `done` turning true starts the check; a timer takes it away again.
   const [prevDone, setPrevDone] = React.useState(!!done);
@@ -69,16 +81,19 @@ export function Button({
   }, [showDone]);
   const iconCls = size === "sm" ? "w-3.5 h-3.5" : "w-4 h-4";
   const gap = size === "sm" ? "gap-1.5" : "gap-2";
+  // A wrapping button given justify-start lines its words up left. (Said
+  // here, not left to which of two justify classes the stylesheet lists last.)
+  const left = !!wrap && /(^|\s)justify-start(\s|$)/.test(className);
   return (
     <button
       {...rest}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
-      className={`ui-press relative inline-flex items-center justify-center whitespace-nowrap font-medium rounded-lg border transition-[color,background-color,border-color,box-shadow,transform] disabled:opacity-50 disabled:cursor-not-allowed ${loading ? "disabled:opacity-80 cursor-progress" : ""} ${SIZES[size]} ${VARIANTS[variant]} ${className}`}
+      className={`ui-press relative inline-flex items-center ${left ? "justify-start text-left" : "justify-center"} ${wrap ? "whitespace-normal [overflow-wrap:anywhere]" : "whitespace-nowrap"} font-medium rounded-lg border transition-[color,background-color,border-color,box-shadow,transform] disabled:opacity-50 disabled:cursor-not-allowed ${loading ? "disabled:opacity-80 cursor-progress" : ""} ${(wrap ? WRAP_SIZES : SIZES)[size]} ${VARIANTS[variant]} ${className}`}
     >
       {/* Both labels share one cell, so the button keeps its width. */}
       <span className="grid">
-        <span className={`[grid-area:1/1] inline-flex items-center justify-center ${gap} ${showDone ? "invisible" : ""}`}>
+        <span className={`[grid-area:1/1] inline-flex items-center ${left ? "justify-start" : "justify-center"} ${gap} ${showDone ? "invisible" : ""}`}>
           {loading && <Loader2 aria-hidden className={`${iconCls} animate-spin`} />}
           {children}
         </span>

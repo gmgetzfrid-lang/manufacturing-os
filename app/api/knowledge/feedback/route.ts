@@ -34,10 +34,18 @@ export async function POST(req: NextRequest) {
   if (rating !== 1 && rating !== -1 && rating !== 0) return bad("rating must be 1, -1, or 0");
 
   const { data: row } = await supabaseAdmin
-    .from("knowledge_questions").select("id, user_id")
+    .from("knowledge_questions").select("id, user_id, org_id")
     .eq("id", questionId).maybeSingle();
   if (!row) return bad("Answer not found", 404);
   if (row.user_id !== user.id) return bad("You can only rate your own answers", 403);
+  // A rating and its words steer everyone's answers in that workspace:
+  // only someone who is still an active member there may change them.
+  if (row.org_id) {
+    const { data: member, error: memberErr } = await supabaseAdmin.from("org_members").select("uid")
+      .eq("org_id", row.org_id).eq("uid", user.id).eq("status", "active").maybeSingle();
+    if (memberErr) return bad("Couldn't check your membership. Try again.", 500);
+    if (!member) return bad("You're no longer a member of this workspace.", 403);
+  }
 
   // What went wrong, in the same terms the answer tests check — so a
   // thumbs-down says where to look, not just that something did.

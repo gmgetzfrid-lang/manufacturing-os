@@ -20,6 +20,7 @@ import { ErrorNote } from "@/components/ui/ErrorNote";
 import { useRouter, useSearchParams } from "next/navigation";
 import { PanelLeftOpen, BookOpen, Waypoints, GitPullRequest, Puzzle, Gauge, Settings2 } from "lucide-react";
 import MoreMenu from "@/components/ui/MoreMenu";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { useDraft, clearDraft } from "@/hooks/useDraft";
 import { useRole } from "@/components/providers/RoleContext";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -40,15 +41,21 @@ import {
 import { countActiveInstructions, saveAiInstruction } from "@/lib/aiInstructions";
 import { executeAction, type PendingAction } from "@/lib/orchestratorClient";
 import { ANSWER_MODES, type AnswerMode } from "@/lib/answerModes";
+import { steerText } from "@/lib/askLimits";
 import type { DocLink } from "@/components/knowledge/answer/AnswerExperience";
 import ThreadRail from "./ThreadRail";
 import MessageStream, { type StreamingState } from "./MessageStream";
+import { streamDraft } from "./streamDraft";
 import { useAnswerSkills } from "./AskControls";
 import Composer, { type PendingAttachment } from "./Composer";
 import MemoryStrip from "./MemoryStrip";
 import StatusChip from "./StatusChip";
 import RightPanel, { type PanelState, type ViewerTarget } from "./RightPanel";
 import { UserTurn, AssistantTurn, type ActionState } from "./Turns";
+
+/** No action taken on an answer yet: one shared value, so an answer with
+ *  none is not handed a new one on every draw. */
+const NO_ACTIONS: ActionState = { approved: [], outcomes: {} };
 import { SCOPE_META } from "./shared";
 
 /** How a question is sent: the choices that ride with it. */
@@ -139,6 +146,9 @@ export default function ChatShell() {
 
   // ── Panel + memory ──
   const [panel, setPanel] = useState<PanelState | null>(null);
+  // Goes up when another conversation is opened or a new one started
+  // (MessageStream lets go of the room it kept under the last question).
+  const [place, setPlace] = useState(0);
   // A reading panel needs the room: on a laptop-width screen, opening it
   // folds the conversations rail (one tap on the band brings it back).
   const panelShown = panel !== null;
@@ -227,6 +237,8 @@ export default function ChatShell() {
 
   // Open the deep-linked thread (or close when the param goes away).
   const threadParam = searchParams.get("thread");
+  // A conversation named in the address that hasn't loaded yet.
+  const opening = !active && !!threadParam && !threadError;
   useEffect(() => {
     if (!orgId) return;
     let cancelled = false;
@@ -320,6 +332,7 @@ export default function ChatShell() {
   // ── Navigation ──
   const openThread = useCallback((t: ChatThread) => {
     if (streaming) return;
+    setPlace((n) => n + 1);
     const params = new URLSearchParams();
     params.set("thread", t.id);
     if (libraryFilterId) params.set("library", libraryFilterId);
@@ -329,6 +342,7 @@ export default function ChatShell() {
 
   const startNew = useCallback((next?: { scope: ChatScope; libraryId: string | null }) => {
     if (streaming) return;
+    setPlace((n) => n + 1);
     if (next) { setDraftScope(next.scope); setDraftLibraryId(next.libraryId); }
     setDraftInstructions("");
     setValue(""); setAttachments([]); setPanel(null); setPast(null);
@@ -486,7 +500,8 @@ export default function ChatShell() {
       payload: opts.focus || opts.inputs ? { focus: opts.focus, inputs: opts.inputs } : null,
       attachments: atts, userId: uid, userName, status: "done", error: null, createdAt: new Date().toISOString(),
     }]);
-    setStreaming({ status: "Starting", draft: "", question: q, attachmentsCount: atts.length });
+    streamDraft.reset();
+    setStreaming({ status: "Starting", question: q, attachmentsCount: atts.length });
     lastOptsRef.current = opts;
     setValue(""); setPast(null); dismissedRef.current = "";
     if (chatDraftKey) clearDraft(chatDraftKey);
@@ -530,10 +545,12 @@ export default function ChatShell() {
             setStreaming((s) => (s ? { ...s, status: ev.text } : s));
             break;
           case "delta":
-            setStreaming((s) => (s ? { ...s, draft: s.draft + ev.text } : s));
+            // Not the shell's state: only the answer being written redraws (streamDraft).
+            streamDraft.add(ev.text);
             break;
           case "reset":
-            setStreaming((s) => (s ? { ...s, draft: "" } : s));
+            // The words so far stay until the new answer's first words land.
+            streamDraft.restart();
             break;
           case "result": {
             if (ev.message) setMessages((ms) => [...ms, mapMessage(ev.message as Record<string, unknown>)]);
@@ -644,7 +661,7 @@ export default function ChatShell() {
     if (!note || !q) return;
     abortRef.current?.abort();
     setMessages((ms) => [...ms, stoppedTurn(q)]);
-    void send(`${q}\n\nSteer: ${note}`, { ...lastOptsRef.current, steer: true });
+    void send(steerText(q, note), { ...lastOptsRef.current, steer: true });
   };
 
   // How full the AI's reading window was on the last answer (the composer's
@@ -675,7 +692,15 @@ export default function ChatShell() {
     if (c.attachment) {
       const a = c.attachment;
       if (a.kind !== "pdf") {
-        setPanel({ kind: "attachment", att: { id: a.path, kind: a.kind === "image" ? "image" : "file", name: a.name, path: a.path, size: 0, mediaType: "" } });
+        // The file as it was attached (its real size and kind), and the
+        // words this answer quoted from it: the pane can't show a Word or
+        // Excel file, but it can show what was read off it.
+        const real = messages.flatMap((m) => m.attachments ?? []).find((x) => x.path === a.path);
+        setPanel({
+          kind: "attachment",
+          att: real ?? { id: a.path, kind: a.kind === "image" ? "image" : "file", name: a.name, path: a.path, size: 0, mediaType: "" },
+          quoted: proofsOf((x) => x.attachment?.path === a.path).filter((p) => p.quote).map((p) => ({ n: p.n, quote: p.quote as string, label: p.label })),
+        });
         return;
       }
       setPanel({ kind: "document", target: {
@@ -690,7 +715,7 @@ export default function ChatShell() {
       fileKey: doc.fileKey, title: c.documentName ?? doc.name, page: c.page ?? 1, documentId: doc.id, source: "library",
       proofs: proofsOf((x) => x.documentId === doc.id),
     } });
-  }, [citationPool, docById, showToast]);
+  }, [citationPool, docById, showToast, messages]);
   // From the cited-page viewer: the same, for the page on screen.
   const openWholeAt = useCallback((at: { fileKey: string; title: string; documentId?: string; page: number }) => {
     setPanel((p) => {
@@ -784,7 +809,7 @@ export default function ChatShell() {
     if (!uid) return;
     await saveAiInstruction(orgId, { scope: "knowledge", title: `From a conversation${active?.title ? `: ${active.title.slice(0, 60)}` : ""}`, body: text }, uid, userName ?? undefined);
     setStandingCount((c) => c + 1);
-    showToast({ type: "success", title: "Added to the org playbook. It applies to every library answer from now on." });
+    showToast({ type: "success", title: "Added to AI instructions. It applies to every library answer from now on." });
   };
 
   // ── Thumbs-up settles the conversation (the answered-questions shelf) ──
@@ -794,18 +819,61 @@ export default function ChatShell() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  if (!orgId) return <div className="p-8 text-body text-[var(--color-text-muted)]">Select a workspace to continue.</div>;
-
   const readyDocs = scope === "library" ? docs.filter((d) => d.libraryId === libraryId && d.status === "ready").length : 1;
   const disabledReason = scope === "library" && libraryId && docsFor === libraryId && readyDocs === 0
     ? "Nothing indexed in this library yet. Add PDFs on its page, or pick another source."
     : scope !== "tools" && !libraryId ? "Pick a library to ask." : null;
+
+  // The turns are drawn again only when they change. Typing a question used
+  // to re-render every answer in the conversation on each key. The handlers
+  // are reached through a ref, always the newest, so they are not a reason
+  // to redraw.
+  // Asking again in another shape is a new AI run. While an answer is being
+  // written it can't start, and the tap says so (it used to do nothing).
+  const rethink = (question: string, answerMode?: AnswerMode) => {
+    if (streaming) { showToast({ type: "info", title: "An answer is being written.", message: "Stop it, or wait for it, then ask again." }); return; }
+    void send(question, answerMode ? { answerMode } : {});
+  };
+  const live = useRef({ send, rethink, openCitation, openWhole, openMentionedDoc, openTag, confirmAction, addFiles, onRated });
+  useEffect(() => { live.current = { send, rethink, openCitation, openWhole, openMentionedDoc, openTag, confirmAction, addFiles, onRated }; });
+  const turns = useMemo(() => (
+    <MessageStream
+      messages={messages} streaming={streaming} scope={scope} place={place}
+      loading={threadLoading}
+      emptyNote={disabledReason}
+      aiKey={aiKey}
+      onExample={(q) => void live.current.send(q)}
+      renderUser={(m) => (
+        <UserTurn key={m.id} m={m} mine={m.userId === uid}
+          onOpenAttachment={(a) => setPanel({ kind: "attachment", att: a })} />
+      )}
+      renderAssistant={(m, isLast) => (
+        <AssistantTurn
+          m={m} isLast={isLast}
+          onCite={(c) => live.current.openCitation(c)} onOpenWhole={(c) => live.current.openWhole(c)}
+          onOpenDoc={(d) => live.current.openMentionedDoc(d)} onOpenTag={(...a) => live.current.openTag(...a)}
+          onClarify={(question, focus) => void live.current.send(question, { focus })}
+          onNeed={(question, values, focus, priorInputs) => void live.current.send(question, { focus, inputs: priorInputs ? `${priorInputs}; ${values}` : values })}
+          onConfirm={(...a) => live.current.confirmAction(...a)}
+          actions={actions[m.id] ?? NO_ACTIONS}
+          onRetry={(question) => void live.current.send(question)}
+          onRethink={(question, answerMode) => live.current.rethink(question, answerMode)}
+          onAttach={(files) => live.current.addFiles(files)}
+          onRated={(r) => live.current.onRated(r)}
+        />
+      )}
+    />
+  ), [messages, streaming, scope, threadLoading, disabledReason, aiKey, actions, uid, place]);
+
+  if (!orgId) return <div className="p-8 text-body text-[var(--color-text-muted)]">Select a workspace to continue.</div>;
+
   const libraryFilter = libraryFilterId ? { id: libraryFilterId, name: libraryNames.get(libraryFilterId) ?? "This library" } : null;
   const panelOpen = panel !== null;
   const ScopeIcon = SCOPE_META[scope].icon;
 
   const sourceName = scope === "library" ? (libraries.find((l) => l.id === libraryId)?.name ?? "a library") : null;
   const contextLine = scope === "library" ? `Asking ${sourceName}` : scope === "tools" ? "Asking the system tools" : "Asking the internet";
+
 
   return (
     // The chat keeps the full height: the conversation is the page. Its
@@ -818,7 +886,11 @@ export default function ChatShell() {
       {railOpen && (
         <div className={isMobile
           ? "absolute inset-y-0 left-0 z-40 w-[85vw] max-w-xs ui-float rounded-r-xl overflow-hidden"
-          : "w-72 shrink-0 rounded-lg overflow-hidden border border-[var(--color-border)]"}>
+          // Until the screen is known to be a phone (one frame after the
+          // first paint), the list in the row is hidden under 768 px by the
+          // stylesheet: drawn there it took 288 px of a 375 px phone, so the
+          // conversation opened squeezed into a strip and then jumped wide.
+          : "hidden md:block w-72 shrink-0 rounded-lg overflow-hidden border border-[var(--color-border)]"}>
           <ThreadRail
             threads={threads} activeId={active?.id ?? null} libraryNames={libraryNames} uid={uid}
             libraryFilter={libraryFilter}
@@ -837,7 +909,7 @@ export default function ChatShell() {
       <div className="flex-1 min-w-0 flex flex-col sm:rounded-lg overflow-hidden bg-[var(--color-surface)] sm:border border-[var(--color-border)]">
         {/* The conversation's header: plain, on the sheet, like every page's
             header now (no colored band). */}
-        <div className={`page-head border-b border-[var(--color-border)] px-3 sm:px-5 py-2 sm:py-2.5 flex items-center gap-2 shrink-0 ${active ? "min-h-[56px] sm:min-h-[60px]" : "min-h-[52px]"}`}>
+        <div className={`page-head border-b border-[var(--color-border)] px-3 sm:px-5 py-2 sm:py-2.5 flex items-center gap-2 shrink-0 ${active || opening ? "min-h-[56px] sm:min-h-[60px]" : "min-h-[52px]"}`}>
           {!railOpen && (
             <button onClick={() => setRailOpen(true)} title="Conversations" aria-label="Show conversations"
               className="ui-hit h-9 w-9 -ml-1 shrink-0 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
@@ -847,6 +919,18 @@ export default function ChatShell() {
           {active ? (
             <div className="min-w-0 flex-1">
               <h1 className="font-display text-section leading-tight font-semibold text-[var(--color-text)] truncate">{active.title || "Conversation"}</h1>
+              <div className="mt-0.5 flex items-center gap-1.5 text-body text-[var(--color-text-muted)] min-w-0">
+                <ScopeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden />
+                <span className="truncate">{contextLine}</span>
+              </div>
+            </div>
+          ) : opening ? (
+            // A conversation opened from a link, still loading: its header
+            // already has the room of the title, so the page under it
+            // doesn't step down when the name lands.
+            <div className="min-w-0 flex-1" aria-busy="true">
+              <h1 className="sr-only">Opening the conversation</h1>
+              <div aria-hidden className="h-[25px] flex items-center"><Skeleton className="w-48 max-w-[70%] h-4" /></div>
               <div className="mt-0.5 flex items-center gap-1.5 text-body text-[var(--color-text-muted)] min-w-0">
                 <ScopeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden />
                 <span className="truncate">{contextLine}</span>
@@ -880,31 +964,7 @@ export default function ChatShell() {
           // Said in place, at the top of the conversation it is about.
           <ErrorNote compact className="mx-4 sm:mx-6 mt-4" title={threadError} next="" />
         )}
-        <MessageStream
-          messages={messages} streaming={streaming} scope={scope}
-          loading={threadLoading}
-          emptyNote={disabledReason}
-          aiKey={aiKey}
-          onExample={(q) => void send(q)}
-          renderUser={(m) => (
-            <UserTurn key={m.id} m={m} mine={m.userId === uid}
-              onOpenAttachment={(a) => setPanel({ kind: "attachment", att: a })} />
-          )}
-          renderAssistant={(m, isLast) => (
-            <AssistantTurn
-              m={m} isLast={isLast}
-              onCite={openCitation} onOpenWhole={openWhole} onOpenDoc={openMentionedDoc} onOpenTag={openTag}
-              onClarify={(question, focus) => void send(question, { focus })}
-              onNeed={(question, values, focus, priorInputs) => void send(question, { focus, inputs: priorInputs ? `${priorInputs}; ${values}` : values })}
-              onConfirm={confirmAction}
-              actions={actions[m.id] ?? { approved: [], outcomes: {} }}
-              onRetry={(question) => void send(question)}
-              onRethink={(question, answerMode) => void send(question, answerMode ? { answerMode } : {})}
-              onAttach={addFiles}
-              onRated={onRated}
-            />
-          )}
-        />
+        {turns}
 
         <div className="shrink-0 px-3 sm:px-6 pb-3 sm:pb-4 pt-1">
           <div className="mx-auto max-w-3xl">

@@ -63,6 +63,11 @@ export function StatusTag({ tone, status, children, className = "" }: {
   return <span className={`${pillClass(t)} ${className}`}>{children ?? status ?? "-"}</span>;
 }
 
+// One formatter for each shape, made once: toLocaleDateString builds a new
+// one on every call, and a table calls this for every date cell it draws.
+const THIS_YEAR = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+const OTHER_YEAR = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric" });
+
 /** "Nov 11" (this year) or "Nov 11, 2025". "-" when there's no date. */
 export function humanDate(value: unknown): string {
   if (value == null || value === "") return "-";
@@ -74,5 +79,5 @@ export function humanDate(value: unknown): string {
   else if (typeof value === "string" || typeof value === "number") d = new Date(value);
   if (!d || Number.isNaN(d.getTime())) return "-";
   const sameYear = d.getFullYear() === new Date().getFullYear();
-  return d.toLocaleDateString("en-US", sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+  return (sameYear ? THIS_YEAR : OTHER_YEAR).format(d);
 }

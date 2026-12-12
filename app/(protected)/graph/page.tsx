@@ -30,7 +30,7 @@ import { ErrorNote } from "@/components/ui/ErrorNote";
 import { friendlyError } from "@/lib/friendlyError";
 import { bandInput, bandInputIcon, bandSeg, bandSegItem } from "@/components/admin/band";
 import {
-  buildOrgGraph, type OrgGraph, type GraphNode, type GraphNodeType, type GraphEdge,
+  loadSiteGraph, siteGraphKey, type OrgGraph, type GraphNode, type GraphNodeType, type GraphEdge,
 } from "@/lib/orgGraph";
 import { computeInsights } from "@/lib/graphInsights";
 import NodePeek from "@/components/graph/NodePeek";
@@ -134,7 +134,7 @@ function GraphPageInner() {
     } catch { /* no snapshot */ }
     // Shared with Home's site map: opening the full map from Home within a
     // minute reuses that read instead of running it again.
-    sharedLoad(`site-map:${activeOrgId}`, () => buildOrgGraph(activeOrgId), { maxAgeMs: 60_000 })
+    sharedLoad(siteGraphKey(activeOrgId), () => loadSiteGraph(activeOrgId), { maxAgeMs: 60_000 })
       .then((g) => {
         if (!alive) return;
         setGraph(g);
@@ -244,7 +244,10 @@ function GraphPageInner() {
   // lens hides stays hidden; documents open on click.
   const [globeOpen, setGlobeOpen] = React.useState<Set<string>>(new Set());
   const globeOn = !!graph && settings.mode === "3d" && settings.layout3d !== "web";
-  const layered = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { open: globeOpen, hiddenTypes: settings.hiddenTypes, folders: graph.folders }) : null), [globeOn, graph, globeOpen, settings.hiddenTypes]);
+  // The estate with nothing open: what the camera frames, and the map
+  // itself until something is opened, so it is laid out once, not twice.
+  const globeBase = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { hiddenTypes: settings.hiddenTypes, folders: graph.folders }) : null), [globeOn, graph, settings.hiddenTypes]);
+  const layered = React.useMemo(() => (!globeOn || !graph ? null : globeOpen.size === 0 ? globeBase : estateGlobe(graph.nodes, graph.edges, { open: globeOpen, hiddenTypes: settings.hiddenTypes, folders: graph.folders })), [globeOn, graph, globeOpen, settings.hiddenTypes, globeBase]);
   // A picked group (an area, a type) comes out of the floor's ring as an
   // island with all its pieces, readable, as on Home: never a few specks.
   // As wide as the map is wide; letting go puts everything back.
@@ -284,7 +287,7 @@ function GraphPageInner() {
     islandHad.current = islandId;
   }, [islandId, selected]);
   // Framed once per estate and lens, not every time something opens.
-  const globeFrame = React.useMemo(() => (globeOn && graph ? estateGlobe(graph.nodes, graph.edges, { hiddenTypes: settings.hiddenTypes, folders: graph.folders }).nodes : null), [globeOn, graph, settings.hiddenTypes]);
+  const globeFrame = globeBase?.nodes ?? null;
   // Find on the estate: what matches the search box, ringed on the map.
   const globeFound = React.useMemo(() => {
     if (!layered || query.length < 2) return null;

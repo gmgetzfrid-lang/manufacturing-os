@@ -124,6 +124,12 @@ export default function WoRegister(p: RegisterProps) {
   // pick with Unit at a glance: an equipment type picked there filters here.
   const [pick, setPickState] = useState<ScopePick>(() => readScopePick(projectId));
   const setPick = (v: ScopePick) => { setPickState(v); writeScopePick(projectId, v); };
+  // A new search, state or pick opens every group with a match again; from
+  // there a tap on a header shuts or opens it. Reset while drawing, on the
+  // change itself (as components/ui/Button does), not in an effect.
+  const narrowKey = `${q.trim().toLowerCase()}|${stateShown}|${pick.units.join(",")}|${pick.types.join(",")}`;
+  const [shutFor, setShutFor] = useState(narrowKey);
+  if (shutFor !== narrowKey) { setShutFor(narrowKey); setShut({}); }
   useEffect(() => {
     const on = (e: Event) => { const d = (e as CustomEvent<{ projectId: string; pick: ScopePick }>).detail; if (d?.projectId === projectId) setPickState(d.pick); };
     window.addEventListener(SCOPE_PICK, on);
@@ -233,23 +239,26 @@ export default function WoRegister(p: RegisterProps) {
       <div className="px-5 pb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="relative flex-1 min-w-52 max-w-md max-sm:min-w-0">
           <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" />
-          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or package" placeholder={typedOnly ? "Find a job or equipment" : "Find a WO or equipment"} className={`${fieldCls} pl-9`} />
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Find a work order or package" placeholder={fold ? (typedOnly ? "Find a job" : "Find a WO") : typedOnly ? "Find a job or equipment" : "Find a WO or equipment"} className={`${fieldCls} pl-9`} />
         </div>
         {/* A phone: the pickers fold behind one Filter button (a sheet). */}
         <FilterSheet on={pick.units.length + pick.types.length} title={typedOnly ? "Filter the jobs" : "Filter work orders"}
           said={narrowed ? tallyWords(tally(shown, (wo) => byWo.get(wo)?.key), { of: items.length, packages: !p.noPkg }) : undefined}
           onClear={() => setPick({ units: [], types: [] })}>
-        <WoClassSelects c={{ ready: !!book, choices }} units={pick.units} types={pick.types} className="max-sm:w-full"
+        <WoClassSelects c={{ ready: !!book, choices }} units={pick.units} types={pick.types} className="max-sm:w-full" stacked
           onUnits={(units) => setPick({ ...pick, units })} onTypes={(types) => setPick({ ...pick, types })} />
-        <div className="flex items-center gap-2 max-sm:w-full">
-          <span id="wr-group" className="shrink-0 text-body text-[var(--color-text-muted)]">Group by</span>
-          <div role="radiogroup" aria-labelledby="wr-group" className={`${bandSeg} max-sm:hidden`}>
+        {/* Each control says its own name (aria-label): the sheet draws a
+            second copy of this row, and an id would be on the page twice. On a
+            phone the name sits above the picker, like Unit and Type. */}
+        <div className="flex items-center gap-2 max-sm:w-full max-sm:block">
+          <span aria-hidden className="shrink-0 text-body text-[var(--color-text-muted)] max-sm:block max-sm:mb-1 max-sm:font-medium">Group by</span>
+          <div role="radiogroup" aria-label="Group by" className={`${bandSeg} max-sm:hidden`}>
             {(Object.keys(GROUP_WORDS) as GroupBy[]).map((g) => (
               <button key={g} type="button" role="radio" aria-checked={groupBy === g} onClick={() => setGroupBy(g)} className={bandSegItem(groupBy === g)}>{GROUP_WORDS[g]}</button>
             ))}
           </div>
           {/* A phone: one picker (the three toggles ran off the edge). */}
-          <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} aria-labelledby="wr-group"
+          <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} aria-label="Group by"
             className="sm:hidden min-w-0 flex-1 h-11 rounded-lg border border-transparent bg-[var(--color-surface-2)] px-2 text-body font-medium text-[var(--color-text)]">
             {(Object.keys(GROUP_WORDS) as GroupBy[]).map((g) => <option key={g} value={g}>{GROUP_WORDS[g]}</option>)}
           </select>
@@ -297,7 +306,8 @@ export default function WoRegister(p: RegisterProps) {
           </p>
         )}
         {groups.map((g) => {
-          const closed = (shut[g.key] ?? (fold && groups.length > 1 && shown.length > 12)) && !narrowed;
+          // Narrowed: every group starts open, and a tap on its header still shuts it.
+          const closed = shut[g.key] ?? (!narrowed && fold && groups.length > 1 && shown.length > 12);
           return (
             <section key={g.key} aria-label={g.title || "Work orders"} className="border-b border-[var(--color-border)] last:border-b-0">
               {g.title && (

@@ -148,8 +148,14 @@ export async function buildPackageCore(input: BuildInput, deps: BuildDeps): Prom
   // What doesn't depend on the pages starts now, beside them.
   const qrStyleP = deps.qrStyle(input.orgId).catch(() => null);
   const letterheadP: Promise<Letterhead | null> = kit.cover ? Promise.resolve(null) : deps.letterhead(input.orgId, input.projectId).catch(() => null);
-  const coverP = kit.cover ? deps.fetchStored(kit.cover.path).then((bytes) => ({ bytes, fields: kit.cover!.fields })) : Promise.resolve(null);
-  const tocP = kit.toc ? deps.fetchStored(kit.toc.path).then((bytes) => ({ bytes, region: kit.toc!.region })) : Promise.resolve(null);
+  // A kit cover or contents sheet that can't be read doesn't stop the
+  // package: it's built with the app's own, and the copy says so.
+  const coverP = kit.cover
+    ? deps.fetchStored(kit.cover.path).then((bytes) => ({ bytes, fields: kit.cover!.fields }), () => { problems.push("The kit cover could not be read. The package was built without it."); return null; })
+    : Promise.resolve(null);
+  const tocP = kit.toc
+    ? deps.fetchStored(kit.toc.path).then((bytes) => ({ bytes, region: kit.toc!.region }), () => { problems.push("The kit contents page could not be read. The package was built without it."); return null; })
+    : Promise.resolve(null);
   const codesP = input.withQr && !view
     ? deps.codes(input.projectId, pkg.key).then((c) => ({ ok: true as const, ...c }), (e: unknown) => ({ ok: false as const, why: (e as Error).message }))
     : Promise.resolve(null);

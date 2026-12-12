@@ -22,6 +22,7 @@ import {
 import { documentsGraphHref } from "@/lib/estate/lenses";
 import type { GraphNode } from "@/lib/orgGraph";
 import type { Standard } from "@/lib/siteShowcase";
+import { StandardsList } from "@/components/graph/StandardsList";
 import { mentionsForAsset, mentionsForDocument, type MentionEvidence } from "@/lib/mentions";
 
 export interface NodePeekProps {
@@ -115,12 +116,7 @@ export default function NodePeek({
         {standards.length > 0 && (
           <div className="border-t border-[var(--color-border)] pt-2">
             <div className="text-body font-medium text-[var(--color-text-muted)] mb-1">Standards that apply · {standards.length}</div>
-            {standards.map((st) => (
-              <a key={st.subject} href={st.href} className="flex items-start gap-1.5 px-1.5 py-1 min-h-8 pointer-coarse:min-h-11 rounded-lg text-body font-medium text-[var(--color-link)] hover:underline">
-                <FileText className="w-3 h-3 mt-1 shrink-0" />
-                <span className="min-w-0 break-words">{st.label}</span>
-              </a>
-            ))}
+            <StandardsList key={node.id} standards={standards} />
           </div>
         )}
         {/* WHY — the reason this thing sits where it sits. A link you can't

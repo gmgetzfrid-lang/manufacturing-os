@@ -12,8 +12,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ChevronRight, ChevronLeft, Sparkles, ArrowRight } from "lucide-react";
-import { gatherProjectSnapshot } from "@/lib/projectSnapshot";
-import { computeProjectHealth, buildCoachItems, type ProjectHealth, type CoachItem } from "@/lib/projectHealth";
+import { sharedSnapshot, snapshotKey } from "@/lib/projectSnapshot";
+import { lastLoaded } from "@/lib/warmLoads";
+import { computeProjectHealth, buildCoachItems, type ProjectHealth, type CoachItem, type ProjectStateSnapshot } from "@/lib/projectHealth";
 import { ScoreDial, scoreBandColor } from "@/components/ui/ChartKit";
 
 export default function ProjectCoach({ orgId, projectId, refreshKey }: {
@@ -22,8 +23,13 @@ export default function ProjectCoach({ orgId, projectId, refreshKey }: {
   /** Bump to re-gather (e.g. after the page refreshes its own data). */
   refreshKey?: number;
 }) {
-  const [health, setHealth] = useState<ProjectHealth | null>(null);
-  const [items, setItems] = useState<CoachItem[]>([]);
+  // Opened before in this sign-in: the score as it read then, at once, while
+  // it checks afresh.
+  const [seed] = useState(() => lastLoaded<ProjectStateSnapshot>(snapshotKey(orgId, projectId)));
+  const [health, setHealth] = useState<ProjectHealth | null>(() => (seed ? computeProjectHealth(seed) : null));
+  const [items, setItems] = useState<CoachItem[]>(() => (seed ? buildCoachItems(seed, projectId) : []));
+  // The refresh count it opened with: a later one asks for a new read.
+  const [openedKey] = useState(refreshKey);
   // Folded to one line: the job's own results lead the Plan tab.
   const [open, setOpen] = useState(false);
   // One thing to feed it at a time: which one is showing (Next / Back step through them all).
@@ -34,7 +40,8 @@ export default function ProjectCoach({ orgId, projectId, refreshKey }: {
     let cancelled = false;
     void (async () => {
       try {
-        const snap = await gatherProjectSnapshot(orgId, projectId);
+        // Shared with the Needs list above it (one set of reads for both).
+        const snap = await sharedSnapshot(orgId, projectId, refreshKey !== openedKey);
         if (cancelled) return;
         setHealth(computeProjectHealth(snap));
         setItems(buildCoachItems(snap, projectId));
@@ -45,7 +52,7 @@ export default function ProjectCoach({ orgId, projectId, refreshKey }: {
       }
     })();
     return () => { cancelled = true; };
-  }, [orgId, projectId, refreshKey]);
+  }, [orgId, projectId, refreshKey, openedKey]);
 
   const band = useMemo(() => {
     const s = health?.score;

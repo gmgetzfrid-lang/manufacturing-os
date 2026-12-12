@@ -17,7 +17,7 @@
 // answered in 24 hours shows in red until it is.
 
 import { Card } from "@/components/ui/PageHero";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { SubTabs } from "@/components/projects/SubTabs";
 import { ChevronDown, ChevronRight, CircleAlert, Loader2, Package, Plus, Search, Trash2 } from "lucide-react";
 import DropZone from "@/components/ui/DropZone";
@@ -25,32 +25,37 @@ import { phaseIndex, type ProjectPhase } from "@/lib/projectPhases";
 import type { Milestone } from "@/types/schema";
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
+import { lastLoaded, sharedLoad } from "@/lib/warmLoads";
 import {
-  OWNER_WORD, QUESTION_LIMIT_H, STATUSES, STATUS_WORD, ageWord, arrived, blankMaterial, closed, deleteMaterial, late, listMaterials, nextStatus, onMaterialsChanged,
+  OWNER_WORD, QUESTION_LIMIT_H, STATUSES, STATUS_WORD, ageWord, arrived, blankMaterial, changedSince, closed, deleteMaterial, late, listMaterials, nextStatus, onMaterialsChanged,
   parseDay, pastedLines, questionAgeH, questionOpen, specIncomplete, statusAllowed, summarize, verifyDate, VERIFY_LEAD_DAYS,
   type Material, type MaterialFields, type MaterialKind, type MaterialStatus, type NewLine, type SavedMaterial, CORRECTION_KIND_WORD, CORRECTION_CAUSE_WORD, newCorrectionId, type Correction, type CorrectionKind, type CorrectionCause, type CorrectedFields,
 } from "@/lib/materials";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { useToast } from "@/components/providers/ToastProvider";
-import { saveAndTell, toldWords, type Told } from "@/lib/materialNotices";
-import { dayIn, daysBetween, reminderDays } from "@/lib/materialReminders";
+import { saveAndTell, saveAndTellMany, toldWords, type Told } from "@/lib/materialNotices";
+import { dayIn, dayWord, daysBetween, reminderDays } from "@/lib/materialReminders";
 import { sayError } from "@/components/projects/sayError";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { InlineAddRow, type AddField, type AddResult } from "@/components/ui/InlineAddRow";
 import { MoreDetails } from "@/components/ui/MoreDetails";
 import FormSheet from "@/components/ui/FormSheet";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/ui/Modal";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { Button } from "@/components/ui/Button";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import { controlClass } from "@/components/ui/Field";
 import { listMembers } from "@/lib/projects";
 import { bomLinesFor, planImport, woNumbers, type ReadRow } from "@/lib/bom";
 import { kitItem, loadKit, loadPackages, sayPackagesChanged, updatePackages, type PackageKit, type ProjectPackages } from "@/lib/woPackages";
-import PackageKitDialog from "@/components/projects/packages/PackageKitDialog";
-import { byWorkOrder, delinquent, missingInfo, woKey, type WoMaterials } from "@/lib/materialsByWo";
+import { allInHandOn, byWorkOrder, delinquent, findAskedLine, missingInfo, woKey, type WoMaterials } from "@/lib/materialsByWo";
 import { loadScope } from "@/lib/scopeStore";
 import { isTypedItem, type ScopeWO } from "@/lib/woIntake";
 import { packageKeyOf } from "@/lib/packageSync";
 import { field as fieldCls } from "@/components/admin/kit";
+import dynamic from "next/dynamic";
+import { orNotLoaded, OverlayNotLoaded } from "@/components/ui/NotLoaded";
+import { useSearchParams } from "next/navigation";
 
 const btn = "ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] whitespace-nowrap disabled:opacity-50";
 const pri = "ui-press inline-flex items-center justify-center gap-1.5 h-10 pointer-coarse:h-11 px-3.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-accent-fg)] hover:bg-[var(--color-accent-hover)] text-body font-medium whitespace-nowrap disabled:opacity-50";
@@ -62,6 +67,32 @@ const red = "text-[var(--state-overdue-text)]";
 const muted = "text-[var(--color-text-muted)]";
 // One status vocabulary: red needs someone now, amber on its way, green used on the job.
 const statusTone = (s: MaterialStatus) => (s === "to_specify" || s === "short" ? "is-bad" : s === "used" ? "is-good" : s === "cancelled" ? "is-muted" : "is-warn");
+// The kit box brings the PDF code with it: fetched when it is opened, not
+// with every project tab.
+const PackageKitDialog = dynamic(orNotLoaded(() => import("@/components/projects/packages/PackageKitDialog"), OverlayNotLoaded), { ssr: false });
+
+/** Take one ask off the address once it has been acted on, so a reload
+ *  or a second tap doesn't act on it again. */
+function dropFromAddress(name: string): void {
+  try {
+    const u = new URL(window.location.href);
+    if (!u.searchParams.has(name)) return;
+    u.searchParams.delete(name);
+    window.history.replaceState(window.history.state, "", u.href);
+  } catch { /* a convenience */ }
+}
+/** Scroll to the one of these that is on screen, as soon as it is drawn
+ *  (a folded group opens a frame or two later). Returns a stop. */
+function scrollWhenDrawn(find: () => HTMLElement[], block: ScrollLogicalPosition): () => void {
+  let raf = 0, tries = 0;
+  const go = () => {
+    const el = find().find((x) => x.offsetParent !== null);
+    if (el) el.scrollIntoView({ block, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    else if (tries++ < 60) raf = requestAnimationFrame(go);
+  };
+  raf = requestAnimationFrame(go);
+  return () => cancelAnimationFrame(raf);
+}
 const dateWord = (d: string | null) => { if (!d) return ""; const [, m, day] = d.split("-"); return `${Number(m)}/${Number(day)}`; };
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const todayDay = () => { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; };
@@ -71,17 +102,59 @@ const UPDATE_LINE = "Crew owners and “Used on the job” aren’t saved until 
 const BOM_LINE = "Sizes, line numbers on the bill of materials and corrections aren’t saved until the database update is applied (20261127_materials_bom.sql).";
 const VERIFY_LINE = "Verify-by dates picked on a line aren’t saved until the database update is applied (20261126_materials_verify_by.sql); until then each line works to its need-by date less " + VERIFY_LEAD_DAYS + " days.";
 
+// Where the layouts change: the table from 1024 px (Tailwind's lg), a
+// phone's bottom sheet under 640 px (the shared Modal's own break).
+const WIDE = "(min-width: 64rem)";
+const PHONE = "(max-width: 639.98px)";
+
+// ── Who a save told ──
+type ToldWords = NonNullable<ReturnType<typeof toldWords>>;
+type ShowToast = ReturnType<typeof useToast>["showToast"];
+/** Say on a toast who a save told. Notices that didn't go out stay up with
+ *  "Send again"; a toast closes when its button runs, so what the second
+ *  try did is said on a new one. */
+function toldToast(showToast: ShowToast, w: ToldWords) {
+  const again = w.again;
+  showToast({
+    type: w.tone, title: w.title, message: w.message,
+    duration: again ? 0 : w.tone === "warning" ? 10_000 : 5_000,
+    ...(again ? { action: { label: "Send again", onClick: () => { void sendAgain(showToast, again); } } } : {}),
+  });
+}
+async function sendAgain(showToast: ShowToast, again: () => Promise<Told[]>) {
+  const w = toldWords(await again());
+  if (w) toldToast(showToast, w);
+  else showToast({ type: "info", title: "Nobody to tell", message: "This change has nobody to tell now." });
+}
+
 type Filter = "all" | "late" | "missing" | "offsite";
 type Step = { id: string; name: string; parent_id: string | null; is_summary: boolean | null; cancelled_at?: string | null; attributes?: Record<string, unknown> | null };
+
+// The schedule's steps and the people are read once and shared for a minute
+// (lib/warmLoads): the Materials tab and a package's bill of materials ask
+// for the same lists, so the second to open shows the last answer at once
+// and reads nothing. A work order added to the schedule in that minute
+// shows in the pick list at the next read; typing it still works.
+const KEEP_MS = 60_000;
+const stepsKey = (projectId: string) => `materials-steps:${projectId}`;
+const membersKey = (projectId: string) => `materials-members:${projectId}`;
+const orgNamesKey = (orgId: string) => `materials-org-names:${orgId}`;
+type Members = Awaited<ReturnType<typeof listMembers>>;
+const memberNames = (ms: Members) => [...new Set(ms.map((m) => (m.userName || m.userEmail || "").trim()).filter(Boolean))];
+const memberKnown = (ms: Members) => ms.flatMap((m) => [m.userName, m.userEmail]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean);
 
 /** The work orders to pick from (the tasks the schedule's steps sit under),
  *  and the phase each is in, so a line's phase fills itself. */
 export function useWorkOrders(projectId: string, phases: ProjectPhase[]) {
-  const [steps, setSteps] = useState<Step[]>([]);
+  const [steps, setSteps] = useState<Step[]>(() => lastLoaded<Step[]>(stepsKey(projectId)) ?? []);
   useEffect(() => {
     let live = true;
-    void fetchAllRows<Step>((from, to) => supabase.from("milestones").select("id, name, parent_id, is_summary, cancelled_at, attributes").eq("project_id", projectId).order("id").range(from, to) as unknown as PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>)
-      .then(({ rows }) => { if (live) setSteps(rows); }).catch(() => {});
+    void sharedLoad(stepsKey(projectId), async () => {
+      const { rows, error } = await fetchAllRows<Step>((from, to) => supabase.from("milestones").select("id, name, parent_id, is_summary, cancelled_at, attributes").eq("project_id", projectId).order("id").range(from, to) as unknown as PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>);
+      // A read that failed part way isn't kept: the next open reads again.
+      if (error) throw new Error(error);
+      return rows;
+    }, { maxAgeMs: KEEP_MS }).then((rows) => { if (live) setSteps(rows); }).catch(() => {});
     return () => { live = false; };
   }, [projectId]);
   const { workOrders, woPhase } = useMemo(() => {
@@ -105,20 +178,20 @@ export function useWorkOrders(projectId: string, phases: ProjectPhase[]) {
  *  workspace's, lowercase): a line's owner among them is reminded; one who
  *  isn't, the line's panel says so. */
 export function usePeople(projectId: string, orgId: string) {
-  const [people, setPeople] = useState<string[]>([]);
-  const [known, setKnown] = useState<Set<string>>(() => new Set());
+  const [people, setPeople] = useState<string[]>(() => memberNames(lastLoaded<Members>(membersKey(projectId)) ?? []));
+  const [known, setKnown] = useState<Set<string>>(() => new Set([...memberKnown(lastLoaded<Members>(membersKey(projectId)) ?? []), ...(lastLoaded<string[]>(orgNamesKey(orgId)) ?? [])]));
   useEffect(() => {
     let live = true;
-    listMembers(projectId).then((ms) => {
+    sharedLoad(membersKey(projectId), () => listMembers(projectId), { maxAgeMs: KEEP_MS }).then((ms) => {
       if (!live) return;
-      setPeople([...new Set(ms.map((m) => (m.userName || m.userEmail || "").trim()).filter(Boolean))]);
-      setKnown((o) => new Set([...o, ...ms.flatMap((m) => [m.userName, m.userEmail]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean)]));
+      setPeople(memberNames(ms));
+      setKnown((o) => new Set([...o, ...memberKnown(ms)]));
     }).catch(() => { /* typed names still work */ });
-    void Promise.resolve(supabase.from("org_members").select("email, display_name").eq("org_id", orgId).eq("status", "active")).then(({ data }) => {
-      if (!live) return;
-      const names = ((data ?? []) as Array<{ email: string | null; display_name: string | null }>).flatMap((m) => [m.email, m.display_name]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean);
-      setKnown((o) => new Set([...o, ...names]));
-    }, () => undefined);
+    void sharedLoad(orgNamesKey(orgId), async () => {
+      const { data, error } = await supabase.from("org_members").select("email, display_name").eq("org_id", orgId).eq("status", "active");
+      if (error) throw new Error(error.message);
+      return ((data ?? []) as Array<{ email: string | null; display_name: string | null }>).flatMap((m) => [m.email, m.display_name]).map((x) => (x ?? "").trim().toLowerCase()).filter(Boolean);
+    }, { maxAgeMs: KEEP_MS }).then((names) => { if (live) setKnown((o) => new Set([...o, ...names])); }, () => undefined);
     return () => { live = false; };
   }, [projectId, orgId]);
   return { people, known };
@@ -126,13 +199,16 @@ export function usePeople(projectId: string, orgId: string) {
 
 /** Adding to one work order: what its bill of materials lists. The same
  *  boxes under a work order here and on its package's bill of materials. */
+// On a phone the short boxes pair up: size beside quantity, and from 375 px
+// the need-by date beside the kind (narrower than that, half a row cuts off
+// the date and "Off-site repair"). From 640 px each has its own width.
 const WO_ADD_FIELDS: AddField[] = [
-  { key: "item", label: "Item", required: true, width: "w-full sm:min-w-0 md:flex-1 md:min-w-[12rem]" },
-  { key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-28 md:shrink-0" },
-  { key: "qty", label: "Qty", placeholder: "Qty", width: "w-full sm:min-w-0 md:w-24 md:shrink-0" },
-  { key: "spec", label: "Spec", placeholder: "Rating, material", width: "w-full sm:min-w-0 md:w-56 md:shrink-0" },
-  { key: "needBy", label: "Need-by", type: "date", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
-  { key: "kind", label: "Kind", type: "select", options: [{ value: "material", label: "Material" }, { value: "offsite", label: "Off-site repair" }], width: "w-full sm:min-w-0 md:w-44 md:shrink-0" },
+  { key: "item", label: "Item", required: true, width: "w-full sm:flex-1 sm:min-w-[12rem]" },
+  { key: "size", label: "Size", placeholder: "2\"", width: "w-[calc(50%-0.25rem)] sm:w-28 sm:shrink-0" },
+  { key: "qty", label: "Qty", placeholder: "Qty", width: "w-[calc(50%-0.25rem)] sm:w-24 sm:shrink-0" },
+  { key: "spec", label: "Spec", placeholder: "Rating, material", width: "w-full sm:flex-1 sm:min-w-[10rem] md:flex-none md:w-56" },
+  { key: "needBy", label: "Need-by", type: "date", width: "w-[calc(50%-0.25rem)] max-[374px]:w-full sm:w-40 sm:shrink-0" },
+  { key: "kind", label: "Kind", type: "select", options: [{ value: "material", label: "Material" }, { value: "offsite", label: "Off-site repair" }], width: "w-[calc(50%-0.25rem)] max-[374px]:w-full sm:w-44 sm:shrink-0" },
 ];
 
 export default function MaterialsRegister({ orgId, projectId, phases, canManage, canEditKit, projectName, actor }: {
@@ -157,7 +233,16 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const [openId, setOpenId] = useState<string | null>(null);
   const [kind, setKind] = useState<MaterialKind>("material");
   // The add form or the bill of materials, open in a sheet.
-  const [sheet, setSheet] = useState<null | "add" | "bom">(null);
+  const [sheet, setSheetNow] = useState<null | "add" | "bom">(null);
+  // Who a save made in the open sheet told. A toast would sit under the
+  // sheet (the corner dock is below every dialog), so it is said inside the
+  // sheet; opening or closing a sheet clears it.
+  const [sheetTold, setSheetTold] = useState<ReturnType<typeof toldWords>>(null);
+  const setSheet = (s: null | "add" | "bom") => { setSheetNow(s); setSheetTold(null); };
+  // Read when the answer lands, a moment after the save: by then the sheet
+  // may have been closed.
+  const sheetOpen = useRef(false);
+  useEffect(() => { sheetOpen.current = sheet !== null; }, [sheet]);
   const [q, setQ] = useState("");
   // Work orders closed by a tap on their heading; those with everything in
   // hand, and the scope's work orders with nothing listed, fold at the end.
@@ -167,6 +252,10 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   // The work order an item is being added to, right under it.
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [stepping, setStepping] = useState<string | null>(null);
+  // Only the layout in use builds its lines, the table or the cards. Both
+  // used to be built and one hidden by CSS: twice the lines, two of each
+  // line's id, and two of an opened line's form.
+  const wide = useMediaQuery(WIDE);
   // One "now" per load, so ages and lateness agree across the page.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const now = useMemo(() => Date.now(), [rows]);
@@ -194,18 +283,27 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const toldQueue = React.useRef<Told[]>([]);
   const toldTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (toldTimer.current) clearTimeout(toldTimer.current); }, []);
-  const saved = (s: SavedMaterial & { told?: Told | null }) => {
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const saved = ({ telling, ...s }: SavedMaterial & { telling?: Promise<Told | null> }) => {
     if (s.heldBack.some((h) => h === "crewOwner" || h === "used")) setHeldBack(true);
     if (s.heldBack.some((h) => h === "size" || h === "lineNo" || h === "corrections")) setBomHeld(true);
     if (s.heldBack.includes("verifyBy")) setVerifyHeld(true);
-    if (!s.told) return;
-    toldQueue.current.push(s.told);
-    if (toldTimer.current) clearTimeout(toldTimer.current);
-    toldTimer.current = setTimeout(() => {
-      const w = toldWords(toldQueue.current);
-      toldQueue.current = [];
-      if (w) showToast({ type: w.tone, title: w.title, message: w.message, duration: w.tone === "warning" ? 10_000 : 5_000 });
-    }, 700);
+    // The saved line shows at once, from what the save answered: the list
+    // is read again a moment later by the change listener, once.
+    setRows((o) => (o ? (o.some((x) => x.id === s.id) ? o.map((x) => (x.id === s.id ? s : x)) : [...o, s]) : o));
+    // Who was told is said when that's known; the save doesn't wait on it.
+    void telling?.then((told) => {
+      if (!told || !alive.current) return;
+      toldQueue.current.push(told);
+      if (toldTimer.current) clearTimeout(toldTimer.current);
+      toldTimer.current = setTimeout(() => {
+        const w = toldWords(toldQueue.current);
+        toldQueue.current = [];
+        if (sheetOpen.current) setSheetTold(w);
+        else if (w) toldToast(showToast, w);
+      }, 700);
+    });
   };
 
   const scoped = useMemo(() => (rows ?? []).filter((r) => !phaseId || r.phaseId === phaseId), [rows, phaseId]);
@@ -225,7 +323,11 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   // Each work order's package (it stays with its package when the list changes).
   const pkgOf = useMemo(() => packageKeyOf(scopeItems, built), [scopeItems, built]);
   const scopeByWo = useMemo(() => new Map(scopeItems.filter((x) => !isTypedItem(x.wo)).map((x) => [woKey(x.wo), x] as const)), [scopeItems]);
-  const query = q.trim().toLowerCase();
+  // The list follows the Find box a beat behind: a letter shows in the box
+  // at once, and the lines are matched after, in a pass the next letter
+  // can interrupt.
+  const dq = useDeferredValue(q);
+  const query = dq.trim().toLowerCase();
   // What shows of each work order: its lines under the tab picked, and
   // those the search finds (all of them when the work order itself matches).
   const shown = useMemo(() => {
@@ -247,63 +349,88 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   }, [groups, scopeByWo, query, filter, now]);
   const { people, known } = usePeople(projectId, orgId);
   // A notice about one line opens on it (?line=<id>): scrolled to, opened
-  // for someone who can change it, and lit for a moment.
+  // for someone who can change it, and lit for a moment. Read from the
+  // address as it changes, so a second notice works while this tab is open.
+  const asked = useSearchParams();
+  const askedLine = asked.get("line"), askedWo = asked.get("wo");
   const [lit, setLit] = useState<string | null>(null);
   const [wantLine, setWantLine] = useState<string | null>(null);
-  useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get("line");
-    if (id) setWantLine(id);
-  }, []);
+  useEffect(() => { if (askedLine) setWantLine(askedLine); }, [askedLine]);
+  // Lines asked for that weren't on the list on screen, being read for once more.
+  const reread = useRef(new Set<string>());
   useEffect(() => {
     if (!wantLine || !rows) return;
-    const hit = rows.find((r) => r.id === wantLine);
+    const found = findAskedLine(rows, wantLine);
     setWantLine(null);
-    if (!hit) return;
-    setFilter("all"); setQ("");
-    setShut((o) => { const n = new Set(o); n.delete(woKey(hit.workOrder)); return n; });
+    dropFromAddress("line");
+    if (!found) {
+      // The list on screen may be older than the line (added on another
+      // computer since it was read): read it once more before saying the
+      // line is gone.
+      const id = wantLine;
+      if (!reread.current.has(id)) {
+        reread.current.add(id);
+        loadedAt.current = Date.now();
+        listMaterials(projectId).then(
+          (r) => { if (!alive.current) return; setRows(r.rows); setCrewColumn(r.crewColumn); setWantLine(id); },
+          () => { reread.current.delete(id); if (alive.current) showToast({ type: "info", title: "That line couldn't be opened", message: "Check the connection, then open the notice again." }); },
+        );
+        return;
+      }
+      reread.current.delete(id);
+      showToast({ type: "info", title: "That line isn't on this list any more", message: "It may have been removed since the notice." });
+      return;
+    }
+    reread.current.delete(wantLine);
+    // Everything that could hide the line steps aside: the search, the
+    // filter, the phase, a folded work order, the "everything in hand" fold.
+    const { line: hit, key: k, inHand } = found;
+    setFilter("all"); setQ(""); setPhaseId(null);
+    setShut((o) => { const n = new Set(o); n.delete(k); return n; });
+    if (inHand) setShowInHand(true);
     if (canManage) setOpenId(hit.id);
     setLit(hit.id);
-    const t1 = setTimeout(() => document.getElementById(`mat-line-${hit.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 150);
-    const t2 = setTimeout(() => setLit(null), 2_500);
-    return () => { clearTimeout(t1); clearTimeout(t2); };
-  }, [wantLine, rows, canManage]);
+  }, [wantLine, rows, canManage, showToast, projectId]);
+  // The scroll and the fade live in their own effect: in the one above,
+  // clearing the ask ran its cleanup and stopped both before they fired.
+  useEffect(() => {
+    if (!lit) return;
+    const stop = scrollWhenDrawn(() => [...document.querySelectorAll<HTMLElement>(`[id="mat-line-${CSS.escape(lit)}"]`)], "center");
+    const t = setTimeout(() => setLit(null), 2_500);
+    return () => { stop(); clearTimeout(t); };
+  }, [lit]);
   // From a package ("On the Materials tab", ?wo=<number>): that work order
   // opened, scrolled to and lit; with nothing listed yet, its add row open.
   const [litWo, setLitWo] = useState<string | null>(null);
   const [wantWo, setWantWo] = useState<string | null>(null);
-  useEffect(() => {
-    const wo = new URLSearchParams(window.location.search).get("wo");
-    if (wo) setWantWo(wo);
-  }, []);
+  useEffect(() => { if (askedWo) setWantWo(askedWo); }, [askedWo]);
   useEffect(() => {
     if (!wantWo || !rows) return;
     const k = woKey(wantWo);
-    const g = groups.find((x) => x.key === k);
+    // From every line, not the groups on screen: with a phase picked those
+    // leave out the work orders of the other phases.
+    const g = rows.some((r) => woKey(r.workOrder) === k);
     const onScope = scopeItems.some((x) => woKey(x.wo) === k);
     if (!g && !onScope && !scopeItems.length) return; // the scope may still be on its way
     setWantWo(null);
-    try {
-      const u = new URL(window.location.href);
-      u.searchParams.delete("wo");
-      window.history.replaceState(window.history.state, "", u.href);
-    } catch { /* a convenience */ }
+    dropFromAddress("wo");
     if (!g && !onScope) return;
     setFilter("all"); setQ(""); setPhaseId(null);
     if (g) {
       setShut((o) => { const n = new Set(o); n.delete(k); return n; });
-      if (g.allInHand) setShowInHand(true);
+      if (allInHandOn(rows, k)) setShowInHand(true);
     } else {
       setShowNone(true);
       if (canManage) setAddingTo(k);
     }
     setLitWo(k);
-    const t1 = setTimeout(() => {
-      const el = [...document.querySelectorAll<HTMLElement>(`[data-wo="${CSS.escape(k)}"]`)].find((x) => x.offsetParent !== null);
-      el?.scrollIntoView({ block: "start", behavior: "smooth" });
-    }, 200);
-    const t2 = setTimeout(() => setLitWo(null), 2_500);
-    return () => { clearTimeout(t1); clearTimeout(t2); };
-  }, [wantWo, rows, groups, scopeItems, canManage]);
+  }, [wantWo, rows, scopeItems, canManage]);
+  useEffect(() => {
+    if (!litWo) return;
+    const stop = scrollWhenDrawn(() => [...document.querySelectorAll<HTMLElement>(`[data-wo="${CSS.escape(litWo)}"]`)], "start");
+    const t = setTimeout(() => setLitWo(null), 2_500);
+    return () => { stop(); clearTimeout(t); };
+  }, [litWo]);
   const owners = useMemo(() => [...new Set([...people, ...(rows ?? []).flatMap((r) => [r.owner.trim(), r.crewOwner.trim()]).filter(Boolean)])].sort((a, b) => a.localeCompare(b)), [rows, people]);
   // The work orders a line can go on: the scope's (by number, with what each
   // is), then any on the schedule the scope doesn't have.
@@ -322,9 +449,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const [verifyHeld, setVerifyHeld] = useState(false);
 
   // ── Adding, like a spreadsheet ──
-  const addOne = async (l: NewLine) => {
-    saved(await saveAndTell({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(l.workOrder) ?? phaseId), kind, item: l.item, qty: l.qty, workOrder: l.workOrder, needBy: l.needBy } }));
-  };
+  const pastedFields = (l: NewLine): MaterialFields => ({ ...blankMaterial(phaseOf(l.workOrder) ?? phaseId), kind, item: l.item, qty: l.qty, workOrder: l.workOrder, needBy: l.needBy });
   const onAdd = async (v: Record<string, string>): Promise<string | undefined> => {
     const needBy = v.needBy ? parseDay(v.needBy, todayDay()) : null;
     if (v.needBy && !needBy) return `Pick the ${needWordOf(kind).toLowerCase()} on the calendar.`;
@@ -337,16 +462,19 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
         needBy, verifyBy, owner: v.owner ?? "", crewOwner: v.crewOwner ?? "",
       } }));
     } catch (e) { return sayError(e); }
-    load();
     return undefined;
   };
-  const onPasteRows = async (cells: string[][]): Promise<AddResult> => {
+  const onPasteRows = async (cells: string[][], progress?: (text: string) => void): Promise<AddResult> => {
     const { lines, header, noItem, badDates } = pastedLines(cells, todayDay());
     if (!lines.length) return "Nothing added: the item goes in the first column, and it was empty.";
+    // One save for the lot (lib/materials saveMaterials): all the lines or none.
+    progress?.(`Adding ${lines.length} line${lines.length === 1 ? "" : "s"}`);
     let added = 0;
-    try { for (const l of lines) { await addOne(l); added++; } }
-    catch (e) { load(); return `Added ${added} of ${lines.length} lines. The rest weren't added: ${sayError(e)}`; }
-    load();
+    try {
+      const done = await saveAndTellMany({ orgId, projectId, actor: me, lines: lines.map(pastedFields) });
+      done.forEach(saved);
+      added = done.length;
+    } catch (e) { return lines.length === 1 ? `The line wasn't added: ${sayError(e)}` : `None of the ${lines.length} lines were added: ${sayError(e)}`; }
     if (!header && !noItem && !badDates.length) return undefined; // the row says "Added n lines."
     const say = [`Added ${added} line${added === 1 ? "" : "s"}${header ? " and skipped the header row" : ""}.`];
     if (noItem) say.push(`Left out ${noItem} row${noItem === 1 ? "" : "s"} with no item.`);
@@ -357,7 +485,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   // ── One tap on a line: received to checked, checked to used ──
   const step = async (r: Material, to: MaterialStatus) => {
     setStepping(r.id); setLineErr(null);
-    try { saved(await saveAndTell({ id: r.id, orgId, projectId, fields: { ...r, status: to }, was: r, actor: me })); load(); }
+    try { saved(await saveAndTell({ id: r.id, orgId, projectId, fields: { ...r, status: to }, was: r, actor: me })); }
     catch (e) { setLineErr({ id: r.id, text: sayError(e) }); }
     finally { setStepping(null); }
   };
@@ -421,7 +549,9 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   const phaseName = (id: string | null) => (phases.length > 1 && id ? phases.find((p) => p.id === id)?.name ?? null : null);
   const stepButton = (r: Material) => {
     const to = nextStatus(r);
-    if (!canManage || !to) return null;
+    // Not on the line whose form is open: the form has the Status box, and a
+    // step taken under it was undone by the form's Save.
+    if (!canManage || !to || openId === r.id) return null;
     const needCrew = to === "used" && !r.crewOwner.trim();
     return (
       <button type="button" disabled={stepping === r.id}
@@ -435,7 +565,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={woValues} owners={owners} known={known} phaseOf={phaseOf}
       noCrewColumn={crewColumn === false}
       onClose={() => setOpenId(null)}
-      onSaved={(s) => { saved(s); setOpenId(null); load(); }}
+      onSaved={(s) => { saved(s); setOpenId(null); }}
       onRemoved={() => { setOpenId(null); load(); }} />
   );
   const lineNote = (r: Material) => lineErr?.id === r.id
@@ -541,28 +671,50 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     </button>
   );
 
-  // The add row's boxes: stacked on a phone, side by side from a small
-  // tablet up (even widths), item widest from md up.
+  // The Add a line sheet's boxes. The sheet lays them out two across
+  // (InlineAddRow), so none carries a width. Size and quantity hold a few
+  // characters and share a row on a phone (`half`); the phase, the
+  // verify-by date and the two owners are seldom set while adding and fold
+  // behind "More details" (`more`).
   // What a line needs, picked rather than typed where it can be: the work
   // order and owners from lists, dates on the calendar, the phase from the
   // work order unless picked.
   const pick = (none: string, xs: Array<{ value: string; label: string }>) => [{ value: "", label: none }, ...xs];
   const addFields: AddField[] = [
-    { key: "item", label: "Item", required: true, width: "w-full sm:min-w-0 md:flex-1 md:min-w-[14rem]" },
-    { key: "spec", label: kind === "material" ? "Spec" : "What to do", placeholder: kind === "material" ? "Size, rating, material" : "Repair, test, calibrate", width: "w-full sm:min-w-0 md:w-56 md:shrink-0" },
-    ...(kind === "material" ? [{ key: "size", label: "Size", placeholder: "2\"", width: "w-full sm:min-w-0 md:w-32 md:shrink-0" } as AddField] : []),
-    { key: "qty", label: "Qty", placeholder: "Qty", width: "w-full sm:min-w-0 md:w-20 md:shrink-0" },
+    { key: "item", label: "Item", required: true },
+    { key: "spec", label: kind === "material" ? "Spec" : "What to do", placeholder: kind === "material" ? "Size, rating, material" : "Repair, test, calibrate" },
+    ...(kind === "material" ? [{ key: "size", label: "Size", placeholder: "2\"", half: true } as AddField] : []),
+    // With no size box beside it (an off-site repair) quantity takes the row.
+    { key: "qty", label: "Qty", placeholder: "Qty", half: kind === "material" },
     woChoices.length
-      ? { key: "workOrder", label: "Work order", type: "select", options: pick("None", woChoices), width: "w-full sm:min-w-0 md:w-56 md:shrink-0" }
-      : { key: "workOrder", label: "Work order", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
-    ...(phases.length ? [{ key: "phase", label: "Phase", type: "select" as const, options: pick("From the work order", phases.map((p) => ({ value: p.id, label: p.name }))), width: "w-full sm:min-w-0 md:w-44 md:shrink-0" }] : []),
-    { key: "needBy", label: needWordOf(kind), type: "date", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
-    { key: "verifyBy", label: "Verify by", type: "date", width: "w-full sm:min-w-0 md:w-40 md:shrink-0" },
+      ? { key: "workOrder", label: "Work order", type: "select", options: pick("None", woChoices) }
+      : { key: "workOrder", label: "Work order" },
+    ...(phases.length ? [{ key: "phase", label: "Phase", type: "select" as const, options: pick("From the work order", phases.map((p) => ({ value: p.id, label: p.name }))), more: true }] : []),
+    { key: "needBy", label: needWordOf(kind), type: "date" },
+    { key: "verifyBy", label: "Verify by", type: "date", more: true },
     // From the project's people; with none listed yet, a name is typed.
     ...(["owner", "crewOwner"] as const).map((k): AddField => (owners.length
-      ? { key: k, label: k === "owner" ? "Warehouse owner" : "Crew owner", type: "select", options: pick("Not set", owners.map((o) => ({ value: o, label: o }))), width: "w-full sm:min-w-0 md:w-48 md:shrink-0" }
-      : { key: k, label: k === "owner" ? "Warehouse owner" : "Crew owner", placeholder: "Name", width: "w-full sm:min-w-0 md:w-48 md:shrink-0" })),
+      ? { key: k, label: k === "owner" ? "Warehouse owner" : "Crew owner", type: "select", options: pick("Not set", owners.map((o) => ({ value: o, label: o }))), more: true }
+      : { key: k, label: k === "owner" ? "Warehouse owner" : "Crew owner", placeholder: "Name", more: true })),
   ];
+
+  // Who was told, said inside the open sheet (see sheetTold). Notices that
+  // didn't go out can be sent again from here; what that did is said in the
+  // sheet while it is open, else on a toast.
+  const sheetAgain = sheetTold?.again;
+  const sendSheetAgain = async (again: () => Promise<Told[]>) => {
+    setSheetTold(null);
+    const w = toldWords(await again());
+    if (!alive.current) return;
+    if (!sheetOpen.current) { if (w) toldToast(showToast, w); return; }
+    setSheetTold(w ?? { tone: "success" as const, title: "Nobody to tell", message: "This change has nobody to tell now." });
+  };
+  const toldLine = sheetTold && (
+    <p role="status" className={`text-body ${sheetTold.tone === "warning" ? "font-medium text-[var(--state-held-text)]" : "text-[var(--state-released-text)]"}`}>
+      <b className="font-semibold">{sheetTold.title}.</b> {sheetTold.message}{" "}
+      {sheetAgain && <button type="button" onClick={() => { void sendSheetAgain(sheetAgain); }} className={link}>Send again</button>}
+    </p>
+  );
 
   return (
     <div data-materials-register>
@@ -626,7 +778,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
 
       {rows.length > 0 && !shown.length && (
         <p className="px-4 sm:px-5 py-3 border-t border-[var(--color-border)] text-reading text-[var(--color-text-muted)]">
-          {query ? <>Nothing matches &ldquo;{q.trim()}&rdquo;{filter !== "all" ? " under this tab" : ""}.</> : filter === "late" ? "No delinquent material." : filter === "missing" ? "No line is missing information." : "Nothing here."}{" "}
+          {query ? <>Nothing matches &ldquo;{dq.trim()}&rdquo;{filter !== "all" ? " under this tab" : ""}.</> : filter === "late" ? "No delinquent material." : filter === "missing" ? "No line is missing information." : "Nothing here."}{" "}
           <button type="button" onClick={clear} className={link}>Show every work order</button>
         </p>
       )}
@@ -636,7 +788,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
         <div className="hidden lg:block overflow-x-auto border-t border-[var(--color-border)]">
           <table className="w-full text-body border-collapse">
             <thead><tr>{COLS.map((h, i) => <th key={h} scope="col" className={`text-left ${i === 0 ? "pl-5 pr-2" : "px-3"} py-2 text-caption font-medium text-[var(--color-text-muted)] border-b border-[var(--color-border)] whitespace-nowrap`}>{h}</th>)}</tr></thead>
-            {listedWos.map(({ g, lines }) => (
+            {wide && listedWos.map(({ g, lines }) => (
               <tbody key={g.key || "none"} aria-label={g.key ? `Work order ${g.wo}` : "No work order"}>
                 <tr><th colSpan={COLS.length} scope="rowgroup" className="p-0 text-left font-normal border-b border-[var(--color-border)]">{woHead(g)}</th></tr>
                 {!(shut.has(g.key) && !narrowed) && lines.map(lineRow)}
@@ -648,7 +800,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
 
         {/* Phones and tablets: each work order, its items as cards. */}
         <div className="lg:hidden border-t border-[var(--color-border)]">
-          {listedWos.map(({ g, lines }) => (
+          {!wide && listedWos.map(({ g, lines }) => (
             <section key={g.key || "none"} aria-label={g.key ? `Work order ${g.wo}` : "No work order"} className="border-b border-[var(--color-border)]">
               {woHead(g)}
               {!(shut.has(g.key) && !narrowed) && <ul className="divide-y divide-[var(--color-border)]">{lines.map(lineCard)}</ul>}
@@ -703,27 +855,34 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
           <Button variant="ghost" onClick={() => setSheet("bom")}>Bill of materials</Button>
         </div>
       )}
-      <FormSheet open={sheet === "add"} onClose={() => setSheet(null)} size="xl" icon={Plus} title="Add a line to any work order"
-        subtitle="Enter adds it. Rows copied from Excel are added all at once.">
+      <FormSheet open={sheet === "add"} onClose={() => setSheet(null)} size="xl" icon={Plus} title="Add a line">
         <KindSwitch value={kind} onChange={setKind} />
         <InlineAddRow wrap ownRow fields={addFields} onAdd={onAdd} onPasteRows={onPasteRows} what="line" draftKey={`materials-add:${projectId}`}
           addLabel={(v) => (v.workOrder ? `Add to WO ${v.workOrder}` : "Add to the register (no work order yet)")} />
+        {toldLine}
         <p className="text-caption text-[var(--color-text-muted)]">
-          Verify by: when it is to be in hand and checked. Left blank, it is the need-by date less {VERIFY_LEAD_DAYS} days, a default until your turnaround book&apos;s number is in. The warehouse owner is reminded 3 days before it, on the day, and weekly while it&apos;s late; the line&apos;s people hear when it&apos;s ordered, delivered or checked.
+          Verify by left blank is {VERIFY_LEAD_DAYS} days before the need-by date.
         </p>
       </FormSheet>
       <FormSheet open={sheet === "bom"} onClose={() => setSheet(null)} size="lg" icon={Package} title="Bill of materials"
         subtitle="Read a filled one into the register, or set up the sheet every package prints.">
-        <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan) => {
-          for (const a of plan.add) {
-            const no = Number.parseInt(a.row.no, 10);
-            saved(await saveAndTell({ orgId, projectId, actor: me, fields: { ...blankMaterial(phaseOf(wo) ?? phaseId), kind: "material", item: a.item, spec: a.spec, size: a.row.size, qty: a.row.qty, lineNo: Number.isFinite(no) ? no : null, workOrder: wo } }));
+        <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan, progress) => {
+          // The new lines in one save, all or none; then the changed ones, counted as they go.
+          if (plan.add.length) {
+            progress(`Adding ${plan.add.length} line${plan.add.length === 1 ? "" : "s"}`);
+            const added = await saveAndTellMany({ orgId, projectId, actor: me, lines: plan.add.map((a): MaterialFields => {
+              const no = Number.parseInt(a.row.no, 10);
+              return { ...blankMaterial(phaseOf(wo) ?? phaseId), kind: "material", item: a.item, spec: a.spec, size: a.row.size, qty: a.row.qty, lineNo: Number.isFinite(no) ? no : null, workOrder: wo };
+            }) });
+            added.forEach(saved);
           }
+          let n = 0;
           for (const c of plan.change) {
+            progress(`Updating ${++n} of ${plan.change.length}`);
             saved(await saveAndTell({ id: c.line.id, orgId, projectId, actor: me, was: c.line, fields: { ...c.line, ...(c.qty !== undefined ? { qty: c.qty } : {}), ...(c.lineNo !== undefined ? { lineNo: c.lineNo } : {}) } }));
           }
-          load();
         }} />
+        {toldLine}
         {canEditKit && <BomOnPackages orgId={orgId} projectId={projectId} projectName={projectName} actorEmail={actor.email ?? undefined} />}
       </FormSheet>
     </Card>
@@ -757,20 +916,29 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
   noCrewColumn: boolean;
   onClose: () => void; onSaved: (s: SavedMaterial) => void; onRemoved: () => void;
 }) {
+  // The line as it was when this form opened. The line can change under an
+  // open form (a one-tap step, someone else's save, a reload): Save sends
+  // only what was changed here, over the line as it is now.
+  const [base] = useState<Material>(row);
   const [f, setF] = useState<MaterialFields>(() => ({ ...row }));
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const set = (patch: Partial<MaterialFields>) => { setF((o) => ({ ...o, ...patch })); setErr(null); };
+  // Something was typed: a tap outside the phone sheet no longer closes it.
+  const [touched, setTouched] = useState(false);
+  const set = (patch: Partial<MaterialFields>) => { setF((o) => ({ ...o, ...patch })); setErr(null); setTouched(true); };
   const incomplete = specIncomplete(f);
   const id = React.useId();
   const listWo = `${id}-wo`, listOwners = `${id}-owners`;
+  // Save sits outside the form on a phone (the sheet's footer): it names the form.
+  const formId = `${id}-form`;
+  const phone = useMediaQuery(PHONE);
 
   // What was ordered was wrong: a change to an ordered line's item, spec,
   // size, quantity or supplier is asked about and logged as a correction
   // (before and after, whose miss, days and cost), counted at the end of the job.
-  const ordered = (["ordered", "at_vendor", "received", "checked", "used", "short"] as MaterialStatus[]).includes(row.status);
+  const ordered = (["ordered", "at_vendor", "received", "checked", "used", "short"] as MaterialStatus[]).includes(base.status);
   const KEYS = ["item", "spec", "size", "qty", "vendor"] as const;
-  const changed = KEYS.filter((k) => (f[k] ?? "").trim() !== (row[k] ?? "").trim());
+  const changed = KEYS.filter((k) => (f[k] ?? "").trim() !== (base[k] ?? "").trim());
   const guessKind = (): CorrectionKind => changed.includes("size") ? "wrong_size" : changed.includes("qty") ? "wrong_qty" : changed.includes("spec") ? "wrong_spec" : changed.includes("item") ? "wrong_item" : "other";
   const [corr, setCorr] = useState<{ log: boolean; kind: CorrectionKind | null; cause: CorrectionCause | ""; days: string; cost: string; note: string; reported: boolean } | null>(null);
   const asking = ordered && (changed.length > 0 || !!corr?.reported);
@@ -778,7 +946,7 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
   const setC = (patch: Partial<typeof c>) => setCorr({ ...c, ...patch });
   const save = async () => {
     if (!f.item.trim()) { setErr("Name the item."); return; }
-    let fields = f;
+    let fields: MaterialFields = { ...row, ...changedSince(base, f) };
     if (asking && c.log) {
       if (!c.cause) { setErr("Say whose miss it was, so it counts right at the end of the job."); return; }
       const pick = (m: MaterialFields): CorrectedFields => Object.fromEntries(changed.map((k) => [k, m[k]])) as CorrectedFields;
@@ -787,7 +955,7 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
         id: newCorrectionId(), at: new Date().toISOString(), by: actor.name,
         kind: c.kind ?? guessKind(), cause: c.cause, before: pick(row), after: pick(f), daysLost: num(c.days), cost: num(c.cost), note: c.note.trim(),
       };
-      fields = { ...f, corrections: [...(row.corrections ?? []), entry] };
+      fields = { ...fields, corrections: [...(row.corrections ?? []), entry] };
     }
     setBusy("save"); setErr(null);
     try { onSaved(await saveAndTell({ id: row.id, orgId, projectId, fields, was: row, actor })); }
@@ -827,21 +995,24 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
     const to = owner && (known.size === 0 || known.has(owner.toLowerCase()))
       ? (mine(owner) ? "you" : owner)
       : owner ? `${adder}, as nobody here goes by "${owner}"` : `${adder}, as no warehouse owner is named`;
-    const dw = (x: string) => new Date(`${x}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
     const n = daysBetween(today, d);
     if (n < 0) return `It's late: reminders go to ${to} each week until it's checked.`;
     const days = reminderDays(d, today);
-    const when = [days.before ? dw(days.before) : null, n === 0 ? "today" : dw(days.on)].filter(Boolean).join(" and ");
-    return `Reminders go to ${to} on ${when}, then weekly from ${dw(days.after)} until it's checked. The line's people hear when it's ordered, delivered or checked.`;
+    const when = [days.before ? dayWord(days.before) : null, n === 0 ? "today" : dayWord(days.on)].filter(Boolean).join(" and ");
+    return `Reminders go to ${to} on ${when}, then weekly from ${dayWord(days.after)} until it's checked. The line's people hear when it's ordered, received or checked.`;
   })();
   const folded = [f.question, f.answer, f.note].filter((x) => x.trim()).length;
   const changedAt = Number.isFinite(row.updatedAt) ? new Date(row.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : null;
 
-  return (
-    <form onSubmit={(e) => { e.preventDefault(); void save(); }} className="px-4 sm:px-5 py-4 space-y-5 bg-[var(--color-surface-2)] text-body text-[var(--color-text)]" aria-label={`Change ${row.item}`}>
+  // The form in parts. On a desk they stand in place, in the order below.
+  // On a phone the form is a bottom sheet (the shared Modal): it leads with
+  // what changes most (status, quantity, dates), and Remove, Cancel and
+  // Save stay in its footer, in reach however far the fields are scrolled.
+  const head = (
+    <>
       <div className="grid gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         {text("item", "Item")}
-        {text("qty", "Quantity")}
+        {!phone && text("qty", "Quantity")}
         {f.kind === "material" && text("size", "Size")}
         {f.kind === "material" && (
           <label className="block min-w-0"><span className={lab}>No. on the bill of materials</span>
@@ -876,15 +1047,18 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
         </div>
         {noCrewColumn && <p className="text-body text-[var(--state-held-text)]">{UPDATE_LINE}</p>}
       </fieldset>
-
+    </>
+  );
+  const statusBox = (
       <fieldset className="space-y-2">
-        <legend className={`${groupHead} mb-2`}>Status and dates</legend>
+        <legend className={`${groupHead} mb-2`}>{phone ? "Status, quantity and dates" : "Status and dates"}</legend>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="block min-w-0"><span className={lab}>Status</span>
             <select value={incomplete && f.status !== "cancelled" ? "to_specify" : f.status} onChange={(e) => set({ status: e.target.value as MaterialStatus })} disabled={busy !== null} className={controlClass}>
               {STATUSES.map((s) => <option key={s} value={s} disabled={!statusAllowed(f, s) || (!incomplete && s === "to_specify")}>{STATUS_WORD[s]}{s === "used" && !f.crewOwner.trim() ? " (name the crew owner first)" : ""}</option>)}
             </select>
           </label>
+          {phone && text("qty", "Quantity")}
           {date("needBy", needWordOf(f.kind))}
           {date("eta", etaWordOf(f.kind))}
         </div>
@@ -897,7 +1071,9 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
           {text("etaNote", "About the date")}
         </div>
       </fieldset>
-
+  );
+  const tail = (
+    <>
       <MoreDetails label="Question and note" filled={folded} total={3}>
         <div className="grid gap-3 sm:grid-cols-2">
           {text("question", "Open question")}
@@ -951,15 +1127,43 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
           </ul>
         </MoreDetails>
       )}
-      {err && <div role="alert" className={`text-body font-medium ${red} flex items-start gap-1.5`}><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{err}</span></div>}
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={busy !== null} onClick={() => void remove()} className={`${btn} mr-auto`}>
-          {busy === "remove" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : <Trash2 aria-hidden className="w-4 h-4" />} <span className={quiet ? "max-[399px]:sr-only" : ""}>{busy === "remove" ? "Removing" : "Remove"}</span>
-        </button>
-        {changedAt && <span className={`basis-full sm:basis-auto order-last sm:order-none text-caption ${muted}`}>Last changed{row.updatedByName ? ` by ${row.updatedByName}` : ""} {changedAt}</span>}
-        <button type="button" disabled={busy !== null} onClick={onClose} className={btn}>Cancel</button>
-        <button type="submit" disabled={busy !== null} className={quiet ? `${btn} font-semibold` : pri}>{busy === "save" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : null} {busy === "save" ? "Saving" : "Save"}</button>
-      </div>
+    </>
+  );
+  // The error stays by the buttons: in the sheet the fields scroll, the footer doesn't.
+  const errNote = err && <div role="alert" className={`w-full text-body font-medium ${red} flex items-start gap-1.5`}><CircleAlert aria-hidden className="w-4 h-4 shrink-0 mt-0.5" /><span>{err}</span></div>;
+  const lastChanged = changedAt ? `Last changed${row.updatedByName ? ` by ${row.updatedByName}` : ""} ${changedAt}` : "";
+  const actions = (
+    <>
+      <button type="button" disabled={busy !== null} onClick={() => void remove()} className={`${btn} mr-auto`}>
+        {busy === "remove" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : <Trash2 aria-hidden className="w-4 h-4" />} <span className={phone ? "max-[359px]:sr-only" : quiet ? "max-[399px]:sr-only" : ""}>{busy === "remove" ? "Removing" : "Remove"}</span>
+      </button>
+      {lastChanged && !phone && <span className={`basis-full sm:basis-auto order-last sm:order-none text-caption ${muted}`}>{lastChanged}</span>}
+      <button type="button" disabled={busy !== null} onClick={onClose} className={btn}>Cancel</button>
+      <button type="submit" form={formId} disabled={busy !== null} className={quiet && !phone ? `${btn} font-semibold` : pri}>{busy === "save" ? <Loader2 aria-hidden className="w-4 h-4 animate-spin" /> : null} {busy === "save" ? "Saving" : "Save"}</button>
+    </>
+  );
+
+  if (phone) return (
+    <Modal onClose={onClose} size="lg" label={`Change ${row.item}`} dismissable={busy === null && !touched && corr === null}>
+      <ModalHeader title="Change a line" subtitle={row.item} onClose={busy === null ? onClose : undefined} />
+      <ModalBody>
+        <form id={formId} onSubmit={(e) => { e.preventDefault(); void save(); }} className="space-y-5 text-body text-[var(--color-text)]" aria-label={`Change ${row.item}`}>
+          {statusBox}
+          {head}
+          {tail}
+          {lastChanged && <p className={`text-caption ${muted}`}>{lastChanged}</p>}
+        </form>
+      </ModalBody>
+      <ModalFooter>{errNote}{actions}</ModalFooter>
+    </Modal>
+  );
+  return (
+    <form id={formId} onSubmit={(e) => { e.preventDefault(); void save(); }} className="px-4 sm:px-5 py-4 space-y-5 bg-[var(--color-surface-2)] text-body text-[var(--color-text)]" aria-label={`Change ${row.item}`}>
+      {head}
+      {statusBox}
+      {tail}
+      {errNote}
+      <div className="flex flex-wrap items-center gap-2">{actions}</div>
     </form>
   );
 }
@@ -989,18 +1193,20 @@ export function BomEditor({ orgId, projectId, wos, phases, actor, lines, onChang
   const [said, setSaid] = useState<string | null>(null);
   const { showToast } = useToast();
   // What a save held back (a database update not applied yet) and who it told.
-  const done = (s: SavedMaterial & { told?: Told | null }) => {
+  const done = (s: SavedMaterial & { telling?: Promise<Told | null> }) => {
     const h: string[] = [];
     if (s.heldBack.some((x) => x === "crewOwner" || x === "used")) h.push(UPDATE_LINE);
     if (s.heldBack.some((x) => x === "size" || x === "lineNo" || x === "corrections")) h.push(BOM_LINE);
     if (s.heldBack.includes("verifyBy")) h.push(VERIFY_LINE);
     if (h.length) setHeld((o) => [...new Set([...o, ...h])]);
-    const w = s.told ? toldWords([s.told]) : null;
-    if (w) showToast({ type: w.tone, title: w.title, message: w.message, duration: w.tone === "warning" ? 10_000 : 5_000 });
+    void s.telling?.then((told) => {
+      const w = told ? toldWords([told]) : null;
+      if (w) toldToast(showToast, w);
+    });
   };
   // With more than one work order on the package, which one it goes on (the first unless picked).
   const fields: AddField[] = wos.length > 1
-    ? [...WO_ADD_FIELDS, { key: "workOrder", label: "Work order", type: "select", options: wos.map((w, i) => ({ value: i ? w : "", label: `WO ${w}` })), width: "w-full sm:min-w-0 md:w-40 md:shrink-0" }]
+    ? [...WO_ADD_FIELDS, { key: "workOrder", label: "Work order", type: "select", options: wos.map((w, i) => ({ value: i ? w : "", label: `WO ${w}` })), width: "w-full sm:w-40 sm:shrink-0" }]
     : WO_ADD_FIELDS;
   const onAdd = async (v: Record<string, string>): Promise<AddResult> => {
     const needBy = v.needBy ? parseDay(v.needBy, todayDay()) : null;
@@ -1021,8 +1227,10 @@ export function BomEditor({ orgId, projectId, wos, phases, actor, lines, onChang
 
   return (
     <div className="grid gap-3" data-bom-editor>
+      {/* No card around the list: it stands in the package's own row, so the
+          opened line is the only box (no box in a box). */}
       {lines.length > 0 && (
-        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden">
+        <div>
           <p className={`px-3 pt-2.5 pb-1 text-caption ${muted}`}>{lines.length} line{lines.length === 1 ? "" : "s"}, as the sheet prints them. Press one to change it.</p>
           <ul className="divide-y divide-[var(--color-border)]">
             {lines.map((r, i) => {
@@ -1031,7 +1239,7 @@ export function BomEditor({ orgId, projectId, wos, phases, actor, lines, onChang
               return (
                 <li key={r.id} className={isOpen ? "bg-[var(--color-surface-2)]" : ""}>
                   <button type="button" onClick={() => { setOpenId(isOpen ? null : r.id); setSaid(null); }} aria-expanded={isOpen}
-                    className="ui-press w-full flex items-start gap-2.5 px-3 py-2 min-h-11 text-left hover:bg-[var(--color-surface-2)]">
+                    className="ui-press w-full flex items-start gap-2.5 px-3 py-2 min-h-11 text-left hover:bg-[var(--color-surface)]">
                     <span className={`w-6 shrink-0 pt-0.5 text-caption tabular-nums ${muted}`}>{r.lineNo ?? i + 1}</span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-body font-medium text-[var(--color-text)] break-words">{r.item}</span>
@@ -1074,11 +1282,13 @@ export function BomEditor({ orgId, projectId, wos, phases, actor, lines, onChang
  *  of a hand-filled sheet has nothing typed in it to read. */
 function BomImport({ rows, workOrders, onApply }: {
   rows: Material[]; workOrders: string[];
-  onApply: (wo: string, plan: ReturnType<typeof planImport>) => Promise<void>;
+  onApply: (wo: string, plan: ReturnType<typeof planImport>, progress: (text: string) => void) => Promise<void>;
 }) {
   const [read, setRead] = useState<{ name: string; rows: ReadRow[] } | null>(null);
   const [wo, setWo] = useState("");
   const [busy, setBusy] = useState(false);
+  // What the save is doing now, said on the button ("Adding 12 lines").
+  const [doing, setDoing] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
   const open = async (file: File | undefined) => {
     if (!file) return;
@@ -1096,10 +1306,10 @@ function BomImport({ rows, workOrders, onApply }: {
     if (!plan || !wo.trim()) return;
     setBusy(true);
     try {
-      await onApply(wo.trim(), plan);
+      await onApply(wo.trim(), plan, setDoing);
       setMsg({ bad: false, text: `${read?.name}: ${plan.add.length} line${plan.add.length === 1 ? "" : "s"} added, ${plan.change.length} updated, ${plan.same} already there.` });
       setRead(null);
-    } catch (e) { setMsg({ bad: true, text: sayError(e) }); } finally { setBusy(false); }
+    } catch (e) { setMsg({ bad: true, text: sayError(e) }); } finally { setBusy(false); setDoing(null); }
   };
   return (
     <div className="mt-2 grid gap-2">
@@ -1116,7 +1326,7 @@ function BomImport({ rows, workOrders, onApply }: {
           </label>
           <p className="text-body text-[var(--color-text-muted)]">{plan.add.length} to add{plan.change.length ? `, ${plan.change.length} to update (quantity or line No.)` : ""}{plan.same ? `, ${plan.same} already on the register as they are` : ""}. What&apos;s on the register and not on the sheet stays.</p>
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy || !wo.trim() || (!plan.add.length && !plan.change.length)} onClick={() => void go()} className={pri}>{busy ? "Adding…" : `Add ${plan.add.length}${plan.change.length ? `, update ${plan.change.length}` : ""}`}</button>
+            <button type="button" disabled={busy || !wo.trim() || (!plan.add.length && !plan.change.length)} onClick={() => void go()} className={pri}>{busy ? (doing ?? "Adding…") : `Add ${plan.add.length}${plan.change.length ? `, update ${plan.change.length}` : ""}`}</button>
             <button type="button" disabled={busy} onClick={() => setRead(null)} className={btn}>Cancel</button>
           </div>
         </div>
@@ -1133,6 +1343,20 @@ function BomOnPackages({ orgId, projectId, projectName, actorEmail }: { orgId: s
   const [kit, setKit] = useState<PackageKit | null>(null);
   const [pkgs, setPkgs] = useState<ProjectPackages | null>(null);
   const [open, setOpen] = useState(false);
+  // The kit box's file is fetched at the first tap (see PackageKitDialog at
+  // the top): the button spins from the tap until it is there, so it never
+  // looks dead on a slow signal.
+  const [opening, setOpening] = useState(false);
+  // Said under the button, inside the sheet: a toast would sit under the
+  // sheet (the corner dock is below every dialog).
+  const [kitErr, setKitErr] = useState<string | null>(null);
+  const openKit = () => {
+    setOpening(true);
+    setKitErr(null);
+    void import("@/components/projects/packages/PackageKitDialog")
+      .then(() => setOpen(true), () => setKitErr("The package kit didn't open. Check the connection and try again."))
+      .finally(() => setOpening(false));
+  };
   useEffect(() => {
     let live = true;
     void Promise.all([loadKit(orgId), loadPackages(orgId, projectId).catch(() => null)]).then(([k, p]) => { if (live) { setKit(k); setPkgs(p); } }, () => undefined);
@@ -1150,7 +1374,8 @@ function BomOnPackages({ orgId, projectId, projectName, actorEmail }: { orgId: s
           : without ? `${bom.title} is in the kit; ${without} package${without === 1 ? "" : "s"} on this project ${without === 1 ? "doesn't" : "don't"} have it yet.`
           : `${bom.title}, filled from this register on every package when it's printed.`}
       </p>
-      <button type="button" onClick={() => setOpen(true)} className={btn}>{!bom ? "Add your BOM sheet" : "Package kit"}</button>
+      <Button type="button" variant="secondary" loading={opening} onClick={openKit}>{!bom ? "Add your BOM sheet" : "Package kit"}</Button>
+      {kitErr && <p role="alert" className={`basis-full text-body font-medium ${red}`}>{kitErr}</p>}
       {open && (
         <PackageKitDialog orgId={orgId} kit={kit} actorEmail={actorEmail} projectName={projectName} focus="bom"
           onClose={() => setOpen(false)} onSaved={setKit}

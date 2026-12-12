@@ -24,27 +24,24 @@ import { skillFits } from "@/lib/answerSkillsData";
 import type { AnswerSkill } from "@/lib/answerSkills";
 import type { KnowledgeLibrary, AnswerContext } from "@/lib/knowledge";
 import { ProgressRing } from "@/components/ui/Rings";
+import { Modal, isPhone } from "@/components/ui/Modal";
 import type { ChatScope } from "@/lib/chatClient";
 
-/** The workspace's skills this member can see (built-ins seeded on first use). */
+/** The workspace's skills this member can see (built-ins seeded on first
+ *  use). The list is shared by every piece that asks (lib/answerSkills), so
+ *  a screen with the menu, the hint and the count reads it once. */
 export function useAnswerSkills(orgId: string | null): AnswerSkill[] | null {
-  const [skills, setSkills] = useState<AnswerSkill[] | null>(null);
+  const [got, setGot] = useState<{ org: string; list: AnswerSkill[] } | null>(null);
   useEffect(() => {
     if (!orgId) return;
     let cancelled = false;
-    void (async () => {
-      const m = await import("@/lib/answerSkills");
-      const { supabase } = await import("@/lib/supabase");
-      const { data } = await supabase.auth.getUser();
-      // Seeding the built-ins is background work: a failure only means the
-      // list below shows what's already there.
-      if (data.user) await m.seedBuiltinAnswerSkills(orgId, data.user.id).catch((e: unknown) => console.warn("[skills] seed failed", e));
-      const list = await m.listAnswerSkills(orgId).catch((e: unknown) => { console.warn("[skills] list failed", e); return null; });
-      if (!cancelled) setSkills(list ?? []);
-    })();
+    void import("@/lib/answerSkills")
+      .then((m) => m.answerSkillsShared(orgId))
+      .catch((e: unknown) => { console.warn("[skills] list failed", e); return [] as AnswerSkill[]; })
+      .then((list) => { if (!cancelled) setGot({ org: orgId, list }); });
     return () => { cancelled = true; };
   }, [orgId]);
-  return skills;
+  return got && got.org === orgId ? got.list : null;
 }
 
 /** Ids on for this question: the picked set, else the workspace's enabled. */
@@ -54,10 +51,14 @@ export const skillsOn = (skills: AnswerSkill[] | null, picked: string[] | null) 
 function useOutside(open: boolean, close: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!open) return;
+    // On a phone the menu is the app's sheet, which closes itself (its
+    // backdrop, its handle, Escape).
+    if (!open || isPhone()) return;
     const onDoc = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) close(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); };
   }, [open, close]);
   return ref;
 }
@@ -98,10 +99,11 @@ export function SourcesMenu({ scope, libraryId, libraries, onScopeChange, scopeL
             name is in the menu and under the chat's title. */}
         <Icon className="w-3.5 h-3.5 shrink-0" /> <span className="truncate @max-[22rem]/tools:hidden">{label}</span>
         {webOn && scope === "library" && <Globe className="w-3 h-3 shrink-0" />}
-        <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+        {/* On a narrow row the globe stands in for the arrow, so "web on"
+            costs no width (the row is full at 320 px). */}
+        <ChevronDown className={`w-3 h-3 shrink-0 opacity-70 ${webOn && scope === "library" ? "@max-[22rem]/tools:hidden" : ""}`} />
       </button>
-      {open && (
-        <div className={`absolute left-0 ${down ? "top-10" : "bottom-10"} z-50 w-80 max-w-[90vw] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-1.5`}>
+      <Pop open={open} onClose={() => setOpen(false)} label="Where answers come from" className={`absolute left-0 ${down ? "top-10" : "bottom-10"} z-50 w-80 max-w-[90vw] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-1.5`}>
           <Head>Where answers come from</Head>
           {scopeLocked && <div className="px-2 pb-1 text-body text-[var(--color-text-muted)]">Picking another source starts a new conversation</div>}
           {fixedLibrary ? (
@@ -134,8 +136,7 @@ export function SourcesMenu({ scope, libraryId, libraries, onScopeChange, scopeL
                 onClick={() => { setOpen(false); onScopeChange("internet", libraryId ?? libraries[0]?.id ?? null); }} />
             </>
           )}
-        </div>
-      )}
+      </Pop>
     </div>
   );
 }
@@ -167,8 +168,7 @@ export function AnswerMenu({ answerMode, onAnswerMode, skills, picked, onPick, q
         {/* On a 320 px phone the word goes (the source's name needs the room). */}
         <LayoutList aria-hidden className="w-3.5 h-3.5" /> <span className="max-[359px]:sr-only">{modeLabel}</span><span className="max-sm:hidden @max-[40rem]/tools:hidden"> · {on.length} skill{on.length === 1 ? "" : "s"}</span> <ChevronDown className="w-3 h-3" />
       </button>
-      {open && (
-        <div className={`absolute ${down ? "right-0 top-10" : "left-0 bottom-10"} z-50 w-[22rem] max-w-[90vw] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-1.5 max-h-[70vh] overflow-y-auto`}>
+      <Pop open={open} onClose={() => setOpen(false)} label="How to answer" className={`absolute ${down ? "right-0 top-10" : "left-0 bottom-10"} z-50 w-[22rem] max-w-[90vw] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-1.5 max-h-[70vh] overflow-y-auto`}>
           <Head>Shape of the answer</Head>
           {[{ id: null as AnswerMode | null, label: "Auto", hint: AUTO_MODE_HINT }, ...ANSWER_MODES].map((m) => (
             <button key={m.id ?? "auto"} type="button" role="menuitemradio" aria-checked={answerMode === m.id}
@@ -212,8 +212,7 @@ export function AnswerMenu({ answerMode, onAnswerMode, skills, picked, onPick, q
               </button>
             )}
           </div>
-        </div>
-      )}
+      </Pop>
     </div>
   );
 }
@@ -266,9 +265,7 @@ export function ContextGauge({ context, down }: { context: AnswerContext; down?:
         <ProgressRing value={share} max={1} size={20} stroke={3} color={tone} label={`${pct}% of the context window used`}>{""}</ProgressRing>
         <span className="max-sm:hidden @max-[30rem]/tools:hidden">{pct}%</span>
       </button>
-      {open && (
-        <div role="dialog" aria-label="Context window"
-          className={`absolute right-0 ${down ? "top-10" : "bottom-10"} z-50 w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-3 space-y-2.5`}>
+      <Pop open={open} onClose={() => setOpen(false)} label="Context window" dialog className={`absolute right-0 ${down ? "top-10" : "bottom-10"} z-50 w-[20rem] max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] ui-float ui-float-in p-3 space-y-2.5`}>
           <div className="flex items-baseline justify-between gap-3">
             <span className="text-body font-semibold text-[var(--color-text)]">Context window</span>
             <span className="text-body tabular-nums text-[var(--color-text-muted)]">{kTokens(context.used)} of {kTokens(context.limit)}</span>
@@ -294,9 +291,11 @@ export function ContextGauge({ context, down }: { context: AnswerContext; down?:
           )}
           {context.parts.files > 0 && (
             <p className="text-body leading-relaxed text-[var(--color-text-muted)]">
-              {context.filesWhole
-                ? "Your files went to the AI whole: every page, pictures and tables included."
-                : "Your files were too big to send whole: the AI read every page's words instead."}
+              {context.filesCut
+                ? "Part of a file was left out for length. The answer's \"Read your files\" tag says which part."
+                : context.filesWhole
+                  ? "Your files went to the AI whole: every page, pictures and tables included."
+                  : "Your files went to the AI as words and page pictures, not whole."}
             </p>
           )}
           {share >= 0.6 && (
@@ -304,10 +303,29 @@ export function ContextGauge({ context, down }: { context: AnswerContext; down?:
               Getting full. For a new topic, start a new chat so nothing old crowds out the pages.
             </p>
           )}
-        </div>
-      )}
+      </Pop>
     </div>
   );
+}
+
+/** One of the question box's menus: a popover from its button at the desk;
+ *  on a phone the app's bottom sheet. A popover pinned to its button runs
+ *  off a 320 px screen, and the chat can't scroll sideways to reach it. */
+function Pop({ open, onClose, label, className, dialog = false, children }: {
+  open: boolean; onClose: () => void; label: string; className: string;
+  /** A panel to read (the context window), not a menu of choices. */
+  dialog?: boolean;
+  children: React.ReactNode;
+}) {
+  if (!open) return null;
+  if (isPhone()) {
+    return (
+      <Modal onClose={onClose} size="sm" label={label}>
+        <div className={`overflow-y-auto ${dialog ? "p-4 space-y-2.5" : "p-1.5"}`}>{children}</div>
+      </Modal>
+    );
+  }
+  return <div role={dialog ? "dialog" : undefined} aria-label={dialog ? label : undefined} className={className}>{children}</div>;
 }
 
 function Head({ children }: { children: React.ReactNode }) {

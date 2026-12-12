@@ -1029,7 +1029,7 @@ function AskEntry({ orgId, libraryId, libraryName, readyDocs, docsTotal }: {
           {instructionCount > 0 && (
             <div className="mt-0.5 text-body">
               <Link href="/admin/ai-instructions" className="text-[var(--color-accent-text)] hover:underline underline-offset-2">
-                {instructionCount} standing instruction{instructionCount === 1 ? "" : "s"} apply
+                {instructionCount} AI instruction{instructionCount === 1 ? "" : "s"} appl{instructionCount === 1 ? "ies" : "y"}
               </Link>
             </div>
           )}

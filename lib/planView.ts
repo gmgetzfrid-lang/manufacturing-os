@@ -5,6 +5,8 @@
 // that leads into another (the path's "Approve the packages" goes to the
 // list) asks for that part first, then does its thing once it is drawn.
 
+import { prefersReducedMotion } from "@/lib/viewTransition";
+
 export type PlanPart = "overview" | "scope" | "tasks" | "needs";
 export const PLAN_PARTS: PlanPart[] = ["overview", "scope", "tasks", "needs"];
 export const PLAN_SHOW = "plan:show";
@@ -25,6 +27,13 @@ export function showPlanPart(part: PlanPart, then?: () => void): void {
 export function goToPlanPart(part: PlanPart, id?: string): void {
   showPlanPart(part, () => {
     const el = (id ? document.getElementById(id) : null) ?? document.querySelector<HTMLElement>('[aria-label="Part of the plan shown"]');
-    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    scrollToEl(el);
   });
+}
+
+/** Bring an element into view: a glide, or at once when the person asked
+ *  the system for less motion (the CSS for that covers animations, not a
+ *  scroll started from code). Every jump between Plan parts uses it. */
+export function scrollToEl(el: Element | null | undefined, block: ScrollLogicalPosition = "start"): void {
+  el?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block });
 }

@@ -11,7 +11,7 @@ import React, { useCallback, useEffect, useMemo, useState, useTransition } from 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
-import { naturalCompare } from "@/lib/folderOrder";
+import { compareFolders } from "@/lib/folderOrder";
 import { lastLoaded, keepLoaded } from "@/lib/warmLoads";
 import { useRole } from "@/components/providers/RoleContext";
 import type { AccessControl, LibraryConfig, Role } from "@/types/schema";
@@ -140,18 +140,19 @@ export default function DocumentsHomePage() {
   useEffect(() => {
     if (!activeOrgId || !libIdsKey) return;
     let alive = true;
-    let q = supabase.from("collections").select("id,name,library_id,parent_id,deleted_at,visibility")
+    let q = supabase.from("collections").select("id,name,library_id,parent_id,deleted_at,visibility,sort_order")
       .eq("org_id", activeOrgId).is("parent_id", null);
     if (!controllerHere) q = q.eq("visibility", "normal");
     void q.then(({ data }) => {
       if (!data) return;
-      const m = new Map<string, Array<{ id: string; name: string }>>();
-      for (const r of data as Array<{ id: string; name: string | null; library_id: string; deleted_at?: string | null }>) {
+      const m = new Map<string, Array<{ id: string; name: string; sortOrder?: number | null }>>();
+      for (const r of data as Array<{ id: string; name: string | null; library_id: string; deleted_at?: string | null; sort_order?: number | null }>) {
         if (r.deleted_at) continue;
-        m.set(r.library_id, [...(m.get(r.library_id) ?? []), { id: r.id, name: r.name ?? "Folder" }]);
+        m.set(r.library_id, [...(m.get(r.library_id) ?? []), { id: r.id, name: r.name ?? "Folder", sortOrder: r.sort_order ?? null }]);
       }
-      // Counting order (1, 2, 10), not letter order (1, 10, 2).
-      for (const list of m.values()) list.sort((a, b) => naturalCompare(a.name, b.name));
+      // The library's own order (lib/folderOrder): a place set by hand
+      // first, then counting order (1, 2, 10), not letter order (1, 10, 2).
+      for (const list of m.values()) list.sort(compareFolders);
       keepLoaded(`${keep("folders")}|${libIdsKey}`, m);
       if (!alive) return;
       setTopFolders(m);

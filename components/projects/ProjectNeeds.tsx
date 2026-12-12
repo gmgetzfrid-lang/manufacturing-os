@@ -27,14 +27,14 @@ import { phaseDates, type ProjectPhase } from "@/lib/projectPhases";
 import { cleanOrg, orgStanding, ORG_CHANGED } from "@/lib/eventOrganization";
 import { loadCloseoutSettings, savePssrNeeded, CLOSEOUT_CHANGED, type CloseoutSettings } from "@/lib/closeoutSettings";
 import { listTurnoverItems, seedTurnoverItems, addTurnoverItem, updateTurnoverItem, seedsForJobKind, type TurnoverItem } from "@/lib/turnover";
-import { gatherProjectSnapshot } from "@/lib/projectSnapshot";
+import { sharedSnapshot } from "@/lib/projectSnapshot";
 import type { ProjectStateSnapshot } from "@/lib/projectHealth";
 import { readAfe, loadAfeHistory, type Afe, type AfeRevision } from "@/lib/costRevisions";
 import { listMaterials } from "@/lib/materials";
 import { byWorkOrder } from "@/lib/materialsByWo";
 import { latestStamp, pssrSource, turnoverSource, jobSizeWord, JOB_SIZES, type Source, type Stamp } from "@/lib/requirementSource";
 import { stampsOf, saveJobKind } from "@/lib/projectStamps";
-import { readPssrs, listOk, openCloseoutView, type PssrList } from "@/components/projects/CloseoutTab";
+import { readPssrs, listOk, openCloseoutView, type PssrList } from "@/components/projects/closeOpen";
 import { AfeEditor } from "@/components/projects/cost/CostEdits";
 import { useFindingsReview } from "@/components/projects/Findings";
 import { FINDINGS_SQL } from "@/lib/findings";
@@ -64,12 +64,13 @@ interface Facts {
   materials: { lines: number; wos: number; late: number } | null;
 }
 
-async function readFacts(orgId: string, projectId: string): Promise<Facts> {
+async function readFacts(orgId: string, projectId: string, fresh: boolean): Promise<Facts> {
   const [closeout, items, pssrs, snap, afe, afeHist, raw, setupState, materials] = await Promise.all([
     loadCloseoutSettings(projectId).catch(() => null),
     listTurnoverItems(orgId, projectId).catch(() => null),
     readPssrs(orgId, projectId),
-    gatherProjectSnapshot(orgId, projectId).catch(() => null),
+    // Shared with the Health line under the list (one set of reads for both).
+    sharedSnapshot(orgId, projectId, fresh).catch(() => null),
     readAfe(projectId).catch(() => null),
     loadAfeHistory(projectId).then((h) => h.history).catch(() => [] as AfeRevision[]),
     Promise.resolve(supabase.from("projects").select("shift_times").eq("id", projectId).maybeSingle())
@@ -236,11 +237,14 @@ export default function ProjectNeeds({ orgId, project, jobKind, phases, steps, m
   const [facts, setFacts] = useState<Facts | null>(() => lastLoaded<Facts>(factsKey) ?? null);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
+  // The refresh count it opened with: a later one, or a change on the page,
+  // reads the snapshot again; opening shares the read the Health line makes.
+  const [openedKey] = useState(refreshKey);
   useEffect(() => {
     let live = true;
-    void readFacts(orgId, projectId).then((f) => { if (live) setFacts(f); keepLoaded(factsKey, f); });
+    void readFacts(orgId, projectId, tick > 0 || refreshKey !== openedKey).then((f) => { if (live) setFacts(f); keepLoaded(factsKey, f); });
     return () => { live = false; };
-  }, [orgId, projectId, refreshKey, tick, factsKey]);
+  }, [orgId, projectId, refreshKey, openedKey, tick, factsKey]);
   // A change made anywhere on the page (Close-out's PSSR, Setup, the roles) re-reads.
   useEffect(() => {
     const evs = [CLOSEOUT_CHANGED, SETUP_CLOSED_EVENT, ORG_CHANGED];

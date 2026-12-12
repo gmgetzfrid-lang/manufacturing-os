@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetchAllRows";
+import { forgetLoad, keepLoaded, sharedLoad } from "@/lib/warmLoads";
 import { packagesKey, packageStage, PACKAGES_CHANGED, type ProjectPackages } from "@/lib/woPackagesCore";
 import { groupsWithPackages } from "@/lib/packageSync";
 import { scheduleByWo, type ColumnMap, type ScopeComing, type ScopeWO, type SchedRow, type ScopePackage, type Sheet, type WoOnSchedule } from "@/lib/woIntake";
@@ -53,10 +54,22 @@ async function readSetup(projectId: string): Promise<Record<string, unknown>> {
   return ((data as { setup_state?: Record<string, unknown> | null } | null)?.setup_state ?? {}) as Record<string, unknown>;
 }
 
-/** The project's scope, or null when no list has been imported. */
-export async function loadScope(projectId: string): Promise<ScopeState | null> {
-  const s = (await readSetup(projectId))[KEY] as ScopeState | undefined;
-  return s && Array.isArray(s.items) ? { ...s, coming: s.coming ?? [], imports: s.imports ?? [] } : null;
+/** Where a project's scope and its schedule facts are kept (lib/warmLoads). */
+export const scopeKey = (projectId: string) => `scope:${projectId}`;
+export const scheduleFactsKey = (projectId: string) => `schedule-facts:${projectId}`;
+// The Plan screen's pieces (the page, the path, Unit at a glance) each ask
+// for the same scope and schedule as it opens: one read serves them. Kept
+// short, because two people can edit one project.
+const SHARE_MS = 2_000;
+
+/** The project's scope, or null when no list has been imported. Asks made
+ *  together share one read; `fresh` reads again (before a change is built
+ *  on what it returns). */
+export function loadScope(projectId: string, opts: { fresh?: boolean } = {}): Promise<ScopeState | null> {
+  return sharedLoad<ScopeState | null>(scopeKey(projectId), async () => {
+    const s = (await readSetup(projectId))[KEY] as ScopeState | undefined;
+    return s && Array.isArray(s.items) ? { ...s, coming: s.coming ?? [], imports: s.imports ?? [] } : null;
+  }, { maxAgeMs: SHARE_MS, fresh: opts.fresh });
 }
 
 /** Said on the window when a project's scope is saved, so the page's header
@@ -69,6 +82,10 @@ export async function saveScope(projectId: string, scope: ScopeState): Promise<v
   if (error) throw new Error(`The scope didn't save: ${error.message}`);
   if (!data?.length) throw new Error("The scope didn't save: only the project's owner or an admin can change it.");
   pkgCache.delete(projectId);
+  // The kept copy first: whoever hears SCOPE_CHANGED asks again, and must
+  // get the list just saved, not the one from before.
+  keepLoaded(scopeKey(projectId), scope);
+  void sharedLoad<ScopeState | null>(scopeKey(projectId), () => Promise.resolve(scope), { fresh: true });
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(SCOPE_CHANGED, { detail: projectId }));
 }
 
@@ -156,7 +173,25 @@ const FACT_COLS = "id, name, parent_id, work_order_ref, attributes, status, perc
 
 /** The schedule as the scope needs it: each work order on it and how far
  *  along it is, the crews on it, and whether any contract has been awarded. */
-export async function scheduleFacts(projectId: string): Promise<ScheduleFacts> {
+export function scheduleFacts(projectId: string, opts: { fresh?: boolean } = {}): Promise<ScheduleFacts> {
+  watchSchedule(projectId);
+  return sharedLoad<ScheduleFacts>(scheduleFactsKey(projectId), () => readScheduleFacts(projectId), { maxAgeMs: SHARE_MS, fresh: opts.fresh });
+}
+
+// A schedule import or edit says "schedule:changed" on the window. The
+// facts kept before it are forgotten, so whoever asks next reads the new
+// schedule, not a copy from before the change.
+const factsRead = new Set<string>();
+let watching = false;
+function watchSchedule(projectId: string): void {
+  if (typeof window === "undefined") return;
+  factsRead.add(projectId);
+  if (watching) return;
+  watching = true;
+  window.addEventListener("schedule:changed", () => { for (const id of factsRead) forgetLoad(scheduleFactsKey(id)); });
+}
+
+async function readScheduleFacts(projectId: string): Promise<ScheduleFacts> {
   // Paged: a schedule can have more than a thousand steps.
   const read = (cols: string) => fetchAllRows<FactRow>((from, to) =>
     supabase.from("milestones").select(cols).eq("project_id", projectId).order("id").range(from, to));
@@ -179,3 +214,18 @@ export async function scheduleFacts(projectId: string): Promise<ScheduleFacts> {
 
 /** Asks the schedule tab to open its import (the planning path's Schedule step). */
 export const OPEN_SCHEDULE_IMPORT = "schedule-import:open";
+// The ask is kept until the schedule tab takes it: the tab's code loads when
+// it is first shown (components/projects/tabs), so the event alone can be
+// said with nobody there yet to hear it. It is kept for one project: a
+// schedule tab that mounts for another project drops it.
+let importWanted: string | null = null;
+export function askScheduleImport(projectId: string): void {
+  importWanted = projectId;
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(OPEN_SCHEDULE_IMPORT));
+}
+/** The import asked for on this project before the schedule tab was on the page, once. */
+export function takeScheduleImport(projectId: string): boolean {
+  const was = importWanted === projectId;
+  importWanted = null;
+  return was;
+}

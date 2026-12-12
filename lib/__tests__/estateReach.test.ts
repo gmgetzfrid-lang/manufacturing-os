@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { guessReach, docReach, folderReach, reachSource, rulesOver, rulesFor, suggestTypes, reachFromNode, reachNode, typeFromNode, typeNode, quietReach, gapWhy, dropQuietTies, type ReachWorld } from "@/lib/estate/reach";
+import { guessReach, docReach, folderReach, reachSource, rulesOver, rulesFor, rulesByType, suggestTypes, reachFromNode, reachNode, typeFromNode, typeNode, quietReach, reachSavePlan, settingsAfterPlan, reachSavedLine, type ReachSaveInput, gapWhy, dropQuietTies, liveRules, livePairs, indexRules, type ReachWorld } from "@/lib/estate/reach";
 
 const world = (settings: Record<string, "site" | "compare" | "unit" | "equipment"> = {}): ReachWorld => ({
   libraries: new Map([["ss", "Site Standards"], ["ref", "Reference Materials"], ["dr", "Drawings"], ["eq", "Equipment Files"], ["pr", "Procedures"], ["misc", "Shared"]]),
@@ -56,9 +56,40 @@ describe("rules", () => {
   it("a document carries its section's and library's types", () => {
     expect(rulesOver(world(), rules, { docId: "d1", folderId: "s8a", libraryId: "ss" }).sort()).toEqual(["Exchangers", "Tanks"]);
   });
+  it("an index by type, built once, lists the same", () => {
+    const by = rulesByType(rules);
+    expect(rulesFor(by, "exchangers")).toEqual(rulesFor(rules, "exchangers"));
+    expect(rulesFor(by, " Tanks ")).toEqual(["lib:ss"]);
+    expect(rulesFor(by, "Pumps")).toEqual([]);
+  });
   it("lists what governs a type, the most specific first", () => {
     expect(rulesFor(rules, "exchangers")).toEqual(["doc:asme8", "folder:s8"]);
     expect(rulesFor(rules, "Pumps")).toEqual([]);
+  });
+});
+
+describe("rules and pairs still in force", () => {
+  // Section 8 covers the whole site; another section and one document are
+  // another facility's, for comparison.
+  const w = world({ "folder:s8": "site", "folder:crude": "compare", "doc:t1": "compare" });
+  const reachOf = (s: string) =>
+    s.startsWith("lib:") ? folderReach(w, null, s.slice(4)).reach
+      : s.startsWith("folder:") ? folderReach(w, s.slice(7), "ss").reach
+        : s.startsWith("doc:") ? docReach(w, { id: s.slice(4), libraryId: "dr" }).reach : null;
+  it("a rule counts only while what it hangs on covers the whole site", () => {
+    const rules = [{ subject: "folder:s8", category: "Exchangers" }, { subject: "folder:crude", category: "Exchangers" }, { subject: "lib:ss", category: "Tanks" }, { subject: "doc:t1", category: "Pumps" }];
+    expect(liveRules(rules, reachOf)).toEqual([{ subject: "folder:s8", category: "Exchangers" }, { subject: "lib:ss", category: "Tanks" }]);
+  });
+  it("a pair counts only while the other facility's document is for comparison", () => {
+    const pairs = [{ theirs: "doc:t1", ours: "doc:o1" }, { theirs: "doc:t2", ours: "doc:o2" }];
+    expect(livePairs(pairs, reachOf)).toEqual([{ theirs: "doc:t1", ours: "doc:o1" }]);
+  });
+  it("an index of the rules, built once, reads the same as the list", () => {
+    const rules = [{ subject: "folder:s8", category: "Exchangers" }, { subject: "lib:ss", category: "Tanks" }, { subject: "folder:s8", category: "Coolers" }];
+    const by = indexRules(rules);
+    expect(by.get("folder:s8")).toEqual(["Exchangers", "Coolers"]);
+    const at = { docId: "d1", folderId: "s8a", libraryId: "ss" };
+    expect(rulesOver(w, by, at)).toEqual(rulesOver(w, rules, at));
   });
 });
 
@@ -119,5 +150,66 @@ describe("dropQuietTies", () => {
   it("a unit's or equipment document keeps every tie", () => {
     expect(dropQuietTies(edges, "doc:ep", "unit")).toHaveLength(4);
     expect(dropQuietTies(edges, "doc:ep", "equipment")).toHaveLength(4);
+  });
+});
+
+describe("what one save of the covers sheet writes", () => {
+  // Another facility's document, paired with two of ours.
+  const base: ReachSaveInput = { kind: "document", own: "compare", choice: "compare", above: "unit", ownRules: [], picked: [], ownPairs: ["doc:a", "doc:b"], removed: [], added: [] };
+  it("nothing touched: Save stays off and no pair is taken off", () => {
+    expect(reachSavePlan(base)).toEqual({ reach: false, rules: null, rulesCleared: false, pairsOff: [], pairsOn: [], pairsCleared: false, changed: false });
+  });
+  it("takes off only the pairs a person took off, and adds only the ones added", () => {
+    const plan = reachSavePlan({ ...base, removed: ["doc:b", "doc:never"], added: ["doc:c", "doc:a", "doc:c"] });
+    expect(plan.pairsOff).toEqual(["doc:b"]);
+    expect(plan.pairsOn).toEqual(["doc:c"]);
+    expect(plan.pairsCleared).toBe(false);
+    expect(plan.changed).toBe(true);
+  });
+  it("off For comparison its pairs go, and the line says so", () => {
+    const plan = reachSavePlan({ ...base, choice: "unit" });
+    expect(plan).toMatchObject({ reach: true, pairsOff: ["doc:a", "doc:b"], pairsOn: [], pairsCleared: true, changed: true });
+    expect(reachSavedLine("EP-101", plan, "unit", { off: ["A", "B"], on: [] }))
+      .toBe("EP-101 now covers one unit. Its pairs with our documents were taken off, since it is no longer for comparison.");
+  });
+  it("off Whole site its types go, and the line says so", () => {
+    const plan = reachSavePlan({ kind: "folder", own: "site", choice: "compare", above: "site", ownRules: ["Exchangers"], picked: ["Exchangers"], ownPairs: [], removed: [], added: [] });
+    expect(plan).toMatchObject({ reach: true, rules: [], rulesCleared: true, changed: true });
+    expect(reachSavedLine("Section 8", plan, "compare", { off: [], on: [] }))
+      .toBe("Section 8 is now for comparison only. Its equipment types were taken off, since it no longer covers the whole site.");
+  });
+  it("types left on a section that is no longer site-wide do not light Save by themselves", () => {
+    const plan = reachSavePlan({ kind: "folder", own: null, choice: null, above: "compare", ownRules: ["Exchangers"], picked: ["Exchangers"], ownPairs: [], removed: [], added: [] });
+    expect(plan.changed).toBe(false);
+    expect(plan.rules).toBeNull();
+  });
+  it("ticks are written only while it covers the whole site", () => {
+    const site = reachSavePlan({ kind: "folder", own: null, choice: "site", above: "unit", ownRules: [], picked: ["Exchangers"], ownPairs: [], removed: [], added: [] });
+    expect(site).toMatchObject({ reach: true, rules: ["Exchangers"], rulesCleared: false });
+    expect(reachSavedLine("Section 8", site, "site", { off: [], on: [] })).toBe("Section 8 now covers the whole site and applies to Exchangers.");
+    const unit = reachSavePlan({ kind: "folder", own: null, choice: "unit", above: "site", ownRules: [], picked: ["Exchangers"], ownPairs: [], removed: [], added: [] });
+    expect(unit.rules).toBeNull();
+  });
+  it("says a change of pairs or types alone in plain words", () => {
+    const pairs = reachSavePlan({ ...base, removed: ["doc:b"], added: ["doc:c"] });
+    expect(reachSavedLine("EP-101", pairs, "compare", { off: ["B"], on: ["C"] })).toBe("EP-101 is now compared with C and is no longer compared with B.");
+    const none = reachSavePlan({ kind: "library", own: "site", choice: "site", above: "site", ownRules: ["Pumps"], picked: [], ownPairs: [], removed: [], added: [] });
+    expect(reachSavedLine("Site Standards", none, "site", { off: [], on: [] })).toBe("Site Standards now applies to no equipment type.");
+  });
+  it("gives the settings as they stand after the save", () => {
+    const before = {
+      settings: new Map<string, "site" | "compare" | "unit" | "equipment">([["doc:t", "compare"]]),
+      rules: [{ subject: "doc:t", category: "Pumps" }, { subject: "folder:s8", category: "Exchangers" }],
+      compares: [{ theirs: "doc:t", ours: "doc:a" }, { theirs: "doc:t", ours: "doc:b" }, { theirs: "doc:u", ours: "doc:a" }],
+    };
+    const after = settingsAfterPlan(before, "doc:t", "compare", reachSavePlan({ ...base, removed: ["doc:b"], added: ["doc:c"] }));
+    expect(after.compares).toEqual([{ theirs: "doc:t", ours: "doc:a" }, { theirs: "doc:u", ours: "doc:a" }, { theirs: "doc:t", ours: "doc:c" }]);
+    expect(after.rules).toBe(before.rules);
+    const moved = settingsAfterPlan(before, "doc:t", null, reachSavePlan({ ...base, ownRules: ["Pumps"], picked: ["Pumps"], choice: null }));
+    expect(moved.settings.has("doc:t")).toBe(false);
+    expect(moved.rules).toEqual([{ subject: "folder:s8", category: "Exchangers" }]);
+    expect(moved.compares).toEqual([{ theirs: "doc:u", ours: "doc:a" }]);
+    // The settings it was given are left as they were.
+    expect(before.settings.get("doc:t")).toBe("compare");
   });
 });

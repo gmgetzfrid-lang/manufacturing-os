@@ -154,6 +154,32 @@ describe("the planning path says the next step", () => {
     p = planningPath({ ...done, rfqs: [{ at: "2027-01-02T12:00:00Z", service: "Mech", to: ["Contractor A"] }] }, { wos: r.items.map((x) => x.wo), steps: 10, awarded: 1 });
     expect(p.next).toBe(-1);
   });
+  it("counts the packages themselves once they are read, ahead of the marks on the list", async () => {
+    const { planningPath } = await import("@/lib/planningPath");
+    const { groupsWithPackages } = await import("@/lib/packageSync");
+    const { draftPackage, EMPTY_KIT } = await import("@/lib/woPackagesCore");
+    const r = readScope(approved);
+    const scope = { items: r.items, coming: r.coming, source: { file: "x.xlsx", sheet: r.sheet, headers: r.headers, map: r.map }, imports: [] };
+    // A draft for each of the three groups.
+    const drafts = Object.fromEntries([...groupsWithPackages(r.items)].map(([k, g]) => [k, draftPackage(g, EMPTY_KIT, "2027-01-01T00:00:00Z", k)]));
+    let p = planningPath(scope, null, drafts);
+    expect(p.steps[1].state).toBe("3 of 3 built, 0 approved");
+    expect(p.steps[1].ask).toBe("check and approve the packages");
+    expect(p.steps[p.next].key).toBe("pkg");
+    // Every row marked approved, the packages still drafts: not approved.
+    const marked = { ...scope, items: r.items.map((x) => ({ ...x, drafted: true, approved: true })) };
+    p = planningPath(marked, null, drafts);
+    expect(p.steps[1].state).toBe("3 of 3 built, 0 approved");
+    expect(p.steps[1].done).toBe(false);
+    // The marks alone still count while the packages are not read yet.
+    expect(planningPath(marked, null).steps[1].state).toBe("3 of 3 built, 3 approved");
+    // Every package approved: the step is done and the schedule is next.
+    const ok = Object.fromEntries(Object.entries(drafts).map(([k, v]) => [k, { ...v, status: "approved" as const }]));
+    p = planningPath(scope, null, ok);
+    expect(p.steps[1].state).toBe("3 of 3 built, 3 approved");
+    expect(p.steps[1].done).toBe(true);
+    expect(p.steps[p.next].key).toBe("sched");
+  });
 });
 
 describe("a project with no work order list", () => {

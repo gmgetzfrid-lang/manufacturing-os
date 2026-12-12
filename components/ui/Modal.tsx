@@ -18,8 +18,9 @@
 
 import React from "react";
 import { createPortal } from "react-dom";
-import { useEscapeClose } from "@/hooks/useEscapeClose";
+import { layerMark, nothingAbove, useEscapeClose } from "@/hooks/useEscapeClose";
 import { X } from "lucide-react";
+import { useSheetPull } from "@/hooks/useSheetPull";
 
 // Where the last press landed, so a dialog can grow out of the button that
 // opened it (not fade in from nowhere).
@@ -45,6 +46,10 @@ function triggerPoint(panel: HTMLElement): { x: number; y: number } | null {
 export function isPhone(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(max-width: 639.98px)").matches;
 }
+
+// What Tab can stop on inside a dialog, and what counts as a field to type in.
+const TAB_STOPS = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex], [contenteditable="true"]';
+const FIELDS = 'input:not([type="button"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable="true"]';
 
 const SIZES = {
   sm: "max-w-md",
@@ -93,29 +98,50 @@ export function Modal({
     el.style.transformOrigin = `${Math.round(p.x - r.left)}px ${Math.round(p.y - r.top)}px`;
   }, []);
 
-  // Pull the handle down to close the sheet (phone). It follows the finger;
-  // let go past a third of the way and it closes, else it springs back.
-  const pull = React.useRef<{ y: number; id: number } | null>(null);
-  const onPullDown = (e: React.PointerEvent) => {
-    if (!dismissable) return;
-    pull.current = { y: e.clientY, id: e.pointerId };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-  const onPullMove = (e: React.PointerEvent) => {
-    const p = pull.current, el = panel.current;
-    if (!p || !el || p.id !== e.pointerId) return;
-    el.style.transition = "none";
-    el.style.transform = `translateY(${Math.max(0, e.clientY - p.y)}px)`;
-  };
-  const onPullEnd = (e: React.PointerEvent) => {
-    const p = pull.current, el = panel.current;
-    pull.current = null;
-    if (!p || !el) return;
-    const dy = Math.max(0, e.clientY - p.y);
-    el.style.transition = "transform 180ms var(--ease-out-quick)";
-    if (dy > Math.min(160, el.offsetHeight / 3)) { el.style.transform = "translateY(100%)"; window.setTimeout(onClose, 150); }
-    else el.style.transform = "";
-  };
+  // Focus: the dialog takes it when it opens, keeps Tab inside while it is
+  // the layer on top, and gives it back to the button that opened it.
+  // The mark is taken after useEscapeClose above has put this dialog in the
+  // stack (again when that changes): anything opened later is above it.
+  const mark = React.useRef(0);
+  React.useEffect(() => { mark.current = layerMark(); }, [dismissable]);
+  React.useEffect(() => {
+    const el = panel.current;
+    if (!el) return;
+    const opener = document.activeElement as HTMLElement | null;
+    // After paint, and only when nothing inside took focus itself (React's
+    // autoFocus leaves no attribute to look for, so ask where focus is).
+    // The panel takes it, not a field: on a phone a focused field brings
+    // the keyboard up over a sheet that sits at the bottom.
+    const raf = requestAnimationFrame(() => { if (!el.contains(document.activeElement)) el.focus({ preventScroll: true }); });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || e.defaultPrevented || !nothingAbove(mark.current)) return;
+      const at = document.activeElement as HTMLElement | null;
+      const inside = !!at && el.contains(at);
+      // Focus in a menu or picker drawn outside the dialog: left to it.
+      if (!inside && at && at !== document.body) return;
+      const stops = Array.from(el.querySelectorAll<HTMLElement>(TAB_STOPS)).filter((x) => x.tabIndex >= 0 && x.getClientRects().length > 0);
+      const first = stops[0], last = stops[stops.length - 1];
+      if (!first) { e.preventDefault(); el.focus({ preventScroll: true }); return; }
+      // Past the last control Tab starts again at the first, and back.
+      const out = e.shiftKey ? (!inside || at === first || at === el) : (!inside || at === last);
+      if (out) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener("keydown", onKey);
+      // Back to the button that opened it, when it is still on the page and
+      // nothing else took focus. Not to a field: focus there can open its
+      // picker again, or bring a phone's keyboard up.
+      if (!opener || opener === document.body || !opener.isConnected || opener.matches(FIELDS)) return;
+      const now = document.activeElement;
+      if (!now || now === document.body || el.contains(now)) opener.focus({ preventScroll: true });
+    };
+  }, []);
+
+  // Pull the handle down to close the sheet (phone): the same pull as the
+  // menu's sheet (hooks/useSheetPull). Off while the dialog can't be closed.
+  const pull = useSheetPull(panel, onClose, dismissable);
 
   // Modals are interaction-driven, so the document always exists by the
   // time one renders; the guard only protects an SSR edge case.
@@ -135,11 +161,16 @@ export function Modal({
       />
       <div
         ref={panel}
-        className={`relative w-full ${SIZES[size]} max-h-[90vh] max-sm:max-w-none max-sm:max-h-[92dvh] max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:border-x-0 max-sm:border-b-0 max-sm:pb-[env(safe-area-inset-bottom)] flex flex-col bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl ui-float ui-float-in ui-sheet ${className}`}
+        tabIndex={-1}
+        className={`relative outline-none w-full ${SIZES[size]} max-h-[90vh] max-sm:max-w-none max-sm:max-h-[92dvh] max-sm:rounded-b-none max-sm:rounded-t-2xl max-sm:border-x-0 max-sm:border-b-0 max-sm:pb-[env(safe-area-inset-bottom)] flex flex-col bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl ui-float ui-float-in ui-sheet ${className}`}
       >
-        <div aria-hidden onPointerDown={onPullDown} onPointerMove={onPullMove} onPointerUp={onPullEnd} onPointerCancel={onPullEnd}
-          className="sm:hidden shrink-0 flex justify-center pt-2 pb-1 touch-none cursor-grab">
-          <span className="h-1 w-10 rounded-full bg-[var(--color-border-strong)]" />
+        {/* The handle: 24 px tall, so a thumb can take it. Only this strip
+            pulls, never the header: taking the pointer there would swallow
+            the close button's tap. A dialog that can't be closed shows no
+            bar (nothing to pull) and keeps a little room. */}
+        <div aria-hidden {...pull}
+          className={`sm:hidden shrink-0 flex items-center justify-center ${dismissable ? "h-6 touch-none cursor-grab" : "h-3"}`}>
+          {dismissable && <span className="h-1 w-10 rounded-full bg-[var(--color-border-strong)]" />}
         </div>
         {children}
       </div>
@@ -173,7 +204,7 @@ export function ModalHeader({
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <h2 className="font-display text-section leading-tight font-semibold truncate">{title}</h2>
+        <h2 className="font-display text-section leading-tight font-semibold sm:truncate max-sm:line-clamp-2 max-sm:break-words">{title}</h2>
         {subtitle && <p className="text-body text-[var(--color-text-muted)] mt-0.5">{subtitle}</p>}
       </div>
       {onClose && (
@@ -190,7 +221,7 @@ export function ModalHeader({
 }
 
 export function ModalBody({ className = "", children }: { className?: string; children: React.ReactNode }) {
-  return <div className={`px-5 py-4 overflow-y-auto custom-scrollbar ${className}`}>{children}</div>;
+  return <div className={`px-5 py-4 overflow-y-auto overscroll-contain custom-scrollbar ${className}`}>{children}</div>;
 }
 
 export function ModalFooter({ className = "", children }: { className?: string; children: React.ReactNode }) {

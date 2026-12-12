@@ -66,6 +66,9 @@ export async function GET(req: NextRequest) {
   const f = (kit.forms ?? []).find((x) => x.id === it.formId);
   if (!f || !f.path || /^(https?:|blob:|data:)/i.test(f.path)) return fail("The blank for this form is no longer in the kit. Ask your project contact.", 404);
 
+  // The register (for a bill of materials) is read while the blank is fetched.
+  const kept = ((project as { shift_times?: Record<string, unknown> | null } | null)?.shift_times ?? {})["materials"];
+  const register = f.bom ? registerOf(link.project_id, kept, pkg.wos).then((rows) => rows, () => null) : null;
   let bytes: Uint8Array;
   try { bytes = new Uint8Array(await fetchBytes(f.path)); }
   catch { return fail("The blank form couldn't be found. Ask your project contact.", 404); }
@@ -78,9 +81,10 @@ export async function GET(req: NextRequest) {
   // The bill of materials: the register's lines for these work orders, as it stands now.
   if (f.bom) {
     try {
-      const kept = ((project as { shift_times?: Record<string, unknown> | null } | null)?.shift_times ?? {})["materials"];
+      const lines = register ? await register : null;
+      if (!lines) throw new Error("the register didn't load");
       const when = new Date().toLocaleDateString("en-US", { timeZone: tz, month: "short", day: "numeric", year: "numeric" });
-      const filled = await fillBom(bytes, { wo: pkg.wos.join(", "), equipment: pkg.equipment, project: projectName, date: when, by: "" }, bomRows(bomLinesFor(await registerOf(link.project_id, kept), pkg.wos)));
+      const filled = await fillBom(bytes, { wo: pkg.wos.join(", "), equipment: pkg.equipment, project: projectName, date: when, by: "" }, bomRows(bomLinesFor(lines, pkg.wos)));
       if (filled) { bytes = filled.bytes; fields = undefined; }
     } catch { /* the blank sheet */ }
   }

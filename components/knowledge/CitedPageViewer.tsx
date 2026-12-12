@@ -32,6 +32,7 @@ import {
   ZoomIn, ZoomOut, Maximize2, BookOpen,
 } from "lucide-react";
 import { getSignedUrlForPath } from "@/lib/storage";
+import { Modal } from "@/components/ui/Modal";
 import { locateTagsOnPage, type TagPosition, type TagElsewhere } from "@/lib/knowledge";
 import { escapeHtml, normalizeText as normalize, quotesByPage, proofLevel, PROOF_MARK, FIND_MARK } from "@/lib/proofMarks";
 
@@ -213,12 +214,6 @@ export default function CitedPageViewer({
     if (pointersRef.current.size === 0) { dragRef.current = null; setPanning(false); }
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !embedded) onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, embedded]);
-
   // Every cited passage of the document CURRENTLY open, grouped by page —
   // not just the citation that was clicked. Paging through the document
   // lights up each cited section as you reach it.
@@ -334,19 +329,8 @@ export default function CitedPageViewer({
   const tool = "h-8 pointer-coarse:h-11 inline-flex items-center gap-1 px-2.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] hover:border-[var(--color-border-strong)] disabled:opacity-40 transition-colors";
   const iconTool = "w-8 h-8 pointer-coarse:size-11 grid place-items-center rounded-lg text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-40 transition-colors";
 
-  return (
-    <div className={embedded
-      ? "relative h-full w-full flex"
-      : "fixed inset-0 z-[60] bg-[color-mix(in_srgb,var(--color-ink)_70%,transparent)] flex items-center justify-center"}
-      onClick={embedded ? undefined : onClose}>
-      {/* Centered proof stage: 75% of the viewport each way (full-bleed on
-          phones), so the document reads like a document — not a sidebar.
-          Docked (embedded) it simply fills the host panel. */}
-      <div role={embedded ? undefined : "dialog"} aria-modal={embedded ? undefined : true} aria-label={embedded ? undefined : view.title}
-        className={embedded
-        ? "w-full h-full bg-[var(--color-surface)] flex flex-col overflow-hidden"
-        : "w-[75vw] h-[75vh] max-md:w-[96vw] max-md:h-[92vh] bg-[var(--color-surface)] rounded-xl ui-float flex flex-col overflow-hidden ui-float-in"}
-        onClick={(e) => e.stopPropagation()}>
+  const body = (
+    <>
         {/* Header: where you are, the document (big), the page in words. */}
         <div className="px-4 sm:px-5 pt-3 pb-3.5 shrink-0">
           <div className="flex items-center gap-1.5 min-h-9">
@@ -439,11 +423,13 @@ export default function CitedPageViewer({
               if (t && canLocate) void locate([t.toUpperCase()], true);
             }}>
             <div className="relative min-w-0 flex-1">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
+              <Search aria-hidden className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]" />
               <input type="search" value={findTag} onChange={(e) => setFindTag(e.target.value)}
+                // Escape with words in the box clears the box and stops there.
+                onKeyDown={(e) => { if (e.key === "Escape" && findTag) { e.preventDefault(); setFindTag(""); } }}
                 aria-label="Find on this page"
                 placeholder="Find on this page"
-                className="w-full h-8 pl-8 pr-2 rounded-lg text-body border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] " />
+                className="w-full h-8 pointer-coarse:h-11 pl-8 pr-2 rounded-lg text-body border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-text)] placeholder:text-[var(--color-text-faint)] " />
             </div>
             <button type="submit" disabled={locating || !findTag.trim()} className={`${tool} shrink-0`}>
               {locating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Crosshair className="w-3.5 h-3.5" />}
@@ -596,7 +582,22 @@ export default function CitedPageViewer({
             </button>
           </div>
         )}
+    </>
+  );
+
+  // Docked (embedded) it simply fills the host panel.
+  if (embedded) {
+    return (
+      <div className="relative h-full w-full flex">
+        <div className="w-full h-full bg-[var(--color-surface)] flex flex-col overflow-hidden">{body}</div>
       </div>
-    </div>
+    );
+  }
+  // Large: the app's one dialog (backdrop, Escape, a sheet on a phone), big
+  // enough that the document reads like a document, not a sidebar.
+  return (
+    <Modal onClose={onClose} size="2xl" label={view.title} className="h-[80vh] max-sm:h-[92dvh] overflow-hidden">
+      {body}
+    </Modal>
   );
 }

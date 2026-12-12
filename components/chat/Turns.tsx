@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { ChatMessage, ChatAttachment, AssistantPayload } from "@/lib/chatClient";
 import { attachmentUrl } from "@/lib/chatClient";
+import { glide } from "@/lib/motion";
 import { parseNeedPrompt, type KnowledgeAnswer, type KnowledgeCitation } from "@/lib/knowledge";
 import { describeTool, type PendingAction, type RunStep } from "@/lib/orchestratorClient";
 import AssistantAnswer from "@/components/assistant/AssistantAnswer";
@@ -100,7 +101,7 @@ export function UserTurn({ m, mine, onOpenAttachment }: {
       {stuck && (
         <div className="relative flex justify-end pt-1.5 pr-1">
           <button
-            onClick={() => bubbleRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            onClick={() => bubbleRef.current?.scrollIntoView({ behavior: glide(), block: "start" })}
             title="Back to the question"
             className={`ui-hit max-w-[70%] inline-flex items-center gap-2 h-8 pointer-coarse:h-9 px-3 rounded-full rounded-br-md border ui-float text-body text-[var(--color-text)] animate-pop origin-top-right ${mine
               ? "chat-mine"
@@ -124,13 +125,13 @@ export function AttachmentCard({ a, onOpen, large }: { a: ChatAttachment; onOpen
     return () => { cancelled = true; };
   }, [a.kind, a.path]);
   return (
-    <button onClick={onOpen} title={`${a.name} · ${fmtBytes(a.size)}, for this question only`}
+    <button onClick={onOpen} title={`${a.name} · ${fmtBytes(a.size)}, kept with this conversation`}
       className={`group relative overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-border-strong)] transition-colors ${large ? "w-full" : ""}`}>
       {a.kind === "image" && url ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={url} alt={a.name} className={large ? "w-full h-auto" : "h-20 w-28 object-cover"} />
       ) : (
-        <div className={`flex items-center gap-2 px-2.5 py-2 ${large ? "" : "max-w-[200px]"}`}>
+        <div className={`flex items-center gap-2 px-2.5 py-2 pointer-coarse:min-h-11 ${large ? "" : "max-w-[200px]"}`}>
           <span aria-hidden className="ui-icon-tile is-sm">{a.kind === "image" ? <ImageIcon className="w-4 h-4" /> : <FileText className="w-4 h-4" />}</span>
           <span className="text-body font-medium text-[var(--color-text)] truncate">{a.name}</span>
         </div>

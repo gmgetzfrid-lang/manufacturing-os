@@ -6,6 +6,7 @@
 // through /api/chat/ask as a stream, and that route writes the turns.
 
 import type { AnswerMode } from "@/lib/answerModes";
+import { FILE_EXTENSIONS, ATTACHMENT_ACCEPT, ATTACHMENT_KINDS, ATTACHMENT_STAYS } from "@/lib/attachmentKinds";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath, makeChatAttachmentPath, getSignedUrlForPath, type UploadProgress } from "@/lib/storage";
 import type { KnowledgeAnswer, KnowledgeCitation } from "@/lib/knowledge";
@@ -334,15 +335,9 @@ export const ATTACHMENT_LIMITS = {
   imageTypes: ["image/png", "image/jpeg", "image/webp", "image/gif"],
 };
 
-/** Word, PowerPoint, Excel and plain-text files: the server reads their
- *  words (lib/officeText), every part of them. Same list as officeKind. */
-export const FILE_EXTENSIONS = ["docx", "pptx", "xlsx", "xlsm", "txt", "csv", "tsv", "md", "json", "xml", "log", "yaml", "yml"];
-
-/** What the chat's file picker offers. */
-export const ATTACHMENT_ACCEPT = [
-  "image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf",
-  ...FILE_EXTENSIONS.map((e) => `.${e}`),
-].join(",");
+// The kinds a question can carry live in lib/attachmentKinds (one list,
+// one sentence), shared with the answer's own drop zone.
+export { FILE_EXTENSIONS, ATTACHMENT_ACCEPT, ATTACHMENT_KINDS, ATTACHMENT_STAYS };
 
 export function classifyAttachment(file: File): { kind: "image" | "pdf" | "file" } | { error: string } {
   if (ATTACHMENT_LIMITS.imageTypes.includes(file.type)) {

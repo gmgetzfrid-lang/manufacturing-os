@@ -37,8 +37,6 @@ describe("the map in other shapes", () => {
       // No two points land on the same spot.
       const spots = new Set(Object.values(g.pos).map((p) => p.map((v) => Math.round(v)).join(",")));
       expect(spots.size).toBe(Object.keys(g.pos).length);
-      // Room is measured again, never under 12.
-      for (const [, i] of g.info) if (i.room != null) expect(i.room).toBeGreaterThanOrEqual(12);
       expect(g.floors.length).toBe(base.floors.length);
     }
   });

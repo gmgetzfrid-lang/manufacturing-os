@@ -3,6 +3,7 @@
 // Try again (with the same file) as everywhere else.
 import { CornerDock } from "@/components/ui/CornerDock";
 import UploadIndicator from "@/components/providers/UploadIndicator";
+import { DialogHost } from "@/components/providers/DialogProvider";
 
 export default function SubmitLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -10,6 +11,8 @@ export default function SubmitLayout({ children }: { children: React.ReactNode }
       {children}
       <CornerDock />
       <UploadIndicator />
+      {/* An ask on this page (a returns link's "Go back without sending?") is the app's own dialog, its button naming the action. */}
+      <DialogHost />
     </>
   );
 }

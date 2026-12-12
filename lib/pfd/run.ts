@@ -32,13 +32,19 @@ export async function readPfd(bytes: Uint8Array, onProgress?: (p: PfdProgress) =
   const pages = Math.min(doc.numPages, PFD_MAX_PAGES);
   const reader = await lineReader();
   const out: PfdPage[] = [];
-  const make = (w: number, h: number) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c as unknown as Canvas2D; };
+  // One canvas for the whole read, sized again for each word (a phone
+  // frees canvas memory late and caps how much it holds; a read makes
+  // thousands of these). Words are read one at a time, so one is enough.
+  const sheet = document.createElement("canvas");
+  const make = (w: number, h: number) => { sheet.width = w; sheet.height = h; return sheet as unknown as Canvas2D; };
   try {
     for (let n = 1; n <= pages; n++) {
       if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
       const page = await doc.getPage(n);
       const ops = await page.getOperatorList();
-      const prims = pagePrims(ops, pdfjs.OPS as unknown as OpCodes, page.view, (id) => names.get(id) ?? null);
+      // The page the way it is looked at (a turned page upright).
+      const up = page.getViewport({ scale: 1 });
+      const prims = pagePrims(ops, pdfjs.OPS as unknown as OpCodes, page.view, (id) => names.get(id) ?? null, undefined, up.transform as number[]);
       const { parts, words } = pageWords(prims);
       for (let i = 0; i < words.length; i++) {
         if (signal?.aborted) throw new DOMException("Stopped", "AbortError");
@@ -47,14 +53,16 @@ export async function readPfd(bytes: Uint8Array, onProgress?: (p: PfdProgress) =
         words[i].text = r.text; words[i].conf = r.conf;
         if (i % 12 === 0) onProgress?.({ page: n, pages, done: i, total: words.length, share: (n - 1 + i / Math.max(1, words.length)) / pages });
       }
-      const [x0, y0, x1, y1] = page.view;
-      out.push(readPage(n, [x1 - x0, y1 - y0], parts, words));
+      out.push(readPage(n, [up.width, up.height], parts, words));
       page.cleanup();
     }
   } finally {
+    sheet.width = 0; sheet.height = 0;
     await reader.done();
     void doc.destroy();
   }
   onProgress?.({ page: pages, pages, done: 1, total: 1, share: 1 });
-  return mergeBook(out);
+  // Sheets past the first twelve are not read: the book says how many the
+  // file has, so the card can say what was left out.
+  return { ...mergeBook(out), sheetsInFile: doc.numPages };
 }

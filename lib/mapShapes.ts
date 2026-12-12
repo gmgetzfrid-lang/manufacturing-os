@@ -27,7 +27,7 @@
 // The map glides between shapes (a point's target moved), so changing
 // shape is one smooth move, not a jump.
 
-import { RK, roomOf, wedgeAround, type GlobeInfo, type GlobeFloor, type GlobeSector, type GlobeMetrics } from "@/lib/estate3d";
+import { RK, wedgeAround, type GlobeInfo, type GlobeFloor, type GlobeSector, type GlobeMetrics } from "@/lib/estate3d";
 
 export type MapShapeName = "tower" | "flat" | "ball" | "vase";
 
@@ -78,7 +78,7 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const flatFrame = (a: number, down: V3): Frame => ({ out: [Math.cos(a), 0, Math.sin(a)], along: [-Math.sin(a), 0, Math.cos(a)], down });
 
 /** The same globe in another shape: new positions, floors, ground,
- *  wedges and room; the same points, links and names. The tower (or a
+ *  wedges; the same points, links and names. The tower (or a
  *  globe with no metrics) comes back as it is. Kept per globe, so
  *  switching back and forth costs nothing. */
 export function reshape<G extends Shapeable>(g: G, shape: MapShapeName, apart = false): G & Pick<Shapeable, "shell" | "orb"> {
@@ -259,7 +259,7 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName, apart = 
   };
   for (const id of ids) place(id);
 
-  // Floors, ground, wedges and room, measured again in the new shape.
+  // Floors, ground and wedges, measured again in the new shape.
   const floors: GlobeFloor[] = g.floors.map((f) => {
     const nf: GlobeFloor = { ...f, ...floorAt(f.level), ...(ball ? { ball: true } : {}) };
     if (!apart || ball) return nf;
@@ -299,12 +299,8 @@ export function reshape<G extends Shapeable>(g: G, shape: MapShapeName, apart = 
     const [w0, w1] = wedgeAround(lo, hi);
     sectors.set(fid, { ...s0, a0: a + w0, a1: a + w1, r0: Math.max(0, (Number.isFinite(rin) ? rin : R0) - 40), r1: rout + 40 });
   }
-  const room = roomOf(out, ids);
-  const info2 = new Map<string, GlobeInfo>();
-  for (const [id, i] of info) info2.set(id, room.has(id) ? { ...i, room: room.get(id) } : i);
-
   const res = {
-    ...g, pos: out, info: info2, floors, sectors,
+    ...g, pos: out, floors, sectors,
     ground: { y: minY - 0.35 * S, R: Math.max(200, maxR * 1.12) },
     shell: ball && !apart ? { y: 0, r: ball.outer * 1.06 } : undefined,
     orb: ball ? { y: 0, zMax: ORB_ZMAX, shells: [...ball.shellR].filter(([l]) => l > 0).map(([level, r]) => ({ level, r, role: g.floors.find((f) => f.level === level)?.role ?? "container" })), slices: ball.slices } : undefined,

@@ -14,12 +14,12 @@
 // back to the screen (Told) so it can say so.
 
 import { supabase } from "@/lib/supabase";
-import type { NotificationKind } from "@/lib/inAppNotifications";
-import { saveMaterial, verifyDate, STATUS_WORD, type MaterialFields, type MaterialStatus, type SavedMaterial } from "@/lib/materials";
-import { dayIn, personFinder, reminderFor, reminderStage } from "@/lib/materialReminders";
-import { emailEventFor } from "@/lib/emailPrefs";
+import { sharedLoad } from "@/lib/warmLoads";
+import { clearMaterialNotices, MATERIAL_DONE, type NotificationKind } from "@/lib/inAppNotifications";
+import { saveMaterial, saveMaterials, verifyDate, STATUS_WORD, type MaterialFields, type MaterialStatus, type SavedMaterial } from "@/lib/materials";
+import { dayIn, dayWord, personFinder, reminderFor, reminderStage } from "@/lib/materialReminders";
 import { queueEmail } from "@/lib/notifications";
-import { emailUrl } from "@/lib/emailUrl";
+import { sendNotices } from "@/lib/notify/sendNotices";
 
 export type LineRole = "owner" | "crew" | "creator" | "projectOwner";
 export const ROLE_WORD: Record<LineRole, string> = { owner: "warehouse owner", crew: "crew owner", creator: "added the line", projectOwner: "project owner" };
@@ -41,7 +41,6 @@ export interface PlannedNotice { role: LineRole; kind: NotificationKind; title: 
 
 const key = (s: string | null | undefined) => (s ?? "").trim().toLowerCase();
 const forWo = (wo: string) => (wo.trim() ? ` for work order ${wo.trim()}` : "");
-const dayWord = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 
 function statusWords(m: MaterialFields, by: string): { title: string; body: string } {
   const item = m.item.trim() || "A material";
@@ -49,9 +48,9 @@ function statusWords(m: MaterialFields, by: string): { title: string; body: stri
   const d = verifyDate(m);
   switch (m.status) {
     case "ordered": return { title: `Ordered: ${item}`, body: `${by} marked it ordered${wo}.${d ? ` It's to be in hand and checked by ${dayWord(d)}.` : ""}` };
-    case "at_vendor": return { title: `At the shop: ${item}`, body: `${by} sent it out for repair${wo}${m.eta ? `, back ${dayWord(m.eta)}` : ""}.` };
-    case "received": return { title: `Delivered: ${item}`, body: `${by} marked it received${wo}. Next: check it and mark it "Received, checked".` };
-    case "checked": return { title: `Checked and ready: ${item}`, body: `${by} checked it${wo}. It's ready for the job.` };
+    case "at_vendor": return { title: `${STATUS_WORD.at_vendor}: ${item}`, body: `${by} sent it out for repair${wo}${m.eta ? `, back ${dayWord(m.eta)}` : ""}.` };
+    case "received": return { title: `${STATUS_WORD.received}: ${item}`, body: `${by} marked it received${wo}. Next: check it and mark it "Received, checked".` };
+    case "checked": return { title: `${STATUS_WORD.checked}: ${item}`, body: `${by} checked it${wo}. It's ready for the job.` };
     case "used": return { title: `Used on the job: ${item}`, body: `${by} marked it used${wo}.` };
     case "short": return { title: `Short or wrong: ${item}`, body: `${by} marked it short or wrong${wo}.${m.question.trim() ? ` "${m.question.trim()}"` : ""} Open the line to sort it out.` };
     case "cancelled": return { title: `Cancelled: ${item}`, body: `${by} cancelled it${wo}.` };
@@ -72,7 +71,7 @@ export function planNotices(was: MaterialFields | null, now: MaterialFields, by:
   });
   if (key(now.crewOwner) && key(now.crewOwner) !== key(was?.crewOwner)) out.push({
     role: "crew", kind: "material_assigned", rank: 0, title: `You're the crew owner of ${item}`,
-    body: `${by} named you${forWo(now.workOrder)}: make sure it's used on the job. You'll hear when it's delivered and when it's checked.`,
+    body: `${by} named you${forWo(now.workOrder)}: make sure it's used on the job. You'll hear when it's received and when it's checked.`,
   });
   const moved = was ? was.status !== now.status : !["to_specify", "ready"].includes(now.status);
   if (moved) for (const role of STATUS_AUDIENCE[now.status]) out.push({ role, kind: "material_status", rank: 1, ...statusWords(now, by) });
@@ -84,6 +83,19 @@ export function planNotices(was: MaterialFields | null, now: MaterialFields, by:
   return out;
 }
 
+/** Whether a change could send anything at all, worked out before any
+ *  lookup: a new owner or crew owner, a move to a status someone hears of,
+ *  or a new verify-by date. A save of a quantity or a note tells nobody, so
+ *  it reads nothing. (planNotices still decides what is sent.) */
+export function mayNotify(was: MaterialFields | null, now: MaterialFields): boolean {
+  if (key(now.owner) && key(now.owner) !== key(was?.owner)) return true;
+  if (key(now.crewOwner) && key(now.crewOwner) !== key(was?.crewOwner)) return true;
+  const moved = was ? was.status !== now.status : !["to_specify", "ready"].includes(now.status);
+  if (moved && STATUS_AUDIENCE[now.status].length > 0) return true;
+  const d = verifyDate(now);
+  return !!d && (!was || verifyDate(was) !== d);
+}
+
 export interface Told {
   /** Who was told, and as what ("crew owner"). */
   told: Array<{ name: string; as: string }>;
@@ -91,19 +103,39 @@ export interface Told {
   notTold: Array<{ name: string; as: string }>;
   /** The notices couldn't be saved. */
   failed?: boolean;
+  /** When they failed: send the same notices again. (The saved line and
+   *  what it was before are kept here; saving the line again finds no
+   *  change and sends nothing.) */
+  again?: () => Promise<Told>;
 }
 
-/** Send what a change to a line calls for. Best-effort: never throws. */
-export async function tellLinePeople(input: {
-  orgId: string; projectId: string; line: SavedMaterial; was: MaterialFields | null; actor: { id: string | null; name: string | null };
-}): Promise<Told> {
+type TellInput = { orgId: string; projectId: string; line: SavedMaterial; was: MaterialFields | null; actor: { id: string | null; name: string | null } };
+
+/** Send what a change to a line calls for. Best-effort: never throws. When
+ *  the notices fail, the answer carries `again`, which sends them. */
+export function tellLinePeople(input: TellInput): Promise<Told> {
+  return tellOnce(input).then((t) => (t.failed ? { ...t, again: () => tellLinePeople(input) } : t));
+}
+
+async function tellOnce(input: TellInput): Promise<Told> {
   const { orgId, projectId, line, was, actor } = input;
+  // Nothing a notice cares about changed: no lookups, nobody to tell.
+  if (!mayNotify(was, line)) return { told: [], notTold: [] };
   try {
-    const [pm, om, proj] = await Promise.all([
+    // The project's people, read once for a burst of saves (a paste or an
+    // import saves line after line): 40 lines are one lookup, not 40.
+    // A read that failed is not an empty team: it throws, so the answer is
+    // "the notices didn't go out" (not `Nobody here goes by "<name>"`) and
+    // the failed read isn't kept for the next save.
+    const [pm, om, proj] = await sharedLoad(`material-people:${orgId}:${projectId}`, async () => {
+      const got = await Promise.all([
       supabase.from("project_members").select("project_id, user_id, user_name, user_email, role").eq("project_id", projectId),
       supabase.from("org_members").select("uid, email, display_name").eq("org_id", orgId).eq("status", "active"),
       supabase.from("projects").select("timezone").eq("id", projectId).maybeSingle(),
-    ]);
+      ]);
+      if (got[0].error || got[1].error) throw new Error("The project's people couldn't be read.");
+      return got;
+    }, { maxAgeMs: 20_000 });
     const members = (pm.data ?? []) as Array<{ project_id: string; user_id: string; user_name: string | null; user_email: string | null; role: string | null }>;
     const org = (om.data ?? []) as Array<{ uid: string; email: string | null; display_name: string | null }>;
     const find = personFinder(members, org);
@@ -150,25 +182,21 @@ export async function tellLinePeople(input: {
         item: line.item, status: line.status, ...(x.stage ? { stage: x.stage } : {}),
         // A thing to do by a date (named its owner, or its reminder): the
         // date, so "needs you" counts it once it's late.
-        ...(x.n.kind !== "material_status" && verifyDate(line) ? { due: verifyDate(line) } : {}),
+        // Only for the warehouse owner: checking it in by that date is
+        // their job, not the crew owner's.
+        ...(x.n.kind !== "material_status" && x.as.includes("owner") && verifyDate(line) ? { due: verifyDate(line) } : {}),
       },
     }));
-    const { error } = await supabase.from("notifications").insert(rows);
-    if (error) return { told: [], notTold: [...notTold.values()], failed: true };
-    // By email too, for the ones that need someone to act (named owner,
-    // delivered or short, due today or late: lib/emailPrefs). The person's
-    // settings decide; the save doesn't wait on it.
+    // On the bell, and by email too for the ones that need someone to act
+    // (named owner, received or short, due today or late: lib/emailPrefs),
+    // through the one sender (lib/notify/sendNotices). The person's
+    // settings decide; the save doesn't wait on the email.
     const emailOf = (uid: string) => (org.find((x) => x.uid === uid)?.email || members.find((m) => m.user_id === uid)?.user_email || "").trim();
-    void Promise.all(rows.map((r) => {
-      const ev = emailEventFor(r.kind, r.metadata);
-      const to = emailOf(r.user_id);
-      if (!ev || !to) return undefined;
-      return queueEmail({
-        orgId, toUserId: r.user_id, toEmail: to, subject: r.title,
-        bodyText: `${r.body}\n\nOpen it: ${emailUrl(r.link)}`,
-        resourceId: line.id, eventType: ev, metadata: { item: line.item, status: line.status },
-      });
-    })).catch(() => undefined);
+    const { error } = await sendNotices({
+      db: supabase, rows, emailOf, queue: queueEmail,
+      mailFor: (_row, plain) => plain && { ...plain, resourceType: null, metadata: { item: line.item, status: line.status } },
+    });
+    if (error) return { told: [], notTold: [...notTold.values()], failed: true };
     return {
       told: [...per].map(([uid, x]) => ({ name: nameOf(uid) ?? "someone", as: x.as.map((r) => ROLE_WORD[r]).join(" and ") })),
       notTold: [...notTold.values()],
@@ -178,19 +206,33 @@ export async function tellLinePeople(input: {
   }
 }
 
-/** Save a line, then tell its people (waits up to 5 s for that; the save
- *  itself never waits on it failing). */
-export async function saveAndTell(input: Parameters<typeof saveMaterial>[0]): Promise<SavedMaterial & { told: Told | null }> {
+/** Save a line and start telling its people. This answers as soon as the
+ *  line is saved: the button doesn't sit on "Saving" while three lookups
+ *  and the notices go out. `telling` lands when the people have been told
+ *  or couldn't be. (It waits for that answer: giving up after 5 s said
+ *  nothing at all, as if they had been told.) It never fails. */
+export async function saveAndTell(input: Parameters<typeof saveMaterial>[0]): Promise<SavedMaterial & { telling: Promise<Told | null> }> {
   const saved = await saveMaterial(input);
-  const told = await Promise.race([
-    tellLinePeople({ orgId: input.orgId, projectId: input.projectId, line: saved, was: input.was ?? null, actor: input.actor }),
-    new Promise<null>((r) => setTimeout(() => r(null), 5_000)),
-  ]);
-  return { ...saved, told };
+  // Checked, used or cancelled: the doer's own reminders about this line
+  // are read at once (the bell kept calling a checked line late). Everyone
+  // else's clear when their list next loads.
+  if (input.actor.id && MATERIAL_DONE.has(saved.status)) void clearMaterialNotices(input.actor.id, [saved.id]).catch(() => undefined);
+  const telling: Promise<Told | null> = tellLinePeople({ orgId: input.orgId, projectId: input.projectId, line: saved, was: input.was ?? null, actor: input.actor });
+  return { ...saved, telling };
+}
+
+/** Save many new lines in one go (a paste, an import) and start telling
+ *  their people: one insert, then each line's notices as in saveAndTell. */
+export async function saveAndTellMany(input: Parameters<typeof saveMaterials>[0]): Promise<Array<SavedMaterial & { telling: Promise<Told | null> }>> {
+  const saved = await saveMaterials(input);
+  return saved.map((line) => ({
+    ...line,
+    telling: tellLinePeople({ orgId: input.orgId, projectId: input.projectId, line, was: null, actor: input.actor }),
+  }));
 }
 
 /** What to say on screen after saves: null when there was nobody to tell. */
-export function toldWords(all: Told[]): { tone: "success" | "warning"; title: string; message: string } | null {
+export function toldWords(all: Told[]): { tone: "success" | "warning"; title: string; message: string; again?: () => Promise<Told[]> } | null {
   const told = new Map<string, string>();
   const notTold = new Map<string, string>();
   let failed = false;
@@ -199,7 +241,15 @@ export function toldWords(all: Told[]): { tone: "success" | "warning"; title: st
     for (const x of t.notTold) notTold.set(x.name, x.as);
     failed ||= !!t.failed;
   }
-  if (failed) return { tone: "warning", title: "Saved, but nobody was told", message: "The notices didn't go out. Save the line again to send them." };
+  if (failed) {
+    // The failed tells are sent again together; what did go out stays sent.
+    const retry = all.flatMap((t) => (t.failed && t.again ? [t.again] : []));
+    return {
+      tone: "warning", title: "Saved, but the notices didn't go out",
+      message: told.size ? `Told ${[...told.keys()].join(", ")}. The rest weren't told.` : "Nobody has been told about this change yet.",
+      ...(retry.length ? { again: () => Promise.all(retry.map((send) => send())) } : {}),
+    };
+  }
   if (notTold.size) {
     const [name, as] = [...notTold][0];
     const more = notTold.size - 1;

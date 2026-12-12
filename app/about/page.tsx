@@ -201,7 +201,7 @@ const PILLARS: Array<{ title: string; line: string; chips: string[] }> = [
       "Revision history & compare", "Supersession marking", "Status-stamped PDFs",
       "Checkout locks (quick holds release in 24 h)", "Who's editing now", "Metadata-first bulk upload",
       "AI title-block reading", "Automatic numbering", "Short links (/d/DOC-001)",
-      "Your own columns and terms", "Saved views & favorites", "Playbooks",
+      "Your own columns and terms", "Saved views & favorites", "AI instructions",
       "Library subscriptions", "Stale-copy recall", "Where-used impact", "Full-text search",
     ],
   },
@@ -211,7 +211,7 @@ const PILLARS: Array<{ title: string; line: string; chips: string[] }> = [
     chips: [
       "Your own AI key", "Page-cited answers", "Highlighted proof",
       "Reads scans", "Equipment tag extraction", "Drawing census & reference check",
-      "Line tracing on drawings", "Search by meaning", "Your playbooks in every answer",
+      "Line tracing on drawings", "Search by meaning", "Your AI instructions in every answer",
       "Shareable AI skills", "Answer-to-graph shaping (admins)", "Per-user caps & metering",
       "Per-document AI exclusion", "Access-aware sources", "An assistant that knows the app",
     ],

@@ -77,13 +77,47 @@ function atTime(day: string, hm: { h: number; m: number }, tz: string): number {
   return wallClockToMs({ year: +d[1], month: +d[2], day: +d[3], hour: hm.h, minute: hm.m, second: 0 }, tz);
 }
 
+// A report asks for the same windows tens of thousands of times (every
+// step, every shift it spans), and each one is several zone conversions:
+// a window's two ends are worked out once per zone, shift times and day,
+// and the day before or after a day once per zone.
+const windowEnds = new Map<string, Map<string, readonly [number, number]>>();
+const dayStepped = new Map<string, string>();
+
+/** The plant day after (n = 1) or before (n = -1) a "YYYY-MM-DD". */
+function stepDay(day: string, n: 1 | -1, tz: string): string {
+  const k = `${tz}|${n}|${day}`;
+  let v = dayStepped.get(k);
+  if (v == null) {
+    v = dayKey(addDays(dayKeyToMs(day, tz), n, tz), tz);
+    if (dayStepped.size > 20_000) dayStepped.clear();
+    dayStepped.set(k, v);
+  }
+  return v;
+}
+
 /** The shift window for a given plant day and kind. */
 export function shiftWindow(day: string, kind: ShiftKind, tz: string, times: ShiftTimes = DEFAULT_SHIFT_TIMES): ShiftWindow {
-  const ds = parseHm(times.dayStart, DEFAULT_SHIFT_TIMES.dayStart);
-  const ns = parseHm(times.nightStart, DEFAULT_SHIFT_TIMES.nightStart);
-  if (kind === "day") return { kind, dayKey: day, start: atTime(day, ds, tz), end: atTime(day, ns, tz) };
-  const nextDay = dayKey(addDays(dayKeyToMs(day, tz), 1, tz), tz);
-  return { kind, dayKey: day, start: atTime(day, ns, tz), end: atTime(nextDay, ds, tz) };
+  const zone = `${tz}|${times.dayStart}|${times.nightStart}`;
+  let byDay = windowEnds.get(zone);
+  if (!byDay) {
+    if (windowEnds.size > 40) windowEnds.clear();
+    byDay = new Map();
+    windowEnds.set(zone, byDay);
+  }
+  const key = kind === "day" ? day : `${day}n`;
+  let ends = byDay.get(key);
+  if (!ends) {
+    const ds = parseHm(times.dayStart, DEFAULT_SHIFT_TIMES.dayStart);
+    const ns = parseHm(times.nightStart, DEFAULT_SHIFT_TIMES.nightStart);
+    ends = kind === "day"
+      ? [atTime(day, ds, tz), atTime(day, ns, tz)]
+      : [atTime(day, ns, tz), atTime(stepDay(day, 1, tz), ds, tz)];
+    if (byDay.size > 20_000) byDay.clear();
+    byDay.set(key, ends);
+  }
+  // A new object each time: callers may keep or change what they get.
+  return { kind, dayKey: day, start: ends[0], end: ends[1] };
 }
 
 /** A clock time typed as "14:30", "1430" or "930" — 24-hour. Null when
@@ -140,7 +174,7 @@ export function timeInShift(w: ShiftWindow, clock: string, tz: string): number |
   const hm = parseClock(clock);
   if (!hm) return null;
   let at = atTime(w.dayKey, hm, tz);
-  if (at < w.start) at = atTime(dayKey(addDays(dayKeyToMs(w.dayKey, tz), 1, tz), tz), hm, tz);
+  if (at < w.start) at = atTime(stepDay(w.dayKey, 1, tz), hm, tz);
   return at >= w.start && at <= w.end ? at : null;
 }
 
@@ -150,20 +184,17 @@ export function shiftAt(ms: number, tz: string, times: ShiftTimes = DEFAULT_SHIF
   const day = shiftWindow(k, "day", tz, times);
   if (ms >= day.start && ms < day.end) return day;
   if (ms >= day.end) return shiftWindow(k, "night", tz, times);
-  const prev = dayKey(addDays(dayKeyToMs(k, tz), -1, tz), tz);
-  return shiftWindow(prev, "night", tz, times);
+  return shiftWindow(stepDay(k, -1, tz), "night", tz, times);
 }
 
 export function nextShift(w: ShiftWindow, tz: string, times: ShiftTimes = DEFAULT_SHIFT_TIMES): ShiftWindow {
   if (w.kind === "day") return shiftWindow(w.dayKey, "night", tz, times);
-  const nextDay = dayKey(addDays(dayKeyToMs(w.dayKey, tz), 1, tz), tz);
-  return shiftWindow(nextDay, "day", tz, times);
+  return shiftWindow(stepDay(w.dayKey, 1, tz), "day", tz, times);
 }
 
 export function previousShift(w: ShiftWindow, tz: string, times: ShiftTimes = DEFAULT_SHIFT_TIMES): ShiftWindow {
   if (w.kind === "night") return shiftWindow(w.dayKey, "day", tz, times);
-  const prevDay = dayKey(addDays(dayKeyToMs(w.dayKey, tz), -1, tz), tz);
-  return shiftWindow(prevDay, "night", tz, times);
+  return shiftWindow(stepDay(w.dayKey, -1, tz), "night", tz, times);
 }
 
 // ── Which shift does a task's work ───────────────────────────────────

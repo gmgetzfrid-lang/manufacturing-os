@@ -19,11 +19,12 @@ import React, { useId, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronRight, Pencil, Plus, Trash2, X as XIcon, CircleAlert } from "lucide-react";
 import { AddCompany } from "@/components/projects/ShiftRecordParts";
 import MoreMenu from "@/components/ui/MoreMenu";
+import { Button } from "@/components/ui/Button";
 import type { CrewCount, ShiftRecord } from "@/lib/shiftRecord";
 import { newId } from "@/lib/shiftRecord";
 import type { TimeLogRow } from "@/lib/timeLog";
 import {
-  slotClocks, hourlyRows, typedLines, typedHour, type HourlyRow, slotOf, SLOT_LABEL, breakLabel, boldRuns, type HourSlot, type HourlyNotes,
+  slotClocks, hourlyRows, emptyHours, hourBeingWritten, typedLines, typedHour, type HourlyRow, slotOf, SLOT_LABEL, breakLabel, boldRuns, type HourSlot, type HourlyNotes,
 } from "@/lib/shiftHourly";
 import { timeAfter, type HoldOver } from "@/lib/holdOver";
 import { timeOnDay } from "@/lib/shiftReport";
@@ -110,11 +111,21 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
   /** The meeting that starts this shift, and the one that starts the next. */
   meetings?: { start?: MeetingCtx; end?: MeetingCtx };
 }) {
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditingKey] = useState<string | null>(null);
+  // The clock does not move the rows while an hour is being typed into: a
+  // break beginning or ending would move that hour to another row under
+  // the form, and what was typed would be gone.
+  // The hold belongs to the shift it was taken on (its meeting row starts at
+  // a time no other shift has). On another shift the form is gone, with no
+  // Save or Cancel to let go of it, so that shift's hours follow the clock.
+  const [held, setHeld] = useState<{ upTo: number; shift: number | undefined } | null>(null);
+  const shiftId = h.slots[0]?.start;
+  const setEditing = (k: string | null) => { setEditingKey(k); setHeld(k == null ? null : { upTo: h.upTo, shift: shiftId }); };
+  const upTo = held && held.shift === shiftId ? held.upTo : h.upTo;
   const [allHours, setAllHours] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [otForm, setOtForm] = useState<"new" | "edit" | "send" | null>(null);
-  const rows = hourlyRows(h.notes, h.slots, h.upTo, h.entries, tz, { ...h.meet, closes: h.closes });
+  const rows = hourlyRows(h.notes, h.slots, upTo, h.entries, tz, { ...h.meet, closes: h.closes });
   const clocks = slotClocks(rows.map((r) => r.slot), tz);
   const meetingOf = (x: HourSlot) => (x.kind === "meeting" ? meetings?.start : x.kind === "handover" ? meetings?.end : undefined);
   const said = (x: HourSlot) => (x.kind === "meeting" ? h.meet?.start : x.kind === "handover" ? h.meet?.end : undefined);
@@ -196,8 +207,11 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
 
   // An hour with nothing in it. On a phone those fold away behind one
   // line ("Show the 9 empty hours"): the hours that say something are what
-  // the page is for.
-  const blank = rows.map((r) => r.slot.kind === "work" && !r.typed && !r.text.trim() && !r.lines.length && !r.progress.length && !r.closed.length && editing !== r.slot.key);
+  // the page is for. The hour being written now never folds and is not
+  // counted with them: writing it is what the crew opened the log for
+  // (the rule is in lib/shiftHourly: emptyHours, hourBeingWritten).
+  const writeKey = hourBeingWritten(rows, { edit, upTo, slots: h.slots, cap: h.overtime?.cap });
+  const blank = emptyHours(rows, { editing, keep: writeKey });
   const blankCount = blank.filter(Boolean).length;
   const foldHour = (i: number) => (blank[i] && !allHours ? "max-sm:hidden" : "");
 
@@ -235,23 +249,20 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
             // hour can still be typed into or have work added.
             const hr = r.hour;
             return (
-              <li key={r.slot.key} className="group/hr flex items-start gap-2 px-3 py-1 text-caption leading-snug bg-[var(--color-surface-2)]/60">
+              <li key={r.slot.key} className="group/hr flex flex-wrap items-start gap-2 px-3 py-1 text-caption leading-snug bg-[var(--color-surface-2)]/60">
                 <span className="w-[66px] shrink-0 font-medium text-[var(--color-text-muted)] whitespace-nowrap tabular-nums">{clocks[i]}</span>
                 <div className="min-w-0 flex-1">
                   <span className="font-medium text-[var(--color-text-muted)]">{breakLabel(r.slot)}</span>
-                  {hr && editing === hr.key && (
-                    <HourForm init="" placeholder="What happened this hour" onDone={(t) => void setHour(hr, t)} onCancel={() => setEditing(null)} />
-                  )}
                 </div>
                 {hr && editing !== hr.key && (
                   // The hour's own buttons show when its row is pointed at
                   // (always on touch): 13 rows of the same buttons were clutter.
                   <div className="flex items-center justify-end gap-1 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/hr:opacity-100 focus-within:opacity-100 transition-opacity">
-                    {(h.onAddWork || edit) && (
+                    {(h.onAddWork || (edit && hr.key !== writeKey)) && (
                       <MoreMenu iconOnly label={`${clocks[i]}: more`} boxClass="[@media(hover:hover)]:hidden"
                         triggerClass="inline-flex items-center justify-center size-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"
                         items={[
-                          ...(edit ? [{ icon: <Pencil className="w-4 h-4" />, label: `Write in ${clocks[i]}`, onClick: () => setEditing(hr.key) }] : []),
+                          ...(edit && hr.key !== writeKey ? [{ icon: <Pencil className="w-4 h-4" />, label: `Write in ${clocks[i]}`, onClick: () => setEditing(hr.key) }] : []),
                           ...(h.onAddWork ? [
                             { icon: <Plus className="w-4 h-4" />, label: "Add discovery or added scope here", onClick: () => h.onAddWork?.(hr.start) },
                             { icon: <Plus className="w-4 h-4" />, label: "Add a finding here", onClick: () => newFinding({ at: hr.start }) },
@@ -279,6 +290,23 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
                     )}
                   </div>
                 )}
+                {/* Typing into the break's hour: on a line of its own, so a phone
+                    gives it the row's full width (as a work hour's row does). */}
+                {hr && editing === hr.key && (
+                  <div className="basis-full min-w-0 sm:pl-[74px]">
+                    <HourForm init="" placeholder="What happened this hour" onDone={(t) => void setHour(hr, t)} onCancel={() => setEditing(null)} />
+                  </div>
+                )}
+                {/* The hour being written now is this break's: its Write button in
+                    plain sight on a touch screen, on a line of its own (beside the
+                    break's name it ran under the row's menu on a 320 px phone). */}
+                {hr && hr.key === writeKey && editing !== hr.key && (
+                  <div className="basis-full sm:pl-[74px] [@media(hover:hover)]:hidden">
+                    <Button type="button" variant="secondary" size="sm" onClick={() => setEditing(hr.key)}>
+                      <Pencil aria-hidden className="w-3.5 h-3.5" /> Write in {clocks[i]}
+                    </Button>
+                  </div>
+                )}
               </li>
             );
           }
@@ -298,6 +326,16 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
                   note.length ? <div className="mt-1 space-y-0.5">{note.map((x, j) => <div key={j} className="break-words text-[var(--color-text)]">{x}</div>)}</div> : null
                 ) : (
                   <Items text={r.text} going={r.progress} closed={r.closed} />
+                )}
+                {/* The hour being written now: its Write button in plain sight on a
+                    touch screen, where the pencil is otherwise inside the row's
+                    menu (which leaves it out on this row, so it isn't there twice). */}
+                {r.slot.key === writeKey && editing !== r.slot.key && (
+                  <div className="mt-1 [@media(hover:hover)]:hidden">
+                    <Button type="button" variant="secondary" size="sm" onClick={() => setEditing(r.slot.key)}>
+                      <Pencil aria-hidden className="w-3.5 h-3.5" /> Write in {clocks[i]}
+                    </Button>
+                  </div>
                 )}
                 {/* A work order line typed here no longer matches the work order
                     (a time fixed, an entry moved or changed): say so, one tap to
@@ -326,11 +364,11 @@ export function ShiftHourlyBox({ h, edit, print, tz, meetings }: {
               <div className={`flex items-center justify-end gap-1 ${isMeeting ? "" : "[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/hr:opacity-100 focus-within:opacity-100 transition-opacity"}`}>
               {/* A touch screen (no hover to bring the buttons up): the hour's
                   three actions in one ⋯ menu, not three buttons on every row. */}
-              {!isMeeting && editing !== r.slot.key && (h.onAddWork || edit) && (
+              {!isMeeting && editing !== r.slot.key && (h.onAddWork || (edit && r.slot.key !== writeKey)) && (
                 <MoreMenu iconOnly label={`${clocks[i]}: more`} boxClass="[@media(hover:hover)]:hidden"
                   triggerClass="inline-flex items-center justify-center size-11 rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"
                   items={[
-                    ...(edit ? [{ icon: <Pencil className="w-4 h-4" />, label: `Write in ${clocks[i]}`, onClick: () => setEditing(r.slot.key) }] : []),
+                    ...(edit && r.slot.key !== writeKey ? [{ icon: <Pencil className="w-4 h-4" />, label: `Write in ${clocks[i]}`, onClick: () => setEditing(r.slot.key) }] : []),
                     ...(h.onAddWork ? [
                       { icon: <Plus className="w-4 h-4" />, label: "Add discovery or added scope here", onClick: () => h.onAddWork?.(r.slot.start) },
                       { icon: <Plus className="w-4 h-4" />, label: "Add a finding here", onClick: () => newFinding({ at: r.slot.start }) },
@@ -583,7 +621,8 @@ export function MeetingBox({ m, edit }: { m: MeetingCtx; edit: boolean }) {
   const plans = plansAt(crewSettings, m.shiftKey, list, (c) => !!crews[c]?.plant);
   const grid = "grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[minmax(5.5rem,9.5rem)_minmax(0,1fr)_auto] gap-x-2";
   // On a phone the names fold into one line until asked for (dozens of
-  // name pills took two screens); editing shows them all.
+  // name pills took two screens); editing shows them all. Each company and
+  // its count on site stay on the row: the count is what the report is for.
   const [showWho, setShowWho] = useState(false);
   const people = list.reduce((n, c) => n + crewNames(crews[c]).length, 0);
   const whoFolded = !rowEdit && !showWho && list.length > 0;
@@ -628,8 +667,8 @@ export function MeetingBox({ m, edit }: { m: MeetingCtx; edit: boolean }) {
           </button>
         )}
         {list.map((crew) => (
-          <div key={crew} className={whoFolded ? "max-sm:hidden" : ""}>
-          <CrewRow grid={grid} crew={crew} value={crews[crew]} known={m.known?.[crew]} edit={rowEdit} plan={plans.get(crew) ?? null}
+          <div key={crew}>
+          <CrewRow grid={grid} crew={crew} value={crews[crew]} known={m.known?.[crew]} edit={rowEdit} foldNames={whoFolded} plan={plans.get(crew) ?? null}
             onNames={(f) => setCrew(crew, (c) => setNames(c, f))}
             onCount={(d, i) => void setCrew(crew, (c) => withCounts(c, d, i)).catch(() => undefined)}
             onTotal={(t) => void setCrew(crew, (c) => withTotal(c, t)).catch(() => undefined)}
@@ -655,8 +694,11 @@ let opSeq = 0;
 
 /** One crew at the meeting: its name, a pill for each person there (edit,
  *  remove; + adds the next one beside them), and its head count on site. */
-function CrewRow({ grid, crew, value, known, edit, plan, onNames, onCount, onTotal, onPlant, onRemove }: {
+function CrewRow({ grid, crew, value, known, edit, foldNames, plan, onNames, onCount, onTotal, onPlant, onRemove }: {
   grid: string; crew: string; value?: CrewCount; known?: string[]; edit: boolean;
+  /** On a phone the names fold away until asked for; the company and its
+   *  count on site stay on the row. */
+  foldNames?: boolean;
   /** Its contractor's staffing plan for the shift (on the company's first crew). */
   plan?: { company: string; heads: number; direct: number; indirect: number; across: number; first: boolean } | null;
   onNames: (change: (names: string[]) => string[]) => Promise<void>;
@@ -691,7 +733,7 @@ function CrewRow({ grid, crew, value, known, edit, plan, onNames, onCount, onTot
         )}
         {plan?.first && <PlanBeside plan={plan} count={countOf(value).total} edit={edit} onSame={() => onCount(plan.direct, plan.indirect)} />}
       </div>
-      <div className="min-w-0 flex flex-wrap items-center gap-1 max-sm:col-start-1 max-sm:row-start-2 max-sm:pb-0.5">
+      <div className={`min-w-0 flex flex-wrap items-center gap-1 max-sm:col-start-1 max-sm:row-start-2 max-sm:pb-0.5 ${foldNames ? "max-sm:hidden" : ""}`}>
         {names.map((n) => (
           <NamePill key={n} name={n} edit={edit} listId={listId}
             onRename={(to) => change((x) => renamed(x, n, to))} onRemove={() => change((x) => withoutName(x, n))} />
@@ -909,7 +951,7 @@ function HourForm({ init, placeholder, onDone, onCancel }: { init: string; place
   return (
     <div className="mt-0.5 space-y-1.5">
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={Math.min(8, Math.max(2, text.split("\n").length + 1))} aria-label={placeholder} placeholder={`${placeholder}, one line each`} autoFocus
-        className={`${inputCls} w-full resize-y`} />
+        className={`${inputCls} w-full resize-y pointer-coarse:min-h-11 pointer-coarse:leading-snug`} />
       <div className="flex items-center gap-2">
         <button type="button" onClick={() => onDone(text)} className={saveBtn}>Save</button>
         <button type="button" onClick={onCancel} className="text-caption text-[var(--color-text-muted)] hover:underline">Cancel</button>

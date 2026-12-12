@@ -144,6 +144,10 @@ export interface DocumentSearchParams {
    *  the project_documents join table (auto-populated from checkouts). */
   projectId?: string;
   status?: DocumentStatus | DocumentStatus[];
+  /** A status to leave out, in the database and before the limit, so its
+   *  rows can't use up the rows asked for ("Archived" in the covers
+   *  sheet's pair search). */
+  notStatus?: string;
   limit?: number;
 }
 
@@ -151,7 +155,7 @@ export interface DocumentSearchParams {
  *  scoped list when `query` is empty. RLS still applies — callers only
  *  see rows for orgs they're a member of. */
 export async function searchDocuments(params: DocumentSearchParams): Promise<DocumentRow[]> {
-  const { orgId, query, libraryId, collectionId, plantId, unitId, systemId, projectId, status, limit = 50 } = params;
+  const { orgId, query, libraryId, collectionId, plantId, unitId, systemId, projectId, status, notStatus, limit = 50 } = params;
   const trimmed = (query ?? "").trim();
 
   // Project filter: first resolve the document_id set via project_documents,
@@ -185,6 +189,8 @@ export async function searchDocuments(params: DocumentSearchParams): Promise<Doc
     if (Array.isArray(status)) q = q.in("status", status);
     else q = q.eq("status", status);
   }
+  // A document with no status is kept: a plain "not equal" drops it in the database.
+  if (notStatus) q = q.or(`status.is.null,status.neq.${notStatus}`);
 
   if (trimmed) {
     q = applyTextSearch(q, trimmed);
@@ -210,6 +216,7 @@ export async function searchDocuments(params: DocumentSearchParams): Promise<Doc
       if (systemId) q2 = q2.eq("system_id", systemId);
       if (projectDocIds) q2 = q2.in("id", projectDocIds);
       if (status) { if (Array.isArray(status)) q2 = q2.in("status", status); else q2 = q2.eq("status", status); }
+      if (notStatus) q2 = q2.or(`status.is.null,status.neq.${notStatus}`);
       q2 = q2
         .or(`document_number.ilike.${like},title.ilike.${like},name.ilike.${like}`)
         .order("updated_at", { ascending: false, nullsFirst: false });
@@ -233,6 +240,7 @@ export async function searchDocuments(params: DocumentSearchParams): Promise<Doc
       if (systemId) q3 = q3.eq("system_id", systemId);
       if (projectDocIds) q3 = q3.in("id", projectDocIds);
       if (status) { if (Array.isArray(status)) q3 = q3.in("status", status); else q3 = q3.eq("status", status); }
+      if (notStatus) q3 = q3.or(`status.is.null,status.neq.${notStatus}`);
       const { data: d3 } = await q3.order("updated_at", { ascending: false, nullsFirst: false });
       if (d3 && d3.length > 0) rows = [...rows, ...(d3 as DocumentRow[])];
     }

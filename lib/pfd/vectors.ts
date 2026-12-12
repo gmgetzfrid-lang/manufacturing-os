@@ -68,16 +68,21 @@ function colorOf(a: unknown): string | null {
 /** The paths on one page. `view` is the page's box ([x0, y0, x1, y1] in
  *  points, pdf.js `page.view`); `layerName` turns an optional-content id
  *  ("42R") into its name. */
-export function pagePrims(ops: OperatorList, OPS: OpCodes, view: number[], layerName: (id: string) => string | null = () => null, drawOps = { moveTo: 0, lineTo: 1, curveTo: 2, closePath: 3 }): Prim[] {
+export function pagePrims(ops: OperatorList, OPS: OpCodes, view: number[], layerName: (id: string) => string | null = () => null, drawOps = { moveTo: 0, lineTo: 1, curveTo: 2, closePath: 3 }, upright?: number[]): Prim[] {
   const out: Prim[] = [];
   let ctm: M = [1, 0, 0, 1, 0, 0];
   let stroke = "#000000", fill = "#000000", lw = 1;
   const stack: Array<{ ctm: M; stroke: string; fill: string; lw: number }> = [];
   const layers: Array<string | null> = [];
   const top = view[3], left = view[0];
+  // `upright` is the page's own transform to the way it is looked at
+  // (pdf.js page.getViewport({ scale: 1 }).transform): a page stored
+  // turned (/Rotate 90, common from CAD plot drivers) is read upright, in
+  // the same space the sheet is drawn in. Without it, an unturned page.
+  const u = upright && upright.length === 6 ? upright : null;
   const P = (x: number, y: number): Pt => {
     const X = ctm[0] * x + ctm[2] * y + ctm[4], Y = ctm[1] * x + ctm[3] * y + ctm[5];
-    return [X - left, top - Y];
+    return u ? [u[0] * X + u[2] * Y + u[4], u[1] * X + u[3] * Y + u[5]] : [X - left, top - Y];
   };
   const scaleOf = () => Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2])) || 1;
   const layerNow = () => { for (let i = layers.length - 1; i >= 0; i--) if (layers[i] != null) return layers[i]; return null; };

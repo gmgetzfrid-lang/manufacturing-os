@@ -41,6 +41,8 @@ export interface CardPlan {
   typed: boolean;
   packages: { total: number; built: number; approved: number };
   pkgSkipped: boolean;
+  /** The packages couldn't be read: their numbers are not known. */
+  packagesUnread?: boolean;
   /** Planning steps done, of 5. */
   stepsDone: number;
   next: PathKey | null;
@@ -83,7 +85,7 @@ export function workFacts(ms: Milestone[], p: Pick<Project, "phases" | "timezone
 }
 
 /** Planning's facts from the scope and what the schedule says of it. */
-export function planFacts(scope: ScopeState | null, facts: { wos: string[]; named?: string[]; steps: number; awarded: number } | null, packages?: Record<string, WoPackage> | null): CardPlan {
+export function planFacts(scope: ScopeState | null, facts: { wos: string[]; named?: string[]; steps: number; awarded: number } | null, packages?: Record<string, WoPackage> | null, packagesUnread = false): CardPlan {
   const p = planningPath(scope, facts, packages);
   const items = scope?.items ?? [];
   const next = p.next >= 0 ? p.steps[p.next] : null;
@@ -92,6 +94,7 @@ export function planFacts(scope: ScopeState | null, facts: { wos: string[]; name
     typed: items.length > 0 && items.every((x) => isTypedItem(x.wo)),
     packages: packageCountsLive(items, packages),
     pkgSkipped: !!p.steps[1]?.skipped,
+    ...(packagesUnread ? { packagesUnread: true } : {}),
     stepsDone: p.steps.filter((s) => s.done).length,
     next: next?.key ?? null,
     nextWords: next ? next.ask ?? NEXT_WORDS[next.key] : null,
@@ -273,6 +276,8 @@ export function progressOf(p: Project, work: CardWork | null | undefined, plan: 
     };
   }
   if (plan) {
+    // The packages couldn't be read: said so, never counted as none built.
+    if (plan.packagesUnread && plan.wos > 0 && !plan.pkgSkipped) return { line: "Couldn't read the packages", small: "Open the project to see them" };
     const pk = plan.packages;
     if (plan.wos > 0 && !plan.pkgSkipped && pk.total > 0 && pk.approved < pk.total) {
       return {

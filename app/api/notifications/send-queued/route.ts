@@ -48,6 +48,11 @@ interface EmailNotificationRow {
 
 const norm = (e: string | null | undefined) => String(e ?? "").trim().toLowerCase();
 
+// No settings table in this database: nobody has turned anything off, so
+// that is not a failed read.
+const noSettingsTable = (e: { code?: string; message?: string }) =>
+  e.code === "42P01" || e.code === "PGRST205" || /does not exist|could not find the table/i.test(e.message ?? "");
+
 export async function POST(req: Request) {
   if (!supabaseUrl || !serviceKey) {
     return NextResponse.json({ error: "Supabase credentials missing" }, { status: 500 });
@@ -104,18 +109,10 @@ export async function POST(req: Request) {
     });
   }
 
-  // Recover rows the pre-deferral code destroyed: 'suppressed' was only ever
-  // written by the old not-configured path, so with a key now present those
-  // rows are the backlog the operator expected to send. Only the last 7 days —
-  // older notifications are stale enough that a surprise blast hurts more
-  // than the silence did.
-  let recover = supabase
-    .from("email_notifications")
-    .update({ status: "queued", attempt_count: 0, error_message: null })
-    .eq("status", "suppressed")
-    .gte("created_at", new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString());
-  if (scopeOrgIds) recover = recover.in("org_id", scopeOrgIds);
-  await recover;
+  // 'suppressed' rows stay put: they are emails the person turned off, or
+  // the same email again within a minute (below). An older step here put
+  // every suppressed row of the last week back in the queue on each run,
+  // so those went out on the next one.
 
   // Reclaim orphans: rows stranded in 'sending' by a previous run that crashed
   // between claiming and completing. 15 min is far longer than any real send,
@@ -210,12 +207,16 @@ export async function POST(req: Request) {
   // Each recipient's own email settings, read here with the service role
   // (the browser that queued a row can't read someone else's, so its check
   // always said "send"). A transmittal goes to someone outside: their
-  // email isn't anyone's setting. A failed read sends as before.
+  // email isn't anyone's setting. When the settings can't be read, the
+  // members' emails go back in the queue for the next run (sent anyway,
+  // they reached people who had turned email off) and the answer says so.
+  let prefsError: string | null = null;
   const uids = [...new Set(queued.filter((r) => r.event_type !== "transmittal_issued").map((r) => r.to_user_id).filter((u): u is string => !!u))];
   const prefsBy = new Map<string, Record<string, unknown>>();
   if (uids.length > 0) {
     const { data, error } = await supabase.from("notification_preferences").select("*").in("user_id", uids);
-    if (!error) for (const p of (data ?? []) as Array<Record<string, unknown>>) prefsBy.set(String(p.user_id), p);
+    if (error) { if (!noSettingsTable(error)) prefsError = error.message || "no answer from the database"; }
+    else for (const p of (data ?? []) as Array<Record<string, unknown>>) prefsBy.set(String(p.user_id), p);
   }
   // The same email to the same person about the same thing within a
   // minute (a burst of watchers and assignments) goes once.
@@ -232,10 +233,18 @@ export async function POST(req: Request) {
   if (skip.size > 0) {
     await supabase.from("email_notifications").update({
       status: "suppressed",
+      attempt_count: MAX_ATTEMPTS,
       error_message: "Not sent: they turned these emails off, or it was the same email again within a minute.",
     }).in("id", [...skip]);
   }
-  const toSend = queued.filter((r) => !skip.has(r.id));
+  // Settings not read: the members' emails wait; a transmittal still goes.
+  const waiting = prefsError ? queued.filter((r) => !skip.has(r.id) && r.event_type !== "transmittal_issued" && !!r.to_user_id) : [];
+  if (waiting.length > 0) {
+    await supabase.from("email_notifications").update({ status: "queued" })
+      .in("id", waiting.map((r) => r.id)).eq("status", "sending");
+  }
+  const held = new Set(waiting.map((r) => r.id));
+  const toSend = queued.filter((r) => !skip.has(r.id) && !held.has(r.id));
 
   let sent = 0;
   let failed = refused.length;
@@ -291,7 +300,10 @@ export async function POST(req: Request) {
     await Promise.all(toSend.slice(i, i + 5).map(sendOne));
   }
 
-  return NextResponse.json({ processed: claimedRows.length, sent, failed, suppressed: skip.size });
+  return NextResponse.json({
+    processed: claimedRows.length, sent, failed, suppressed: skip.size,
+    ...(prefsError ? { waiting: waiting.length, error: `Couldn't read people's email settings (${prefsError}). ${waiting.length} email${waiting.length === 1 ? "" : "s"} held for the next run.` } : {}),
+  });
 }
 
 export async function GET(req: Request) {

@@ -18,6 +18,7 @@
 // lib/__tests__/codebook.test.ts — that's where the edge cases live.
 
 import { supabase } from "@/lib/supabase";
+import { forgetLoad, sharedLoad } from "@/lib/warmLoads";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -349,6 +350,26 @@ export async function loadCodebook(
   }
 }
 
+// One read for screens that only show the codebook. A project's Plan asks
+// for it from several pieces, and again each time its Overview comes back:
+// one read serves them for a minute, and a save below forgets it. Pages
+// that edit the codebook keep loadCodebook (they read again after a save).
+export const codebookKey = (orgId: string) => `codebook:${orgId}`;
+const sharedBooks = new Set<string>();
+const forgetCodebooks = () => { for (const k of sharedBooks) forgetLoad(k); };
+
+export function sharedCodebook(orgId: string): Promise<Codebook> {
+  const key = codebookKey(orgId);
+  sharedBooks.add(key);
+  return sharedLoad<Codebook>(key, async () => {
+    const book = await loadCodebook(orgId);
+    // loadCodebook answers a failed read with the empty book. Thrown here so
+    // it isn't kept (the next ask reads again); handed back just below.
+    if (book === EMPTY_CODEBOOK) throw new Error("The codebook wasn't read.");
+    return book;
+  }, { maxAgeMs: 60_000 }).catch(() => EMPTY_CODEBOOK);
+}
+
 export async function upsertEntry(orgId: string, entry: Omit<CodebookEntry, "id"> & { id?: string }, userId: string): Promise<void> {
   const row = {
     org_id: orgId, kind: entry.kind, code: entry.code.trim(), label: entry.label.trim(),
@@ -359,11 +380,13 @@ export async function upsertEntry(orgId: string, entry: Omit<CodebookEntry, "id"
     ? await supabase.from("codebook_entries").update(row).eq("id", entry.id)
     : await supabase.from("codebook_entries").upsert(row, { onConflict: "org_id,kind,code" });
   if (error) throw new Error(error.message);
+  forgetCodebooks();
 }
 
 export async function deleteEntry(id: string): Promise<void> {
   const { error } = await supabase.from("codebook_entries").delete().eq("id", id);
   if (error) throw new Error(error.message);
+  forgetCodebooks();
 }
 
 /** Replace a unit's pinned resource links, preserving everything else in its
@@ -381,6 +404,7 @@ export async function saveUnitLinks(orgId: string, unitCode: string, links: Unit
     .update({ meta, updated_at: new Date().toISOString() })
     .eq("id", data.id as string);
   if (upErr) throw new Error(upErr.message);
+  forgetCodebooks();
 }
 
 // NOTE: binding a unit to its knowledge library happens SERVER-SIDE
@@ -401,6 +425,7 @@ export async function saveConfig(orgId: string, patch: {
   if (patch.legendDocIds !== undefined) row.legend_doc_ids = patch.legendDocIds;
   const { error } = await supabase.from("codebook_config").upsert(row, { onConflict: "org_id" });
   if (error) throw new Error(error.message);
+  forgetCodebooks();
 }
 
 /** Apply accepted rows from an import diff. Only writes what the user

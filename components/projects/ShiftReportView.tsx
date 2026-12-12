@@ -551,7 +551,6 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
   // shown in Done only when "Times" is on; always in the time log.
   const [stamps, setStampsState] = useState(false);
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- the viewer's own choice, read once after mount
     try { setStampsState(localStorage.getItem("shiftReport:stamps") === "1"); } catch { /* private mode */ }
   }, []);
   const setStamps = useCallback((v: boolean) => { setStampsState(v); try { localStorage.setItem("shiftReport:stamps", v ? "1" : "0"); } catch { /* private mode */ } }, []);
@@ -780,7 +779,6 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
         after: afterReport ? { report: afterReport, plan: afterPlan, open: afterWin.end > now && (canShip || afterPlan) ? () => setPlanFor("after") : undefined } : undefined,
         // This shift's own plan: the work after its meeting, set (or fixed) here.
         thisPlan: { plan: thisPlan, open: canShip || thisPlan ? () => setPlanFor("this") : undefined } }),
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- setPlanOpen / setPlanFor are state setters
   [meeting, kickoff, closeout, report, view, ctx, say, jumpTarget, noteThen, times, crew, cancelled, handoverCtx, safety, sheet, canEdit, onUpdateStep, forecast, standPhase, pathSource, discoveryList, why, stepTally, onDiscovery, live, onPlanNext, now, lookBack, hourlyExport, locked, findingsCtx, nextPlan, canShip, workDone, unscheduledWords, afterReport, afterPlan, afterWin, thisPlan]);
   // Waiting and ready sits right after what the shift got done.
   const allSections = useMemo(() => {
@@ -794,7 +792,6 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
   // with a tap (listed at the bottom); the email keeps its own choice.
   const [hiddenBy, setHiddenBy] = useState<Record<string, string[]>>({});
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- the viewer's own choice, read once after mount
     try { setHiddenBy((JSON.parse(localStorage.getItem("shiftReport:hidden") ?? "{}") ?? {}) as Record<string, string[]>); } catch { /* private mode */ }
   }, []);
   const setHidden = useCallback((id: string | null, hide: boolean) => setHiddenBy((cur) => {
@@ -836,7 +833,6 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
     setCollapsed((c) => { const n = new Set(c); n.delete(id); return n; });
     requestAnimationFrame(() => refs.current.get(id)?.scrollIntoView({ behavior: "smooth", block: "start" }));
   }, [presenting, sections]);
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- keep the presented item in range when the agenda shrinks
   useEffect(() => { setPresenting((p) => (p == null ? null : Math.min(p, sections.length - 1))); }, [sections.length]);
   useEffect(() => {
     if (presenting == null) return;
@@ -854,7 +850,6 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
   }, [presenting, sections.length]);
 
   const [mounted, setMounted] = useState(false);
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- portal target exists only after mount
   useEffect(() => { setMounted(true); }, []);
 
   // When each main task really finishes: its last step (for "planned finish").
@@ -1438,7 +1433,7 @@ export default function ShiftReportView({ milestones: rawLive, progress: livePro
                           {x.icon === "jump" ? <FastForward aria-hidden className="w-3.5 h-3.5" /> : x.icon === "plan" ? <ListChecks aria-hidden className="w-3.5 h-3.5" /> : <Plus aria-hidden className="w-3.5 h-3.5" />} {x.label}
                         </button>
                       ))}
-                      <button type="button" onClick={() => setUnfoldAll(true)} className={LINK} aria-label={`Show ${folded.map((f) => f.short).join(", ")}`}>Show</button>
+                      <button type="button" onClick={() => setUnfoldAll(true)} className={`${LINK} ui-hit`} aria-label={`Show ${folded.map((f) => f.short).join(", ")}`}>Show</button>
                     </div>
                   </div>
                 </li>
@@ -2669,10 +2664,14 @@ function FollowUpsBox({ open, edit, T, onAdd, onDone }: {
       {open.length === 0 ? <Empty>No follow-up items open.</Empty> : (
         <ul className="space-y-1">
           {open.map((n) => (
+            // On a touch screen Done takes its 44 px in the row (two stacked
+            // text buttons with only an unseen tap area lay over each other);
+            // the dot and the text drop 12 px so the first line still sits
+            // level with it.
             <li key={n.id} className="flex items-start gap-2 text-caption text-[var(--color-text)]">
-              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[var(--state-held)] shrink-0" aria-hidden />
-              <span className="flex-1 min-w-0 break-words">{n.text}<span className="ml-1.5 text-caption text-[var(--color-text-muted)]">{n.from ? `from ${n.from}` : `added ${T(n.at)}`}</span></span>
-              {edit && <button type="button" onClick={() => onDone(n)} className="shrink-0 text-body hover:underline text-[var(--color-accent-text)]">Done</button>}
+              <span className={`mt-1.5 w-1.5 h-1.5 rounded-full bg-[var(--state-held)] shrink-0 ${edit ? "pointer-coarse:mt-4.5" : ""}`} aria-hidden />
+              <span className={`flex-1 min-w-0 break-words ${edit ? "pointer-coarse:mt-3" : ""}`}>{n.text}<span className="ml-1.5 text-caption text-[var(--color-text-muted)]">{n.from ? `from ${n.from}` : `added ${T(n.at)}`}</span></span>
+              {edit && <button type="button" onClick={() => onDone(n)} className="shrink-0 inline-flex items-center justify-end pointer-coarse:min-h-11 pointer-coarse:min-w-11 text-body hover:underline text-[var(--color-accent-text)]">Done</button>}
             </li>
           ))}
         </ul>
@@ -3658,8 +3657,8 @@ function Prompts({ items, print, lines = 0, cols = 2 }: { items: string[]; print
     <ul className={`grid ${lines ? "grid-cols-1" : cols === 3 ? "grid-cols-1 sm:grid-cols-3 print:grid-cols-3" : "grid-cols-1 sm:grid-cols-2"} gap-x-4 gap-y-1 keep`}>
       {items.map((t) => (
         <li key={t} className="text-caption">
-          <label className="flex items-start gap-1.5">
-            {print ? <Box /> : <input type="checkbox" className="mt-0.5 shrink-0" />}
+          <label className={`flex items-start gap-1.5 ${print ? "" : "pointer-coarse:min-h-11 pointer-coarse:items-center"}`}>
+            {print ? <Box /> : <input type="checkbox" className="mt-0.5 pointer-coarse:mt-0 shrink-0" />}
             <span>{t}</span>
           </label>
           {Array.from({ length: lines }).map((_, i) => <div key={i} className="ml-5 h-4 border-b border-dotted border-[var(--color-border-strong)]" />)}
