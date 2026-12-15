@@ -66,6 +66,54 @@ describe("limitRows", () => {
     expect(rows[0].from).toBe("an admin");
   });
 
+  it("the one that needs someone leads, even when another is fuller", () => {
+    // A disk at 78% is still calm (told at 80%); a budget at 72% is not (told at 70%).
+    const f = facts({}, { usedBytes: 6.24 * GiB });
+    const rows = limitRows({ supabase: live(f), workspace: { quotaBytes: 10 * GiB, usedBytes: 7.2 * GiB } });
+    expect(rows.map((r) => [r.key, r.pct, r.band])).toEqual([["workspace", 72, "warn"], ["disk", 78, "ok"]]);
+  });
+
+  it("only Pro has a spend cap to name", () => {
+    const disk = (plan: string) => limitRows({ supabase: live(facts({ plan })) })[0].atLimit;
+    expect(disk("pro")).toBe("Grows by half on its own at 90%, unless the spend cap blocks it. At 95% the database stops taking changes.");
+    expect(disk("team")).toBe("Grows by half on its own at 90%. At 95% the database stops taking changes.");
+    const notice = (plan: string, used: number) => {
+      const f = facts({ plan }, { usedBytes: used * GiB });
+      return storageNotices({ rows: limitRows({ supabase: live(f) }), supabase: live(f), now: NOW })[0].body;
+    };
+    expect(notice("team", 6.8)).toContain("At 90% Supabase grows it by half on its own. Disk past 8 GB costs $0.125 per GB a month.");
+    expect(notice("team", 7.36)).toContain("Supabase grows the disk at 90%: if it hasn't, raise the disk in Supabase, or free up space in Admin → Storage.");
+    expect(notice("pro", 7.36)).toContain("Supabase grows the disk at 90% unless the spend cap blocks it: turn the cap off or raise the disk in Supabase, or free up space in Admin → Storage.");
+    expect(notice("team", 6.8) + notice("team", 7.36)).not.toMatch(/spend cap/);
+  });
+
+  it("a notice never says a disk grows when its plan or its growth limit doesn't say so", () => {
+    const body = (over: Parameters<typeof facts>[0], used: number) => {
+      const f = facts(over, { usedBytes: used * GiB });
+      return storageNotices({ rows: limitRows({ supabase: live(f) }), supabase: live(f), now: NOW })
+        .find((n) => n.kind === "storage_platform_disk")!.body;
+    };
+    // Enterprise and Platform set their own terms: no "grows", no price.
+    expect(body({ plan: "enterprise" }, 6.8)).toContain("At 95% the database stops taking changes unless the disk can grow. Check the disk in Supabase.");
+    expect(body({ plan: "enterprise" }, 7.36)).toContain("unless the disk can grow. Check the disk in Supabase, or free up space in Admin → Storage.");
+    expect(body({ plan: "enterprise" }, 6.8) + body({ plan: "enterprise" }, 7.36)).not.toMatch(/grows|\$|couldn't read the plan/);
+    // The disk price holds for general purpose (gp3) disks only.
+    expect(body({ plan: "pro", diskType: "io2" }, 6.8)).not.toMatch(/\$/);
+    // Already as big as it may grow: the limit stops it, not the spend cap.
+    const atMax = { plan: "pro", autoscaleMaxBytes: 8 * GiB };
+    expect(body(atMax, 6.8)).toContain("The disk is at its growth limit, so it can't grow on its own. At 95% the database stops taking changes.");
+    expect(body(atMax, 7.36)).toContain("The disk is at its growth limit, so it can't grow on its own: raise the limit in Supabase, or free up space in Admin → Storage.");
+    expect(body(atMax, 6.8) + body(atMax, 7.36)).not.toMatch(/grows|spend cap/);
+    // The size read runs a little under the disk's own (8 GB reads as
+    // 7.8): the notice says the same as the page's gauge.
+    const f = facts({ plan: "pro", autoscaleMaxBytes: 8 * GiB }, { sizeBytes: 7.8 * GiB, usedBytes: 6.7 * GiB });
+    const near = storageNotices({ rows: limitRows({ supabase: live(f) }), supabase: live(f), now: NOW }).find((n) => n.kind === "storage_platform_disk")!.body;
+    expect(near).toContain("The disk is at its growth limit");
+    expect(near).not.toMatch(/grows|spend cap/);
+    // Half of 8 GB doesn't fit under a 10 GB limit: "grows", not "by half".
+    expect(body({ plan: "team", autoscaleMaxBytes: 10 * GiB }, 6.8)).toContain("At 90% Supabase grows it on its own.");
+  });
+
   it("without the plan, the disk is still the limit, and nothing is assumed about the plan", () => {
     const rows = limitRows({ supabase: noPlan(facts({ dbBytes: 900 * MiB, autoscaleMaxBytes: 10 * GiB }, { usedBytes: 7.5 * GiB })) });
     // No free-plan quota row: a plan that wasn't read is not the free plan.
@@ -112,7 +160,7 @@ describe("storageNotices", () => {
     expect(n.kind).toBe("storage_platform_read");
     expect(n.title).toBe("Storage limits aren't connected");
     // Short: the page numbers the steps, the notice says where they are.
-    expect(n.body).toBe("Not connected to Supabase, so the app can't read your plan or how full the database disk is. The steps to connect it are in Admin → Storage, under Hosting limits.");
+    expect(n.body).toBe("Not connected to Supabase, so the app can't read your plan or how full the database disk is. The steps to connect it are in Admin → Storage, under Connections.");
     expect(n.everyDays).toBe(30);
   });
 
@@ -134,7 +182,7 @@ describe("storageNotices", () => {
       failure: { ...said, since: new Date(NOW.getTime() - 60 * 3600e3).toISOString() },
     });
     const [turnedDown] = storageNotices({ rows: [], supabase: failingWith(readFailure("Supabase", "the database disk", 401, "")), now: NOW });
-    expect(turnedDown.body).toBe("Failing since 2 days ago: Supabase turned down the access token (the database disk). It may have expired or been deleted. The steps to fix it are in Admin → Storage, under Hosting limits.");
+    expect(turnedDown.body).toBe("Failing since 2 days ago: Supabase turned down the access token (the database disk). It may have expired or been deleted. The steps to fix it are in Admin → Storage, under Connections.");
     // Two nights of timeouts: waiting has not worked, so the notice doesn't say to wait.
     const [slow] = storageNotices({ rows: [], supabase: failingWith(readFailure("Supabase", "the database disk", null, "timeout")), now: NOW });
     expect(slow.body).toBe("Failing since 2 days ago: Supabase didn't answer in time (the database disk). It hasn't cleared by itself. Tell whoever maintains the app.");
@@ -161,7 +209,7 @@ describe("storageNotices without the plan", () => {
     expect(notices[0].body).toContain("The Supabase token isn't allowed to read the organization's plan.");
     expect(notices[0].body).toContain("The disk reading doesn't need it.");
     expect(notices[0].body).toContain("on the free plan its 500 MB database quota isn't checked");
-    expect(notices[0].body.endsWith("The steps are in Admin → Storage, under Hosting limits.")).toBe(true);
+    expect(notices[0].body.endsWith("The steps are in Admin → Storage, under Connections.")).toBe(true);
     expect(notices[0].body).not.toContain("Set Resource access");
     expect(notices[0].body.length).toBeLessThan(420);
   });
@@ -248,7 +296,8 @@ describe("what a failed read says", () => {
     expect(s.steps).toContain("Set Expires in to Never. It starts at 7 days, and when a token runs out this page stops reading.");
     expect(s.steps?.at(-2)).toBe("In Vercel, open the project's Settings, then Environment Variables. Add SUPABASE_ACCESS_TOKEN with the token as its value. If it is already there, open the three dots to its right to edit it instead. Keep Production among its environments, and choose Save.");
     expect(s.steps?.at(-1)).toBe("Redeploy so the app picks it up: in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy, then Redeploy again in the window that opens. When it finishes, open the app at its usual address: a link to an older deployment keeps showing the old copy.");
-    expect(fixText(s)).toContain("Project settings, Disk config, Organization settings");
+    // The four rows sit in sections that start closed: each is named with its section.
+    expect(fixText(s)).toContain("Project settings (in Project), Disk config (in Infrastructure and delivery), Organization settings (in Account and organization) and Database (in Database)");
     const c = readFailure("Cloudflare", "R2 totals", 401, "");
     expect(c.reason).toContain("or it is a token made for single buckets");
     expect(c.steps).toContain("Choose Start from scratch, then Start with an Account policy, and pick the account that holds your R2 buckets.");

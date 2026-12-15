@@ -338,7 +338,7 @@ describe("readSupabaseFacts", () => {
       expect(r.facts.plan).toBeNull();
       expect(r.gap?.what).toBe("plan");
       expect(r.gap?.reason).toBe("The Supabase token isn't allowed to read the organization's plan. It is missing: Project settings.");
-      expect(r.gap?.steps?.join(" ")).toContain("Project settings, Disk config, Organization settings");
+      expect(r.gap?.steps?.join(" ")).toContain("Project settings (in Project), Disk config (in Infrastructure and delivery), Organization settings (in Account and organization)");
     }
     // No organization to ask for without the project's answer.
     expect(calls.some((u) => u.includes("/v1/organizations/"))).toBe(false);

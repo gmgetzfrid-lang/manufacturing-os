@@ -10,7 +10,7 @@
 // The few numbers no API returns are billing facts the providers publish.
 // They're below with where they come from, and none of them is ever used as
 // the limit of a paid plan:
-//   - Supabase, docs/guides/platform/database-size (read Dec 4, 2026):
+//   - Supabase, docs/guides/platform/database-size (read Dec 15, 2026):
 //     "When disk usage reaches 95%, Supabase puts your database into
 //     read-only mode" (free); on paid plans the disk "expands automatically
 //     when the database reaches 90%" by 50%, at most 4 times a day, and goes
@@ -19,10 +19,11 @@
 //     Supabase measures as the month's average size.
 //   - Supabase, manage-your-usage/disk-size: Pro and Team include 8 GB,
 //     extra disk $0.125 per GB a month. Disk size counts toward the spend
-//     cap, and no API says whether the cap is on.
+//     cap, which only Pro has; this app doesn't read whether it is on.
 //   - Cloudflare, r2/platform/limits: "Data storage per bucket | Unlimited".
 //     r2/pricing: Standard storage free "10 GB-month / month", then
-//     "$0.015 / GB-month". No Cloudflare API returns either number.
+//     "$0.015 / GB-month", going to $0.0185 (changelog, Dec 8, 2026). No
+//     Cloudflare API returns any of these numbers.
 
 import type { SiteFacts, SiteKind } from "@/lib/siteFacts";
 
@@ -33,7 +34,7 @@ const GiB = 1024 * MiB;
 
 /** Published, not readable. Shown as billing notes, never as a limit. */
 export const PUBLISHED = {
-  checkedOn: "Dec 4, 2026",
+  checkedOn: "Dec 15, 2026",
   supabase: {
     readOnlyPct: 95,
     growsAtPct: 90,
@@ -41,7 +42,21 @@ export const PUBLISHED = {
     paidIncludedDiskGb: 8,
     extraDiskPerGbMonth: 0.125,
   },
-  r2: { freeGbMonth: 10, perGbMonth: 0.015 },
+  r2: {
+    freeGbMonth: 10,
+    perGbMonth: 0.015,
+    /** Cloudflare counts 1,000 MB to the GB, so its free 10 GB is a little
+     *  less than 10 GB as the app writes sizes (1,024 MB to the GB). */
+    bytesPerGb: 1e9,
+    /** The price Cloudflare announced on Dec 8, 2026. Accounts that already
+     *  pay as they go get it on `from`; a subscription started on or after
+     *  `newFrom` pays it from the start. */
+    next: { perGbMonth: 0.0185, from: "2027-03-15", newFrom: "2027-01-01" },
+    /** Free each month before requests are billed: writes and lists
+     *  (Class A), reads (Class B). */
+    freeClassA: 1_000_000,
+    freeClassB: 10_000_000,
+  },
 } as const;
 
 /** What Supabase's Management API said about this project. */
@@ -102,7 +117,13 @@ export interface LimitRow {
 }
 
 const PAID = new Set(["pro", "team"]);
-export const isPaidPlan = (plan: string | null | undefined) => !!plan && plan !== "free";
+/** Pro and Team disks grow on their own at 90% full. Enterprise and
+ *  Platform set their own terms, so nothing is said for them. */
+export const growsByItself = (plan: string | null | undefined) => !!plan && PAID.has(plan);
+/** A growth limit within this much of the disk's size is the disk's size:
+ *  the size read is the filesystem's, a little under the disk's own. The
+ *  page's gauge and the nightly notice share it, so they say the same. */
+export const AT_MAX = 1.05;
 
 /** Bands: warn and crit as percents of the limit. */
 export function band(used: number, limit: number, warn: number, crit: number): { pct: number; band: Band } {
@@ -118,7 +139,7 @@ export function planName(plan: string | null): string {
     : p === "enterprise" ? "Enterprise" : p === "platform" ? "Platform" : plan;
 }
 
-/** The limits that are known, tightest first. */
+/** The limits that are known, the most pressing first. */
 export function limitRows(input: {
   supabase: ProviderRead<SupabaseFacts> | null;
   workspace?: { quotaBytes: number | null; usedBytes: number } | null;
@@ -137,7 +158,7 @@ export function limitRows(input: {
       atLimit: free
         ? "Fixed size on the free plan. At 95% the database stops taking changes."
         : f.plan && PAID.has(f.plan)
-          ? "Grows by half on its own at 90%, unless the spend cap blocks it. At 95% the database stops taking changes."
+          ? `Grows by half on its own at 90%${f.plan === "pro" ? ", unless the spend cap blocks it" : ""}. At 95% the database stops taking changes.`
           : "At 95% the database stops taking changes unless the disk can grow.",
     });
     if (!free && f.autoscaleMaxBytes && f.autoscaleMaxBytes > 0) {
@@ -166,7 +187,10 @@ export function limitRows(input: {
       atLimit: "Your own budget, not a hosting limit. Admins are told at 70% and 90%.",
     });
   }
-  return rows.sort((a, b) => b.pct - a.pct);
+  // The one that most needs someone first: by band, then by how full. A
+  // budget at 72% (told at 70%) leads a disk at 78% (told at 80%).
+  const rank = { crit: 2, warn: 1, ok: 0 } as const;
+  return rows.sort((a, b) => rank[b.band] - rank[a.band] || b.pct - a.pct);
 }
 
 /** The files a workspace's budget counts: its own folder, or the whole
@@ -207,8 +231,11 @@ const TRIES_AGAIN = "The app tries again each time this page opens and every nig
 const LATER = `Nothing to do. ${TRIES_AGAIN}`;
 /** True for a failure that clears by itself: nobody has to act on it. */
 export const fixesItself = (s: { fix: string }) => s.fix === LATER;
+/** The fold on the Storage page that holds the keys, the numbered steps
+ *  and the fine print. */
+export const HOSTING_FOLD = "Connections";
 /** Where a notice sends its reader for the numbered steps. */
-const STEPS_ARE_IN = "Admin → Storage, under Hosting limits";
+const STEPS_ARE_IN = `Admin → Storage, under ${HOSTING_FOLD}`;
 
 /** Which copy of the app the steps are for (lib/siteFacts): the live site,
  *  unless this copy says it is a preview (then also the branch it was
@@ -269,7 +296,7 @@ const tokenSteps = (provider: "Supabase" | "Cloudflare", site: For): string[] =>
   "Open supabase.com/dashboard/account/tokens, choose Generate new token and give it any name.",
   "Set Expires in to Never. It starts at 7 days, and when a token runs out this page stops reading.",
   "Set Resource access to Organization and pick your organization. Do this before the permissions.",
-  "Under Permissions, set these four to Read only: Project settings, Disk config, Organization settings, Database. On a paid plan you can leave Database off: it only adds the database's own size.",
+  "Under Permissions the rows sit in sections that start closed. Open each one and set these four to Read only: Project settings (in Project), Disk config (in Infrastructure and delivery), Organization settings (in Account and organization) and Database (in Database). On a paid plan you can leave Database off: it only adds the database's own size.",
   "Choose Review access, then Create token, and copy the token. It is shown once.",
   ...saveForCopy("SUPABASE_ACCESS_TOKEN", site),
 ] : [
@@ -418,7 +445,7 @@ export function notConnected(provider: "Supabase" | "Cloudflare", site?: For): S
     fix: `Make an access token and save it in ${savedIn(site)}:`,
     steps: tokenSteps("Supabase", site),
   } : {
-    reason: "Optional: not connected to Cloudflare's API, so the account total across every bucket isn't read. This app's own bucket is still measured exactly.",
+    reason: "Optional: not connected to Cloudflare's API, so the account total across every bucket isn't read. This app's own files don't need it: the app counts them itself.",
     fix: "It takes an API token, which is not one of the R2 keys the app already has:",
     steps: tokenSteps("Cloudflare", site),
   };
@@ -585,9 +612,20 @@ export function storageNotices(input: {
   const out: StorageNotice[] = [];
   const now = input.now ?? new Date();
   // Three cases, never two: a plan that wasn't read is not the free plan.
-  const plan = input.supabase?.facts?.plan ?? null;
-  const paid = isPaidPlan(plan);
+  const facts = input.supabase?.facts ?? null;
+  const plan = facts?.plan ?? null;
   const free = plan === "free";
+  // A disk already as big as Supabase lets it grow can't grow. Pro and
+  // Team grow on their own; other paid plans set their own terms.
+  const atMax = !free && !!facts?.autoscaleMaxBytes && facts.autoscaleMaxBytes <= facts.disk.sizeBytes * AT_MAX;
+  const grows = growsByItself(plan) && !atMax;
+  // Only Pro has a spend cap.
+  const cap = plan === "pro";
+  // The included disk and its price hold for general purpose (gp3) disks.
+  const price = facts?.diskType === "gp3" ? ` Disk past ${PUBLISHED.supabase.paidIncludedDiskGb} GB costs $${PUBLISHED.supabase.extraDiskPerGbMonth} per GB a month.` : "";
+  const unsure = plan
+    ? "Check the disk in Supabase"
+    : "The app couldn't read the plan, so check the disk in Supabase";
   for (const r of input.rows) {
     if (r.key === "workspace" || r.band === "ok") continue;
     const asOf = r.stale && r.asOf ? ` This is the last good reading, from ${ago(r.asOf, now)}; newer reads have failed.` : "";
@@ -596,16 +634,20 @@ export function storageNotices(input: {
         kind: "storage_platform_disk", everyDays: r.band === "crit" ? 1 : 7,
         title: r.band === "crit" ? `Database disk ${r.pct}% full: act now` : `Database disk ${r.pct}% full`,
         body: `Supabase reports ${fmt(r.usedBytes)} used of the ${fmt(r.limitBytes)} disk.${asOf} ` + (r.band === "crit"
-          ? (paid
-            ? "At 95% the database stops taking changes. Supabase grows the disk at 90% unless the spend cap blocks it: turn the cap off or raise the disk in Supabase, or free up space in Admin → Storage."
+          ? (grows
+            ? `At 95% the database stops taking changes. Supabase grows the disk at 90%${cap ? " unless the spend cap blocks it: turn the cap off or raise" : ": if it hasn't, raise"} the disk in Supabase, or free up space in Admin → Storage.`
             : free
               ? "At 95% the database stops taking changes. Upgrade the plan in Supabase or free up space in Admin → Storage."
-              : "At 95% the database stops taking changes unless the disk can grow. The app couldn't read the plan, so check the disk in Supabase, or free up space in Admin → Storage.")
-          : (paid
-            ? `At 90% Supabase grows it by half on its own, unless the spend cap blocks that. Disk past ${PUBLISHED.supabase.paidIncludedDiskGb} GB costs $${PUBLISHED.supabase.extraDiskPerGbMonth} per GB a month.`
+              : atMax
+                ? "At 95% the database stops taking changes. The disk is at its growth limit, so it can't grow on its own: raise the limit in Supabase, or free up space in Admin → Storage."
+                : `At 95% the database stops taking changes unless the disk can grow. ${unsure}, or free up space in Admin → Storage.`)
+          : (grows
+            ? `At 90% Supabase grows it${!facts?.autoscaleMaxBytes || facts.disk.sizeBytes * 1.5 <= facts.autoscaleMaxBytes ? " by half" : ""} on its own${cap ? ", unless the spend cap blocks that" : ""}.${price}`
             : free
               ? "The free plan's disk doesn't grow. At 95% the database stops taking changes."
-              : "At 95% the database stops taking changes unless the disk can grow. The app couldn't read the plan, so it can't say whether this disk grows on its own.")),
+              : atMax
+                ? "The disk is at its growth limit, so it can't grow on its own. At 95% the database stops taking changes."
+                : `At 95% the database stops taking changes unless the disk can grow. ${unsure}.`)),
       });
     } else if (r.key === "disk_max") {
       out.push({

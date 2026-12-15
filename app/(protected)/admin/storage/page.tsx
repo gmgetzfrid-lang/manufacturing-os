@@ -13,7 +13,7 @@
 // your workspace. Backup folds in the data-export download actions so this is
 // a single section, not two.
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle, RefreshCw, Loader2, Copy, Trash2, FileJson, FileArchive,
@@ -28,7 +28,7 @@ import FileThumb from "@/components/ui/FileThumb";
 import { dropUploadRetry, tryUpload } from "@/lib/uploadRetry";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, heroQuiet } from "@/components/ui/PageHero";
-import { fieldBox, field, label, btnQuiet, btnRow, btnDanger, btnLink, btnIcon, link, sheet, tbl, FormRow, Section, StatusTag, Problem, shortDate, shortDateTime, toneText, type Tone } from "@/components/admin/kit";
+import { fieldBox, field, fieldError, label, btnQuiet, btnRow, btnDanger, btnLink, btnIcon, link, sheet, tbl, FormRow, Section, StatusTag, Problem, shortDate, shortDateTime, type Tone } from "@/components/admin/kit";
 import { bandSelect, plural } from "@/components/admin/band";
 import { said, responseError } from "@/components/admin/said";
 import { Button } from "@/components/ui/Button";
@@ -39,10 +39,15 @@ import MoreMenu from "@/components/ui/MoreMenu";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import Disclosure from "@/components/admin/Disclosure";
 import { FoldButton } from "@/components/ui/MoreDetails";
+import StorageGauge from "@/components/admin/StorageGauges";
 import {
-  limitRows, worstBand, planName, fixesItself, notConnected, siteNotes, PUBLISHED, GAP_WORDS,
+  limitRows, planName, fixesItself, notConnected, siteNotes, GAP_WORDS, HOSTING_FOLD,
   type ProviderRead, type SupabaseFacts, type CloudflareFacts, type LimitRow, type Said, type SiteNote,
 } from "@/lib/storageLimits";
+import {
+  databaseGauge, filesGauge, budgetGauge, budgetParts, heroWords, standStamp, connectionsFold, supabaseNotes, cloudflareNotes,
+  type BucketCount, type BudgetParts, type Say, type StandTarget,
+} from "@/lib/storageStanding";
 import type { SiteFacts } from "@/lib/siteFacts";
 
 interface TableRow {
@@ -52,7 +57,7 @@ interface TableRow {
 interface Stats {
   generatedAt: string;
   db: { totalBytes: number; tables: TableRow[]; byCategory: Record<DataClass, number> };
-  r2Estimate: { totalBytes: number; versionsBytes: number; photosBytes: number; versionCount: number; photoCount: number };
+  r2Estimate: { totalBytes: number; versionsBytes: number; photosBytes: number; versionCount: number; photoCount: number; knowledgeBytes?: number; knowledgeCount?: number };
   /** REAL bucket walk: actual object sizes, not row-recorded estimates.
    *  `live` false = today's walk failed and this is the last complete one. */
   r2Real: {
@@ -184,7 +189,36 @@ export default function StorageBackupPage() {
   const [quotaBytes, setQuotaBytes] = useState<number | null>(null);
   const [editingQuota, setEditingQuota] = useState(false);
   const [quotaDraft, setQuotaDraft] = useState("");
+  const [quotaError, setQuotaError] = useState<string | null>(null);
+  // Closing the budget editor hands focus back to the link that opened it.
+  const budgetLink = useRef<HTMLButtonElement | null>(null);
+  const wasEditingQuota = useRef(false);
+  useEffect(() => {
+    if (wasEditingQuota.current && !editingQuota) budgetLink.current?.focus();
+    wasEditingQuota.current = editingQuota;
+  }, [editingQuota]);
   const [savingQuota, setSavingQuota] = useState(false);
+
+  // The fold under the gauges. Null: it follows what was read (open only
+  // when a key needs someone). A gauge's link opens it at its steps.
+  const [foldOpen, setFoldOpen] = useState<boolean | null>(null);
+  const [stepsOpen, setStepsOpen] = useState<Record<StandTarget, boolean>>({ supabase: false, cloudflare: false });
+  const [jump, setJump] = useState<{ to: StandTarget; n: number } | null>(null);
+  const openSteps = useCallback((to: StandTarget) => {
+    setFoldOpen(true);
+    setStepsOpen((o) => ({ ...o, [to]: true }));
+    setJump((j) => ({ to, n: (j?.n ?? 0) + 1 }));
+  }, []);
+  // After the fold has opened: bring the steps into view and move focus
+  // there, so a keyboard or screen reader lands on what the link promised.
+  useEffect(() => {
+    if (!jump) return;
+    const el = document.getElementById(`storage-${jump.to}`);
+    if (!el) return;
+    const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" });
+    el.focus({ preventScroll: true });
+  }, [jump]);
 
   // Orphaned-file sweeper
   const [orphanScan, setOrphanScan] = useState<{
@@ -344,10 +378,17 @@ export default function StorageBackupPage() {
 
   const saveQuota = async () => {
     if (!activeOrgId) return;
-    setSavingQuota(true); setError(null);
+    // Only an empty box (or 0) means no budget. "20 GB" or "1,5" is a typo,
+    // not a wish to drop the budget and its notices.
+    const typed = quotaDraft.trim();
+    if (typed !== "" && !(Number(typed) >= 0)) {
+      setQuotaError("Enter a number of GB, like 10, or leave it empty for no budget.");
+      return;
+    }
+    setSavingQuota(true); setError(null); setQuotaError(null);
     try {
       const token = await authToken();
-      const gb = Number(quotaDraft);
+      const gb = typed === "" ? 0 : Number(typed);
       const bytes = Number.isFinite(gb) && gb > 0 ? Math.round(gb * 1024 ** 3) : null;
       const res = await fetch(`/api/admin/archive-settings`, {
         method: "PUT",
@@ -786,12 +827,38 @@ export default function StorageBackupPage() {
   const supa = stats?.hosting?.supabase ?? null;
   const cf = stats?.hosting?.cloudflare ?? null;
   const rows: LimitRow[] = stats ? limitRows({ supabase: supa, workspace: { quotaBytes: budget, usedBytes: storedBytes } }) : [];
-  const hostRows = rows.filter((r) => r.from === "Supabase");
-  const budgetRow = rows.find((r) => r.key === "workspace") ?? null;
   const top = rows[0] ?? null;
-  const pct = top ? Math.min(100, top.pct) : 0;
-  const health: "ok" | "warn" | "crit" = top?.band ?? "ok";
-  const hostBand = worstBand(hostRows);
+  // "Where it stands": the words come from lib/storageStanding, written
+  // with this page's sizes and times.
+  const say: Say = {
+    bytes: fmtBytes,
+    time: (iso) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }),
+    dateTime: (iso) => shortDateTime(iso),
+    date: (iso) => shortDate(iso),
+    count: (n, word) => plural(n, word),
+  };
+  const bucket: BucketCount | null = stats?.r2Real ? {
+    bytes: stats.r2Real.bytes, objects: stats.r2Real.objects, truncated: stats.r2Real.truncated,
+    live: stats.r2Real.live !== false, readAt: stats.r2Real.readAt ?? null, newest: stats.r2Real.newest ?? null,
+  } : null;
+  const hero = stats ? heroWords({ top, supabase: supa, say, filesAsOf: bucket && !bucket.live ? bucket.readAt : null }) : null;
+  const fold = connectionsFold(supa, cf);
+  const cfNotes = cloudflareNotes({ bucket, cloudflare: cf, say });
+  // Steps nobody has to take (the plan, the optional Cloudflare key) wait
+  // behind their button: opening the fold shows a few lines, not a page of
+  // steps. A gauge's link opens the fold at its steps in one click.
+  const stepsShown = (to: StandTarget) => stepsOpen[to];
+  const toggleSteps = (to: StandTarget) => setStepsOpen((o) => ({ ...o, [to]: !o[to] }));
+  // What a budget counts: every table's records plus this workspace's files.
+  const parts: BudgetParts = {
+    recordsBytes: stats?.db.totalBytes ?? 0,
+    filesBytes: stats?.workspace?.filesBytes ?? stats?.r2Real?.bytes ?? stats?.r2Estimate.totalBytes ?? 0,
+    filesMeasured: stats?.workspace ? stats.workspace.filesMeasured : !!stats?.r2Real,
+    // The last full count when today's failed; a count that stopped early.
+    filesAsOf: bucket && !bucket.live ? bucket.readAt : null,
+    filesAtLeast: !!bucket?.truncated,
+    workspaces: stats?.workspace?.orgCount ?? 1,
+  };
   // Which copy of the app this is and when it was built, said wherever a
   // key saved in Vercel isn't seen or was turned down: a key reaches only
   // the copies it is set for, built after the save (siteNotes says which
@@ -802,8 +869,6 @@ export default function StorageBackupPage() {
   const byCat = stats?.db.byCategory ?? { purge: 0, archive: 0, reference: 0 };
   const reclaimNow = (preview?.totalEstBytes ?? 0) + (stats?.dedup?.reclaimableBytes ?? 0);
   const ticketRow = tables.find((t) => t.name === "tickets");
-  const bandTone = (b: "ok" | "warn" | "crit"): Tone => (b === "crit" ? "bad" : b === "warn" ? "warn" : "none");
-  const bandBar = (b: "ok" | "warn" | "crit") => (b === "crit" ? "bg-[var(--state-overdue)]" : b === "warn" ? "bg-[var(--state-held)]" : "bg-[var(--color-text-faint)]");
   const small = `${bandSelect} !h-9 pointer-coarse:!h-11`;
 
   return (
@@ -811,20 +876,13 @@ export default function StorageBackupPage() {
       <PageHero
         kicker="Admin · Storage and backup"
         back={{ href: "/settings", label: "Back to Settings" }}
-        title={stats ? (top ? `${top.pct}% full.` : `${fmtBytes(storedBytes)} stored.`) : error && !loading ? "Couldn't measure storage." : "Storage and backup"}
-        sub={stats
-          ? (!top
-            ? (supa?.connected && supa.failure
-              ? "Couldn't read the limits from Supabase just now. Hosting limits below says why."
-              : "No limit read yet. Connect Supabase under Hosting limits to see how full the database disk is.")
-            : `${top.label}${top.from === "Supabase" ? ", as Supabase reports it" : ""}. ${health === "crit" ? "Act now: take a full backup, then free up space." : health === "warn" ? "Time to take a full backup and free up space." : "Plenty of room. Take a full backup every quarter."}`)
-          : "How full storage is, what can be cleared, and backups."}
-        facts={stats ? [
-          { label: "Used", value: fmtBytes(top ? top.usedBytes : storedBytes), tone: health === "crit" ? "bad" : health === "warn" ? "warn" : undefined, hero: true },
-          ...(top ? [{ label: top.key === "workspace" ? "Budget" : "Limit", value: fmtBytes(top.limitBytes) }] : []),
-          // Nothing to free isn't news; it shows only when there is (B7).
-          ...(reclaimNow > 0 ? [{ label: "Can free now", value: fmtBytes(reclaimNow) }] : []),
-        ] : undefined}
+        title={hero ? hero.title : error && !loading ? "Couldn't measure storage." : "Storage and backup"}
+        sub={hero ? hero.sub : "How full storage is, what can be cleared, and backups."}
+        // Used and the limit are in the gauges under this, once (the hero
+        // doesn't repeat them). Nothing to free isn't news (B7), and what
+        // can be freed is never the page's biggest number: the title is.
+        facts={stats && reclaimNow > 0 ? [{ label: "Can free now", value: fmtBytes(reclaimNow) }] : undefined}
+        factsHero="none"
         tools={
           <button type="button" onClick={() => void load()} disabled={loading} aria-label="Measure again" title="Measure again" className={heroQuiet}>
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -837,13 +895,7 @@ export default function StorageBackupPage() {
             {busyZip ? "Building backup" : "Full backup (ZIP)"}
           </Button>
         }
-      >
-        {stats && top && (
-          <div className="h-2 rounded-full bg-[var(--color-surface-2)] border border-[var(--color-border)] overflow-hidden" role="img" aria-label={`${top.label}: ${top.pct}% used`}>
-            <div className="h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${Math.max(2, pct)}%`, background: health === "crit" ? "var(--state-overdue)" : health === "warn" ? "var(--state-held)" : "var(--color-text-muted)" }} />
-          </div>
-        )}
-      </PageHero>
+      />
 
       <PageBody>
       {error && stats && <Problem retry={() => void load()}>{error}</Problem>}
@@ -860,82 +912,72 @@ export default function StorageBackupPage() {
         error ? <ErrorNote title="Couldn't measure storage." next={error} onRetry={() => void load()} /> : null
       ) : (
         <>
-          {/* ── Where it stands: the limit, the database, the files ─────── */}
-          <Section label="Where it stands">
-            {/* Three facts: space between them, no rule under each (B3). */}
-            <div className={sheet}>
-              <FormRow label="Workspace budget" hint={isRealQuota ? "Your own budget for records and files, not a hosting limit. Admins are told at 70% and 90%." : "Optional. Your own budget for records and files, not a hosting limit."}>
-                <div className="@xl:pt-1 flex items-center gap-x-4 gap-y-2 flex-wrap">
-                  {budgetRow ? (
-                    <>
-                      <span className="text-reading font-medium tabular-nums text-[var(--color-text)]">{fmtBytes(budgetRow.usedBytes)} of {fmtBytes(budgetRow.limitBytes)}</span>
-                      <StatusTag tone={bandTone(budgetRow.band)}>{budgetRow.band === "crit" ? "Act now" : budgetRow.band === "warn" ? "Plan a backup" : `${budgetRow.pct}% used`}</StatusTag>
-                    </>
-                  ) : (
-                    <span className="text-reading text-[var(--color-text-muted)]">Not set</span>
+          {/* ── Where it stands: how full, what's left, what it costs ───── */}
+          <Section label="Where it stands"
+            action={<span className="text-body text-[var(--color-text-muted)]">{standStamp({ supabase: supa, bucket, measuredAt: stats.generatedAt, say })}</span>}>
+            {/* The database, the files and the budget, each read the same
+                way. Space between them, no rules, no box in a box (B3). */}
+            {(() => {
+              const budgetG = budgetGauge({ row: rows.find((r) => r.key === "workspace"), parts, canEdit: canPurge, canFree: canPurge, say });
+              // The field starts from the budget this page shows.
+              const budgetGb = budget && budget > 0 ? String(Math.round((budget / (1024 ** 3)) * 10) / 10) : "";
+              const openEditor = () => { setQuotaDraft(budgetGb); setQuotaError(null); setEditingQuota(true); };
+              const closeEditor = () => { setEditingQuota(false); setQuotaError(null); setQuotaDraft(budgetGb); };
+              const editor = canPurge && (editingQuota ? (
+                <form className="mt-1" onSubmit={(e) => { e.preventDefault(); void saveQuota(); }}>
+                  {!budgetG && (
+                    <p className="mb-2">
+                      Optional. Your own budget for records and files together, not a hosting limit. Admins are told at 70% and 90%.{" "}
+                      {budgetParts(parts, say)} Together {parts.filesAtLeast ? "at least " : ""}{fmtBytes(storedBytes)}{parts.filesAsOf ? "" : " today"}.
+                    </p>
                   )}
-                  {canPurge && (editingQuota ? (
-                    <form className="inline-flex items-center gap-2 flex-wrap" onSubmit={(e) => { e.preventDefault(); void saveQuota(); }}>
-                      <label className="text-body text-[var(--color-text-muted)]" htmlFor="quota-gb">Budget in GB</label>
-                      <input id="quota-gb" value={quotaDraft} onChange={(e) => setQuotaDraft(e.target.value)} inputMode="decimal" placeholder="10"
+                  {/* Two pairs that wrap as pairs: the field with its name,
+                      Save with Cancel. */}
+                  <div className="flex items-center gap-x-4 gap-y-2 flex-wrap">
+                    <span className="inline-flex items-center gap-2">
+                      <label className="text-body text-[var(--color-text)]" htmlFor="quota-gb">Budget in GB</label>
+                      <input id="quota-gb" autoFocus value={quotaDraft} onChange={(e) => { setQuotaDraft(e.target.value); setQuotaError(null); }} inputMode="decimal" placeholder="10"
+                        aria-describedby={quotaError ? "quota-gb-error" : "quota-gb-hint"} aria-invalid={quotaError ? true : undefined}
                         className={`${fieldBox} h-9 pointer-coarse:h-11 w-24 text-reading tabular-nums`} />
+                    </span>
+                    <span className="inline-flex items-center gap-3">
                       <Button size="sm" variant="secondary" type="submit" loading={savingQuota}>Save</Button>
-                      <button type="button" onClick={() => { setEditingQuota(false); setQuotaDraft(quotaBytes ? String(Math.round((quotaBytes / (1024 ** 3)) * 10) / 10) : ""); }} className={btnLink}>Cancel</button>
-                    </form>
-                  ) : (
-                    <button type="button" onClick={() => setEditingQuota(true)} className={btnLink}>
-                      {isRealQuota ? "Change the budget" : "Set a budget"}
-                    </button>
-                  ))}
+                      <button type="button" onClick={closeEditor} className={btnLink}>Cancel</button>
+                    </span>
+                  </div>
+                  {quotaError
+                    ? <p id="quota-gb-error" role="alert" className={fieldError}>{quotaError}</p>
+                    : <p id="quota-gb-hint" className="mt-1">Leave it empty for no budget.</p>}
+                </form>
+              ) : (
+                <button ref={budgetLink} type="button" onClick={openEditor} className={btnLink}>
+                  {isRealQuota ? "Change the budget" : "Set a workspace budget"}
+                </button>
+              ));
+              return (
+                <div className={`${sheet} @container`}>
+                  <div className={`grid gap-x-10 gap-y-8 px-4 sm:px-5 py-5 @3xl:grid-cols-2 ${budgetG ? "@6xl:grid-cols-3" : ""}`}>
+                    <StorageGauge gauge={databaseGauge({ supabase: supa, tables: { bytes: stats.db.totalBytes, count: tables.length }, canFree: canPurge, say })} onLink={openSteps} />
+                    {/* A count that failed, is old or stopped early says so in
+                        the gauge, with why: an estimate that never moves looks
+                        exactly like a wrong number. */}
+                    <StorageGauge onLink={openSteps} gauge={filesGauge({
+                      bucket, cloudflare: cf, say, countError: stats.r2Error ? said(stats.r2Error) : null,
+                      estimate: { bytes: stats.r2Estimate.totalBytes, revisions: stats.r2Estimate.versionCount, photos: stats.r2Estimate.photoCount, knowledge: stats.r2Estimate.knowledgeCount ?? 0 },
+                    })} />
+                    {budgetG ? (
+                      <StorageGauge gauge={budgetG} className="@3xl:col-span-2 @6xl:col-span-1">{editor}</StorageGauge>
+                    ) : (
+                      // No budget: one quiet line, not a third empty gauge.
+                      // Pulled up toward the gauges: it is their footnote.
+                      <div className="@3xl:col-span-2 -mt-4 text-body text-[var(--color-text-muted)]">
+                        {editor || <p>No workspace budget set. An Admin or Doc Control can set one.</p>}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </FormRow>
-              <FormRow label="Database" hint="Postgres">
-                <div className="@xl:pt-1"><span className="text-reading font-medium tabular-nums">{fmtBytes(stats.db.totalBytes)}</span> <span className="text-body text-[var(--color-text-muted)]">in {plural(tables.length, "table")}</span></div>
-              </FormRow>
-              <FormRow label="Files" hint={stats.r2Real ? "Cloudflare R2, measured" : "Cloudflare R2, estimated"}>
-                <div className="@xl:pt-1">
-                  <span className="text-reading font-medium tabular-nums">{stats.r2Real ? fmtBytes(stats.r2Real.bytes) : `~${fmtBytes(stats.r2Estimate.totalBytes)}`}</span>{" "}
-                  <span className="text-body text-[var(--color-text-muted)]">
-                    {stats.r2Real
-                      ? `${plural(stats.r2Real.objects, "file")}, ${stats.r2Real.live === false && stats.r2Real.readAt ? `last full count ${shortDateTime(stats.r2Real.readAt)}` : `measured ${new Date(stats.generatedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`}`
-                      : `${plural(stats.r2Estimate.versionCount, "revision")}, ${plural(stats.r2Estimate.photoCount, "photo")}`}
-                    {stats.r2Real?.newest && `. Newest ${shortDateTime(stats.r2Real.newest)}`}
-                  </span>
-                </div>
-              </FormRow>
-            </div>
-
-            {/* The measurement failed and the page fell back to a row-sum that
-                can't see knowledge PDFs, templates or orphans. Say so: an
-                estimate that never moves looks exactly like a wrong number. */}
-            {!stats.r2Real && (
-              <p role="alert" className="mt-3 text-body text-[var(--color-text)] flex items-start gap-2">
-                <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
-                <span>
-                  <b className="font-medium">The file total is an estimate, not a measurement.</b> Measuring the bucket failed, so it
-                  only counts document revisions and asset photos, not knowledge PDFs, request attachments, output templates or orphaned files.
-                  {stats.r2Error && <> {said(stats.r2Error, "Why it failed:")}</>}
-                </span>
-              </p>
-            )}
-            {stats.r2Real?.live === false && (
-              <p role="alert" className="mt-3 text-body text-[var(--color-text)] flex items-start gap-2">
-                <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
-                <span>
-                  <b className="font-medium">Counting the files failed just now, so this is the last full count.</b>{" "}
-                  {stats.r2Error && said(stats.r2Error, "Why it failed:")}
-                </span>
-              </p>
-            )}
-            {stats.r2Real?.truncated && (
-              <p className="mt-3 text-body text-[var(--color-text)] flex items-start gap-2">
-                <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
-                <span>
-                  <b className="font-medium">Measuring stopped early, so the real total is higher.</b> The bucket has more than 500,000
-                  files. Treat {fmtBytes(stats.r2Real.bytes)} as the least it could be.
-                </span>
-              </p>
-            )}
+              );
+            })()}
 
             <div className="mt-3 space-y-2">
               {/* WHERE the bytes are: the receipt behind the total. */}
@@ -968,69 +1010,61 @@ export default function StorageBackupPage() {
                 </Disclosure>
               )}
 
-              {/* Hosting limits: read from Supabase and Cloudflare, never typed in. */}
+              {/* The keys, their steps and the fine print. Closed unless a key
+                  needs someone; a gauge's link opens it at its steps. */}
               {stats.hosting && supa && cf && (
-                <Disclosure title="Hosting limits"
-                  meta={!supa.connected
-                    ? <StatusTag tone="warn">Not connected</StatusTag>
-                    : !supa.facts
-                      ? <StatusTag tone="warn">Couldn&apos;t read</StatusTag>
-                      : <StatusTag tone={supa.failure && hostBand === "ok" ? "warn" : bandTone(hostBand)}>
-                          {hostBand === "crit" ? "Act now" : hostBand === "warn" ? "Near a limit" : supa.failure ? "Today's read failed" : supa.gap ? "Disk within limits" : "Within limits"}
-                        </StatusTag>}
-                  open={!supa.connected || !!supa.failure || !!supa.gap || !!cf.failure || hostBand !== "ok"}>
-                  <div className="space-y-5">
+                <Disclosure title={HOSTING_FOLD}
+                  meta={fold.word && (fold.tone === "warn" ? <StatusTag tone="warn">{fold.word}</StatusTag> : fold.word)}
+                  // Only a toggle made by hand is kept: the browser also
+                  // fires it when the fold opens by itself, and keeping that
+                  // would leave it open after the key is fixed.
+                  open={foldOpen ?? fold.open} onToggle={(o) => { if (o !== (foldOpen ?? fold.open)) setFoldOpen(o); }}>
+                  {/* Reference text: a line short enough to read (not the sheet's full width). */}
+                  <div className="space-y-5 max-w-4xl">
                     {noteTop && <SiteNoteLines note={noteTop} />}
                     {/* Supabase: the database disk is the limit that stops work. */}
-                    <div className="space-y-2">
+                    <div id="storage-supabase" tabIndex={-1} className="space-y-2 scroll-mt-24 outline-none">
                       <p className="text-body font-medium text-[var(--color-text)]">
                         Supabase{supa.facts && (supa.facts.plan || !supa.gap) && <span className="font-normal text-[var(--color-text-muted)]"> · {supa.facts.plan ? `${planName(supa.facts.plan)} plan` : "plan not read"}</span>}
                       </p>
-                      {hostRows.map((r) => (
-                        <div key={r.key}>
-                          <Meter label={r.label} used={r.usedBytes} limit={r.limitBytes} pct={r.pct} tone={bandTone(r.band)} bar={bandBar(r.band)} />
-                          <p className="mt-1 text-body text-[var(--color-text-muted)]">{r.atLimit}</p>
-                        </div>
-                      ))}
-                      {supa.facts && (
-                        <p className="text-body text-[var(--color-text-muted)]">
-                          {supa.live
-                            ? `Read from Supabase at ${new Date(supa.readAt ?? stats.generatedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
-                            : `Last read from Supabase ${shortDateTime(supa.readAt)}`}
-                          {supa.facts.dbBytes ? `. The database itself is ${fmtBytes(supa.facts.dbBytes)}; the rest of the disk is Postgres's own logs and system files.` : "."}
-                        </p>
-                      )}
                       {supa.failure && (
                         <HowTo alert words={supa.failure}
-                          lead={supa.facts ? "Today's read failed, so these are the last good numbers." : undefined} />
+                          lead={supa.facts ? "Today's read failed, so the numbers above are the last good ones." : undefined} />
                       )}
                       {/* The disk was read; one part wasn't. Not an alarm: the
                           steps stay folded until asked for. */}
                       {supa.gap && (
                         <HowTo words={{ ...supa.gap, reason: `${supa.gap.reason} ${GAP_WORDS[supa.gap.what].cost}` }}
-                          lead={GAP_WORDS[supa.gap.what].lead} fold={GAP_WORDS[supa.gap.what].fold} note={noteGap} />
+                          lead={GAP_WORDS[supa.gap.what].lead} fold={GAP_WORDS[supa.gap.what].fold} note={noteGap}
+                          opened={stepsShown("supabase")} onToggle={() => toggleSteps("supabase")} />
                       )}
                       {!supa.connected && <HowTo alert words={notConnected("Supabase", site)} />}
+                      {supabaseNotes({ supabase: supa, tables: { bytes: stats.db.totalBytes, count: tables.length }, say }).map((line) => (
+                        <p key={line} className="text-body text-[var(--color-text-muted)]">{line}</p>
+                      ))}
                     </div>
 
-                    {/* Cloudflare R2: no size limit to fill. */}
-                    <div className="space-y-2">
+                    {/* Cloudflare R2: no size limit to fill, so this is the price. */}
+                    <div id="storage-cloudflare" tabIndex={-1} className="space-y-2 scroll-mt-24 outline-none">
                       <p className="text-body font-medium text-[var(--color-text)]">Cloudflare R2</p>
-                      <p className="text-body text-[var(--color-text)]">
-                        No size limit: Cloudflare doesn&apos;t cap R2 storage, so files never stop for space.
-                        {stats.r2Real && <> This app&apos;s bucket holds <span className="tabular-nums">{fmtBytes(stats.r2Real.bytes)}</span>, counted file by file.</>}
-                      </p>
-                      {cf.facts && (
-                        <p className="text-body text-[var(--color-text-muted)]">
-                          Every bucket on the account: <span className="tabular-nums">{fmtBytes(cf.facts.bytes)}</span> in {plural(cf.facts.objects, "file")},{" "}
-                          {cf.live ? "read from Cloudflare just now" : `last read from Cloudflare ${shortDateTime(cf.readAt)}`}. Cloudflare says this total can lag a little.
-                        </p>
-                      )}
-                      <p className="text-body text-[var(--color-text-muted)]">
-                        Billing, not a limit: the first {PUBLISHED.r2.freeGbMonth} GB-month of Standard storage each month is free, then ${PUBLISHED.r2.perGbMonth} per GB a month. Cloudflare publishes these; no API returns them (checked {PUBLISHED.checkedOn}).
-                      </p>
                       {cf.failure && <HowTo words={cf.failure} lead="Couldn't read the account total." />}
-                      {!cf.connected && <HowTo words={notConnected("Cloudflare", site)} fold="How to connect it" note={noteCloudflare} />}
+                      {!cf.connected && (
+                        <HowTo words={notConnected("Cloudflare", site)} fold="How to read the account total" note={noteCloudflare}
+                          opened={stepsShown("cloudflare")} onToggle={() => toggleSteps("cloudflare")} />
+                      )}
+                      {cfNotes.lines.map((line) => (
+                        <p key={line} className="text-body text-[var(--color-text-muted)]">{line}</p>
+                      ))}
+                      {/* The whole price as short rows, not a paragraph. */}
+                      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-body">
+                        {cfNotes.prices.map((row) => (
+                          <div key={row.label} className="contents">
+                            <dt className="text-[var(--color-text-muted)]">{row.label}</dt>
+                            <dd className="text-[var(--color-text)]">{row.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                      <p className="text-body text-[var(--color-text-muted)]">{cfNotes.fine}</p>
                     </div>
                   </div>
                 </Disclosure>
@@ -1511,8 +1545,14 @@ function SiteNoteLines({ note, className = "" }: { note: SiteNote; className?: s
  *  steps as a numbered list. `alert` marks one that needs acting on. `fold`
  *  keeps the steps behind a button of that name, for something optional.
  *  `note` says which copy of the app this is, with the steps. */
-function HowTo({ words, lead, alert, fold, note }: { words: Said; lead?: string; alert?: boolean; fold?: string; note?: SiteNote | null }) {
-  const [open, setOpen] = useState(!fold);
+function HowTo({ words, lead, alert, fold, note, opened, onToggle }: {
+  words: Said; lead?: string; alert?: boolean; fold?: string; note?: SiteNote | null;
+  /** The page holds whether the steps show (a link elsewhere opens them). */
+  opened?: boolean; onToggle?: () => void;
+}) {
+  const [own, setOwn] = useState(!fold);
+  const open = fold && opened !== undefined ? opened : own;
+  const toggle = onToggle ?? (() => setOwn((o) => !o));
   const steps = words.steps ?? [];
   return (
     <div className={`text-body flex items-start gap-2 ${alert ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>
@@ -1525,7 +1565,7 @@ function HowTo({ words, lead, alert, fold, note }: { words: Said; lead?: string;
           {words.reason}{(!fold || steps.length === 0) && <> {words.fix}</>}
         </p>
         {fold && steps.length > 0 && (
-          <FoldButton open={open} onToggle={() => setOpen((o) => !o)} className="mt-1">{fold}</FoldButton>
+          <FoldButton open={open} onToggle={toggle} className="mt-1">{fold}</FoldButton>
         )}
         {open && steps.length > 0 && (
           <div className={fold ? "ui-reveal" : undefined}>
@@ -1537,21 +1577,6 @@ function HowTo({ words, lead, alert, fold, note }: { words: Said; lead?: string;
             {words.after && <p className="mt-1.5">{wrapAtSlash(words.after)}</p>}
           </div>
         )}
-      </div>
-    </div>
-  );
-}
-
-/** Used against a limit: a gray bar unless it needs someone. */
-function Meter({ label: text, used, limit, pct, tone, bar }: { label: string; used: number; limit: number; pct: number; tone: Tone; bar: string }) {
-  return (
-    <div>
-      <div className="flex items-center justify-between gap-3 text-body mb-1">
-        <span className="font-medium text-[var(--color-text)]">{text}</span>
-        <span className={`tabular-nums ${toneText(tone)} ${tone === "none" ? "!text-[var(--color-text-muted)]" : "font-semibold"}`}>{fmtBytes(used)} of {fmtBytes(limit)}, {pct}%</span>
-      </div>
-      <div className="h-2 rounded-full bg-[var(--color-surface-2)] overflow-hidden">
-        <div className={`h-full rounded-full ${bar}`} style={{ width: `${Math.min(100, Math.max(1, pct))}%` }} />
       </div>
     </div>
   );

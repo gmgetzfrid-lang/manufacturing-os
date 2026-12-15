@@ -234,6 +234,8 @@ Nothing on the map piles into anything: every piece on a ring gets the same slic
 
 **N12. Each item shows what changed last** (what, who, when), not a vanity number. (DfMkz9JB-xC)
 
+**N13. A meter leads with the answer.** For anything that can fill up, the big figure is the room left ("6.1 GB left"), then what is used of what, then the bar, then one sentence on what happens at the end. Something with no limit says so ("No size limit") and its bar and sentence are about cost; it never carries a percent or a "left". Every meter on a screen is built in the same order. A limit, a percent or a bar shows only from a reading; an old reading carries its date. (owner, Dec 15, 2026; lesson 107)
+
 ## 10. Lists, search and navigation
 
 **L1. A filtered list says "N of M" with a one-tap Clear.** In document control a hidden filter makes a drawing look missing. (Dd8tUtdhVYZ)

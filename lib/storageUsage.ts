@@ -138,7 +138,7 @@ export interface PlatformStorageStatus {
   tablesBytes: number | null;
   supabase: ProviderRead<SupabaseFacts>;
   cloudflare: ProviderRead<CloudflareFacts>;
-  /** Hosting limits read from Supabase, tightest first (no workspace row). */
+  /** Hosting limits read from Supabase, the most pressing first (no workspace row). */
   rows: LimitRow[];
   /** Which copy of the app made these reads (the live site or a preview)
    *  and when it was built: a key saved in Vercel reaches only the copies

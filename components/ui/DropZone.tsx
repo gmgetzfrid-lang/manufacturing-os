@@ -310,6 +310,14 @@ export default function DropZone({
   }[state];
   const iconColor = state === "refused" ? "text-[var(--state-overdue-text)]" : state === "idle" ? "text-[var(--color-text-muted)]" : "text-[var(--color-current)]";
 
+  // The main line and the hint under it.
+  const words = (
+    <span className={`min-w-0 flex flex-col ${compact ? "flex-1" : "items-center"}`}>
+      <span className={`font-medium ${compact ? "text-body" : "text-reading"} ${state === "refused" ? "text-[var(--state-overdue-text)]" : "text-[var(--color-text)]"} break-words`}>{line}</span>
+      {sub && <span id={hintId} className="text-caption text-[var(--color-text-muted)]">{sub}</span>}
+    </span>
+  );
+
   const target = (
     <div
       role="button"
@@ -322,7 +330,10 @@ export default function DropZone({
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(); }
       }}
       className={`dz-target ui-field-bare min-w-0 ${off ? "cursor-not-allowed" : "cursor-pointer"} ${compact
-        ? "flex-1 flex items-center gap-3 min-h-11"
+        // One row. When a narrow phone would leave the words under 5.5rem
+        // beside the button, the button drops under them: the words are
+        // never squeezed to a sliver that breaks mid-word.
+        ? `flex-1 flex items-center gap-x-3 gap-y-1 min-h-11 ${showHeld ? "" : "flex-wrap"}`
         : "flex flex-col items-center text-center gap-2 w-full"}`}
     >
       {showHeld && held ? (
@@ -334,13 +345,18 @@ export default function DropZone({
           </span>
         </>
       ) : (
-        <>
-          {compact ? (
+        compact ? (
+          // The icon and the words stay together as one piece of the row,
+          // and ask for room for about a dozen letters (5.5rem of words).
+          <span className="min-w-0 flex-[1_1_7.5rem] flex items-center gap-3">
             <Icon aria-hidden className={`shrink-0 w-5 h-5 transition-colors duration-150 motion-reduce:transition-none ${iconColor} ${busy ? "animate-spin motion-reduce:animate-none" : ""} ${state === "over" ? "dz-bob" : ""}`} />
-          ) : (
-            // The arrow sits in a soft circle that lights up, and bobs, while
-            // a file is over it (decoration: nothing waits on it; none with
-            // reduced motion).
+            {words}
+          </span>
+        ) : (
+          <>
+            {/* The arrow sits in a soft circle that lights up, and bobs, while
+                a file is over it (decoration: nothing waits on it; none with
+                reduced motion). */}
             <span aria-hidden className={`grid place-items-center w-14 h-14 rounded-full transition-[background-color,scale] duration-150 ease-out motion-reduce:transition-none ${
               state === "refused" ? "bg-[color-mix(in_srgb,var(--state-overdue)_12%,var(--color-surface))]"
                 : state === "over" ? "bg-[color-mix(in_srgb,var(--color-current)_16%,var(--color-surface))] motion-safe:scale-110"
@@ -348,12 +364,9 @@ export default function DropZone({
                     : "bg-[var(--color-surface-2)]"}`}>
               <Icon className={`w-7 h-7 transition-colors duration-150 motion-reduce:transition-none ${iconColor} ${busy ? "animate-spin motion-reduce:animate-none" : ""} ${state === "over" ? "dz-bob" : ""}`} />
             </span>
-          )}
-          <span className={`min-w-0 flex flex-col ${compact ? "flex-1" : "items-center"}`}>
-            <span className={`font-medium ${compact ? "text-body" : "text-reading"} ${state === "refused" ? "text-[var(--state-overdue-text)]" : "text-[var(--color-text)]"} break-words`}>{line}</span>
-            {sub && <span id={hintId} className="text-caption text-[var(--color-text-muted)]">{sub}</span>}
-          </span>
-        </>
+            {words}
+          </>
+        )
       )}
       {!busy && (
         <span aria-hidden className={`${quietButton} shrink-0 ${off ? "opacity-50" : "hover:bg-[var(--color-surface-2)]"} ${compact ? "" : "mt-1"}`}>{chooseWords}</span>
