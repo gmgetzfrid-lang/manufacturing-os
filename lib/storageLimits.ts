@@ -45,8 +45,9 @@ export const PUBLISHED = {
 /** What Supabase's Management API said about this project. */
 export interface SupabaseFacts {
   ref: string;
-  /** As Supabase names it: free, pro, team, enterprise or platform. */
-  plan: string;
+  /** As Supabase names it: free, pro, team, enterprise or platform. Null
+   *  when Supabase gave the disk but not the plan (see ProviderRead.gap). */
+  plan: string | null;
   /** The disk the database lives on: fs_size_bytes / fs_used_bytes. */
   disk: { sizeBytes: number; usedBytes: number; at: string | null };
   diskType: string | null;
@@ -74,7 +75,12 @@ export interface ProviderRead<T> {
   /** True when `facts` were read just now. */
   live: boolean;
   /** Set when the latest read failed: why, what to do, and since when. */
-  failure: { reason: string; fix: string; since: string } | null;
+  failure: (Said & { since: string }) | null;
+  /** Set when the latest read worked but one part of it didn't come: why,
+   *  and what to do. The page says so. The disk, the limit that stops
+   *  work, is still read and watched; a gap that takes a new token to
+   *  close raises one quiet notice a month. */
+  gap: Gap | null;
 }
 
 export interface LimitRow {
@@ -103,7 +109,8 @@ export function band(used: number, limit: number, warn: number, crit: number): {
   return { pct, band: pct >= crit ? "crit" : pct >= warn ? "warn" : "ok" };
 }
 
-export function planName(plan: string): string {
+export function planName(plan: string | null): string {
+  if (!plan) return "";
   const p = plan.toLowerCase();
   return p === "pro" ? "Pro" : p === "team" ? "Team" : p === "free" ? "Free"
     : p === "enterprise" ? "Enterprise" : p === "platform" ? "Platform" : plan;
@@ -127,7 +134,7 @@ export function limitRows(input: {
       pct: d.pct, band: d.band, from: "Supabase", asOf, stale,
       atLimit: free
         ? "Fixed size on the free plan. At 95% the database stops taking changes."
-        : PAID.has(f.plan)
+        : f.plan && PAID.has(f.plan)
           ? "Grows by half on its own at 90%, unless the spend cap blocks it. At 95% the database stops taking changes."
           : "At 95% the database stops taking changes unless the disk can grow.",
     });
@@ -172,22 +179,176 @@ export function worstBand(rows: Array<{ band: Band }>): Band {
 }
 
 // ── What a failed read says ──────────────────────────────────────────────
+//
+// How the tokens are made was read from the providers' own pages on
+// Dec 15, 2026:
+//   - Supabase, docs/guides/platform/personal-access-tokens: tokens made in
+//     the dashboard are scoped. "Resource access" is Project (the default)
+//     or Organization, and a Project token is refused on every organization
+//     call, so it can never read the plan. The rows this app needs, each
+//     set to Read only: Project settings, Disk config, Database, and
+//     Organization settings (the plan). A token's access can't be changed
+//     after it is made, and "Expires in" starts at 7 days.
+//   - Cloudflare, fundamentals/api/get-started/create-token and
+//     token-formats: a user token is made under My Profile, API Tokens, from
+//     a policy (account, zone or user). New tokens start cfut_ or cfat_ and
+//     older ones are 40 letters, digits, - and _. The finish screen has two
+//     boxes with a copy button: the token, and under "Test this token" a
+//     whole curl command with the token inside it. r2/tokens: the R2 access
+//     key ID and secret are made from a token but are not one. Cloudflare
+//     doesn't publish which permission r2/metrics needs; Workers R2 Storage,
+//     Read on the account is what its R2 pages point to.
 
-/** Plain words for a failed call to a provider's API. */
-export function readFailure(provider: "Supabase" | "Cloudflare", call: string, status: number | null, detail: string): { reason: string; fix: string } {
-  const tokenVar = provider === "Supabase" ? "SUPABASE_ACCESS_TOKEN" : "CLOUDFLARE_API_TOKEN";
-  const later = "Nothing to do. The app tries again each time this page opens and every night.";
-  if (status === 401) return {
-    reason: `${provider} turned down the access token (${call}). It may have expired or been revoked.`,
-    fix: provider === "Supabase"
-      ? `Make a new token at supabase.com/dashboard/account/tokens and replace ${tokenVar} in Vercel, then redeploy.`
-      : `Make a new token in Cloudflare (My Profile, API Tokens) and replace ${tokenVar} in Vercel, then redeploy.`,
+const TOKEN_VAR = { Supabase: "SUPABASE_ACCESS_TOKEN", Cloudflare: "CLOUDFLARE_API_TOKEN" } as const;
+const TRIES_AGAIN = "The app tries again each time this page opens and every night.";
+/** The fix for what only waiting fixes. */
+const LATER = `Nothing to do. ${TRIES_AGAIN}`;
+/** True for a failure that clears by itself: nobody has to act on it. */
+export const fixesItself = (s: { fix: string }) => s.fix === LATER;
+/** Where a notice sends its reader for the numbered steps. */
+const STEPS_ARE_IN = "Admin → Storage, under Hosting limits";
+
+/** How to redeploy the live site. Named by its environment, not only by
+ *  age: the newest deployment in the list is often a preview, and
+ *  redeploying that one leaves the live site on the old value. */
+const REDEPLOY = "in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy.";
+
+/** The last two steps of every token fix: save it in Vercel, then redeploy
+ *  (a saved value only reaches a new deployment). */
+const saveInVercel = (name: string) => [
+  `In Vercel, open the project's Settings, then Environment Variables. Add ${name} (or edit it if it is there) with the token as its value. Keep Production among its environments, and choose Save.`,
+  `Redeploy so the app picks it up: ${REDEPLOY}`,
+];
+
+/** What went wrong and what to do. When the fix takes several steps, `fix`
+ *  leads into them and `steps` lists them, so a page can number them;
+ *  `after` is a line for after the steps (what to do if one can't be done). */
+export interface Said { reason: string; fix: string; steps?: string[]; after?: string }
+
+/** The part of a Supabase reading that didn't come: the plan, or on the
+ *  free plan the database's size, which its 500 MB quota is checked by. */
+export type Gap = Said & { what: "plan" | "size" };
+
+/** How to make a Supabase token that reads everything this page shows. */
+const SUPABASE_TOKEN_STEPS = [
+  "Open supabase.com/dashboard/account/tokens, choose Generate new token and give it any name.",
+  "Set Expires in to Never. It starts at 7 days, and when a token runs out this page stops reading.",
+  "Set Resource access to Organization and pick your organization. Do this before the permissions.",
+  "Under Permissions, set these four to Read only: Project settings, Disk config, Organization settings, Database. On a paid plan you can leave Database off: it only adds the database's own size.",
+  "Choose Review access, then Create token, and copy the token. It is shown once.",
+  ...saveInVercel("SUPABASE_ACCESS_TOKEN"),
+];
+
+/** How to make a Cloudflare token that reads the account's R2 totals. */
+const CLOUDFLARE_TOKEN_STEPS = [
+  "In Cloudflare, open My Profile, API Tokens and choose Create token.",
+  "Choose Start from scratch, then Start with an Account policy, and pick the account that holds your R2 buckets.",
+  "Give it Workers R2 Storage: Read. Not one with Bucket Item in its name.",
+  "Create the token. On the last screen, copy it from the first box, not the test command under it.",
+  ...saveInVercel("CLOUDFLARE_API_TOKEN"),
+];
+
+/** Cloudflare's other way to a token that reads R2, and the way out: this
+ *  read is optional. */
+const CLOUDFLARE_OTHER_WAY = "Made it this way and still refused? In Cloudflare open R2, Manage API Tokens, make an Admin Read only token and save its Token value instead (not the Access Key ID or the Secret Access Key). This read is optional: to turn it off, remove CLOUDFLARE_API_TOKEN in Vercel and redeploy.";
+
+const TOKEN_STEPS = { Supabase: SUPABASE_TOKEN_STEPS, Cloudflare: CLOUDFLARE_TOKEN_STEPS } as const;
+
+/** The rows on Supabase's token form, by the permission name its API uses.
+ *  A Map: the names come from Supabase's answer, and a plain object would
+ *  also answer to "constructor". */
+const SUPABASE_ROWS = new Map([
+  ["project_admin_read", "Project settings"],
+  ["infra_disk_config_read", "Disk config"],
+  ["database_read", "Database"],
+  ["organization_admin_read", "Organization settings"],
+]);
+
+/** Why a saved token value can't be used as it is. "otherkey": it is a
+ *  different secret from the same provider (a project API key, an R2 key).
+ *  "swapped": it looks like the other provider's token or key. */
+export type TokenProblem = "command" | "short" | "chars" | "otherkey" | "swapped";
+
+/** Plain words for a saved value that isn't a token. They never repeat any
+ *  of the value: it is a secret, or was pasted next to one. */
+export function badToken(provider: "Supabase" | "Cloudflare", problem: TokenProblem): Said {
+  const v = TOKEN_VAR[provider];
+  if (problem === "swapped") return {
+    reason: `The value saved in Vercel as ${v} looks like it came from ${provider === "Supabase" ? "Cloudflare" : "Supabase"}, not ${provider}. The two may be in each other's place.`,
+    fix: `Put the ${provider} token in ${v}, then redeploy. If you don't have it any more, make a new one:`,
+    steps: TOKEN_STEPS[provider],
   };
+  if (problem === "otherkey") return {
+    reason: provider === "Supabase"
+      ? `The value saved in Vercel as ${v} looks like one of the project's API keys, not an access token. They are different things.`
+      : `The value saved in Vercel as ${v} looks like an R2 key or the account ID, not an API token. The R2 keys the app already has are a different thing.`,
+    fix: provider === "Supabase" ? "Make an access token and save that instead:" : "Make an API token and save that instead:",
+    steps: TOKEN_STEPS[provider],
+  };
+  return {
+    reason: problem === "command"
+      ? `The value saved in Vercel as ${v} isn't a token. It looks like a whole command or a line of text was pasted there.`
+      : problem === "short"
+        ? `The value saved in Vercel as ${v} is too short to be a token. Part of it may have been cut off.`
+        : `The value saved in Vercel as ${v} has characters a token never has.`,
+    fix: "Save the token alone:",
+    steps: [
+      `In Vercel, open the project's Settings, then Environment Variables, and edit ${v}.`,
+      "Clear the value and paste only the token: one unbroken run with no spaces or quotes. It can have _ and - in it.",
+      `Choose Save, then redeploy: ${REDEPLOY}`,
+    ],
+    after: provider === "Supabase"
+      ? "Don't have the token any more? Supabase shows it only once. Make a new one at supabase.com/dashboard/account/tokens: set Expires in to Never, Resource access to Organization, and Read only on Project settings, Disk config, Organization settings and Database."
+      : "Don't have the token any more? Cloudflare shows it only once. Open My Profile, API Tokens, the three dots beside the token, and choose Roll for a new one. If there is no Roll, make a new token there: Create token, an Account policy, Workers R2 Storage: Read.",
+  };
+}
+
+/** Plain words for a failed call to a provider's API. `detail` is a word
+ *  this app set ("timeout", "shape"), a short error code, the provider's
+ *  own error line, or for a 403 from Supabase the permissions it said are
+ *  missing ("missing:a,b"). Never the text of an exception. */
+export function readFailure(provider: "Supabase" | "Cloudflare", call: string, status: number | null, detail: string): Said {
+  const tokenVar = TOKEN_VAR[provider];
+  const steps = TOKEN_STEPS[provider];
+  // One part of a reading (the plan, the database's size), not the reading:
+  // the same token has just read the disk.
+  const part = call.includes("organization") || call.includes("database's size");
+  if (status === 401) return {
+    reason: provider === "Supabase"
+      ? `Supabase turned down the access token (${call}). It may have expired or been deleted.`
+      // Cloudflare answers 401 to a token made for single buckets too.
+      : `Cloudflare turned down the API token (${call}). It may have expired, been replaced with Roll, or been deleted, or it is a token made for single buckets.`,
+    fix: "Make a new token:",
+    steps,
+    ...(provider === "Cloudflare" ? { after: CLOUDFLARE_OTHER_WAY } : {}),
+  };
+  if (status === 403 && provider === "Supabase") {
+    const rows = detail.startsWith("missing:")
+      ? detail.slice(8).split(",").flatMap((p) => SUPABASE_ROWS.get(p) ?? [])
+      : [];
+    return {
+      reason: `The Supabase token isn't allowed to read ${call}.` + (rows.length ? ` It is missing: ${rows.join(", ")}.` : ""),
+      fix: call.includes("organization")
+        // Supabase names what is missing only for a token that reaches the
+        // organization; a token made for one project gets a bare refusal.
+        ? (rows.length
+          ? `A token's access can't be changed. To show the plan, make a new one with ${rows.length > 1 ? "those rows" : "that row"} set:`
+          // It named something, so it did reach the organization.
+          : detail.startsWith("missing:")
+            ? "A token's access can't be changed. To show the plan, make a new one:"
+            : "A token made for one project can't read the plan, and a token's access can't be changed. To show the plan, make a new one:")
+        : call.includes("database's size")
+          ? "It needs Database set to Read only, and a token's access can't be changed. Make a new one:"
+          : "A token's access can't be changed, so make a new one:",
+      steps,
+    };
+  }
   if (status === 403) return {
-    reason: `The ${provider} token isn't allowed to read ${call}.`,
-    fix: provider === "Supabase"
-      ? "Give the token read access to this project's organization, project settings and database, or make a new one that has it."
-      : "Edit the token in Cloudflare: Account, Workers R2 Storage, Read, for this account.",
+    reason: `The Cloudflare token isn't allowed to read ${call}.`,
+    // Cloudflare doesn't publish the permission, so the words don't claim it.
+    fix: "Cloudflare doesn't say which permission this read needs. The closest is Workers R2 Storage: Read on an Account policy for this account. A token for single buckets doesn't work. Make a new one:",
+    steps,
+    after: CLOUDFLARE_OTHER_WAY,
   };
   if (status === 404) return {
     reason: `${provider} says ${call} doesn't exist for this ${provider === "Supabase" ? "project" : "account"}.`,
@@ -195,25 +356,47 @@ export function readFailure(provider: "Supabase" | "Cloudflare", call: string, s
       ? "Check that the token's account is in this project's organization. If the app uses a custom domain, set SUPABASE_PROJECT_REF."
       : "Check R2_ACCOUNT_ID in Vercel.",
   };
-  if (status === 429) return { reason: `Too many requests to ${provider}'s API just now (${call}).`, fix: later };
-  if (status !== null && status >= 500) return { reason: `${provider}'s API had an error (HTTP ${status}, ${call}).`, fix: later };
-  if (detail === "timeout") return { reason: `${provider} didn't answer in time (${call}).`, fix: later };
+  if (status === 429) return { reason: `Too many requests to ${provider}'s API just now (${call}).`, fix: LATER };
+  if (status !== null && status >= 500) return { reason: `${provider}'s API had an error (HTTP ${status}, ${call}).`, fix: LATER };
+  if (detail === "timeout") return { reason: `${provider} didn't answer in time (${call}).`, fix: LATER };
   if (detail === "shape") return {
     reason: `${provider} sent an answer the app doesn't understand (${call}).`,
     fix: `${provider}'s API may have changed. Tell whoever maintains the app.`,
   };
-  if (status !== null) return { reason: `${provider} refused ${call} (HTTP ${status}${detail ? `: ${detail}` : ""}).`, fix: later };
-  return { reason: `Couldn't reach ${provider} (${call}${detail ? `: ${detail}` : ""}).`, fix: later };
+  // Any other refusal isn't one that waiting fixes.
+  if (status !== null) return {
+    reason: `${provider} refused ${call} (HTTP ${status}${detail ? `: ${detail}` : ""}).`,
+    fix: part
+      ? "Waiting won't fix this. Tell whoever maintains the app."
+      : `Waiting won't fix this. Check ${tokenVar} in Vercel holds only the token. If it does, tell whoever maintains the app.`,
+  };
+  return { reason: `Couldn't reach ${provider} (${call}${detail ? `: ${detail}` : ""}).`, fix: LATER };
 }
 
-export const NOT_CONNECTED = {
+export const NOT_CONNECTED: Record<"Supabase" | "Cloudflare", Said> = {
   Supabase: {
     reason: "Not connected to Supabase, so the app can't read your plan or how full the database disk is.",
-    fix: "In Supabase, make an access token (supabase.com/dashboard/account/tokens) that can read this project. Add it in Vercel as SUPABASE_ACCESS_TOKEN, then redeploy.",
+    fix: "Make an access token and save it in Vercel:",
+    steps: SUPABASE_TOKEN_STEPS,
   },
   Cloudflare: {
-    reason: "Not connected to Cloudflare's API, so the account total across every bucket isn't read. This app's own bucket is still measured exactly.",
-    fix: "Optional. In Cloudflare, make an API token with Account, Workers R2 Storage, Read. Add it in Vercel as CLOUDFLARE_API_TOKEN, then redeploy.",
+    reason: "Optional: not connected to Cloudflare's API, so the account total across every bucket isn't read. This app's own bucket is still measured exactly.",
+    fix: "It takes an API token, which is not one of the R2 keys the app already has:",
+    steps: CLOUDFLARE_TOKEN_STEPS,
+  },
+};
+
+/** What a reading without the plan can't tell you. */
+export const GAP_WORDS = {
+  plan: {
+    lead: "Plan not read.",
+    cost: "The disk reading doesn't need it. Without the plan the app can't say whether the disk grows on its own, and on the free plan its 500 MB database quota isn't checked.",
+    fold: "How to show the plan",
+  },
+  size: {
+    lead: "Database size not read.",
+    cost: "So the free plan's 500 MB database quota isn't checked. The disk reading doesn't need it.",
+    fold: "How to check the quota",
   },
 } as const;
 
@@ -238,9 +421,10 @@ export function ago(iso: string | null, now: Date = new Date()): string {
 export interface StorageNotice { kind: string; title: string; body: string; everyDays: number }
 
 /** The nightly notices for the hosting limits. Only limits read from
- *  Supabase raise one; a failed or missing read raises its own notice, so
- *  the check can't go quiet without anyone knowing. The workspace budget
- *  has its own notice (runStorageAlerts). */
+ *  Supabase raise one; a failed or missing read, and a part of the reading
+ *  that can't come with this token, raise their own notice, so no check
+ *  goes quiet without anyone knowing. The workspace budget has its own
+ *  notice (runStorageAlerts). */
 export function storageNotices(input: {
   rows: LimitRow[];
   supabase: ProviderRead<SupabaseFacts> | null;
@@ -248,8 +432,10 @@ export function storageNotices(input: {
 }): StorageNotice[] {
   const out: StorageNotice[] = [];
   const now = input.now ?? new Date();
+  // Three cases, never two: a plan that wasn't read is not the free plan.
   const plan = input.supabase?.facts?.plan ?? null;
   const paid = isPaidPlan(plan);
+  const free = plan === "free";
   for (const r of input.rows) {
     if (r.key === "workspace" || r.band === "ok") continue;
     const asOf = r.stale && r.asOf ? ` This is the last good reading, from ${ago(r.asOf, now)}; newer reads have failed.` : "";
@@ -260,10 +446,14 @@ export function storageNotices(input: {
         body: `Supabase reports ${fmt(r.usedBytes)} used of the ${fmt(r.limitBytes)} disk.${asOf} ` + (r.band === "crit"
           ? (paid
             ? "At 95% the database stops taking changes. Supabase grows the disk at 90% unless the spend cap blocks it: turn the cap off or raise the disk in Supabase, or free up space in Admin → Storage."
-            : "At 95% the database stops taking changes. Upgrade the plan in Supabase or free up space in Admin → Storage.")
+            : free
+              ? "At 95% the database stops taking changes. Upgrade the plan in Supabase or free up space in Admin → Storage."
+              : "At 95% the database stops taking changes unless the disk can grow. The app couldn't read the plan, so check the disk in Supabase, or free up space in Admin → Storage.")
           : (paid
             ? `At 90% Supabase grows it by half on its own, unless the spend cap blocks that. Disk past ${PUBLISHED.supabase.paidIncludedDiskGb} GB costs $${PUBLISHED.supabase.extraDiskPerGbMonth} per GB a month.`
-            : "The free plan's disk doesn't grow. At 95% the database stops taking changes.")),
+            : free
+              ? "The free plan's disk doesn't grow. At 95% the database stops taking changes."
+              : "At 95% the database stops taking changes unless the disk can grow. The app couldn't read the plan, so it can't say whether this disk grows on its own.")),
       });
     } else if (r.key === "disk_max") {
       out.push({
@@ -284,7 +474,7 @@ export function storageNotices(input: {
     out.push({
       kind: "storage_platform_read", everyDays: 30,
       title: "Storage limits aren't connected",
-      body: `${NOT_CONNECTED.Supabase.reason} ${NOT_CONNECTED.Supabase.fix}`,
+      body: `${NOT_CONNECTED.Supabase.reason} The steps to connect it are in ${STEPS_ARE_IN}.`,
     });
   } else if (s?.failure) {
     // One missed night is noise; two in a row is a broken read.
@@ -293,10 +483,24 @@ export function storageNotices(input: {
       out.push({
         kind: "storage_platform_read", everyDays: 7,
         title: "Can't read storage limits from Supabase",
-        body: `Failing since ${ago(s.failure.since, now)}: ${s.failure.reason} ${s.failure.fix}` +
+        // The page numbers the steps; a notice only says where they are.
+        // And by now waiting has not worked, so it doesn't say to wait.
+        body: `Failing since ${ago(s.failure.since, now)}: ${s.failure.reason} ` +
+          (s.failure.steps?.length ? `The steps to fix it are in ${STEPS_ARE_IN}.`
+            : fixesItself(s.failure) ? "It hasn't cleared by itself. Tell whoever maintains the app."
+            : s.failure.fix) +
           (s.facts ? ` Until it works again, the app uses the last good reading, from ${ago(s.readAt, now)}.` : ""),
       });
     }
+  } else if (s?.gap && !fixesItself(s.gap)) {
+    // Only a gap that waiting won't close. One that clears by itself (a
+    // busy night at Supabase) says nothing.
+    out.push({
+      kind: "storage_platform_gap", everyDays: 30,
+      title: s.gap.what === "plan" ? "Supabase plan isn't read" : "Free plan's 500 MB quota isn't checked",
+      body: `${s.gap.reason} ${GAP_WORDS[s.gap.what].cost} ` +
+        (s.gap.steps?.length ? `The steps are in ${STEPS_ARE_IN}.` : s.gap.fix),
+    });
   }
   return out;
 }
@@ -304,4 +508,13 @@ export function storageNotices(input: {
 /** Notice kinds this check used to send. Unread ones are cleared, so a
  *  notice measured against a guessed plan doesn't sit in the bell. */
 export const RETIRED_NOTICE_KINDS = ["storage_platform_db", "storage_platform_r2"] as const;
-export const NOTICE_KINDS = ["storage_platform_disk", "storage_platform_disk_max", "storage_platform_db_quota", "storage_platform_read"] as const;
+/** Every kind storageNotices sends (a test holds the two together). */
+export const NOTICE_KINDS = ["storage_platform_disk", "storage_platform_disk_max", "storage_platform_db_quota", "storage_platform_read", "storage_platform_gap"] as const;
+
+/** Notice kinds this read has made untrue: the read works again, so an
+ *  unread "can't read" or "not connected" notice is out of date, and so is
+ *  a gap notice once nothing is missing. Unread ones are cleared. */
+export function settledNoticeKinds(s: ProviderRead<SupabaseFacts> | null): string[] {
+  if (!s?.live) return [];
+  return ["storage_platform_read", ...(s.gap ? [] : ["storage_platform_gap"])];
+}

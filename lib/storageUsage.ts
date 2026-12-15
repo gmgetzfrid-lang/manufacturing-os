@@ -8,18 +8,19 @@
 //     never set by hand and never a default. See lib/storageLimits.
 //
 // runPlatformStorageAlerts() is the nightly check. It tells every
-// Admin/DocCtrl when the database disk Supabase reports runs high, and when
-// the reads themselves stop working, so the check can't go quiet unseen.
+// Admin/DocCtrl when the database disk Supabase reports runs high, when the
+// reads themselves stop working, and when a part of the reading (the plan,
+// the free plan's database size) isn't read, so no check goes quiet unseen.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { r2, R2_BUCKET } from "@/lib/r2";
 import {
-  limitRows, storageNotices, RETIRED_NOTICE_KINDS,
+  limitRows, storageNotices, settledNoticeKinds, RETIRED_NOTICE_KINDS,
   type CloudflareFacts, type LimitRow, type ProviderRead, type SupabaseFacts,
 } from "@/lib/storageLimits";
 import {
-  loadSavedFacts, saveFacts, mergeRead, projectRef, readSupabaseFacts, readCloudflareFacts,
+  loadSavedFacts, saveFacts, mergeRead, projectRef, readSupabaseFacts, readCloudflareFacts, withoutSecrets,
   type SavedFacts,
 } from "@/lib/platformFacts";
 
@@ -151,10 +152,12 @@ export async function measurePlatformStorage(sb: SupabaseClient, opts?: { tables
   const savedSupabase = saved.supabase && saved.supabase.facts?.ref === ref ? saved.supabase : null;
 
   const [walk, tablesBytes, sbLive, cfLive] = await Promise.all([
-    measureR2Usage().then((u) => ({ ok: true as const, u }), (e) => ({ ok: false as const, error: String((e as Error)?.message ?? e) })),
+    measureR2Usage().then((u) => ({ ok: true as const, u }), (e) => ({ ok: false as const, error: withoutSecrets(String((e as Error)?.message ?? e)) })),
     opts?.tablesBytes !== undefined ? Promise.resolve(opts.tablesBytes) : measureDbBytes(sb).catch(() => null),
-    readSupabaseFacts(deadline).catch((e) => ({ ok: false as const, connected: true, reason: `The Supabase read broke: ${String((e as Error)?.message ?? e)}`, fix: "Tell whoever maintains the app." })),
-    readCloudflareFacts(deadline).catch((e) => ({ ok: false as const, connected: true, reason: `The Cloudflare read broke: ${String((e as Error)?.message ?? e)}`, fix: "Tell whoever maintains the app." })),
+    // Neither read throws. If one ever does, its message isn't shown: an
+    // exception can quote the request, token and all.
+    readSupabaseFacts(deadline).catch(() => ({ ok: false as const, connected: true, reason: "The Supabase read broke inside the app.", fix: "Tell whoever maintains the app." })),
+    readCloudflareFacts(deadline).catch(() => ({ ok: false as const, connected: true, reason: "The Cloudflare read broke inside the app.", fix: "Tell whoever maintains the app." })),
   ]);
 
   const s = mergeRead(sbLive, savedSupabase, saved.supabaseFailSince, now);
@@ -186,9 +189,12 @@ export async function measurePlatformStorage(sb: SupabaseClient, opts?: { tables
 }
 
 /** Nightly: tell every org's Admin/DocCtrl when a hosting limit read from
- *  Supabase runs high, or when the reads stop working. Each notice repeats
- *  at most once per its own window. Clears unread notices of kinds this
- *  check no longer sends (the old ones measured against a guessed plan). */
+ *  Supabase runs high, when the reads stop working, or when a part of the
+ *  reading (the plan, the free plan's database size) isn't read. Each
+ *  notice repeats at most once per its own window. Marks as read the unread
+ *  notices of kinds this check no longer sends (the old ones measured
+ *  against a guessed plan), and the "can't read" and "not read" ones once
+ *  the read works again. */
 export async function runPlatformStorageAlerts(sb: SupabaseClient, measured?: PlatformStorageStatus): Promise<{
   status: PlatformStorageStatus; alerts: number; cleared: number;
 }> {
@@ -198,7 +204,7 @@ export async function runPlatformStorageAlerts(sb: SupabaseClient, measured?: Pl
 
   try {
     const { data } = await sb.from("notifications").update({ read_at: new Date().toISOString() })
-      .in("kind", [...RETIRED_NOTICE_KINDS]).is("read_at", null).select("id");
+      .in("kind", [...RETIRED_NOTICE_KINDS, ...settledNoticeKinds(status.supabase)]).is("read_at", null).select("id");
     cleared = (data as unknown[] | null)?.length ?? 0;
   } catch { /* nothing to clear */ }
 

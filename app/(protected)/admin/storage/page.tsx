@@ -38,9 +38,10 @@ import { CopyId } from "@/components/ui/CopyId";
 import MoreMenu from "@/components/ui/MoreMenu";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import Disclosure from "@/components/admin/Disclosure";
+import { FoldButton } from "@/components/ui/MoreDetails";
 import {
-  limitRows, worstBand, planName, NOT_CONNECTED, PUBLISHED,
-  type ProviderRead, type SupabaseFacts, type CloudflareFacts, type LimitRow,
+  limitRows, worstBand, planName, fixesItself, NOT_CONNECTED, PUBLISHED, GAP_WORDS,
+  type ProviderRead, type SupabaseFacts, type CloudflareFacts, type LimitRow, type Said,
 } from "@/lib/storageLimits";
 
 interface TableRow {
@@ -967,14 +968,14 @@ export default function StorageBackupPage() {
                     : !supa.facts
                       ? <StatusTag tone="warn">Couldn&apos;t read</StatusTag>
                       : <StatusTag tone={supa.failure && hostBand === "ok" ? "warn" : bandTone(hostBand)}>
-                          {hostBand === "crit" ? "Act now" : hostBand === "warn" ? "Near a limit" : supa.failure ? "Today's read failed" : "Within limits"}
+                          {hostBand === "crit" ? "Act now" : hostBand === "warn" ? "Near a limit" : supa.failure ? "Today's read failed" : supa.gap ? "Disk within limits" : "Within limits"}
                         </StatusTag>}
-                  open={!supa.connected || !!supa.failure || hostBand !== "ok"}>
+                  open={!supa.connected || !!supa.failure || !!supa.gap || !!cf.failure || hostBand !== "ok"}>
                   <div className="space-y-5">
                     {/* Supabase: the database disk is the limit that stops work. */}
                     <div className="space-y-2">
                       <p className="text-body font-medium text-[var(--color-text)]">
-                        Supabase{supa.facts && <span className="font-normal text-[var(--color-text-muted)]"> · {planName(supa.facts.plan)} plan</span>}
+                        Supabase{supa.facts && (supa.facts.plan || !supa.gap) && <span className="font-normal text-[var(--color-text-muted)]"> · {supa.facts.plan ? `${planName(supa.facts.plan)} plan` : "plan not read"}</span>}
                       </p>
                       {hostRows.map((r) => (
                         <div key={r.key}>
@@ -991,20 +992,16 @@ export default function StorageBackupPage() {
                         </p>
                       )}
                       {supa.failure && (
-                        <p role="alert" className="text-body text-[var(--color-text)] flex items-start gap-2">
-                          <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
-                          <span>
-                            {supa.facts && <b className="font-medium">Today&apos;s read failed, so these are the last good numbers. </b>}
-                            {supa.failure.reason} {supa.failure.fix}
-                          </span>
-                        </p>
+                        <HowTo alert words={supa.failure}
+                          lead={supa.facts ? "Today's read failed, so these are the last good numbers." : undefined} />
                       )}
-                      {!supa.connected && (
-                        <p role="alert" className="text-body text-[var(--color-text)] flex items-start gap-2">
-                          <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />
-                          <span>{NOT_CONNECTED.Supabase.reason} {NOT_CONNECTED.Supabase.fix}</span>
-                        </p>
+                      {/* The disk was read; one part wasn't. Not an alarm: the
+                          steps stay folded until asked for. */}
+                      {supa.gap && (
+                        <HowTo words={{ ...supa.gap, reason: `${supa.gap.reason} ${GAP_WORDS[supa.gap.what].cost}` }}
+                          lead={GAP_WORDS[supa.gap.what].lead} fold={GAP_WORDS[supa.gap.what].fold} />
                       )}
+                      {!supa.connected && <HowTo alert words={NOT_CONNECTED.Supabase} />}
                     </div>
 
                     {/* Cloudflare R2: no size limit to fill. */}
@@ -1023,12 +1020,8 @@ export default function StorageBackupPage() {
                       <p className="text-body text-[var(--color-text-muted)]">
                         Billing, not a limit: the first {PUBLISHED.r2.freeGbMonth} GB-month of Standard storage each month is free, then ${PUBLISHED.r2.perGbMonth} per GB a month. Cloudflare publishes these; no API returns them (checked {PUBLISHED.checkedOn}).
                       </p>
-                      {cf.failure && (
-                        <p className="text-body text-[var(--color-text-muted)]">Couldn&apos;t read the account total: {cf.failure.reason} {cf.failure.fix}</p>
-                      )}
-                      {!cf.connected && (
-                        <p className="text-body text-[var(--color-text-muted)]">{NOT_CONNECTED.Cloudflare.reason} {NOT_CONNECTED.Cloudflare.fix}</p>
-                      )}
+                      {cf.failure && <HowTo words={cf.failure} lead="Couldn't read the account total." />}
+                      {!cf.connected && <HowTo words={NOT_CONNECTED.Cloudflare} fold="How to connect it" />}
                     </div>
                   </div>
                 </Disclosure>
@@ -1470,6 +1463,42 @@ function Panel({ title, help, control, children }: { title: string; help?: React
         {control}
       </div>
       {children}
+    </div>
+  );
+}
+
+/** A long web address wraps after a slash instead of running off a phone. */
+const wrapAtSlash = (text: string) => text.split(/(?<=\/)/).map((part, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{part}</React.Fragment>);
+
+/** What went wrong with a hosting read and what to do: the words, then the
+ *  steps as a numbered list. `alert` marks one that needs acting on. `fold`
+ *  keeps the steps behind a button of that name, for something optional. */
+function HowTo({ words, lead, alert, fold }: { words: Said; lead?: string; alert?: boolean; fold?: string }) {
+  const [open, setOpen] = useState(!fold);
+  const steps = words.steps ?? [];
+  return (
+    <div className={`text-body flex items-start gap-2 ${alert ? "text-[var(--color-text)]" : "text-[var(--color-text-muted)]"}`}>
+      {alert && <AlertTriangle aria-hidden className="w-4 h-4 mt-0.5 shrink-0 text-[var(--state-held)]" />}
+      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        {/* Read out once, and only this line: the steps are not an
+            interruption. One that waiting fixes is said politely. */}
+        <p role={alert ? (fixesItself(words) ? "status" : "alert") : undefined}>
+          {lead && <b className="font-medium text-[var(--color-text)]">{lead} </b>}
+          {words.reason}{(!fold || steps.length === 0) && <> {words.fix}</>}
+        </p>
+        {fold && steps.length > 0 && (
+          <FoldButton open={open} onToggle={() => setOpen((o) => !o)} className="mt-1">{fold}</FoldButton>
+        )}
+        {open && steps.length > 0 && (
+          <div className={fold ? "ui-reveal" : undefined}>
+            {fold && <p className="mt-1">{words.fix}</p>}
+            <ol className="mt-1.5 list-decimal pl-5 space-y-1 text-[var(--color-text)] marker:text-[var(--color-text-muted)] marker:tabular-nums">
+              {steps.map((st) => <li key={st} className="pl-1">{wrapAtSlash(st)}</li>)}
+            </ol>
+            {words.after && <p className="mt-1.5">{wrapAtSlash(words.after)}</p>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -80,7 +80,8 @@ async function handler(req: NextRequest) {
     knowledgeIngest?: { docs: number; pages: number; completed: number };
     platformStorage?: {
       diskPct: number | null; plan: string | null; supabaseRead: "live" | "saved" | "none";
-      supabaseFailure: string | null; cloudflareRead: "live" | "saved" | "none";
+      supabaseFailure: string | null; supabaseGap: string | null;
+      cloudflareRead: "live" | "saved" | "none"; cloudflareFailure: string | null;
       bucketBytes: number | null; alerts: number; cleared: number;
     };
     tempPasswords?: { checked: number; suspended: number };
@@ -314,6 +315,8 @@ async function handler(req: NextRequest) {
       plan: status.supabase.facts?.plan ?? null,
       supabaseRead: how(status.supabase),
       supabaseFailure: status.supabase.connected ? status.supabase.failure?.reason ?? null : "not connected",
+      supabaseGap: status.supabase.gap?.reason ?? null,
+      cloudflareFailure: status.cloudflare.failure?.reason ?? null,
       cloudflareRead: how(status.cloudflare),
       bucketBytes: status.bucket?.bytes ?? null,
       alerts, cleared,

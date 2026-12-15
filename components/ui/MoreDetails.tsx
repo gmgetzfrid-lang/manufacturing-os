@@ -9,6 +9,20 @@
 import React, { useState } from "react";
 import { ChevronRight } from "lucide-react";
 
+/** The line that opens and closes a folded part: a chevron and its name.
+ *  One piece, so every fold in the app looks and taps the same. */
+export function FoldButton({ open, onToggle, children, className = "" }: {
+  open: boolean; onToggle: () => void; children: React.ReactNode; className?: string;
+}) {
+  return (
+    <button type="button" onClick={onToggle} aria-expanded={open}
+      className={`inline-flex items-center gap-1.5 min-h-10 pointer-coarse:min-h-11 -ml-1 px-1 rounded-md text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] ${className}`}>
+      <ChevronRight aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${open ? "rotate-90" : ""}`} />
+      {children}
+    </button>
+  );
+}
+
 export function MoreDetails({ label = "More details", filled = 0, total, children, defaultOpen }: {
   label?: string;
   /** How many of the folded fields already hold a value. */
@@ -22,12 +36,10 @@ export function MoreDetails({ label = "More details", filled = 0, total, childre
   const count = total != null ? (filled ? `${filled} of ${total} filled` : `${total} optional`) : filled ? `${filled} filled` : "optional";
   return (
     <div>
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open}
-        className="inline-flex items-center gap-1.5 min-h-10 pointer-coarse:min-h-11 -ml-1 px-1 rounded-md text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">
-        <ChevronRight aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${open ? "rotate-90" : ""}`} />
+      <FoldButton open={open} onToggle={() => setOpen((o) => !o)}>
         {label}
         <span className="font-normal text-[var(--color-text-muted)]">· {count}</span>
-      </button>
+      </FoldButton>
       {open && <div className="mt-2 space-y-4 ui-reveal">{children}</div>}
     </div>
   );
