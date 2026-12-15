@@ -4,9 +4,10 @@
 
 import { describe, it, expect } from "vitest";
 import {
-  limitRows, storageNotices, settledNoticeKinds, workspaceFileBytes, ago, readFailure, badToken, planName, NOT_CONNECTED, NOTICE_KINDS,
+  limitRows, storageNotices, settledNoticeKinds, workspaceFileBytes, ago, readFailure, badToken, planName, notConnected as offWords, siteNote, siteNotes, NOTICE_KINDS,
   type ProviderRead, type SupabaseFacts,
 } from "../storageLimits";
+import type { SiteFacts } from "../siteFacts";
 
 /** The fix as the page shows it, in one line: the lead-in, the steps, the line after them. */
 const fixText = (s: { fix: string; steps?: string[]; after?: string }) =>
@@ -245,8 +246,8 @@ describe("what a failed read says", () => {
   it("a turned-down token says how to make one that lasts", () => {
     const s = readFailure("Supabase", "the project", 401, "Unauthorized");
     expect(s.steps).toContain("Set Expires in to Never. It starts at 7 days, and when a token runs out this page stops reading.");
-    expect(s.steps?.at(-2)).toBe("In Vercel, open the project's Settings, then Environment Variables. Add SUPABASE_ACCESS_TOKEN (or edit it if it is there) with the token as its value. Keep Production among its environments, and choose Save.");
-    expect(s.steps?.at(-1)).toBe("Redeploy so the app picks it up: in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy.");
+    expect(s.steps?.at(-2)).toBe("In Vercel, open the project's Settings, then Environment Variables. Add SUPABASE_ACCESS_TOKEN with the token as its value. If it is already there, open the three dots to its right to edit it instead. Keep Production among its environments, and choose Save.");
+    expect(s.steps?.at(-1)).toBe("Redeploy so the app picks it up: in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy, then Redeploy again in the window that opens. When it finishes, open the app at its usual address: a link to an older deployment keeps showing the old copy.");
     expect(fixText(s)).toContain("Project settings, Disk config, Organization settings");
     const c = readFailure("Cloudflare", "R2 totals", 401, "");
     expect(c.reason).toContain("or it is a token made for single buckets");
@@ -299,7 +300,8 @@ describe("what a failed read says", () => {
       const steps = badToken(provider, "command").steps ?? [];
       expect(steps[1]).toBe("Clear the value and paste only the token: one unbroken run with no spaces or quotes. It can have _ and - in it.");
       // The live site is the one to redeploy: the newest deployment is often a preview.
-      expect(steps[2]).toBe("Choose Save, then redeploy: in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy.");
+      expect(steps[0]).toBe(`In Vercel, open the project's Settings, then Environment Variables. Open the three dots to the right of ${provider === "Supabase" ? "SUPABASE_ACCESS_TOKEN" : "CLOUDFLARE_API_TOKEN"} to edit it.`);
+      expect(steps[2]).toBe("Choose Save, then redeploy: in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy, then Redeploy again in the window that opens. When it finishes, open the app at its usual address: a link to an older deployment keeps showing the old copy.");
       // And if the token is gone, the line after says how to make one that works.
       expect(badToken(provider, "short").after).toContain(provider === "Supabase" ? "Resource access to Organization" : "Workers R2 Storage: Read");
     }
@@ -321,9 +323,12 @@ describe("what a failed read says", () => {
   });
 
   it("the not-connected words tell the R2 keys and the API token apart, and say Cloudflare is optional up front", () => {
-    expect(NOT_CONNECTED.Cloudflare.reason.startsWith("Optional: ")).toBe(true);
-    expect(NOT_CONNECTED.Cloudflare.fix).toContain("not one of the R2 keys the app already has");
-    expect(NOT_CONNECTED.Supabase.steps?.join(" ")).toContain("Set Resource access to Organization");
+    expect(offWords("Cloudflare").reason.startsWith("Optional: ")).toBe(true);
+    expect(offWords("Cloudflare").fix).toContain("not one of the R2 keys the app already has");
+    // Cloudflare's own steps, never Supabase's.
+    expect(offWords("Cloudflare").steps?.join(" ")).toContain("Give it Workers R2 Storage: Read.");
+    expect(offWords("Cloudflare").steps?.join(" ")).not.toContain("SUPABASE_ACCESS_TOKEN");
+    expect(offWords("Supabase").steps?.join(" ")).toContain("Set Resource access to Organization");
   });
 
   it("no line is too small a phrase to act on: nothing says 'read access' without saying where", () => {
@@ -342,11 +347,320 @@ describe("what a failed read says", () => {
     for (const a of all) expect(fixText(a)).toContain("supabase.com/dashboard/account/tokens");
     // And the bare phrase is nowhere in what the page can say.
     const everything = [
-      ...all, lacksRow, NOT_CONNECTED.Supabase, NOT_CONNECTED.Cloudflare,
+      ...all, lacksRow, offWords("Supabase"), offWords("Cloudflare"),
       ...[401, 403, 404, 429, 503, 400].flatMap((st) => [readFailure("Supabase", "the database disk", st, ""), readFailure("Cloudflare", "R2 totals", st, "")]),
       ...(["command", "short", "chars", "otherkey", "swapped"] as const).flatMap((p) => [badToken("Supabase", p), badToken("Cloudflare", p)]),
     ];
     for (const s of everything) expect(`${s.reason} ${fixText(s)}`).not.toMatch(/read access/i);
+  });
+});
+
+describe("which copy of the app the words are for", () => {
+  const VARS = ["SUPABASE_ACCESS_TOKEN", "CLOUDFLARE_API_TOKEN"];
+  const site = (over: Partial<SiteFacts> = {}): SiteFacts => ({ kind: "production", branch: null, builtAt: "2026-12-15T13:29:24.000Z", liveHost: "app.example.com", near: {}, ...over });
+  const said = (n: ReturnType<typeof siteNote>) => (n ? `${n.lead} ${n.lines.join(" ")}` : "");
+  const text = (n: ReturnType<typeof siteNote>) => n?.lines.join(" ") ?? "";
+
+  // Vercel's own words for each control (read Dec 15, 2026), spelled out once.
+  const LIVE = "in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy, then Redeploy again in the window that opens. When it finishes, open the app at its usual address: a link to an older deployment keeps showing the old copy.";
+  const OPEN_NEW = "When it finishes, open the new deployment (it is now the top one): a link to an older one keeps showing the old copy.";
+  const PREVIEW = `in Deployments, set the All Environments filter to Preview, find the top one for this preview's branch, open its three dots and choose Redeploy, then Redeploy again in the window that opens. ${OPEN_NEW}`;
+  const BRANCH = `in Deployments, set the Branch filter to feature/new-thing, open the three dots on the top one and choose Redeploy, then Redeploy again in the window that opens. ${OPEN_NEW}`;
+  const onBranch = { kind: "preview", branch: "feature/new-thing" } as const;
+
+  it("the steps save the token for the copy that reads it: Production, or Preview on a preview", () => {
+    for (const s of [offWords("Supabase"), offWords("Supabase", "production"), offWords("Supabase", null), offWords("Supabase", { kind: null }), badToken("Supabase", "swapped"), readFailure("Supabase", "the database disk", 401, "", site())]) {
+      expect(s.steps?.at(-2)).toContain("Keep Production among its environments, and choose Save.");
+      expect(s.steps?.at(-1)).toBe(`Redeploy so the app picks it up: ${LIVE}`);
+    }
+    for (const s of [offWords("Supabase", "preview"), offWords("Cloudflare", "preview"), badToken("Cloudflare", "otherkey", "preview"), badToken("Supabase", "swapped", "preview"), readFailure("Supabase", "the database disk", 403, "", "preview")]) {
+      expect(s.steps?.at(-2)).toContain("Make sure Preview is among its environments (this is the preview site), and Production for the live site, and choose Save.");
+      expect(s.steps?.at(-1)).toBe(`Redeploy so this preview picks it up: ${PREVIEW}`);
+      expect(s.steps?.join(" ")).not.toContain("Keep Production among");
+    }
+    // The three steps for a value pasted wrong end the same way.
+    expect(badToken("Supabase", "command", "preview").steps?.at(-1)).toBe(`Choose Save, then redeploy: ${PREVIEW}`);
+    expect(badToken("Supabase", "command").steps?.at(-1)).toContain("filter to Production");
+    // The two tokens in each other's place, on a preview: still the preview's steps.
+    expect(badToken("Supabase", "swapped", "preview").fix).toBe("Put the Supabase token in SUPABASE_ACCESS_TOKEN, then redeploy. If you don't have it any more, make a new one:");
+  });
+
+  it("a preview that knows its branch names it: Preview holds every branch's deployments", () => {
+    for (const s of [offWords("Supabase", onBranch), offWords("Cloudflare", onBranch), badToken("Cloudflare", "swapped", onBranch), readFailure("Cloudflare", "R2 totals", 403, "", onBranch)]) {
+      expect(s.steps?.at(-1)).toBe(`Redeploy so this preview picks it up: ${BRANCH}`);
+    }
+    expect(badToken("Cloudflare", "short", onBranch).steps?.at(-1)).toBe(`Choose Save, then redeploy: ${BRANCH}`);
+    // The live site's step never names a branch, whatever it was built from.
+    expect(offWords("Supabase", { kind: "production", branch: "master" }).steps?.at(-1)).toBe(`Redeploy so the app picks it up: ${LIVE}`);
+  });
+
+  it("a local copy's steps are a file and a restart, never Vercel or a redeploy", () => {
+    const local = [
+      offWords("Supabase", "development"), offWords("Cloudflare", "development"),
+      ...[401, 403, 404, 400].flatMap((st) => [readFailure("Supabase", "the database disk", st, "", "development"), readFailure("Cloudflare", "R2 totals", st, "", "development")]),
+      ...(["command", "short", "chars", "otherkey", "swapped"] as const).flatMap((pr) => [badToken("Supabase", pr, "development"), badToken("Cloudflare", pr, "development")]),
+    ];
+    for (const s of local) expect(`${s.reason} ${fixText(s)}`).not.toMatch(/Vercel|redeploy/i);
+    expect(offWords("Supabase", "development").fix).toBe("Make an access token and save it in .env.local:");
+    expect(offWords("Supabase", "development").steps?.at(-1))
+      .toBe("Open .env.local in the app's folder and add a line that starts SUPABASE_ACCESS_TOKEN= with the token after it (change the line if it is there). Save the file, then stop the app and start it again.");
+    expect(badToken("Cloudflare", "command", "development")).toMatchObject({
+      reason: "The value saved in .env.local as CLOUDFLARE_API_TOKEN isn't a token. It looks like a whole command or a line of text was pasted there.",
+      steps: [
+        "Open .env.local in the app's folder and find the line that starts CLOUDFLARE_API_TOKEN=.",
+        "Clear what comes after the = sign and paste only the token: one unbroken run with no spaces or quotes. It can have _ and - in it.",
+        "Save the file, then stop the app and start it again.",
+      ],
+    });
+    expect(badToken("Supabase", "swapped", "development").fix).toContain("then restart the app.");
+    expect(readFailure("Cloudflare", "R2 totals", 401, "", "development").after).toContain("remove CLOUDFLARE_API_TOKEN from .env.local and restart the app.");
+    expect(readFailure("Cloudflare", "R2 totals", 404, "", "development").fix).toBe("Check R2_ACCOUNT_ID in .env.local.");
+    // Everywhere else the same lines say Vercel.
+    expect(readFailure("Cloudflare", "R2 totals", 401, "").after).toContain("remove CLOUDFLARE_API_TOKEN in Vercel and redeploy.");
+    expect(readFailure("Cloudflare", "R2 totals", 404, "", "preview").fix).toBe("Check R2_ACCOUNT_ID in Vercel.");
+  });
+
+  it("says nothing when every key is seen and none was turned down, or when the copy isn't known", () => {
+    expect(siteNote(site(), { missing: [], turnedDown: false, built: "today at 5:29 AM" })).toBeNull();
+    expect(siteNote(null, { missing: VARS, turnedDown: true, built: "" })).toBeNull();
+    expect(siteNote(undefined, { missing: VARS, turnedDown: false, built: "" })).toBeNull();
+  });
+
+  it("a preview without the keys says it is the preview, why a Production key isn't in it, and links the live site", () => {
+    const n = siteNote(site({ kind: "preview" }), { missing: VARS, turnedDown: false, built: "today at 8:38 AM" });
+    expect(n?.lead).toBe("This is the preview site, not the live one.");
+    expect(n?.lines).toEqual([
+      "It was built today at 8:38 AM without SUPABASE_ACCESS_TOKEN and CLOUDFLARE_API_TOKEN.",
+      "Vercel gives a variable only to the environments chosen on it, so one saved for Production alone never reaches a preview. It reaches the live site from the first deploy after it was saved.",
+      "To connect this preview too, add Preview to each variable's environments and redeploy the preview (the last two steps below).",
+    ]);
+    expect(n?.liveUrl).toBe("https://app.example.com/admin/storage");
+    // One key: said for one.
+    const one = siteNote(site({ kind: "preview", liveHost: null }), { missing: ["CLOUDFLARE_API_TOKEN"], turnedDown: false, built: "" });
+    expect(one?.lines[0]).toBe("It was built without CLOUDFLARE_API_TOKEN.");
+    expect(text(one)).toContain("add Preview to the variable's environments");
+    expect(one?.liveUrl).toBeNull();
+    // A preview can't see the live site: it never says the key is read there.
+    for (const note of [n, one]) expect(said(note)).not.toMatch(/(is|are) read on the live site|the live site has/i);
+  });
+
+  it("the live site without a key says when it was built and that a later save needs a redeploy", () => {
+    const n = siteNote(site(), { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: false, built: "today at 5:29 AM" });
+    expect(n?.lead).toBe("This is the live site.");
+    expect(text(n)).toBe(
+      "It was built today at 5:29 AM without SUPABASE_ACCESS_TOKEN. "
+      + "A variable saved in Vercel after that isn't in it until you redeploy (the last step below). "
+      + "If you redeployed after saving, check the variable has Production among its environments and its name is spelled exactly as here.");
+    // The live site never links to itself.
+    expect(n?.liveUrl).toBeNull();
+    const noTime = said(siteNote(site(), { missing: VARS, turnedDown: false, built: "" }));
+    expect(noTime).toContain("check each variable has Production");
+    // With no build time to point back at, it says "after it was built".
+    expect(noTime).toContain("It was built without SUPABASE_ACCESS_TOKEN and CLOUDFLARE_API_TOKEN. A variable saved in Vercel after it was built isn't in it until you redeploy");
+    expect(noTime).not.toContain("after that");
+  });
+
+  it("a value that was turned down: the copy may still hold the old one", () => {
+    expect(said(siteNote(site(), { missing: [], turnedDown: true, built: "Dec 14 at 3:10 PM" })))
+      .toBe("This is the live site. It was built Dec 14 at 3:10 PM. A value changed in Vercel after that isn't in it until you redeploy.");
+    expect(said(siteNote(site({ kind: "preview" }), { missing: [], turnedDown: true, built: "today at 8:38 AM" })))
+      .toBe("This is the preview site, not the live one. It was built today at 8:38 AM and uses the value saved for Preview, which can differ from the live site's. A value changed in Vercel isn't in it until the preview is redeployed.");
+    // Both at once: one key missing, the other refused.
+    const both = said(siteNote(site(), { missing: ["CLOUDFLARE_API_TOKEN"], turnedDown: true, built: "today at 5:29 AM" }));
+    expect(both).toContain("without CLOUDFLARE_API_TOKEN.");
+    expect(both.endsWith("A value changed in Vercel isn't in it until you redeploy either.")).toBe(true);
+    const prev = said(siteNote(site({ kind: "preview" }), { missing: ["CLOUDFLARE_API_TOKEN"], turnedDown: true, built: "" }));
+    expect(prev).toContain("This preview uses the value saved for Preview");
+  });
+
+  it("one key missing and the other refused: the note says which one was refused", () => {
+    const o = { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: true, refused: ["CLOUDFLARE_API_TOKEN"], built: "today at 8:38 AM" };
+    expect(siteNote(site({ kind: "preview" }), o)?.lines.at(-1))
+      .toBe("CLOUDFLARE_API_TOKEN is in it but was turned down: this preview uses the value saved for Preview, which can differ from the live site's. A value changed in Vercel isn't in it until the preview is redeployed.");
+    expect(siteNote(site(), o)?.lines.at(-1))
+      .toBe("CLOUDFLARE_API_TOKEN is in it but was turned down. A value changed in Vercel isn't in it until you redeploy either.");
+    // Nothing missing: only one thing is being talked about, so no name is needed.
+    expect(said(siteNote(site(), { missing: [], turnedDown: true, refused: ["SUPABASE_ACCESS_TOKEN"], built: "" })))
+      .toBe("This is the live site. A value changed in Vercel isn't in it until you redeploy.");
+    expect(said(siteNote(site({ kind: "preview" }), { missing: [], turnedDown: true, refused: ["SUPABASE_ACCESS_TOKEN", "CLOUDFLARE_API_TOKEN"], built: "" })))
+      .not.toContain("in it but");
+  });
+
+  it("a copy built for Production is only called the live site at the live site's own address", () => {
+    const o = { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: false, built: "Dec 10 at 3:10 PM" };
+    // At the live address, with no address known, or with no live address to compare: as before.
+    for (const host of ["app.example.com", "APP.example.com ", undefined, null, ""]) {
+      const n = siteNote(site(), { ...o, host });
+      expect(n?.lead, String(host)).toBe("This is the live site.");
+      expect(n?.liveUrl, String(host)).toBeNull();
+    }
+    expect(siteNote(site({ liveHost: null }), { ...o, host: "old-build-abc123.vercel.app" })?.lead).toBe("This is the live site.");
+    // Open somewhere else (every deployment keeps a link of its own): it can't know it is the live one.
+    const old = siteNote(site(), { ...o, host: "old-build-abc123.vercel.app" });
+    expect(old?.lead).toBe("This copy was built for the live site.");
+    expect(old?.lines[0]).toBe("You don't have it open at the live site's own address (app.example.com), so it may be an older copy: a link to one deployment keeps showing that copy.");
+    expect(old?.lines[1]).toBe("It was built Dec 10 at 3:10 PM without SUPABASE_ACCESS_TOKEN.");
+    expect(old?.liveUrl).toBe("https://app.example.com/admin/storage");
+    // The address the reader has open is compared, never printed.
+    expect(said(old)).not.toContain("old-build");
+    // A preview and a local copy are named by what they are, whatever address they are open at.
+    expect(siteNote(site({ kind: "preview" }), { ...o, host: "old-build-abc123.vercel.app" })?.lead).toBe("This is the preview site, not the live one.");
+    expect(siteNote(site({ kind: "development" }), { ...o, host: "localhost:3000" })?.lead).toBe("This is a local copy of the app.");
+  });
+
+  it("with no build time to give, a turned-down value is still said in whole sentences", () => {
+    expect(said(siteNote(site(), { missing: [], turnedDown: true, built: "" })))
+      .toBe("This is the live site. A value changed in Vercel isn't in it until you redeploy.");
+    expect(said(siteNote(site({ kind: "preview" }), { missing: [], turnedDown: true, built: "" })))
+      .toBe("This is the preview site, not the live one. This preview uses the value saved for Preview, which can differ from the live site's. A value changed in Vercel isn't in it until the preview is redeployed.");
+    expect(said(siteNote(site({ kind: null }), { missing: [], turnedDown: true, built: "" })))
+      .toBe("About this copy of the app. A value changed in Vercel isn't in it until you redeploy.");
+    for (const kind of ["production", "preview", null] as const) {
+      expect(said(siteNote(site({ kind }), { missing: [], turnedDown: true, built: "" }))).not.toMatch(/It was built\.|It was built and|after that/);
+    }
+  });
+
+  it("a variable saved under another name is pointed at by name, before any general advice", () => {
+    const near = { SUPABASE_ACCESS_TOKEN: ["SUPABASE_TOKEN"], CLOUDFLARE_API_TOKEN: ["CF_API_TOKEN", "CLOUDFLARE_TOKEN"] };
+    const n = siteNote(site({ near }), { missing: VARS, turnedDown: false, built: "" });
+    // Each key was found under another name: that is the lead, and the general advice steps back.
+    expect(n?.lines).toEqual([
+      "It was built without SUPABASE_ACCESS_TOKEN and CLOUDFLARE_API_TOKEN.",
+      "It has a variable named SUPABASE_TOKEN, and the app only reads SUPABASE_ACCESS_TOKEN. If that one holds the token, rename it (the three dots to its right) and redeploy.",
+      "It has variables named CF_API_TOKEN and CLOUDFLARE_TOKEN, and the app only reads CLOUDFLARE_API_TOKEN. If one of those holds the token, rename it (the three dots to its right) and redeploy.",
+    ]);
+    // Three names are listed with a comma.
+    const three = siteNote(site({ near: { CLOUDFLARE_API_TOKEN: ["CF_API_TOKEN", "CLOUDFLARE_API_KEY", "CLOUDFLARE_TOKEN"] } }), { missing: ["CLOUDFLARE_API_TOKEN"], turnedDown: false, built: "" });
+    expect(three?.lines[1]).toContain("It has variables named CF_API_TOKEN, CLOUDFLARE_API_KEY and CLOUDFLARE_TOKEN, and the app only reads");
+    // One key found under another name, the other not found at all: the general advice still shows.
+    const half = siteNote(site({ near: { SUPABASE_ACCESS_TOKEN: ["SUPABASE_TOKEN"] } }), { missing: VARS, turnedDown: false, built: "" });
+    expect(half?.lines).toHaveLength(3);
+    expect(half?.lines[1]).toContain("variable named SUPABASE_TOKEN");
+    expect(half?.lines[2]).toContain("A variable saved in Vercel after it was built isn't in it until you redeploy (the last step below).");
+    // Only for a key that is missing: a near name beside the right one is nobody's problem.
+    expect(said(siteNote(site({ near: { CLOUDFLARE_API_TOKEN: ["CF_API_TOKEN"] } }), { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: false, built: "" }))).not.toContain("CF_API_TOKEN");
+  });
+
+  it("on a preview a near name leads too: the Production reason comes second, and nothing sends the reader to the live site", () => {
+    const near = { SUPABASE_ACCESS_TOKEN: ["SUPABASE_TOKEN"], CLOUDFLARE_API_TOKEN: ["CF_API_TOKEN", "CLOUDFLARE_TOKEN"] };
+    const prev = siteNote(site({ kind: "preview", near }), { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: false, built: "" });
+    expect(prev?.lines).toEqual([
+      "It was built without SUPABASE_ACCESS_TOKEN.",
+      "It has a variable named SUPABASE_TOKEN, and the app only reads SUPABASE_ACCESS_TOKEN. If that one holds the token, rename it (the three dots to its right) and redeploy.",
+      "If not, SUPABASE_ACCESS_TOKEN may be saved for Production alone, which never reaches a preview: add Preview to its environments and redeploy the preview (the last two steps below).",
+    ]);
+    expect(prev?.liveUrl).toBeNull();
+    const two = siteNote(site({ kind: "preview", near }), { missing: VARS, turnedDown: false, built: "" });
+    expect(two?.lines.at(-1)).toBe("If not, SUPABASE_ACCESS_TOKEN and CLOUDFLARE_API_TOKEN may be saved for Production alone, which never reaches a preview: add Preview to each variable's environments and redeploy the preview (the last two steps below).");
+    expect(two?.liveUrl).toBeNull();
+    // One of two found under another name: the general advice and the live link stay.
+    const half = siteNote(site({ kind: "preview", near: { SUPABASE_ACCESS_TOKEN: ["SUPABASE_TOKEN"] } }), { missing: VARS, turnedDown: false, built: "" });
+    expect(half?.lines).toHaveLength(4);
+    expect(half?.liveUrl).toBe("https://app.example.com/admin/storage");
+  });
+
+  it("links the live site only from a preview that lacks a key", () => {
+    const off = { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: false, built: "" };
+    expect(siteNote(site({ kind: "preview" }), off)?.liveUrl).toBe("https://app.example.com/admin/storage");
+    expect(siteNote(site({ kind: "preview" }), { missing: [], turnedDown: true, built: "" })?.liveUrl).toBeNull();
+    expect(siteNote(site({ kind: "preview", liveHost: null }), off)?.liveUrl).toBeNull();
+    for (const kind of ["production", "development", null] as const) expect(siteNote(site({ kind }), off)?.liveUrl).toBeNull();
+  });
+
+  it("a local copy points at .env.local, and a copy off Vercel still says when it was built", () => {
+    expect(said(siteNote(site({ kind: "development" }), { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: false, built: "today at 9:00 AM" })))
+      .toBe("This is a local copy of the app. It reads .env.local, not Vercel. Add SUPABASE_ACCESS_TOKEN there and restart it.");
+    expect(said(siteNote(site({ kind: "development" }), { missing: [], turnedDown: true, built: "" }))).toContain("Change the value there and restart it.");
+    expect(said(siteNote(site({ kind: null }), { missing: ["SUPABASE_ACCESS_TOKEN"], turnedDown: false, built: "today at 9:00 AM" })))
+      .toContain("About this copy of the app. It was built today at 9:00 AM without SUPABASE_ACCESS_TOKEN.");
+  });
+
+  it("the words carry no dash and no clock time of the server's", () => {
+    // The copy knows its own build time (an ISO stamp); only the reader's page turns it into a time of day.
+    for (const kind of ["production", "preview", "development", null] as const) {
+      for (const o of [{ missing: VARS, turnedDown: false, built: "" }, { missing: [], turnedDown: true, built: "" }, { missing: ["CLOUDFLARE_API_TOKEN"], turnedDown: true, built: "" }]) {
+        const t = said(siteNote(site({ kind }), o));
+        expect(t).not.toMatch(/[–—]|\d{1,2}:\d{2}|2026|undefined|null/);
+        expect(t.length).toBeGreaterThan(20);
+      }
+    }
+  });
+});
+
+describe("where the page says which copy it is", () => {
+  const preview: SiteFacts = { kind: "preview", branch: "feature/new-thing", builtAt: "2026-12-15T16:38:36.000Z", liveHost: "app.example.com", near: {} };
+  const on = { connected: true, failure: null, gap: null };
+  const off = { connected: false, failure: null, gap: null };
+  const refused = { connected: true, failure: { steps: ["Make a new token."] }, gap: null };
+  const BUILT = "today at 8:38 AM";
+
+  it("neither key: one note at the top that names both, and none beside Cloudflare's steps", () => {
+    const n = siteNotes(preview, off, off, BUILT);
+    expect(n.top?.lines[0]).toBe("It was built today at 8:38 AM without SUPABASE_ACCESS_TOKEN and CLOUDFLARE_API_TOKEN.");
+    expect(n.cloudflare).toBeNull();
+    expect(n.gap).toBeNull();
+  });
+
+  it("only Supabase's key missing: the top note names it alone", () => {
+    const n = siteNotes(preview, off, on, BUILT);
+    expect(n.top?.lines[0]).toBe("It was built today at 8:38 AM without SUPABASE_ACCESS_TOKEN.");
+    expect(n.cloudflare).toBeNull();
+  });
+
+  it("only the optional Cloudflare key missing: said beside its own steps, never at the top", () => {
+    const n = siteNotes(preview, on, off, BUILT);
+    expect(n.top).toBeNull();
+    expect(n.cloudflare?.lines[0]).toBe("It was built today at 8:38 AM without CLOUDFLARE_API_TOKEN.");
+    // Nothing was turned down, so nothing about a saved value is said.
+    expect(n.cloudflare?.lines.join(" ")).not.toContain("uses the value saved for Preview");
+    expect(n.gap).toBeNull();
+  });
+
+  it("Supabase's value refused and Cloudflare not set: the top is about the refusal, Cloudflare keeps its own note", () => {
+    const n = siteNotes(preview, refused, off, BUILT);
+    expect(n.top?.lines.join(" ")).toContain("uses the value saved for Preview");
+    expect(n.top?.lines.join(" ")).not.toContain("CLOUDFLARE_API_TOKEN");
+    expect(n.top?.liveUrl).toBeNull();
+    expect(n.cloudflare?.lines[0]).toBe("It was built today at 8:38 AM without CLOUDFLARE_API_TOKEN.");
+  });
+
+  it("Supabase's key missing and Cloudflare's value refused: one top note that tells the two apart", () => {
+    const n = siteNotes(preview, off, refused, BUILT);
+    expect(n.top?.lines[0]).toBe("It was built today at 8:38 AM without SUPABASE_ACCESS_TOKEN.");
+    expect(n.top?.lines.at(-1)).toContain("CLOUDFLARE_API_TOKEN is in it but was turned down: this preview uses the value saved for Preview");
+    expect(n.cloudflare).toBeNull();
+  });
+
+  it("passes on the address the reader has open", () => {
+    const live: SiteFacts = { ...preview, kind: "production", branch: "master" };
+    expect(siteNotes(live, off, on, BUILT, "app.example.com").top?.lead).toBe("This is the live site.");
+    expect(siteNotes(live, off, on, BUILT, "old-build-abc123.vercel.app").top?.lead).toBe("This copy was built for the live site.");
+    expect(siteNotes(live, on, off, BUILT, "old-build-abc123.vercel.app").cloudflare?.lead).toBe("This copy was built for the live site.");
+    expect(siteNotes(live, { connected: true, failure: null, gap: { steps: ["Make a new token."] } }, on, BUILT, "old-build-abc123.vercel.app").gap?.lead).toBe("This copy was built for the live site.");
+  });
+
+  it("Cloudflare's value refused: said at the top, once", () => {
+    const n = siteNotes(preview, on, refused, BUILT);
+    expect(n.top?.lines.join(" ")).toContain("uses the value saved for Preview");
+    expect(n.cloudflare).toBeNull();
+    expect(n.gap).toBeNull();
+  });
+
+  it("a plan that wasn't read: the note sits beside the steps for that", () => {
+    const n = siteNotes(preview, { connected: true, failure: null, gap: { steps: ["Make a new token."] } }, on, BUILT);
+    expect(n.top).toBeNull();
+    expect(n.cloudflare).toBeNull();
+    expect(n.gap?.lines).toEqual(["It was built today at 8:38 AM and uses the value saved for Preview, which can differ from the live site's. A value changed in Vercel isn't in it until the preview is redeployed."]);
+  });
+
+  it("nothing wrong, a failure that fixes itself, or a read still loading: no note", () => {
+    const none = { top: null, cloudflare: null, gap: null };
+    expect(siteNotes(preview, on, on, BUILT)).toEqual(none);
+    // Too many requests, a timeout: no steps, nothing for the reader to do.
+    expect(siteNotes(preview, { connected: true, failure: {}, gap: null }, on, BUILT)).toEqual(none);
+    expect(siteNotes(preview, null, null, BUILT)).toEqual(none);
+    expect(siteNotes(preview, undefined, undefined, BUILT)).toEqual(none);
+    expect(siteNotes(null, off, off, BUILT)).toEqual(none);
   });
 });
 

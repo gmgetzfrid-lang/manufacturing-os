@@ -5,7 +5,7 @@
 // ProjectCard, the same card as the projects list). Swiped sideways on a
 // phone; two across on a larger screen, with the rest on Projects.
 
-import React from "react";
+import React, { useEffect } from "react";
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { ProjectCard, useProjectCardFacts } from "@/components/projects/ProjectCard";
@@ -33,8 +33,14 @@ export function useMyProjects(orgId: string | null, uid: string | null) {
   return useKept<MyProjects>(orgId && uid ? myProjectsKey(orgId, uid) : null, () => loadMyProjects(orgId as string, uid as string));
 }
 
-export default function HomeProjects({ orgId, projects }: { orgId: string | null; projects: MyProjects }) {
-  const { facts } = useProjectCardFacts(orgId, projects.list);
+export default function HomeProjects({ orgId, projects, onSettled }: {
+  orgId: string | null; projects: MyProjects;
+  /** Told when the cards have everything they read after they are drawn
+   *  (a card grows when its schedule lands), and again if that changes. */
+  onSettled?: (settled: boolean) => void;
+}) {
+  const { facts, settled } = useProjectCardFacts(orgId, projects.list);
+  useEffect(() => { onSettled?.(settled); }, [settled, onSettled]);
   const needs = useProjectNeeds();
   if (!projects.list.length) return null;
   return (

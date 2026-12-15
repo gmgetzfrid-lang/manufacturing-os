@@ -23,6 +23,7 @@ import {
   loadSavedFacts, saveFacts, mergeRead, projectRef, readSupabaseFacts, readCloudflareFacts, withoutSecrets,
   type SavedFacts,
 } from "@/lib/platformFacts";
+import { siteFacts, type SiteFacts } from "@/lib/siteFacts";
 
 export interface R2Segment {
   /** Human label for the kind of file ("Knowledge library PDFs"). */
@@ -139,6 +140,10 @@ export interface PlatformStorageStatus {
   cloudflare: ProviderRead<CloudflareFacts>;
   /** Hosting limits read from Supabase, tightest first (no workspace row). */
   rows: LimitRow[];
+  /** Which copy of the app made these reads (the live site or a preview)
+   *  and when it was built: a key saved in Vercel reaches only the copies
+   *  it is set for, built after the save. */
+  site: SiteFacts;
 }
 
 /** Measure everything and read the limits. Never throws: each part that
@@ -185,6 +190,9 @@ export async function measurePlatformStorage(sb: SupabaseClient, opts?: { tables
     bucket, bucketError, tablesBytes,
     supabase: s.read, cloudflare: c.read,
     rows: limitRows({ supabase: s.read }),
+    // BUILD_TIME spelled out in full: the build writes it in only where it
+    // finds those exact words (see lib/siteFacts).
+    site: siteFacts({ ...process.env, BUILD_TIME: process.env.BUILD_TIME }),
   };
 }
 

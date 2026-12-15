@@ -24,6 +24,8 @@
 //     r2/pricing: Standard storage free "10 GB-month / month", then
 //     "$0.015 / GB-month". No Cloudflare API returns either number.
 
+import type { SiteFacts, SiteKind } from "@/lib/siteFacts";
+
 export type Band = "ok" | "warn" | "crit";
 
 const MiB = 1024 * 1024;
@@ -208,17 +210,49 @@ export const fixesItself = (s: { fix: string }) => s.fix === LATER;
 /** Where a notice sends its reader for the numbered steps. */
 const STEPS_ARE_IN = "Admin → Storage, under Hosting limits";
 
-/** How to redeploy the live site. Named by its environment, not only by
- *  age: the newest deployment in the list is often a preview, and
- *  redeploying that one leaves the live site on the old value. */
-const REDEPLOY = "in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy.";
+/** Which copy of the app the steps are for (lib/siteFacts): the live site,
+ *  unless this copy says it is a preview (then also the branch it was
+ *  built from) or a local copy. A bare kind is taken too. */
+export type For = { kind: SiteKind | null; branch?: string | null } | SiteKind | null | undefined;
+const kindOf = (site: For): SiteKind | null => (typeof site === "string" ? site : site?.kind ?? null);
+const branchOf = (site: For): string | null => (site && typeof site === "object" ? site.branch ?? null : null);
+/** Where this copy's variables are saved. */
+const savedIn = (site: For) => (kindOf(site) === "development" ? ".env.local" : "Vercel");
 
-/** The last two steps of every token fix: save it in Vercel, then redeploy
- *  (a saved value only reaches a new deployment). */
-const saveInVercel = (name: string) => [
-  `In Vercel, open the project's Settings, then Environment Variables. Add ${name} (or edit it if it is there) with the token as its value. Keep Production among its environments, and choose Save.`,
-  `Redeploy so the app picks it up: ${REDEPLOY}`,
-];
+/** How to redeploy the copy that needs the value. Named by its environment
+ *  (a preview by its branch), not only by age: the newest deployment in the
+ *  list is often a preview, Preview holds every branch's, and redeploying
+ *  the wrong one leaves this copy on the old value. A redeploy is a new
+ *  deployment, so each step ends by saying where to look next (a preview's
+ *  new deployment, the live site's usual address): a link to an older
+ *  deployment keeps showing the old copy. Vercel's words (read Dec
+ *  15, 2026): the list's filters are Branch, Date Range, All Environments
+ *  and Status; Redeploy is under a row's three dots and asks once more in a
+ *  window. */
+const redeploy = (site: For): string => {
+  const again = "choose Redeploy, then Redeploy again in the window that opens";
+  if (kindOf(site) !== "preview") return `in Deployments, set the All Environments filter to Production, open the three dots on the top one and ${again}. When it finishes, open the app at its usual address: a link to an older deployment keeps showing the old copy.`;
+  const branch = branchOf(site);
+  return `in Deployments, ${branch
+    ? `set the Branch filter to ${branch}, open the three dots on the top one`
+    : "set the All Environments filter to Preview, find the top one for this preview's branch, open its three dots"} and ${again}. When it finishes, open the new deployment (it is now the top one): a link to an older one keeps showing the old copy.`;
+};
+
+/** The last steps of every token fix: save it where this copy reads it
+ *  (in Vercel, for the copy's own environment), then redeploy: a saved
+ *  value only reaches a new deployment. A local copy reads a file. */
+const saveForCopy = (name: string, site: For): string[] => {
+  const kind = kindOf(site);
+  if (kind === "development") return [
+    `Open .env.local in the app's folder and add a line that starts ${name}= with the token after it (change the line if it is there). Save the file, then stop the app and start it again.`,
+  ];
+  return [
+    `In Vercel, open the project's Settings, then Environment Variables. Add ${name} with the token as its value. If it is already there, open the three dots to its right to edit it instead. ${kind === "preview"
+      ? "Make sure Preview is among its environments (this is the preview site), and Production for the live site"
+      : "Keep Production among its environments"}, and choose Save.`,
+    `Redeploy so ${kind === "preview" ? "this preview" : "the app"} picks it up: ${redeploy(site)}`,
+  ];
+};
 
 /** What went wrong and what to do. When the fix takes several steps, `fix`
  *  leads into them and `steps` lists them, so a page can number them;
@@ -229,30 +263,26 @@ export interface Said { reason: string; fix: string; steps?: string[]; after?: s
  *  free plan the database's size, which its 500 MB quota is checked by. */
 export type Gap = Said & { what: "plan" | "size" };
 
-/** How to make a Supabase token that reads everything this page shows. */
-const SUPABASE_TOKEN_STEPS = [
+/** How to make a token that reads everything this page shows, and where
+ *  to save it for this copy of the app. */
+const tokenSteps = (provider: "Supabase" | "Cloudflare", site: For): string[] => provider === "Supabase" ? [
   "Open supabase.com/dashboard/account/tokens, choose Generate new token and give it any name.",
   "Set Expires in to Never. It starts at 7 days, and when a token runs out this page stops reading.",
   "Set Resource access to Organization and pick your organization. Do this before the permissions.",
   "Under Permissions, set these four to Read only: Project settings, Disk config, Organization settings, Database. On a paid plan you can leave Database off: it only adds the database's own size.",
   "Choose Review access, then Create token, and copy the token. It is shown once.",
-  ...saveInVercel("SUPABASE_ACCESS_TOKEN"),
-];
-
-/** How to make a Cloudflare token that reads the account's R2 totals. */
-const CLOUDFLARE_TOKEN_STEPS = [
+  ...saveForCopy("SUPABASE_ACCESS_TOKEN", site),
+] : [
   "In Cloudflare, open My Profile, API Tokens and choose Create token.",
   "Choose Start from scratch, then Start with an Account policy, and pick the account that holds your R2 buckets.",
   "Give it Workers R2 Storage: Read. Not one with Bucket Item in its name.",
   "Create the token. On the last screen, copy it from the first box, not the test command under it.",
-  ...saveInVercel("CLOUDFLARE_API_TOKEN"),
+  ...saveForCopy("CLOUDFLARE_API_TOKEN", site),
 ];
 
 /** Cloudflare's other way to a token that reads R2, and the way out: this
  *  read is optional. */
-const CLOUDFLARE_OTHER_WAY = "Made it this way and still refused? In Cloudflare open R2, Manage API Tokens, make an Admin Read only token and save its Token value instead (not the Access Key ID or the Secret Access Key). This read is optional: to turn it off, remove CLOUDFLARE_API_TOKEN in Vercel and redeploy.";
-
-const TOKEN_STEPS = { Supabase: SUPABASE_TOKEN_STEPS, Cloudflare: CLOUDFLARE_TOKEN_STEPS } as const;
+const cloudflareOtherWay = (site: For) => `Made it this way and still refused? In Cloudflare open R2, Manage API Tokens, make an Admin Read only token and save its Token value instead (not the Access Key ID or the Secret Access Key). This read is optional: to turn it off, remove CLOUDFLARE_API_TOKEN ${kindOf(site) === "development" ? "from .env.local and restart the app" : "in Vercel and redeploy"}.`;
 
 /** The rows on Supabase's token form, by the permission name its API uses.
  *  A Map: the names come from Supabase's answer, and a plain object would
@@ -271,31 +301,37 @@ export type TokenProblem = "command" | "short" | "chars" | "otherkey" | "swapped
 
 /** Plain words for a saved value that isn't a token. They never repeat any
  *  of the value: it is a secret, or was pasted next to one. */
-export function badToken(provider: "Supabase" | "Cloudflare", problem: TokenProblem): Said {
+export function badToken(provider: "Supabase" | "Cloudflare", problem: TokenProblem, site?: For): Said {
   const v = TOKEN_VAR[provider];
+  const local = kindOf(site) === "development";
+  const saved = `The value saved in ${savedIn(site)} as ${v}`;
   if (problem === "swapped") return {
-    reason: `The value saved in Vercel as ${v} looks like it came from ${provider === "Supabase" ? "Cloudflare" : "Supabase"}, not ${provider}. The two may be in each other's place.`,
-    fix: `Put the ${provider} token in ${v}, then redeploy. If you don't have it any more, make a new one:`,
-    steps: TOKEN_STEPS[provider],
+    reason: `${saved} looks like it came from ${provider === "Supabase" ? "Cloudflare" : "Supabase"}, not ${provider}. The two may be in each other's place.`,
+    fix: `Put the ${provider} token in ${v}, then ${local ? "restart the app" : "redeploy"}. If you don't have it any more, make a new one:`,
+    steps: tokenSteps(provider, site),
   };
   if (problem === "otherkey") return {
     reason: provider === "Supabase"
-      ? `The value saved in Vercel as ${v} looks like one of the project's API keys, not an access token. They are different things.`
-      : `The value saved in Vercel as ${v} looks like an R2 key or the account ID, not an API token. The R2 keys the app already has are a different thing.`,
+      ? `${saved} looks like one of the project's API keys, not an access token. They are different things.`
+      : `${saved} looks like an R2 key or the account ID, not an API token. The R2 keys the app already has are a different thing.`,
     fix: provider === "Supabase" ? "Make an access token and save that instead:" : "Make an API token and save that instead:",
-    steps: TOKEN_STEPS[provider],
+    steps: tokenSteps(provider, site),
   };
   return {
     reason: problem === "command"
-      ? `The value saved in Vercel as ${v} isn't a token. It looks like a whole command or a line of text was pasted there.`
+      ? `${saved} isn't a token. It looks like a whole command or a line of text was pasted there.`
       : problem === "short"
-        ? `The value saved in Vercel as ${v} is too short to be a token. Part of it may have been cut off.`
-        : `The value saved in Vercel as ${v} has characters a token never has.`,
+        ? `${saved} is too short to be a token. Part of it may have been cut off.`
+        : `${saved} has characters a token never has.`,
     fix: "Save the token alone:",
-    steps: [
-      `In Vercel, open the project's Settings, then Environment Variables, and edit ${v}.`,
+    steps: local ? [
+      `Open .env.local in the app's folder and find the line that starts ${v}=.`,
+      "Clear what comes after the = sign and paste only the token: one unbroken run with no spaces or quotes. It can have _ and - in it.",
+      "Save the file, then stop the app and start it again.",
+    ] : [
+      `In Vercel, open the project's Settings, then Environment Variables. Open the three dots to the right of ${v} to edit it.`,
       "Clear the value and paste only the token: one unbroken run with no spaces or quotes. It can have _ and - in it.",
-      `Choose Save, then redeploy: ${REDEPLOY}`,
+      `Choose Save, then redeploy: ${redeploy(site)}`,
     ],
     after: provider === "Supabase"
       ? "Don't have the token any more? Supabase shows it only once. Make a new one at supabase.com/dashboard/account/tokens: set Expires in to Never, Resource access to Organization, and Read only on Project settings, Disk config, Organization settings and Database."
@@ -306,10 +342,11 @@ export function badToken(provider: "Supabase" | "Cloudflare", problem: TokenProb
 /** Plain words for a failed call to a provider's API. `detail` is a word
  *  this app set ("timeout", "shape"), a short error code, the provider's
  *  own error line, or for a 403 from Supabase the permissions it said are
- *  missing ("missing:a,b"). Never the text of an exception. */
-export function readFailure(provider: "Supabase" | "Cloudflare", call: string, status: number | null, detail: string): Said {
+ *  missing ("missing:a,b"). Never the text of an exception. `site` is the
+ *  copy of the app that made the call: the steps save the token for it. */
+export function readFailure(provider: "Supabase" | "Cloudflare", call: string, status: number | null, detail: string, site?: For): Said {
   const tokenVar = TOKEN_VAR[provider];
-  const steps = TOKEN_STEPS[provider];
+  const steps = tokenSteps(provider, site);
   // One part of a reading (the plan, the database's size), not the reading:
   // the same token has just read the disk.
   const part = call.includes("organization") || call.includes("database's size");
@@ -320,7 +357,7 @@ export function readFailure(provider: "Supabase" | "Cloudflare", call: string, s
       : `Cloudflare turned down the API token (${call}). It may have expired, been replaced with Roll, or been deleted, or it is a token made for single buckets.`,
     fix: "Make a new token:",
     steps,
-    ...(provider === "Cloudflare" ? { after: CLOUDFLARE_OTHER_WAY } : {}),
+    ...(provider === "Cloudflare" ? { after: cloudflareOtherWay(site) } : {}),
   };
   if (status === 403 && provider === "Supabase") {
     const rows = detail.startsWith("missing:")
@@ -348,13 +385,13 @@ export function readFailure(provider: "Supabase" | "Cloudflare", call: string, s
     // Cloudflare doesn't publish the permission, so the words don't claim it.
     fix: "Cloudflare doesn't say which permission this read needs. The closest is Workers R2 Storage: Read on an Account policy for this account. A token for single buckets doesn't work. Make a new one:",
     steps,
-    after: CLOUDFLARE_OTHER_WAY,
+    after: cloudflareOtherWay(site),
   };
   if (status === 404) return {
     reason: `${provider} says ${call} doesn't exist for this ${provider === "Supabase" ? "project" : "account"}.`,
     fix: provider === "Supabase"
       ? "Check that the token's account is in this project's organization. If the app uses a custom domain, set SUPABASE_PROJECT_REF."
-      : "Check R2_ACCOUNT_ID in Vercel.",
+      : `Check R2_ACCOUNT_ID in ${savedIn(site)}.`,
   };
   if (status === 429) return { reason: `Too many requests to ${provider}'s API just now (${call}).`, fix: LATER };
   if (status !== null && status >= 500) return { reason: `${provider}'s API had an error (HTTP ${status}, ${call}).`, fix: LATER };
@@ -368,23 +405,138 @@ export function readFailure(provider: "Supabase" | "Cloudflare", call: string, s
     reason: `${provider} refused ${call} (HTTP ${status}${detail ? `: ${detail}` : ""}).`,
     fix: part
       ? "Waiting won't fix this. Tell whoever maintains the app."
-      : `Waiting won't fix this. Check ${tokenVar} in Vercel holds only the token. If it does, tell whoever maintains the app.`,
+      : `Waiting won't fix this. Check ${tokenVar} in ${savedIn(site)} holds only the token. If it does, tell whoever maintains the app.`,
   };
   return { reason: `Couldn't reach ${provider} (${call}${detail ? `: ${detail}` : ""}).`, fix: LATER };
 }
 
-export const NOT_CONNECTED: Record<"Supabase" | "Cloudflare", Said> = {
-  Supabase: {
+/** What the page says when a provider's token isn't set in this copy of
+ *  the app, with the steps to make one and save it for this copy. */
+export function notConnected(provider: "Supabase" | "Cloudflare", site?: For): Said {
+  return provider === "Supabase" ? {
     reason: "Not connected to Supabase, so the app can't read your plan or how full the database disk is.",
-    fix: "Make an access token and save it in Vercel:",
-    steps: SUPABASE_TOKEN_STEPS,
-  },
-  Cloudflare: {
+    fix: `Make an access token and save it in ${savedIn(site)}:`,
+    steps: tokenSteps("Supabase", site),
+  } : {
     reason: "Optional: not connected to Cloudflare's API, so the account total across every bucket isn't read. This app's own bucket is still measured exactly.",
     fix: "It takes an API token, which is not one of the R2 keys the app already has:",
-    steps: CLOUDFLARE_TOKEN_STEPS,
-  },
-};
+    steps: tokenSteps("Cloudflare", site),
+  };
+}
+
+// ── Which copy of the app this is ────────────────────────────────────────
+
+/** "A", "A and B", "A, B and C". */
+const listed = (names: string[]) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+/** What to say about this copy of the app when a key saved in Vercel isn't
+ *  seen, or was turned down: which copy it is, when it was built, and what
+ *  that means for a saved key. Vercel keeps a variable only for the
+ *  environments chosen on it, and gives it only to deployments made after
+ *  the save; neither showed on the page, so "Not connected" read as "the
+ *  app ignores my key".
+ *
+ *  It says only what this copy can know. It never says another copy has a
+ *  key: a preview can't see whether the live site was deployed after the
+ *  save.
+ *
+ *  `missing` are the variables this copy doesn't have. `turnedDown` says a
+ *  value it does have was refused, and `refused` names it (said when a
+ *  missing key is named in the same note, so the two aren't mixed up).
+ *  `built` is when it was built, in the reader's own time ("today at 8:38
+ *  AM"), or "" when not known. `host` is the address the reader has open:
+ *  a copy built for Production is only called the live site at the live
+ *  site's own address, since every older deployment keeps a link too.
+ *
+ *  Back: `lead` (which copy), then `lines`, each one thing to know, in the
+ *  order to read them; `liveUrl` is this page on the live site, for a
+ *  preview that lacks a key and has no better lead. Null when there is
+ *  nothing to add. */
+export interface SiteNote { lead: string; lines: string[]; liveUrl: string | null }
+export function siteNote(site: SiteFacts | null | undefined, o: { missing: string[]; turnedDown: boolean; built: string; refused?: string[]; host?: string | null }): SiteNote | null {
+  if (!site || (!o.missing.length && !o.turnedDown)) return null;
+  const many = o.missing.length > 1;
+  // A key that is in this copy and was refused, named beside one that is
+  // missing: "CLOUDFLARE_API_TOKEN is in it but was turned down".
+  const refused = o.refused ?? [];
+  const inButRefused = o.missing.length && refused.length ? `${listed(refused)} ${refused.length > 1 ? "are" : "is"} in it but ${refused.length > 1 ? "were" : "was"} turned down` : "";
+  const wasBuilt = `It was built${o.built ? ` ${o.built}` : ""}`;
+  if (site.kind === "development") {
+    return {
+      lead: "This is a local copy of the app.", liveUrl: null,
+      lines: [`It reads .env.local, not Vercel. ${o.missing.length ? `Add ${listed(o.missing)} there` : "Change the value there"} and restart it.`],
+    };
+  }
+  // A variable under another name: the one thing here the app can point
+  // at, so it is said before the general advice.
+  const named = o.missing.flatMap((name) => {
+    const near = site.near?.[name] ?? [];
+    return near.length ? [`It has ${near.length > 1 ? "variables" : "a variable"} named ${listed(near)}, and the app only reads ${name}. If ${near.length > 1 ? "one of those" : "that one"} holds the token, rename it (the three dots to its right) and redeploy.`] : [];
+  });
+  // Every missing key was found under another name: that is the likely
+  // cause, and the general advice steps back.
+  const allNamed = o.missing.length > 0 && named.length >= o.missing.length;
+  const lines: string[] = [];
+  if (o.missing.length) lines.push(`${wasBuilt} without ${listed(o.missing)}.`, ...named);
+  if (site.kind === "preview") {
+    if (allNamed) lines.push(
+      `If not, ${listed(o.missing)} may be saved for Production alone, which never reaches a preview: add Preview to ${many ? "each variable's" : "its"} environments and redeploy the preview (the last two steps below).`,
+    );
+    else if (o.missing.length) lines.push(
+      `Vercel gives a variable only to the environments chosen on it, so one saved for Production alone never reaches a preview. It reaches the live site from the first deploy after it was saved.`,
+      `To connect this preview too, add Preview to ${many ? "each variable's" : "the variable's"} environments and redeploy the preview (the last two steps below).`,
+    );
+    if (o.turnedDown) lines.push(
+      `${inButRefused ? `${inButRefused}: this preview` : o.missing.length || !o.built ? "This preview" : `${wasBuilt} and`} uses the value saved for Preview, which can differ from the live site's. A value changed in Vercel isn't in it until the preview is redeployed.`,
+    );
+    return { lead: "This is the preview site, not the live one.", lines, liveUrl: o.missing.length && !allNamed && site.liveHost ? `https://${site.liveHost}/admin/storage` : null };
+  }
+  if (o.missing.length && !allNamed) lines.push(
+    `A variable saved in Vercel ${o.built ? "after that" : "after it was built"} isn't in it until you redeploy (the last step below). If you redeployed after saving, check ${many ? "each variable" : "the variable"} has Production among its environments and its name is spelled exactly as here.`,
+  );
+  if (o.turnedDown) lines.push(
+    o.missing.length ? `${inButRefused ? `${inButRefused}. ` : ""}A value changed in Vercel isn't in it until you redeploy either.`
+      : o.built ? `${wasBuilt}. A value changed in Vercel after that isn't in it until you redeploy.`
+        : "A value changed in Vercel isn't in it until you redeploy.",
+  );
+  if (site.kind !== "production") return { lead: "About this copy of the app.", lines, liveUrl: null };
+  // Built for Production, but open somewhere other than the live site's own
+  // address: it may be an older deployment's link, and the app can't tell.
+  const elsewhere = !!site.liveHost && !!o.host && o.host.trim().toLowerCase() !== site.liveHost;
+  if (!elsewhere) return { lead: "This is the live site.", lines, liveUrl: null };
+  return {
+    lead: "This copy was built for the live site.",
+    lines: [`You don't have it open at the live site's own address (${site.liveHost}), so it may be an older copy: a link to one deployment keeps showing that copy.`, ...lines],
+    liveUrl: `https://${site.liveHost}/admin/storage`,
+  };
+}
+
+/** Which of those notes the Storage page shows, and where. Said once at
+ *  the top when Supabase's key is missing (the optional Cloudflare key is
+ *  named with it only then) or a saved value was refused. The optional
+ *  Cloudflare key alone is said beside its own steps, and a plan that
+ *  wasn't read beside the steps for that. `built` and `host` as for
+ *  siteNote. */
+export interface SiteNotes { top: SiteNote | null; cloudflare: SiteNote | null; gap: SiteNote | null }
+type ReadSoFar = { connected: boolean; failure?: { steps?: string[] } | null; gap?: { steps?: string[] } | null } | null | undefined;
+export function siteNotes(site: SiteFacts | null | undefined, supabase: ReadSoFar, cloudflare: ReadSoFar, built: string, host?: string | null): SiteNotes {
+  const isRefused = (r: ReadSoFar) => !!r?.failure?.steps?.length;
+  const refused = [...(isRefused(supabase) ? ["SUPABASE_ACCESS_TOKEN"] : []), ...(isRefused(cloudflare) ? ["CLOUDFLARE_API_TOKEN"] : [])];
+  const turnedDown = refused.length > 0;
+  const top = supabase && cloudflare && (!supabase.connected || turnedDown)
+    ? siteNote(site, {
+        missing: !supabase.connected ? ["SUPABASE_ACCESS_TOKEN", ...(!cloudflare.connected ? ["CLOUDFLARE_API_TOKEN"] : [])] : [],
+        turnedDown, refused, built, host,
+      })
+    : null;
+  return {
+    top,
+    // Not when the top note has already named it.
+    cloudflare: cloudflare && !cloudflare.connected && (!top || !!supabase?.connected)
+      ? siteNote(site, { missing: ["CLOUDFLARE_API_TOKEN"], turnedDown: false, built, host }) : null,
+    gap: !top && supabase?.gap?.steps?.length ? siteNote(site, { missing: [], turnedDown: true, built, host }) : null,
+  };
+}
 
 /** What a reading without the plan can't tell you. */
 export const GAP_WORDS = {
@@ -474,7 +626,7 @@ export function storageNotices(input: {
     out.push({
       kind: "storage_platform_read", everyDays: 30,
       title: "Storage limits aren't connected",
-      body: `${NOT_CONNECTED.Supabase.reason} The steps to connect it are in ${STEPS_ARE_IN}.`,
+      body: `${notConnected("Supabase").reason} The steps to connect it are in ${STEPS_ARE_IN}.`,
     });
   } else if (s?.failure) {
     // One missed night is noise; two in a row is a broken read.

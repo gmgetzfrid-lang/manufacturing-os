@@ -17,7 +17,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle, RefreshCw, Loader2, Copy, Trash2, FileJson, FileArchive,
-  Archive, Lock, CheckCircle2, FolderArchive, X,
+  Archive, Lock, CheckCircle2, FolderArchive, X, ArrowUpRight,
 } from "lucide-react";
 import { useRole } from "@/components/providers/RoleContext";
 import { supabase } from "@/lib/supabase";
@@ -40,9 +40,10 @@ import HelpTooltip from "@/components/ui/HelpTooltip";
 import Disclosure from "@/components/admin/Disclosure";
 import { FoldButton } from "@/components/ui/MoreDetails";
 import {
-  limitRows, worstBand, planName, fixesItself, NOT_CONNECTED, PUBLISHED, GAP_WORDS,
-  type ProviderRead, type SupabaseFacts, type CloudflareFacts, type LimitRow, type Said,
+  limitRows, worstBand, planName, fixesItself, notConnected, siteNotes, PUBLISHED, GAP_WORDS,
+  type ProviderRead, type SupabaseFacts, type CloudflareFacts, type LimitRow, type Said, type SiteNote,
 } from "@/lib/storageLimits";
+import type { SiteFacts } from "@/lib/siteFacts";
 
 interface TableRow {
   name: string; rows: number; bytes: number;
@@ -64,7 +65,7 @@ interface Stats {
    *  can't see knowledge PDFs at all, so this must never be silent. */
   r2Error?: string | null;
   /** The hosting limits as Supabase and Cloudflare report them. */
-  hosting?: { supabase: ProviderRead<SupabaseFacts>; cloudflare: ProviderRead<CloudflareFacts> };
+  hosting?: { supabase: ProviderRead<SupabaseFacts>; cloudflare: ProviderRead<CloudflareFacts>; site?: SiteFacts };
   /** This workspace's own budget, and its records plus files. */
   workspace?: { quotaBytes: number | null; filesBytes: number; filesMeasured: boolean; usedBytes: number; orgCount: number };
   dedup: { totalVersions: number; totalBytes: number; distinctHashes: number; dupGroups: number; reclaimableBytes: number } | null;
@@ -791,6 +792,13 @@ export default function StorageBackupPage() {
   const pct = top ? Math.min(100, top.pct) : 0;
   const health: "ok" | "warn" | "crit" = top?.band ?? "ok";
   const hostBand = worstBand(hostRows);
+  // Which copy of the app this is and when it was built, said wherever a
+  // key saved in Vercel isn't seen or was turned down: a key reaches only
+  // the copies it is set for, built after the save (siteNotes says which
+  // note goes where).
+  const site = stats?.hosting?.site ?? null;
+  const built = builtWords(site?.builtAt);
+  const { top: noteTop, cloudflare: noteCloudflare, gap: noteGap } = siteNotes(site, supa, cf, built, typeof window === "undefined" ? null : window.location.host);
   const byCat = stats?.db.byCategory ?? { purge: 0, archive: 0, reference: 0 };
   const reclaimNow = (preview?.totalEstBytes ?? 0) + (stats?.dedup?.reclaimableBytes ?? 0);
   const ticketRow = tables.find((t) => t.name === "tickets");
@@ -972,6 +980,7 @@ export default function StorageBackupPage() {
                         </StatusTag>}
                   open={!supa.connected || !!supa.failure || !!supa.gap || !!cf.failure || hostBand !== "ok"}>
                   <div className="space-y-5">
+                    {noteTop && <SiteNoteLines note={noteTop} />}
                     {/* Supabase: the database disk is the limit that stops work. */}
                     <div className="space-y-2">
                       <p className="text-body font-medium text-[var(--color-text)]">
@@ -999,9 +1008,9 @@ export default function StorageBackupPage() {
                           steps stay folded until asked for. */}
                       {supa.gap && (
                         <HowTo words={{ ...supa.gap, reason: `${supa.gap.reason} ${GAP_WORDS[supa.gap.what].cost}` }}
-                          lead={GAP_WORDS[supa.gap.what].lead} fold={GAP_WORDS[supa.gap.what].fold} />
+                          lead={GAP_WORDS[supa.gap.what].lead} fold={GAP_WORDS[supa.gap.what].fold} note={noteGap} />
                       )}
-                      {!supa.connected && <HowTo alert words={NOT_CONNECTED.Supabase} />}
+                      {!supa.connected && <HowTo alert words={notConnected("Supabase", site)} />}
                     </div>
 
                     {/* Cloudflare R2: no size limit to fill. */}
@@ -1021,7 +1030,7 @@ export default function StorageBackupPage() {
                         Billing, not a limit: the first {PUBLISHED.r2.freeGbMonth} GB-month of Standard storage each month is free, then ${PUBLISHED.r2.perGbMonth} per GB a month. Cloudflare publishes these; no API returns them (checked {PUBLISHED.checkedOn}).
                       </p>
                       {cf.failure && <HowTo words={cf.failure} lead="Couldn't read the account total." />}
-                      {!cf.connected && <HowTo words={NOT_CONNECTED.Cloudflare} fold="How to connect it" />}
+                      {!cf.connected && <HowTo words={notConnected("Cloudflare", site)} fold="How to connect it" note={noteCloudflare} />}
                     </div>
                   </div>
                 </Disclosure>
@@ -1470,10 +1479,39 @@ function Panel({ title, help, control, children }: { title: string; help?: React
 /** A long web address wraps after a slash instead of running off a phone. */
 const wrapAtSlash = (text: string) => text.split(/(?<=\/)/).map((part, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{part}</React.Fragment>);
 
+/** When this copy of the app was built, in the reader's own time: "today
+ *  at 8:38 AM", "Dec 14 at 3:10 PM". Empty when the build didn't say. */
+function builtWords(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const time = d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return `${d.toDateString() === new Date().toDateString() ? "today" : shortDate(iso)} at ${time}`;
+}
+
+/** Which copy of the app this is (the live site or a preview), when it was
+ *  built and what that means for a key saved in Vercel. A preview that
+ *  lacks a key links to the same page on the live site. */
+function SiteNoteLines({ note, className = "" }: { note: SiteNote; className?: string }) {
+  return (
+    <div className={`text-body text-[var(--color-text)] [overflow-wrap:anywhere] space-y-1 ${className}`}>
+      {note.lines.map((line, i) => (
+        <p key={line}>{i === 0 && <><b className="font-medium">{note.lead}</b>{" "}</>}{line}</p>
+      ))}
+      {note.liveUrl && (
+        <a href={note.liveUrl} className={btnLink}>
+          Open Storage on the live site<ArrowUpRight aria-hidden className="w-4 h-4" />
+        </a>
+      )}
+    </div>
+  );
+}
+
 /** What went wrong with a hosting read and what to do: the words, then the
  *  steps as a numbered list. `alert` marks one that needs acting on. `fold`
- *  keeps the steps behind a button of that name, for something optional. */
-function HowTo({ words, lead, alert, fold }: { words: Said; lead?: string; alert?: boolean; fold?: string }) {
+ *  keeps the steps behind a button of that name, for something optional.
+ *  `note` says which copy of the app this is, with the steps. */
+function HowTo({ words, lead, alert, fold, note }: { words: Said; lead?: string; alert?: boolean; fold?: string; note?: SiteNote | null }) {
   const [open, setOpen] = useState(!fold);
   const steps = words.steps ?? [];
   return (
@@ -1491,6 +1529,7 @@ function HowTo({ words, lead, alert, fold }: { words: Said; lead?: string; alert
         )}
         {open && steps.length > 0 && (
           <div className={fold ? "ui-reveal" : undefined}>
+            {note && <SiteNoteLines note={note} className="mt-1.5" />}
             {fold && <p className="mt-1">{words.fix}</p>}
             <ol className="mt-1.5 list-decimal pl-5 space-y-1 text-[var(--color-text)] marker:text-[var(--color-text-muted)] marker:tabular-nums">
               {steps.map((st) => <li key={st} className="pl-1">{wrapAtSlash(st)}</li>)}

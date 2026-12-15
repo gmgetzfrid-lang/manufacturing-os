@@ -352,6 +352,8 @@ Pointing never makes the map flicker. Passing over the map changes only the poin
 
 **SP5. On phones, a desktop side panel stacks above as a short band;** fields and their order stay the same. (C5Ih77VOcm2)
 
+**SP6. No hole beside a tall card.** Where two columns sit side by side, the short side is filled to the tall side's foot with the next thing the reader would want; with nothing to add, the short card stands as tall as its neighbor. Bring up no more than the room takes: when the short side is already near the tall side's height, nothing comes up and it only grows to the foot. What comes under the row starts right after it. A piece that loads late never pushes the page: the row's height is kept from the last visit and held while the reads land. One column (a phone, a narrow window) keeps its order. Check: on Home with nothing in the inbox, at 1440 and wider, the left column's foot and the Ask card's foot are level and the site map starts 32 px under them; with one thing needing you at 1350 the Ask card is no taller than what is in it; `lib/__tests__/besideAsk.test.ts`. (Owner, Dec 15: "the wasted blank space with no notifications in place")
+
 ## 16. Permissions, sign-in and trust
 
 **P1. Ask for camera, photos, notifications or location only when the person starts the thing that needs it.** Our own short card first ("Not now" / "Turn on"), then the system prompt; confirm in place ("✓ Notifications on"). One ask at a time. (DewJMeuBL_s, DcmoHfNJDWO)

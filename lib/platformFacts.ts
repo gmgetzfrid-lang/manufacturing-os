@@ -18,11 +18,16 @@
 // any part of one: a failed call is named by its HTTP status, the
 // provider's own error line or a short error code, never by the text of an
 // exception, which can quote the header that was being sent.
+//
+// The steps a failure gives are for the copy of the app that is running
+// (lib/siteFacts): a preview says to save the token for Preview, not only
+// for Production, where it would never reach it.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   badToken, readFailure, type CloudflareFacts, type Gap, type ProviderRead, type Said, type SupabaseFacts, type TokenProblem,
 } from "@/lib/storageLimits";
+import { siteFacts } from "@/lib/siteFacts";
 
 export const FACTS_KEY = "storage_facts";
 const SUPABASE_API = "https://api.supabase.com";
@@ -196,31 +201,34 @@ type Read<T> =
 export async function readSupabaseFacts(deadline: number, env: Record<string, string | undefined> = process.env): Promise<Read<SupabaseFacts>> {
   const saved = tokenFrom(env.SUPABASE_ACCESS_TOKEN);
   if (saved.problem === "empty") return { ok: false, connected: false, reason: "", fix: "" };
-  if (saved.problem) return { ok: false, connected: true, ...badToken("Supabase", saved.problem) };
+  const site = siteFacts(env);
+  if (saved.problem) return { ok: false, connected: true, ...badToken("Supabase", saved.problem, site) };
   const token = saved.token;
   // A project API key (a JWT, or the newer sb_ keys) is not an access token.
   if (/^(eyJ|sb_secret_|sb_publishable_)/.test(token) || sameAs(token, env.SUPABASE_SERVICE_ROLE_KEY, env.NEXT_PUBLIC_SUPABASE_ANON_KEY)) {
-    return { ok: false, connected: true, ...badToken("Supabase", "otherkey") };
+    return { ok: false, connected: true, ...badToken("Supabase", "otherkey", site) };
   }
   // A Cloudflare token or R2 key saved here is never sent to Supabase.
   // (Its older tokens have no mark of their own, so a pasted line that
   // names Cloudflare counts too.)
   if (/^cf[ua]t_/.test(token) || HEX_KEY.test(token) || /cloudflare/i.test(env.SUPABASE_ACCESS_TOKEN ?? "")
     || sameAs(token, env.R2_ACCESS_KEY_ID, env.R2_SECRET_ACCESS_KEY, env.R2_ACCOUNT_ID)) {
-    return { ok: false, connected: true, ...badToken("Supabase", "swapped") };
+    return { ok: false, connected: true, ...badToken("Supabase", "swapped", site) };
   }
   const ref = projectRef(env);
   if (!ref) return {
     ok: false, connected: true,
     reason: "The app can't tell which Supabase project it uses: its Supabase address isn't a supabase.co one.",
-    fix: "Set SUPABASE_PROJECT_REF in Vercel to the project's ref (Supabase, Project Settings, General), then redeploy.",
+    fix: site.kind === "development"
+      ? "Set SUPABASE_PROJECT_REF in .env.local to the project's ref (Supabase, Project Settings, General), then restart the app."
+      : "Set SUPABASE_PROJECT_REF in Vercel to the project's ref (Supabase, Project Settings, General), then redeploy.",
   };
   const headers = { Authorization: `Bearer ${token}`, Accept: "application/json" };
   const get = (path: string) => call(`${SUPABASE_API}${path}`, { headers }, deadline, token);
   const fail = (what: string, g: Extract<Got, { ok: false }>): Read<SupabaseFacts> =>
-    ({ ok: false, connected: true, ...readFailure("Supabase", what, g.status, g.detail) });
+    ({ ok: false, connected: true, ...readFailure("Supabase", what, g.status, g.detail, site) });
   const shape = (what: string): Read<SupabaseFacts> =>
-    ({ ok: false, connected: true, ...readFailure("Supabase", what, null, "shape") });
+    ({ ok: false, connected: true, ...readFailure("Supabase", what, null, "shape", site) });
 
   // All at once. Only the disk's use is needed; the others may fail (the
   // project read only leads to the plan, which is asked for after).
@@ -264,9 +272,9 @@ export async function readSupabaseFacts(deadline: number, env: Record<string, st
   // so a reading without it has a hole too. On a paid plan it is only a
   // line of detail, and nothing is said.
   const gap: Gap | null = !plan
-    ? { what: "plan", ...(planStop ? readFailure("Supabase", PLAN, planStop.status, planStop.detail) : readFailure("Supabase", PLAN, null, "shape")) }
+    ? { what: "plan", ...(planStop ? readFailure("Supabase", PLAN, planStop.status, planStop.detail, site) : readFailure("Supabase", PLAN, null, "shape", site)) }
     : plan === "free" && dbBytes === null
-      ? { what: "size", ...(size.ok ? readFailure("Supabase", SIZE, null, "shape") : readFailure("Supabase", SIZE, size.status, size.detail)) }
+      ? { what: "size", ...(size.ok ? readFailure("Supabase", SIZE, null, "shape", site) : readFailure("Supabase", SIZE, size.status, size.detail, site)) }
       : null;
 
   const attrs = disk.ok ? (disk.data as { attributes?: { type?: unknown } })?.attributes : null;
@@ -299,29 +307,30 @@ export function queryBytes(data: unknown): number | null {
 export async function readCloudflareFacts(deadline: number, env: Record<string, string | undefined> = process.env): Promise<Read<CloudflareFacts>> {
   const saved = tokenFrom(env.CLOUDFLARE_API_TOKEN);
   if (saved.problem === "empty") return { ok: false, connected: false, reason: "", fix: "" };
-  if (saved.problem) return { ok: false, connected: true, ...badToken("Cloudflare", saved.problem) };
+  const site = siteFacts(env);
+  if (saved.problem) return { ok: false, connected: true, ...badToken("Cloudflare", saved.problem, site) };
   const token = saved.token;
   // The R2 access key ID (32 hex), its secret (64 hex) and the account ID
   // (32 hex) sit next to the token in Cloudflare, and none of them is one.
   if (HEX_KEY.test(token) || sameAs(token, env.R2_ACCESS_KEY_ID, env.R2_SECRET_ACCESS_KEY, env.R2_ACCOUNT_ID)) {
-    return { ok: false, connected: true, ...badToken("Cloudflare", "otherkey") };
+    return { ok: false, connected: true, ...badToken("Cloudflare", "otherkey", site) };
   }
   // A Supabase token or key saved here is never sent to Cloudflare.
   if (/^(sbp_|eyJ|sb_secret_|sb_publishable_)/.test(token) || /supabase/i.test(env.CLOUDFLARE_API_TOKEN ?? "")
     || sameAs(token, env.SUPABASE_SERVICE_ROLE_KEY, env.NEXT_PUBLIC_SUPABASE_ANON_KEY)) {
-    return { ok: false, connected: true, ...badToken("Cloudflare", "swapped") };
+    return { ok: false, connected: true, ...badToken("Cloudflare", "swapped", site) };
   }
   const account = (env.R2_ACCOUNT_ID ?? "").trim();
   if (!/^[0-9a-f]{32}$/i.test(account)) return {
     ok: false, connected: true,
     reason: "R2_ACCOUNT_ID isn't a Cloudflare account ID.",
-    fix: "Check R2_ACCOUNT_ID in Vercel (Cloudflare, R2, Account details).",
+    fix: `Check R2_ACCOUNT_ID in ${site.kind === "development" ? ".env.local" : "Vercel"} (Cloudflare, R2, Account details).`,
   };
   const got = await call(`${CLOUDFLARE_API}/accounts/${account}/r2/metrics`,
     { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } }, deadline, token);
-  if (!got.ok) return { ok: false, connected: true, ...readFailure("Cloudflare", "R2 totals", got.status, got.detail) };
+  if (!got.ok) return { ok: false, connected: true, ...readFailure("Cloudflare", "R2 totals", got.status, got.detail, site) };
   const facts = cloudflareTotals(got.data);
-  if (!facts) return { ok: false, connected: true, ...readFailure("Cloudflare", "R2 totals", null, "shape") };
+  if (!facts) return { ok: false, connected: true, ...readFailure("Cloudflare", "R2 totals", null, "shape", site) };
   return { ok: true, facts };
 }
 

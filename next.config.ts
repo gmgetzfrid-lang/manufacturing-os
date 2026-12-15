@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // When this copy of the app was built. Vercel has no variable for it, and
+  // a key saved in Vercel only reaches copies built after the save: Admin,
+  // Storage says this time when a saved key isn't seen (lib/siteFacts).
+  env: { BUILD_TIME: new Date().toISOString() },
   // @napi-rs/canvas is a native binding (deep-read page rendering) — it must
   // load from node_modules at runtime; bundlers can't place .node binaries.
   serverExternalPackages: ["@napi-rs/canvas"],

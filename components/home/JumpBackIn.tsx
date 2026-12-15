@@ -3,7 +3,7 @@
 // Jump back in: the documents you starred, then the ones you opened last,
 // each as a card with its real first page (DocCover; a file that isn't a
 // PDF or a photo shows its type, never a made-up drawing). Swiped sideways
-// on a phone, four across on a desktop.
+// on a phone, two across on a tablet, three on a wide screen.
 
 import React from "react";
 import Link from "next/link";

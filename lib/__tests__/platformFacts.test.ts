@@ -110,9 +110,85 @@ describe("readSupabaseFacts", () => {
       expect(r.reason).toBe("Supabase turned down the access token (the database disk). It may have expired or been deleted.");
       expect(r.fix).toBe("Make a new token:");
       expect(r.steps?.join(" ")).toContain("Set Expires in to Never.");
-      expect(r.steps?.join(" ")).toContain("Add SUPABASE_ACCESS_TOKEN (or edit it if it is there)");
-      expect(r.steps?.at(-1)).toBe("Redeploy so the app picks it up: in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy.");
+      expect(r.steps?.join(" ")).toContain("Add SUPABASE_ACCESS_TOKEN with the token as its value. If it is already there, open the three dots to its right to edit it instead.");
+      expect(r.steps?.at(-1)).toBe("Redeploy so the app picks it up: in Deployments, set the All Environments filter to Production, open the three dots on the top one and choose Redeploy, then Redeploy again in the window that opens. When it finishes, open the app at its usual address: a link to an older deployment keeps showing the old copy.");
     }
+  });
+
+  it("on a preview the steps save the token for Preview, where this copy reads it", async () => {
+    const down = Object.fromEntries(Object.keys(good).map((k) => [k, { status: 401, body: { message: "Unauthorized" } }]));
+    mockFetch(down);
+    const r = await readSupabaseFacts(soon(), { ...ENV, VERCEL_ENV: "preview" });
+    if (!r.ok) {
+      expect(r.steps?.at(-2)).toContain("Make sure Preview is among its environments (this is the preview site)");
+      expect(r.steps?.at(-1)).toBe("Redeploy so this preview picks it up: in Deployments, set the All Environments filter to Preview, find the top one for this preview's branch, open its three dots and choose Redeploy, then Redeploy again in the window that opens. When it finishes, open the new deployment (it is now the top one): a link to an older one keeps showing the old copy.");
+    }
+    expect(r.ok).toBe(false);
+    // With the branch Vercel names, the step filters by it: Preview holds every branch's deployments.
+    mockFetch(down);
+    const named = await readSupabaseFacts(soon(), { ...ENV, VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "feature/new-thing" });
+    if (!named.ok) expect(named.steps?.at(-1)).toContain("set the Branch filter to feature/new-thing, open the three dots on the top one and choose Redeploy");
+    expect(named.ok).toBe(false);
+    // A value that isn't a branch name never reaches the sentence.
+    mockFetch(down);
+    const odd = await readSupabaseFacts(soon(), { ...ENV, VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "x <b>y</b>" });
+    if (!odd.ok) {
+      expect(all(odd)).not.toContain("<b>");
+      expect(odd.steps?.at(-1)).toContain("set the All Environments filter to Preview");
+    }
+    expect(odd.ok).toBe(false);
+    // A value pasted wrong, with no call made: the same.
+    const bad = await readCloudflareFacts(soon(), { CLOUDFLARE_API_TOKEN: "not a token at all", VERCEL_ENV: "preview" });
+    if (!bad.ok) expect(bad.steps?.at(-1)).toContain("set the All Environments filter to Preview");
+    expect(bad.ok).toBe(false);
+  });
+
+  it("every way a Supabase read fails on a preview gives the preview's steps, never the live site's", async () => {
+    const PREVIEW = { ...ENV, VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "feature/new-thing" };
+    const free = { ...good, [`/v1/organizations/plant-org`]: { body: { id: "o", name: "Plant", plan: "free" } } };
+    const cases: Array<[string, Record<string, Reply | Reply[]>, Record<string, string>]> = [
+      ["not a token", good, { SUPABASE_ACCESS_TOKEN: "it is in the other browser tab somewhere" }],
+      ["a project key", good, { SUPABASE_ACCESS_TOKEN: `sb_secret_${"k9".repeat(15)}` }],
+      ["the other provider's token", good, { SUPABASE_ACCESS_TOKEN: CF_TOKEN }],
+      ["turned down", Object.fromEntries(Object.keys(good).map((k) => [k, { status: 401 }])), {}],
+      ["the disk refused", { ...good, [`/v1/projects/${REF}/config/disk/util`]: { status: 403 } }, {}],
+      ["the plan refused", { ...good, [`/v1/organizations/plant-org`]: { status: 403 } }, {}],
+      ["the size refused on the free plan", { ...free, [`/v1/projects/${REF}/database/query/read-only`]: { status: 403 } }, {}],
+    ];
+    for (const [what, routes, env] of cases) {
+      mockFetch(routes);
+      const r = await readSupabaseFacts(soon(), { ...PREVIEW, ...env });
+      const steps = (r.ok ? r.gap?.steps : r.steps)?.join(" ") ?? "";
+      expect(steps, what).toContain("set the Branch filter to feature/new-thing");
+      expect(steps, what).not.toMatch(/filter to Production|Keep Production among/);
+    }
+  });
+
+  it("a local copy's steps point at .env.local, never at Vercel", async () => {
+    mockFetch(Object.fromEntries(Object.keys(good).map((k) => [k, { status: 401 }])));
+    const r = await readSupabaseFacts(soon(), { ...ENV, NODE_ENV: "development" });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.steps?.at(-1)).toContain("Open .env.local in the app's folder and add a line that starts SUPABASE_ACCESS_TOKEN=");
+      expect(all(r)).not.toMatch(/Vercel|redeploy/i);
+    }
+    const bad = await readCloudflareFacts(soon(), { CLOUDFLARE_API_TOKEN: "not a token at all", NODE_ENV: "development" });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      expect(bad.reason).toContain("The value saved in .env.local as CLOUDFLARE_API_TOKEN");
+      expect(all(bad)).not.toMatch(/Vercel|redeploy/i);
+    }
+    // The two checks made before any call say the same place.
+    const LOCAL = { NODE_ENV: "development" };
+    const noRef = await readSupabaseFacts(soon(), { ...LOCAL, SUPABASE_ACCESS_TOKEN: SB_TOKEN, NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" });
+    expect(noRef).toMatchObject({ ok: false, fix: "Set SUPABASE_PROJECT_REF in .env.local to the project's ref (Supabase, Project Settings, General), then restart the app." });
+    const noAcct = await readCloudflareFacts(soon(), { ...LOCAL, CLOUDFLARE_API_TOKEN: CF_TOKEN, R2_ACCOUNT_ID: "nope" });
+    expect(noAcct).toMatchObject({ ok: false, fix: "Check R2_ACCOUNT_ID in .env.local (Cloudflare, R2, Account details)." });
+    // On Vercel they say Vercel, as before.
+    const onVercel = await readSupabaseFacts(soon(), { VERCEL_ENV: "production", SUPABASE_ACCESS_TOKEN: SB_TOKEN, NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321" });
+    expect(onVercel).toMatchObject({ ok: false, fix: "Set SUPABASE_PROJECT_REF in Vercel to the project's ref (Supabase, Project Settings, General), then redeploy." });
+    const acctVercel = await readCloudflareFacts(soon(), { VERCEL_ENV: "preview", CLOUDFLARE_API_TOKEN: CF_TOKEN, R2_ACCOUNT_ID: "nope" });
+    expect(acctVercel).toMatchObject({ ok: false, fix: "Check R2_ACCOUNT_ID in Vercel (Cloudflare, R2, Account details)." });
   });
 
   it("a token without access to the disk names that read", async () => {
@@ -355,7 +431,7 @@ describe("readCloudflareFacts", () => {
       if (!r.ok) {
         expect(r.reason).toBe("The value saved in Vercel as CLOUDFLARE_API_TOKEN isn't a token. It looks like a whole command or a line of text was pasted there.");
         expect(r.fix).toBe("Save the token alone:");
-        expect(r.steps?.[0]).toBe("In Vercel, open the project's Settings, then Environment Variables, and edit CLOUDFLARE_API_TOKEN.");
+        expect(r.steps?.[0]).toBe("In Vercel, open the project's Settings, then Environment Variables. Open the three dots to the right of CLOUDFLARE_API_TOKEN to edit it.");
         expect(all(r)).toContain("paste only the token");
         expect(r.steps).toHaveLength(3);
         expect(r.after).toContain("choose Roll");
@@ -396,7 +472,7 @@ describe("readCloudflareFacts", () => {
       expect(r).toMatchObject({ ok: false, connected: true });
       if (!r.ok) {
         expect(r.reason).toBe("The value saved in Vercel as CLOUDFLARE_API_TOKEN looks like it came from Supabase, not Cloudflare. The two may be in each other's place.");
-        expect(r.steps?.join(" ")).toContain("Add CLOUDFLARE_API_TOKEN (or edit it if it is there)");
+        expect(r.steps?.join(" ")).toContain("Add CLOUDFLARE_API_TOKEN with the token as its value. If it is already there, open the three dots to its right to edit it instead.");
         saysNothingOf(env.CLOUDFLARE_API_TOKEN, r);
         for (const secret of [SB_TOKEN, jwt, CF_OLD_TOKEN]) noStretchOf(secret, r);
       }
@@ -452,6 +528,24 @@ describe("readCloudflareFacts", () => {
     mockFetch({ [`/accounts/${ACCT}/r2/metrics`]: { status: 401, body: { success: false, errors: [{ message: "Authentication error" }] } } });
     const down = await readCloudflareFacts(soon(), { CLOUDFLARE_API_TOKEN: CF_TOKEN, R2_ACCOUNT_ID: ACCT });
     expect(!down.ok && down.reason).toContain("Cloudflare turned down the API token (R2 totals).");
+  });
+  it("every way a Cloudflare read fails on a preview gives the preview's steps, never the live site's", async () => {
+    const PREVIEW = { R2_ACCOUNT_ID: ACCT, CLOUDFLARE_API_TOKEN: CF_TOKEN, VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "feature/new-thing" };
+    const cases: Array<[string, number | null, Record<string, string>]> = [
+      ["not a token", null, { CLOUDFLARE_API_TOKEN: "it is in the other browser tab somewhere" }],
+      ["an R2 key", null, { CLOUDFLARE_API_TOKEN: "0f".repeat(32) }],
+      ["the other provider's token", null, { CLOUDFLARE_API_TOKEN: SB_TOKEN }],
+      ["turned down", 401, {}],
+      ["not allowed", 403, {}],
+    ];
+    for (const [what, status, env] of cases) {
+      mockFetch(status ? { [`/accounts/${ACCT}/r2/metrics`]: { status, body: { success: false, errors: [{ message: "Authentication error" }] } } } : totals);
+      const r = await readCloudflareFacts(soon(), { ...PREVIEW, ...env });
+      expect(r.ok, what).toBe(false);
+      const steps = (!r.ok ? r.steps : [])?.join(" ") ?? "";
+      expect(steps, what).toContain("set the Branch filter to feature/new-thing");
+      expect(steps, what).not.toMatch(/filter to Production|Keep Production among/);
+    }
   });
   it("a bad account ID is caught before any call", async () => {
     const calls = mockFetch({});

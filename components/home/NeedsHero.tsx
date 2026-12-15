@@ -8,7 +8,9 @@
 // wash of the workspace's color that fades into the page: never a dark
 // slab dropped on a white page (he called that "sticker slappy"). In dark
 // mode it takes the side menu's deep color, which sits close to the page.
-// On a desktop the soft light under the mouse follows it.
+// On a desktop the soft light under the mouse follows it. On Today's wide
+// layout the card can stand taller than what's in it (level with Ask):
+// what's in it then sits in the middle. A phone's card is as it always was.
 
 import React from "react";
 import Link from "next/link";
@@ -35,8 +37,13 @@ function groupInk(g: NeedGroup, deep: boolean): string {
 
 const quietOnPanel = "ui-press inline-flex items-center justify-center gap-1.5 whitespace-nowrap h-10 pointer-coarse:h-11 px-4 rounded-lg border border-[var(--color-border-strong)] text-reading font-medium text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-text)_8%,transparent)] transition-colors";
 
-export default function NeedsHero({ needs, holdFirst = false }: {
+export default function NeedsHero({ needs, holdFirst = false, roomy = false }: {
   needs: TodayNeeds;
+  /** Today's wide layout stands the card as tall as Ask (nothing else to
+   *  put under it): "All clear" then sits in the middle, the ring over its
+   *  words, the way an empty screen is drawn, not in a corner of an empty
+   *  card. A phone's card is the same either way. */
+  roomy?: boolean;
   /** While it loads: First up was here last time, so its room is held (the
    *  card doesn't grow, and push the page down, when it lands). */
   holdFirst?: boolean;
@@ -51,6 +58,7 @@ export default function NeedsHero({ needs, holdFirst = false }: {
   const allClear = !waiting && !failed && total === 0;
   const onlyNews = !first && !waiting && !failed && total > 0;
   const holding = waiting && holdFirst;
+  const mid = roomy && allClear;
   const size = 112;
 
   const parts = GROUPS.map((g) => ({ value: counts[g], color: groupColor(g, deep), label: GROUP_LABEL[g] }));
@@ -64,11 +72,18 @@ export default function NeedsHero({ needs, holdFirst = false }: {
 
   return (
     <section aria-labelledby="today-needs-h" aria-busy={waiting || undefined}
-      className={`@container/hero ${deep ? "surface-side side-panel" : "hero-soft"} ui-spot relative rounded-panel border border-[var(--color-border)] p-4 sm:p-5 shadow-[var(--shadow-card)] after:[background:radial-gradient(360px_circle_at_var(--mx,50%)_var(--my,50%),color-mix(in_srgb,var(--color-text)_9%,transparent),transparent_60%)]`}>
+      className={`@container/hero @min-[60rem]/today:flex @min-[60rem]/today:flex-col ${deep ? "surface-side side-panel" : "hero-soft"} ui-spot relative rounded-panel border border-[var(--color-border)] p-4 sm:p-5 shadow-[var(--shadow-card)] after:[background:radial-gradient(360px_circle_at_var(--mx,50%)_var(--my,50%),color-mix(in_srgb,var(--color-text)_9%,transparent),transparent_60%)]`}>
       <h2 id="today-needs-h" className="sr-only">What needs you</h2>
-      {/* Narrow: the ring over First up. Wide: side by side. */}
-      <div className={`grid gap-4 content-start ${first || onlyNews || holding ? "@min-[40rem]/hero:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @min-[40rem]/hero:items-center @min-[40rem]/hero:gap-6" : ""}`}>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-4 sm:gap-6">
+      {/* Shows only when the card is wide enough to put First up beside
+          the ring: Today reads it to know which way the card is laid out. */}
+      <span aria-hidden data-ring-beside className="hidden @min-[40rem]/hero:block absolute w-0 h-0" />
+      {/* Narrow: the ring over First up. Wide: side by side. On Today's
+          two columns this fills the card: in the middle when the card is
+          tall on purpose or the ring sits beside First up (the ring's
+          middle is the card's middle before and after it loads), at the
+          top when the ring is over First up, so the ring never moves. */}
+      <div className={`grid gap-4 @min-[60rem]/today:grow ${roomy ? "content-center" : "content-start @min-[40rem]/hero:content-center"} ${first || onlyNews || holding ? "@min-[40rem]/hero:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @min-[40rem]/hero:items-center @min-[40rem]/hero:gap-6" : ""}`}>
+      <div className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-4 sm:gap-6 ${mid ? "@min-[60rem]/today:grid-cols-1 @min-[60rem]/today:justify-items-center @min-[60rem]/today:text-center @min-[60rem]/today:gap-4" : ""}`}>
         {/* The ring and its total. Parts fill as it appears; a change
             (one marked read) rolls the number. */}
         <SegmentRing

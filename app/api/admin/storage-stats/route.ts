@@ -132,6 +132,9 @@ export async function GET(req: NextRequest) {
     hosting: {
       supabase: measured.supabase,
       cloudflare: measured.cloudflare,
+      // Which copy of the app answered (live or preview) and when it was
+      // built: why a key saved in Vercel may not be in it.
+      site: measured.site,
     },
     workspace: {
       quotaBytes,

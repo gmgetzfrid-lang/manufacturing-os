@@ -6,7 +6,10 @@
 // each step is ticked from live counts, never by hand; the
 // answer to "What will your team use first?" pulls its step to the top; it
 // can be hidden; it hides itself once a library, the team and the
-// equipment are in. Admins only.
+// equipment are in. Admins only. Today puts it after Ask on a phone; on a
+// wide screen under the ring, or with a row of cards showing in a row of
+// its own above the map (components/home/besideAsk). In a wide box its
+// steps run in two columns.
 
 import React from "react";
 import Link from "next/link";
@@ -98,7 +101,7 @@ export default function SetupCard({ setup }: { setup: SetupState }) {
   const next = all.find((s) => !s.done);
 
   return (
-    <section aria-labelledby="today-setup-h" className="rounded-panel border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)]">
+    <section aria-labelledby="today-setup-h" className="@container/setup rounded-panel border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:p-5 shadow-[var(--shadow-card)]">
       <div className="flex items-center gap-2">
         <h2 id="today-setup-h" className="font-display text-section font-semibold">Finish setting up</h2>
         <span className="ml-auto text-body text-[var(--color-text-muted)] tabular-nums whitespace-nowrap">{doneCount} of {all.length} done</span>
@@ -125,7 +128,10 @@ export default function SetupCard({ setup }: { setup: SetupState }) {
         </fieldset>
       ) : null}
 
-      <ol className="mt-3 -mx-2">
+      {/* In a wide card on Today's wide layout (under the ring, or in a
+          row of its own) the steps read down two columns, so the card
+          isn't a long thin list. One column of page keeps the one list. */}
+      <ol className="mt-3 -mx-2 @min-[60rem]/today:@min-[36rem]/setup:grid @min-[60rem]/today:@min-[36rem]/setup:grid-flow-col @min-[60rem]/today:@min-[36rem]/setup:auto-cols-fr @min-[60rem]/today:@min-[36rem]/setup:gap-x-6" style={{ gridTemplateRows: `repeat(${Math.ceil(all.length / 2)}, auto)` }}>
         {all.map((s) => {
           const isNext = s === next;
           const body = (
