@@ -44,6 +44,17 @@ function site() {
   return { pos, info, nodes };
 }
 const d3 = (p: V3, q: V3) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+/** Out from the site's middle where Crude is (at angle 0.4), on the floor. */
+const OUT: [number, number] = [Math.cos(0.4), Math.sin(0.4)];
+/** Where a point shows on the equipment's floor (y -1500) when the island
+ *  is looked at from `tilt` radians off straight above, from the side
+ *  `turn` radians round from outside the site: what stands above the floor
+ *  shows further back. */
+const seen = (p: V3, tilt: number, turn: number): [number, number] => {
+  const back = (p[1] + 1500) * Math.tan(tilt), a = 0.4 + turn;
+  return [p[0] - Math.cos(a) * back, p[2] - Math.sin(a) * back];
+};
+const d2 =(p: [number, number], q: [number, number]) => Math.hypot(p[0] - q[0], p[1] - q[1]);
 
 describe("hexDisc", () => {
   it("gives n points, none closer than the step, packed round the middle", () => {
@@ -82,27 +93,39 @@ describe("gatherPlan", () => {
     for (let i = 0; i < assets.length; i++) for (let j = i + 1; j < assets.length; j++) near = Math.min(near, d3(plan.get(assets[i])!, plan.get(assets[j])!));
     expect(near).toBeGreaterThanOrEqual(GATHER_PITCH - 1e-6);
     for (const id of assets) expect(plan.get(id)![1]).toBeCloseTo(-1500, 6);
-    // The area in the middle, a step above the floor.
-    const ar = plan.get("crude")!;
-    const flat = (p: V3) => Math.hypot(p[0] - ar[0], p[2] - ar[2]);
-    const angle = (p: V3) => Math.atan2(p[2] - ar[2], p[0] - ar[0]);
-    expect(ar[1]).toBeGreaterThan(-1500);
+    // The area in the middle of the wheel, at the patch's own middle.
+    const ar = plan.get("crude")!, mid: [number, number] = [ar[0], ar[2]];
+    const flat = (p: V3) => d2([p[0], p[2]], mid);
+    const angle = (p: V3) => Math.atan2(p[2] - mid[1], p[0] - mid[0]);
+    expect(d2(mid, [OUT[0] * 1450, OUT[1] * 1450])).toBeLessThan(1e-6);
     // Compact: a few steps across, not half a ring.
     const span = Math.max(...assets.map((id) => flat(plan.get(id)!)));
     expect(span).toBeLessThan(GATHER_PITCH * 8);
-    // The types in a ring inside the band, clear of each other and of every
-    // piece, between the area and the floor in height.
+    // The types on one ring inside the band, clear of each other and of
+    // every piece.
     const types = ["ex", "pu", "dr", "fi"].map((t) => `crude:${t}`);
     const inner = Math.min(...assets.map((id) => flat(plan.get(id)!)));
     for (const t of types) {
       const p = plan.get(t)!;
       expect(flat(p)).toBeLessThan(inner - GATHER_PITCH * 0.9);
       expect(flat(p)).toBeGreaterThan(GATHER_PITCH);
-      expect(p[1]).toBeGreaterThan(-1500);
-      expect(p[1]).toBeLessThan(ar[1]);
-      for (const id of assets) expect(d3(p, plan.get(id)!)).toBeGreaterThan(GATHER_PITCH);
+      expect(flat(p)).toBeCloseTo(flat(plan.get(types[0])!), 6);
+      for (const id of assets) expect(d3(p, plan.get(id)!)).toBeGreaterThan(GATHER_PITCH * 1.25);
     }
     for (let i = 0; i < types.length; i++) for (let j = i + 1; j < types.length; j++) expect(d3(plan.get(types[i])!, plan.get(types[j])!)).toBeGreaterThan(GATHER_PITCH * 1.5);
+    // The wheel lies flat on the equipment's floor: the area and its types
+    // stand no higher than the pieces. Anything standing above the floor
+    // shows further back than it is, from wherever it is looked at, so a
+    // type at the back of the wheel sat, to the eye, on the pieces behind
+    // it and was drawn smaller than they were (owner, Dec 15: a unit with
+    // two heaters whose type's symbol was the smallest of the three).
+    for (const id of ["crude", ...types]) expect(plan.get(id)![1]).toBeCloseTo(-1500, 6);
+    // So as the eye sees it, at the tilt an island opens at and at a lower
+    // one, from in front, from the side and from behind, each type keeps
+    // its room: more from every piece than two pieces have between them.
+    for (const tilt of [0.3, 0.62, 1.15]) for (const turn of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      for (const t of types) for (const id of assets) expect(d2(seen(plan.get(t)!, tilt, turn), seen(plan.get(id)!, tilt, turn))).toBeGreaterThan(GATHER_PITCH * 1.25);
+    }
     // Each type's pieces in one slice, behind it: every piece within that
     // slice's width of the type's own angle.
     for (const t of ["ex", "pu", "dr"]) {
@@ -120,12 +143,13 @@ describe("gatherPlan", () => {
   it("an oval for a wide view: wider than deep, across the ring, the step kept", () => {
     const g = site();
     const plan = gatherPlan(g, "crude", "tower", GATHER_PITCH, 2.2)!;
-    const ar = plan.get("crude")!;
+    // The wheel's middle: where the area is.
+    const ar: [number, number] = [plan.get("crude")![0], plan.get("crude")![2]];
     // Across: along the ring at the area's direction; deep: out from the middle.
-    const out = [ar[0], ar[2]].map((x) => x / Math.hypot(ar[0], ar[2]));
+    const out = OUT;
     const across = [out[1], -out[0]];
     const assets = [...plan.keys()].filter((id) => g.info.get(id)?.kind === "asset");
-    const xs = assets.map((id) => { const p = plan.get(id)!; return [(p[0] - ar[0]) * across[0] + (p[2] - ar[2]) * across[1], (p[0] - ar[0]) * out[0] + (p[2] - ar[2]) * out[1]]; });
+    const xs = assets.map((id) => { const p = plan.get(id)!; return [(p[0] - ar[0]) * across[0] + (p[2] - ar[1]) * across[1], (p[0] - ar[0]) * out[0] + (p[2] - ar[1]) * out[1]]; });
     const wide = Math.max(...xs.map((q) => Math.abs(q[0]))), deep = Math.max(...xs.map((q) => Math.abs(q[1])));
     expect(wide / deep).toBeGreaterThan(1.7);
     let near = Infinity;
@@ -148,10 +172,12 @@ describe("gatherPlan", () => {
   it("pieces in name order from the middle out (X-1 before X-10)", () => {
     const g = site();
     const plan = gatherPlan(g, "crude:ex", "tower")!;
-    const c = plan.get("crude:ex")!;
-    // A type: in the middle with its pieces round it, room left for it.
-    for (let k = 0; k < 40; k++) expect(Math.hypot(plan.get(`crude:ex:${k}`)![0] - c[0], plan.get(`crude:ex:${k}`)![2] - c[2])).toBeGreaterThanOrEqual(GATHER_PITCH * 1.5 - 1e-6);
-    const r = (k: number) => Math.hypot(plan.get(`crude:ex:${k}`)![0] - c[0], plan.get(`crude:ex:${k}`)![2] - c[2]);
+    // A type: in the middle with its pieces round it, on their floor, room
+    // left for it.
+    const c: [number, number] = [plan.get("crude:ex")![0], plan.get("crude:ex")![2]];
+    expect(plan.get("crude:ex")![1]).toBeCloseTo(-1500, 6);
+    for (let k = 0; k < 40; k++) expect(Math.hypot(plan.get(`crude:ex:${k}`)![0] - c[0], plan.get(`crude:ex:${k}`)![2] - c[1])).toBeGreaterThanOrEqual(GATHER_PITCH * 1.5 - 1e-6);
+    const r = (k: number) => Math.hypot(plan.get(`crude:ex:${k}`)![0] - c[0], plan.get(`crude:ex:${k}`)![2] - c[1]);
     expect(r(0)).toBeLessThanOrEqual(r(9));
     expect(r(1)).toBeLessThanOrEqual(r(39));
   });
@@ -178,6 +204,13 @@ describe("gatherPlan", () => {
     const plan = gatherPlan(g, "crude", "ball")!;
     for (const [id, p] of plan) if (g.info.get(id)!.kind === "asset") expect(Math.hypot(...p)).toBeCloseTo(900, 3);
     expect(Math.hypot(...plan.get("crude")!)).toBeLessThan(900);
+    // The ball is looked at face on: the area a step in, straight toward
+    // the middle from the patch's own middle (never off to one side), and
+    // its types between it and the shell.
+    const pk = plan.get("crude")!, a0 = g.pos["crude"];
+    expect(Math.hypot(...pk)).toBeCloseTo(900 - GATHER_PITCH, 3);
+    expect((pk[0] * a0[0] + pk[1] * a0[1] + pk[2] * a0[2]) / (Math.hypot(...pk) * Math.hypot(...a0))).toBeCloseTo(1, 9);
+    for (const t of ["ex", "pu", "dr", "fi"]) expect(Math.hypot(...plan.get(`crude:${t}`)!)).toBeCloseTo(900 - GATHER_PITCH / 2, 3);
   });
 });
 

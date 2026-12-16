@@ -42,6 +42,7 @@ import { traceTimes, type TraceTimes } from "@/lib/flowLayout";
 import { KIND, MAP_BG, ROLE, SHEET_EDGE_LIGHT, ACCENT, themeColor, brandNeedsGuard, markHex, type MapRole } from "@/components/graph/graphTheme";
 import { HUB, type GlobeInfo } from "@/lib/estate3d";
 import { GATHER_PITCH, type FlowIsland } from "@/lib/mapGather";
+import { NAME_CLEAR, NAME_ENTER, NAME_GAP, NAME_STAY, boxGap, nameOffX, nameOffY, nameSpots, spotAt, spotTier } from "@/lib/mapNames";
 import { T, ease, chase, motionScale, rippleStarts, buildLength, flightLength, flightLift, traceLength } from "@/lib/graphMotion";
 import { BADGE_DRAWN, BADGE_H, badgeRank, badgeText, badgeSpots as spotBadges } from "@/lib/mapBadges";
 import { KindMark } from "@/components/graph/KindMark";
@@ -85,6 +86,8 @@ const NAME_RANK: Record<MapRole, number> = {
 };
 /** How far past a point's edge the pointer can drift and still be on it. */
 const HOLD_PX = 10;
+/** Groups of like pieces: the name of one may lie on its own pieces. */
+const NAME_OVER_OWN = new Set<MapRole>(["type", "eqGroup", "status", "docgroup", "folder"]);
 /** Where a floor's name sits out from the middle: its ring, or the
  *  outer edge of an exploded floor's slices. */
 const floorNameR = (f: { r: number; pieces?: Array<{ cx: number; cz: number }> }) => f.r + (f.pieces?.[0] ? Math.hypot(f.pieces[0].cx, f.pieces[0].cz) : 0);
@@ -523,8 +526,11 @@ function iconCode(role: MapRole, icon: MapIcon | null | undefined): number {
   return ICON_INDEX[ic] + (mode === "ring" ? 32 : 0);
 }
 
-/** A name on the map: ink text on a soft halo, with its kind's small mark
- *  in front, drawn at the size it's shown. */
+/** A name on the map: ink text on a soft halo, drawn at the size it's
+ *  shown. A point's name is the words alone: its symbol is right beside it,
+ *  and a second small one in front of the name read as another thing
+ *  (owner, Dec 15: "there are multiple icons"). Only a floor's name, which
+ *  has no point of its own, carries its kind's small mark in front. */
 function makeLabel(THREE: Three, text: string, tier: Tier, dark: boolean, mark: { color: string; shape: number; icon?: MapIcon | null; ring?: boolean } | null, muted = false) {
   const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
   const { text: px, weight } = TIER[tier];
@@ -852,7 +858,13 @@ export default function SiteMap3D(props: SiteMapProps) {
       // ── Labels ──────────────────────────────────────────────────────────
       const labelLayer = new THREE.Group();
       scene.add(labelLayer);
-      type LabelEntry = { sprite: InstanceType<Three["Sprite"]>; key: string; alpha: number; used: number; shownAt: number };
+      type LabelEntry = { sprite: InstanceType<Three["Sprite"]>; key: string; alpha: number; used: number; shownAt: number;
+        /** The spot round its point it is drawn on, and how far along its move there it is (1: there). */
+        side: number; mix: number;
+        /** Where that move began and where it was drawn last, from its point's middle in px (x right, y up). */
+        fx: number; fy: number; ox: number; oy: number;
+        /** Its point's ring as the name follows it: it eases out as the ring draws in. */
+        ring: number };
       const labels = new Map<string, LabelEntry>();
       const LABEL_LRU = coarse ? 120 : 240;
       const dropLabel = (id: string) => { const e = labels.get(id); if (!e) return; labelLayer.remove(e.sprite); e.sprite.material.map?.dispose(); e.sprite.material.dispose(); labels.delete(id); };
@@ -982,6 +994,13 @@ export default function SiteMap3D(props: SiteMapProps) {
       let maxLevel = 0;
       // Screen positions of what's drawn, for picking, labels and badges.
       let sx = new Float32Array(0), sy = new Float32Array(0), sr = new Float32Array(0), sd = new Float32Array(0), sk = new Float32Array(0);
+      /** How far past its symbol a point's ring reaches (the pick's, Find's, a lit
+       *  or watched point's): a name keeps clear of the ring as well. */
+      let sRing = new Float32Array(0);
+      /** Its radius as the names see it: without the pointer's part, so
+       *  pointing at a thing (or at a kind in the count line) never moves a
+       *  name. And whether its symbol is solid (measured as a square). */
+      let sNm = new Float32Array(0), solidArr = new Uint8Array(0);
       /** On screen last frame, folded or not; the radius it may have there
        *  (room to its neighbours); folded for want of that room; a group
        *  standing in for a match folded into it. */
@@ -1131,7 +1150,8 @@ export default function SiteMap3D(props: SiteMapProps) {
           ids.forEach((_, i) => { linkS[i] = Math.min(1, Math.log(load(i)) / Math.log(Math.max(2, most))); });
         }
         depthOf = new Float32Array(ids.length); viewZ = new Float32Array(ids.length);
-        sx = new Float32Array(ids.length); sy = new Float32Array(ids.length); sr = new Float32Array(ids.length); sd = new Float32Array(ids.length); sk = new Float32Array(ids.length);
+        sx = new Float32Array(ids.length); sy = new Float32Array(ids.length); sr = new Float32Array(ids.length); sd = new Float32Array(ids.length); sk = new Float32Array(ids.length); sRing = new Float32Array(ids.length); sNm = new Float32Array(ids.length);
+        solidArr = Uint8Array.from(infoArr, (inf) => (ICON_MODE[inf?.role ?? "document"] === "solid" ? 1 : 0));
         sOn = new Uint8Array(ids.length); sCap = new Float32Array(ids.length).fill(1e6); sWant = new Float32Array(ids.length); sRest = new Float32Array(ids.length); foldTo = new Uint8Array(ids.length); standIn = new Uint8Array(ids.length);
         // Where each point claims room, and the order it claims it in (a
         // group before what it holds).
@@ -2376,9 +2396,15 @@ export default function SiteMap3D(props: SiteMapProps) {
        *  writes only what changed and measures only when the count's
        *  width does. */
       const edgeWas: Array<{ el: HTMLButtonElement; label: Element | null; on: boolean; text: string; w: number; h: number; to: string } | null> = [null, null, null, null];
-      type Cand = { i: number; floor?: number; pri: number; x: number; y: number; d: number; tier: Tier; text: string; nodePx: number; key: string; muted?: boolean; markRole?: MapRole | null; held?: [string, string]; bare?: boolean;
+      type Cand = { i: number; floor?: number; pri: number; x: number; y: number; tier: Tier; text: string; nodePx: number; key: string; muted?: boolean; markRole?: MapRole | null; held?: [string, string];
+        /** Named whatever symbols stand round it: what you picked, a piece on the running flow. */
+        must?: boolean;
+        /** What you found: named where its name comes close to another symbol, never where it would lie on one. */
+        near?: boolean;
         /** How wide the pass laid it out, and whether it slid it clear of a panel: between passes the name rides its point by these. */
         w?: number; slid?: boolean;
+        /** The spot round its point the pass gave it (lib/mapNames lists them). */
+        side?: number;
         /** A carried line's tip (world), its name's key, and the way its stub runs on screen: the name sits past the tip. */
         tip?: readonly number[]; tipKey?: string; dir?: [number, number] };
       let placed = new Map<string, Cand>();
@@ -2945,6 +2971,9 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (preview && role === preview) emT *= 1.15;
           if (press && press.i === i) emT *= 0.92;
           s.em += (emT - s.em) * kScale;
+          // The size the names see goes through the same steps without the
+          // pointer's part (the pick's own growth lasts, so it counts).
+          let nm = px * (isSel ? Math.min(1.3, Math.max(1, s.em)) : 1);
           px *= s.em;
           // Expanded: its floor's size, so the whole floor fits (the pick,
           // its trace and its island keep their own room). Like the size
@@ -2952,21 +2981,33 @@ export default function SiteMap3D(props: SiteMapProps) {
           // under what its symbol reads at there: pulled far back over a
           // crowded floor, neighbours may touch rather than turn to specks
           // (owner, Dec 9, again: the icons are "too ... small").
-          const floorSized = (expanded || (askArr.length === n && askArr[i] === 1)) && floorOf.length === n && floorPx[floorOf[i]] >= 0 && !isSel && !inChain && !ANCHOR.has(role) && !(islandArr.length === n && islandArr[i]);
-          if (floorSized) px = Math.min(px, Math.max((!expanded && askPx.length === floorN ? askPx[floorOf[i]] : floorPx[floorOf[i]]) / reachOf(role), midReadPx(role, coarse)));
+          const fits = (expanded || (askArr.length === n && askArr[i] === 1)) && floorOf.length === n && floorPx[floorOf[i]] >= 0 && !isSel && !ANCHOR.has(role) && !(islandArr.length === n && islandArr[i]);
+          // (For the names a branch the pointer lit keeps its floor's size.)
+          const floorSized = fits && !inChain, floorNm = fits && (!inChain || hoverEff !== null);
+          if (fits) {
+            const cap = Math.max((!expanded && askPx.length === floorN ? askPx[floorOf[i]] : floorPx[floorOf[i]]) / reachOf(role), midReadPx(role, coarse));
+            if (floorSized) px = Math.min(px, cap);
+            if (floorNm) nm = Math.min(nm, cap);
+          }
           // Then seen from where you stand, last, so nothing undoes it: as
           // much bigger in front of the middle, and smaller behind it, as
           // the gaps between things are (owner, Dec 9: "the ones farther
           // away on the same level are bigger"; a floor's fitted size used
           // to come after this and drew the whole floor one size, front to
           // back). The gaps grow the same way, so this never crowds.
-          px *= Math.max(0.4, Math.min(3, camR / Math.max(1, depthOf[i])));
+          const seenK = Math.max(0.4, Math.min(3, camR / Math.max(1, depthOf[i])));
+          px *= seenK; nm *= seenK;
           // And never wider than its room on screen, where depth can bring
           // two neighbours close (a ring's side seen edge on).
-          if (sCap.length === n) { sWant[i] = px / 2; if (sCap[i] < 1e5) px = Math.min(px, 2 * sCap[i]); }
+          if (sCap.length === n) { sWant[i] = px / 2; if (sCap[i] < 1e5) { px = Math.min(px, 2 * sCap[i]); nm = Math.min(nm, 2 * sCap[i]); } }
           px = Math.max(minPxOf(role), Math.min(150, px));
+          nm = Math.max(minPxOf(role), Math.min(150, nm));
           // What stands is drawn big enough to read its symbol and hit it.
-          if (foldTo.length === n && sOn[i] && !foldTo[i] && !ANCHOR.has(role) && !floorSized) px = Math.max(px, readPx(role));
+          if (foldTo.length === n && sOn[i] && !foldTo[i] && !ANCHOR.has(role)) {
+            if (!floorSized) px = Math.max(px, readPx(role));
+            if (!floorNm) nm = Math.max(nm, readPx(role));
+          }
+          const nmK = nm / px;
           // Folded for want of room: it shrinks to a small dot in its own
           // color where it sits (quick to make room, a beat slower to open
           // out), so nothing leaves the map as you turn or pull back (owner,
@@ -3067,6 +3108,10 @@ export default function SiteMap3D(props: SiteMapProps) {
           sx[i] = ((vTmp.x + 1) / 2) * W; sy[i] = ((1 - vTmp.y) / 2) * H;
           sOn[i] = on && s.fade > 0.5 && s.mode !== "exit" && !isoOut ? 1 : 0;
           sr[i] = sOn[i] && s.fold < 0.5 ? px / 2 : 0;
+          sNm[i] = sr[i] * nmK;
+          // (Find's ring by what was found, not by what is drawn this frame:
+          // pointing at a match swaps its ring for the pointer's.)
+          sRing[i] = sr[i] > 0 && !closed ? Math.max(selMode === 1 ? 5 : s.findT > 0.02 ? findPad / 2 : 0, lit || (glowOn && !dk) ? 5 : 0, watchOn ? 8.5 : 0) : 0;
           sd[i] = Math.max(1, depthOf[i]); sk[i] = kOut;
         }
         for (const s of exits) {
@@ -3624,7 +3669,8 @@ export default function SiteMap3D(props: SiteMapProps) {
         if (shc) { shadows.instanceMatrix.needsUpdate = true; (shadowGeo.getAttribute("aAlpha") as InstanceType<Three["InstancedBufferAttribute"]>).needsUpdate = true; }
 
         // ── Labels: placed on screen, most important first, never over each
-        // other, the overlays or a nearer ball; they fade, never blink.
+        // other or the overlays, and clear of every other thing's symbol;
+        // they fade, never blink.
         const namesOn = P.labels !== false;
         // The slow turn alone does not ask for a pass on every frame: the
         // names ride their points between passes (where they are drawn,
@@ -3648,11 +3694,33 @@ export default function SiteMap3D(props: SiteMapProps) {
           nameGrid.clear();
           let rMax = 0;
           for (let i = 0; i < n; i++) {
-            if (sr[i] < 4) continue;
-            if (sr[i] > rMax) rMax = sr[i];
+            if (sr[i] <= 0) continue;
+            if (sNm[i] + sRing[i] > rMax) rMax = sNm[i] + sRing[i];
             const gk = Math.floor(sx[i] / 40) * 100003 + Math.floor(sy[i] / 40), cell = nameGrid.get(gk);
             if (cell) cell.push(i); else nameGrid.set(gk, [i]);
           }
+          // How much clear space this box has from the symbols round it,
+          // nearer or farther, anywhere along the box: the least gap to
+          // another thing's symbol (`gapOther`) and to one of its own
+          // pieces (`gapOwn`). Under 0: the box lies on one. `stop`: for a
+          // name that needs the spot clear, the first gap under this
+          // settles it (both are then that gap).
+          let gapOther = 0, gapOwn = 0;
+          const symbolGaps = (ax0: number, ay0: number, ax1: number, ay1: number, self: number, stop: number) => {
+            const reach = rMax + NAME_CLEAR + NAME_ENTER;
+            gapOther = gapOwn = reach;
+            const gi1 = Math.floor((ax1 + reach) / 40), gj1 = Math.floor((ay1 + reach) / 40);
+            for (let gi = Math.floor((ax0 - reach) / 40); gi <= gi1; gi++) for (let gj = Math.floor((ay0 - reach) / 40); gj <= gj1; gj++) {
+              const cell = nameGrid.get(gi * 100003 + gj);
+              if (!cell) continue;
+              for (const j of cell) {
+                if (j === self) continue;
+                const gap = boxGap(ax0, ay0, ax1, ay1, sx[j], sy[j], sNm[j] + sRing[j], solidArr[j] === 1);
+                if (gap < stop) { gapOther = gapOwn = gap; return; }
+                if (parentIdx[j] === self) { if (gap < gapOwn) gapOwn = gap; } else if (gap < gapOther) gapOther = gap;
+              }
+            }
+          };
           for (let i = 0; i < n; i++) {
             if (sr[i] <= 0) continue;
             const inf = infoArr[i];
@@ -3687,11 +3755,14 @@ export default function SiteMap3D(props: SiteMapProps) {
             const isEnd = onFlow && ids[i].startsWith("end:");
             const tier: Tier = isEnd ? "base" : role === "site" || role === "area" || isRoot ? "land" : subj.includes(role) || role === "type" || role === "project" ? "mid" : "base";
             const held = shutView && isRoot && !isSel && !inChain ? heldName(i) : null;
-            // On the flow: the tag alone, no mark or document count (the
-            // symbol is right under it), so the names fit a column apart.
+            // On the flow: the tag alone, no document count, so the names
+            // fit a column apart.
             const text = held ? held.join("") : onFlow ? nodeArr[i].label.replace(/ · [\d,]+ docs?$/, "").slice(0, isEnd ? 40 : 24) : nameText[i] ?? nodeArr[i].label.slice(0, 44);
             // (Its key is made when it is placed, below: most of these never are.)
-            cands.push({ i, pri, x: sx[i], y: sy[i], d: sd[i], tier, text, nodePx: sr[i], key: "", held: held ?? undefined, bare: onFlow });
+            // What you picked and a piece on the running flow are named
+            // whatever symbols stand round them; what you found, only where
+            // its name would not lie on one.
+            cands.push({ i, pri, x: sx[i], y: sy[i], tier, text, nodePx: sNm[i] + sRing[i], key: "", held: held ?? undefined, must: isSel || onFlow, near: isFound });
           }
           // Floor names, at the left end of each floor ring, carry the
           // floor's kind mark: the map's own legend.
@@ -3702,7 +3773,7 @@ export default function SiteMap3D(props: SiteMapProps) {
               vTmp.set(...floorNameAt(f, lx, lz)).project(camera);
               if (vTmp.z > 1) return;
               const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
-              cands.push({ i: -1, floor: k, pri: 470 - k, x: Math.max(70, x), y: y + 14, d: 0, tier: "base", text: f.label, nodePx: 0, key: `${f.label}|floor|${mode}`, muted: true, markRole: f.role });
+              cands.push({ i: -1, floor: k, pri: 470 - k, x: Math.max(70, x), y: y + 14, tier: "base", text: f.label, nodePx: 0, key: `${f.label}|floor|${mode}`, muted: true, markRole: f.role });
             });
           }
           // A carried line's tips: "to E-101" past the stub out, "from P-101"
@@ -3716,7 +3787,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             if (vTmp.z > 1) continue;
             const x = ((vTmp.x + 1) / 2) * W, y = ((1 - vTmp.y) / 2) * H;
             const dx = x - sx[tp.of], dy = y - sy[tp.of], dl = Math.hypot(dx, dy) || 1;
-            cands.push({ i: -1, pri: 850, x, y, d: sd[tp.of], tier: "base", text: tp.text, nodePx: 0, key: `${tp.text}|tip|${mode}`, muted: true, tip: wat, tipKey: tp.key, dir: [dx / dl, dy / dl] });
+            cands.push({ i: -1, pri: 850, x, y, tier: "base", text: tp.text, nodePx: 0, key: `${tp.text}|tip|${mode}`, muted: true, tip: wat, tipKey: tp.key, dir: [dx / dl, dy / dl] });
           }
           cands.sort((a, b) => b.pri - a.pri);
           const max = W < 480 ? 40 : 110;
@@ -3739,8 +3810,12 @@ export default function SiteMap3D(props: SiteMapProps) {
             const nid = c.i >= 0 ? ids[c.i] : c.tipKey ? `__tip:${c.tipKey}` : `__floor:${c.floor}`;
             const was = placed.has(nid);
             seenNames.add(nid);
+            // No new name while it turns (what you picked aside): not looked
+            // for either, so a drag costs only the names that are up.
+            if (!was && turning && c.pri < 1000) { nameWait.delete(nid); continue; }
             const box = Math.round(TIER[c.tier].text / 0.76);
-            const glyph = (c.i >= 0 || c.markRole) && !c.bare ? Math.round(box * 0.5) + 4 : 0;
+            // Only a floor's name has a mark in front (as makeLabel draws it).
+            const glyph = c.markRole ? Math.round(box * (ICON_MODE[c.markRole] !== "none" && ROLE_ICON[c.markRole] ? 0.66 : 0.5)) + 4 : 0;
             let text = c.text;
             const widthOf = (t: string) => measure(t, c.tier) + 8 + glyph;
             let w = widthOf(text);
@@ -3755,46 +3830,95 @@ export default function SiteMap3D(props: SiteMapProps) {
               while (w > W - 8 && head.length > 4) { head = `${head.slice(0, -2).trimEnd()}…`; text = head + tail; w = widthOf(text); }
             }
             while (w > W - 8 && text.length > 8) { text = `${text.slice(0, -2).trimEnd()}…`; w = widthOf(text); }
-            let x0 = c.x - w / 2;
-            let y1 = c.i >= 0 ? c.y - c.nodePx - 3 : c.y + box / 2;
-            // A tip's name past the tip, the way its stub runs.
-            if (c.dir) {
-              const [dx, dy] = c.dir;
-              if (Math.abs(dx) >= Math.abs(dy) * 0.7) x0 = dx > 0 ? c.x + 4 : c.x - 4 - w;
-              else y1 = dy > 0 ? c.y + 3 + box : c.y - 3;
-            }
-            if (x0 < 4) x0 = 4; else if (x0 + w > W - 4) x0 = W - 4 - w;
-            const y0 = y1 - box;
-            if (y0 < 2 || y1 > H - 2) { nameBlocked.delete(nid); nameWait.delete(nid); continue; }
-            const hits = (a: number) => rects.some((r) => a < r[2] && a + w > r[0] && y0 < r[3] && y1 > r[1]);
-            let blocked = hits(x0);
-            // A panel on the map (the Key, the camera pad) in the way: the
-            // name slides clear of it, as long as it still sits over its
-            // point.
-            if (blocked && c.i >= 0) {
-              for (let k = 0; k < panels; k++) {
-                const r = rects[k];
-                if (!(x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y1 > r[1])) continue;
-                const a = c.x < (r[0] + r[2]) / 2 ? r[0] - 1 - w : r[2] + 1;
-                if (a >= 4 && a + w <= W - 4 && c.x > a + 10 && c.x < a + w - 10 && !hits(a)) { x0 = a; blocked = false; c.slid = true; }
-                break;
+            let x0 = c.x - w / 2, y0 = 0, y1 = 0, side = 0, blocked = true, off = true;
+            const hits = (a: number, b0: number, b1: number) => rects.some((r) => a < r[2] && a + w > r[0] && b0 < r[3] && b1 > r[1]);
+            if (c.i < 0) {
+              // A floor's name under its ring's end, or a tip's name past
+              // the tip, the way its stub runs: the one spot it has.
+              y1 = c.y + box / 2;
+              if (c.dir) {
+                const [dx, dy] = c.dir;
+                if (Math.abs(dx) >= Math.abs(dy) * 0.7) x0 = dx > 0 ? c.x + 4 : c.x - 4 - w;
+                else y1 = dy > 0 ? c.y + 3 + box : c.y - 3;
               }
-            }
-            // Not over a nearer ball (it would flatten the depth).
-            if (!blocked && c.i >= 0) {
-              // Only the balls near it (nameGrid, 4 px and up): one covers
-              // the name only from within its own radius of it.
-              const ym = (y0 + y1) / 2, reach = Math.min(rMax, 4096);
-              const gi1 = Math.floor(Math.min(x0 + w, c.x + reach) / 40), gj1 = Math.floor((ym + reach + box / 2) / 40);
-              for (let gi = Math.floor(Math.max(x0, c.x - reach) / 40); gi <= gi1 && !blocked; gi++) for (let gj = Math.floor((ym - reach - box / 2) / 40); gj <= gj1 && !blocked; gj++) {
-                const cell = nameGrid.get(gi * 100003 + gj);
-                if (!cell) continue;
-                for (const j of cell) {
-                  if (sd[j] >= c.d - 1 || j === c.i) continue;
-                  if (Math.abs(sx[j] - c.x) < sr[j] && Math.abs(sy[j] - ym) < sr[j] + box / 2 - 2 && sx[j] > x0 && sx[j] < x0 + w) { blocked = true; break; }
+              if (x0 < 4) x0 = 4; else if (x0 + w > W - 4) x0 = W - 4 - w;
+              y0 = y1 - box;
+              off = y0 < 2 || y1 > H - 2;
+              blocked = !off && hits(x0, y0, y1);
+            } else {
+              // A point's name sits over its point. Where that would touch
+              // another thing's symbol it takes the next spot that is
+              // clear: right of its own symbol, left of it, under it, or
+              // over or under it running to one side. A name on or against
+              // another symbol reads as that thing's name (owner, Dec 15: a
+              // heater's symbol in front of the filters' name, a filter's
+              // tag right under a heater). Where no spot is clear it waits
+              // until you come closer. One that is up keeps its spot while
+              // that spot is clear, and while the map turns unless the
+              // spot has left the map.
+              // Some names may take a spot that is not clear (lib/mapNames
+              // spotTier), and then take the one with the most room: the
+              // name of a group of like pieces may lie on its own pieces,
+              // and what must be named (what you picked, a piece on the
+              // running flow) is named whatever symbols stand round it.
+              // What you found may come close to another symbol but never
+              // lies on one: the list beside the map names every match.
+              const px = c.x, py = c.y, own = c.nodePx;
+              const overOwn = NAME_OVER_OWN.has(infoArr[c.i]?.role ?? "document");
+              // A name that only takes a clear spot: the first symbol too
+              // near settles a spot, the rest are not looked at.
+              const plain = !overOwn && !c.must && !c.near;
+              // A short name has nowhere to run to: the four sides only.
+              const spots = nameSpots(w);
+              const was0 = placed.get(nid)?.side ?? 0, prev = was0 < spots ? was0 : 0;
+              // Where it is held a moment if every spot is taken (the first
+              // spot on the map), and the best spot that is not clear.
+              let hx = 0, hy = 0, hSide = 0, hSlid = false, mx = 0, my = 0, mSide = 0, mSlid = false, mTier = 0, mRoom = 0;
+              for (let t = 0; t < spots; t++) {
+                // (`off` still set: the spot it has is off the map.)
+                if (t === 1 && was && turning && !off) break;
+                const k = spotAt(t, prev);
+                let a = px + nameOffX(k, own + NAME_GAP, w / 2, 0) - w / 2;
+                const b0 = py - nameOffY(k, own + NAME_GAP, box / 2) - box / 2, b1 = b0 + box;
+                if (k === 0 || k === 3) { if (a < 4) a = 4; else if (a + w > W - 4) a = W - 4 - w; }
+                else if (a < 4 || a + w > W - 4) continue;
+                if (b0 < 2 || b1 > H - 2) continue;
+                let bad = hits(a, b0, b1), slid = false;
+                // A panel on the map (the Key, the camera pad) in the way:
+                // the name slides clear of it, as long as it still sits
+                // over its point.
+                if (bad && k === 0) {
+                  for (let q = 0; q < panels; q++) {
+                    const r = rects[q];
+                    if (!(a < r[2] && a + w > r[0] && b0 < r[3] && b1 > r[1])) continue;
+                    const a2 = px < (r[0] + r[2]) / 2 ? r[0] - 1 - w : r[2] + 1;
+                    if (a2 >= 4 && a2 + w <= W - 4 && px > a2 + 10 && px < a2 + w - 10 && !hits(a2, b0, b1)) { a = a2; bad = false; slid = true; }
+                    break;
+                  }
                 }
+                if (off) { off = false; hx = a; hy = b0; hSide = k; hSlid = slid; }
+                if (bad) continue;
+                // The spot it has needs 6 px clear to stay; any other, a
+                // little more to come in.
+                const has = was && k === prev;
+                symbolGaps(a, b0, a + w, b1, c.i, plain ? (has ? NAME_CLEAR : NAME_CLEAR + NAME_ENTER) : -Infinity);
+                const tier = spotTier(gapOther, gapOwn, has, overOwn, !!c.must, !!c.near);
+                if (tier === 3) { x0 = a; y0 = b0; y1 = b1; side = k; c.slid = slid; blocked = false; break; }
+                // Not clear: the best kind of spot, then the most room, and
+                // the spot it has unless another is plainly better.
+                const score = Math.min(gapOther, gapOwn) + (has ? NAME_STAY : 0);
+                if (tier > mTier || (tier > 0 && tier === mTier && score > mRoom)) { mTier = tier; mRoom = score; mx = a; my = b0; mSide = k; mSlid = slid; }
+              }
+              if (blocked && !off) {
+                if (mTier) { x0 = mx; y0 = my; side = mSide; c.slid = mSlid; blocked = false; y1 = y0 + box; }
+                // Held a moment where it is, never moved to a spot that is
+                // not clear (while the map turns it stays up: its own spot
+                // left the map, so the first one still on it).
+                else if (was && (hSide === prev || turning)) { x0 = hx; y0 = hy; side = hSide; c.slid = hSlid; y1 = y0 + box; }
+                else off = true;
               }
             }
+            if (off) { nameBlocked.delete(nid); nameWait.delete(nid); continue; }
             if (blocked) {
               nameWait.delete(nid);
               if (!was) continue;
@@ -3803,9 +3927,8 @@ export default function SiteMap3D(props: SiteMapProps) {
               if (now - since > NAME_HOLD) continue;
             } else {
               nameBlocked.delete(nid);
-              // What you picked comes in at once; what you found too, but
-              // not while it turns.
-              if (!was && turning && c.pri < 1000) { nameWait.delete(nid); continue; }
+              // What you picked comes in at once; what you found too (not
+              // while it turns: above).
               if (!was && c.pri < 600) {
                 const since = nameWait.get(nid) ?? now;
                 nameWait.set(nid, since);
@@ -3814,7 +3937,7 @@ export default function SiteMap3D(props: SiteMapProps) {
             }
             nameWait.delete(nid);
             rects.push([x0 - 3, y0 - 2, x0 + w + 3, y1 + 2]);
-            c.text = text; c.w = w; c.x = x0 + w / 2; c.y = (y0 + y1) / 2; c.key = `${text}|${c.tier}|${mode}|${c.muted ? 1 : 0}|${c.bare ? 1 : 0}`;
+            c.text = text; c.w = w; c.x = x0 + w / 2; c.y = (y0 + y1) / 2; c.side = side; c.key = `${text}|${c.tier}|${mode}|${c.muted ? 1 : 0}`;
             next.set(nid, c);
           }
           placed = next;
@@ -3829,14 +3952,18 @@ export default function SiteMap3D(props: SiteMapProps) {
           let e = labels.get(id);
           if (e && e.key !== c.key) { dropLabel(id); e = undefined; }
           if (!e) {
-            const role = c.i >= 0 ? infoArr[c.i]?.role ?? "document" : c.markRole ?? null;
-            const icon = role ? (c.i >= 0 ? infoArr[c.i]?.icon : null) ?? ROLE_ICON[role] : null;
-            const mark = role && !c.bare ? { color: c.i >= 0 ? markHex(role, infoArr[c.i]?.icon, dk) : KIND[mode][role], shape: ROLE[role].shape, icon: ICON_MODE[role] === "none" ? null : icon, ring: ICON_MODE[role] === "ring" } : null;
+            // A point's symbol is its one icon: its name is the words alone.
+            // A floor's name has no point, so it carries the floor's mark.
+            const role = c.i < 0 ? c.markRole ?? null : null;
+            const mark = role ? { color: KIND[mode][role], shape: ROLE[role].shape, icon: ICON_MODE[role] === "none" ? null : ROLE_ICON[role], ring: ICON_MODE[role] === "ring" } : null;
             const sprite = makeLabel(THREE, c.text, c.tier, dk, mark, c.muted);
             labelLayer.add(sprite);
-            e = { sprite, key: c.key, alpha: 0, used: now, shownAt: now };
+            e = { sprite, key: c.key, alpha: 0, used: now, shownAt: now, side: c.side ?? 0, mix: 1, fx: 0, fy: 0, ox: 0, oy: 0, ring: 0 };
             labels.set(id, e);
           }
+          // One that is not on screen comes in on its spot: nothing to
+          // glide from.
+          if (e.alpha < 0.02) { e.side = c.side ?? 0; e.mix = 1; if (c.i >= 0) e.ring = sRing[c.i]; }
           e.used = now;
         }
         rightVec.setFromMatrixColumn(camera.matrixWorld, 0);
@@ -3851,7 +3978,8 @@ export default function SiteMap3D(props: SiteMapProps) {
           if (Math.abs(goal - e.alpha) > 0.01) anim = true;
           if (!shown && e.alpha < 0.02) { e.sprite.visible = false; continue; }
           e.sprite.visible = true;
-          // Where: over its point (or at the floor's end), the size it reads.
+          // Where: by its point, on the spot the pass gave it (or at the
+          // floor's end), the size it reads.
           const cc = c ?? null;
           if (cc) {
             let wx: number, wy: number, wz: number, d: number;
@@ -3865,18 +3993,37 @@ export default function SiteMap3D(props: SiteMapProps) {
               if (d < 1) { e.sprite.visible = false; continue; }
               wx = s.x; wy = s.y; wz = s.z;
               // Between passes the name rides its point as the map turns:
-              // over it at the size the point is drawn now, held in from the
-              // map's edges just as the pass holds it, so it never lags its
-              // point and never jumps when the next pass comes. One the pass
-              // slid clear of a panel keeps the spot the pass gave it.
-              const lift = (((sr[cc.i] > 0 ? sr[cc.i] : cc.nodePx) + 3 + (e.sprite.userData.h as number) / 2) * d) / fcNow;
+              // on the side the pass gave it, at the size the point is
+              // drawn now, held in from the map's edges just as the pass
+              // holds it, so it never lags its point and never jumps when
+              // the next pass comes. One the pass slid clear of a panel
+              // keeps the spot the pass gave it.
+              // (A ring that comes on draws in: the name moves out with it,
+              // not in one step.)
+              const ringTo = sRing[cc.i];
+              if (reduced || Math.abs(ringTo - e.ring) < 0.2) e.ring = ringTo;
+              else { e.ring += (ringTo - e.ring) * chase(dt, T.PICK / 3); anim = true; }
+              const r0 = (sr[cc.i] > 0 ? sr[cc.i] + e.ring : cc.nodePx) + NAME_GAP, hh = (e.sprite.userData.h as number) / 2, hw = (e.sprite.userData.w as number) / 2;
               let nx = cc.x;
               if (!cc.slid && cc.w !== undefined) {
                 let nx0 = sx[cc.i] - cc.w / 2;
                 if (nx0 < 4) nx0 = 4; else if (nx0 + cc.w > W - 4) nx0 = W - 4 - cc.w;
                 nx = nx0 + cc.w / 2;
               }
-              const side = ((nx - sx[cc.i]) * d) / fcNow;
+              // A name the pass moved to another spot glides there, from
+              // where it was drawn last (so a second move part way through
+              // the first never jumps).
+              const k = cc.side ?? 0;
+              if (e.side !== k) { e.side = k; if (reduced) e.mix = 1; else { e.fx = e.ox; e.fy = e.oy; e.mix = 0; } }
+              let ox = nameOffX(k, r0, hw, nx - sx[cc.i]), oy = nameOffY(k, r0, hh);
+              if (e.mix < 1) {
+                e.mix = Math.min(1, e.mix + dt / T.LABEL_IN);
+                const m = e.mix * e.mix * (3 - 2 * e.mix);
+                ox = e.fx + (ox - e.fx) * m; oy = e.fy + (oy - e.fy) * m;
+                anim = true;
+              }
+              e.ox = ox; e.oy = oy;
+              const lift = (oy * d) / fcNow, side = (ox * d) / fcNow;
               wx += upVec.x * lift + rightVec.x * side; wy += upVec.y * lift + rightVec.y * side; wz += upVec.z * lift + rightVec.z * side;
             } else {
               // A floor name (or a carried line's tip name) sits at a screen
@@ -4106,6 +4253,22 @@ export default function SiteMap3D(props: SiteMapProps) {
         for (let i = 0; i < ids.length; i++) if (sOn[i]) out.push([(nodeArr[i]?.label ?? "").slice(0, 18), infoArr[i]?.role ?? "?", Math.round(sx[i]), Math.round(sy[i]), Math.round(sr[i] * 2), +(st.get(ids[i])?.fold ?? 0).toFixed(2), sCap[i] < 1e5 ? Math.round(sCap[i] * 20) / 10 : -1, Math.round(sWant[i] * 20) / 10, infoArr[i]?.level ?? -1, +sk[i].toFixed(2), st.get(ids[i])?.icon ?? -1, Math.round(sd[i] ?? 0)]);
         return out;
       };
+      // Each name up: [text, x, y, w, h, whose, the other symbols it lies on,
+      // its spot, the least gap to another thing's symbol, how many of its
+      // own pieces it lies on], measured the way the pass measures.
+      if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapNames = () => [...placed.values()].map((c) => {
+        const box = Math.round(TIER[c.tier].text / 0.76), w = c.w ?? 0, x0 = c.x - w / 2, y0 = c.y - box / 2;
+        const hit: string[] = [];
+        let least = 99, own = 0;
+        for (let j = 0; j < ids.length; j++) {
+          if (j === c.i || sr[j] <= 0) continue;
+          const gap = boxGap(x0, y0, x0 + w, y0 + box, sx[j], sy[j], sNm[j] + sRing[j], solidArr[j] === 1);
+          if (c.i >= 0 && parentIdx[j] === c.i) { if (gap < 0) own++; continue; }
+          if (gap < least) least = gap;
+          if (gap < 0) hit.push((nodeArr[j]?.label ?? "").slice(0, 18));
+        }
+        return [c.text, Math.round(x0), Math.round(y0), Math.round(w), box, c.i >= 0 ? (nodeArr[c.i]?.label ?? "").slice(0, 18) : "", hit, c.side ?? 0, Math.round(least), own];
+      });
       // What folded and why: [name, role, fold, what crowded it out (or
       // "group"), how far apart in screen px, what the two need].
       if (dbgOn) (window as unknown as Record<string, unknown>).__siteMapRoom = () => {
@@ -4180,7 +4343,7 @@ export default function SiteMap3D(props: SiteMapProps) {
         cancelAnimationFrame(raf);
         // The ?mapdebug hooks go with the map, so one that is gone can no
         // longer be reached through them.
-        if (dbgOn) for (const k of ["__siteMap", "__siteMapPts", "__siteMapRoom", "__siteMapIsland", "__siteMapNest", "__siteMapTight", "__siteMapAt"]) delete (window as unknown as Record<string, unknown>)[k];
+        if (dbgOn) for (const k of ["__siteMap", "__siteMapPts", "__siteMapNames", "__siteMapRoom", "__siteMapIsland", "__siteMapNest", "__siteMapTight", "__siteMapAt"]) delete (window as unknown as Record<string, unknown>)[k];
         ro.disconnect(); io.disconnect();
         reducedQ?.removeEventListener?.("change", onReduced);
         el.removeEventListener("pointerdown", onDown);

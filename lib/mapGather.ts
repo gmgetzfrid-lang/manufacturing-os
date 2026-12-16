@@ -12,9 +12,11 @@
 // it like a wheel: the group in the middle, its types in a ring round it,
 // and every piece of equipment in a band outside them, each type's pieces
 // fanned out in the slice behind it. The pieces sit on a hex grid, a
-// fixed step apart, so none is closer than the step. Seen from above
-// nothing covers anything; the patch is as small as the pieces allow, so
-// the camera frames all of it close enough for every piece to stand.
+// fixed step apart, so none is closer than the step. The wheel lies flat
+// on the equipment's floor, so from any side nothing covers anything and
+// a type stands clear of its own pieces. The patch is as small as the
+// pieces allow, so the camera frames all of it close enough for every
+// piece to stand.
 // Documents hanging off anything that moves go with it. Letting go puts
 // everything back where it was (the map glides).
 //
@@ -187,7 +189,7 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
     const ra = rb * k;
     const flat = new Map<string, Flat>();
     // The band of pieces outside the types' oval.
-    const hole: [number, number] = ring.length ? [ra + 1.15 * pitch, rb + 1.15 * pitch] : [1.5 * pitch * sk, 1.5 * pitch];
+    const hole: [number, number] = ring.length ? [ra + 1.4 * pitch, rb + 1.4 * pitch] : [1.5 * pitch * sk, 1.5 * pitch];
     /** Round the oval: a point's angle as if the oval were a circle. */
     const around = (q: [number, number]) => Math.atan2(q[1] / hole[1], q[0] / hole[0]);
     const outOf = (q: [number, number]) => Math.hypot(q[0] / hole[0], q[1] / hole[1]);
@@ -206,9 +208,9 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
       list.forEach((id, j) => { const q = slice[j]; flat.set(id, [q[0], q[1], 0]); const t = around(q); sx += Math.cos(t); sz += Math.sin(t); });
       mid.set(h, Math.atan2(sz, sx));
     }
-    // The types on their oval, each in front of its slice, a little above;
-    // kept apart by the way round it, not by angle, so its narrow ends
-    // hold them as well as its long sides.
+    // The types on their oval, each in front of its slice (on the ball, a
+    // little in from it); kept apart by the way round it, not by angle,
+    // so its narrow ends hold them as well as its long sides.
     let gap = Infinity;
     if (ring.length) {
       const N = 720, arc = new Float64Array(N + 1);
@@ -236,18 +238,29 @@ export function gatherPlan(g: Shaped, pickId: string, shape: MapShapeName, pitch
   if (ring.length) { rb = 1.5 * pitch; while (perim(rb * k, rb) < ring.length * 1.85 * pitch) rb += 0.05 * pitch; }
   let lay = layout(rb);
   for (let tries = 0; ring.length > 1 && lay.gap < 1.55 * pitch && tries < 60; tries++) lay = layout((rb += 0.1 * pitch));
+  // The wheel lies flat on the equipment's floor. An island is looked at
+  // from one side, never from straight above, so anything standing above
+  // the floor shows further back than it is: a type at the back of the
+  // wheel sat, to the eye, on the pieces behind it and was drawn smaller
+  // than its own pieces to fit (owner, Dec 15, a unit with two heaters
+  // whose type's symbol was the smallest of the three: "duplication ...
+  // things reads strange"). Flat, every type shows where the wheel has it,
+  // clear of the pieces, from every side and at every tilt. (The ball is
+  // looked at face on, and toward the pick is toward its middle: there the
+  // types and the pick keep their step in.)
+  const rise = shape === "ball" ? 1 : 0;
   const out = new Map<string, V3>();
-  for (const [id, q] of lay.flat) out.set(id, at(q[0], q[1], q[2]));
+  for (const [id, q] of lay.flat) out.set(id, at(q[0], q[1], rise * q[2]));
   // Anything between the pick and its types: half way out, toward them.
   for (const id of branch) {
     if (out.has(id)) continue;
     const under = (kids.get(id) ?? []).map((c) => lay.flat.get(c)).filter((p): p is Flat => !!p);
     if (!under.length) continue;
     const a = Math.atan2(under.reduce((t, p) => t + p[1] / Math.max(1e-6, lay.rb || 1), 0), under.reduce((t, p) => t + p[0] / Math.max(1e-6, lay.ra || 1), 0));
-    out.set(id, at(Math.cos(a) * lay.ra * 0.5, Math.sin(a) * lay.rb * 0.5, 0.75 * pitch));
+    out.set(id, at(Math.cos(a) * lay.ra * 0.5, Math.sin(a) * lay.rb * 0.5, rise * 0.75 * pitch));
   }
-  // The pick in the middle, a step above its types.
-  out.set(pickId, at(0, 0, pitch));
+  // The pick in the middle (on the ball, a step in from its types).
+  out.set(pickId, at(0, 0, rise * pitch));
   return out;
 }
 
