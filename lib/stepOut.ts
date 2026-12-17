@@ -101,10 +101,17 @@ export interface StepOut {
   /** The operations system ("Feed drum"). */
   opsSystem?: string;
   estimator?: string;
+  /** The facts a person emptied on purpose: blank on screen and in print,
+   *  never filled in again by the app. */
+  blank?: StepOutFact[];
   steps: JobStep[];
   updatedAt?: string;
   updatedBy?: string;
 }
+
+/** The facts the app fills in where they are blank. */
+export const STEP_OUT_FACTS = ["unit", "equipmentNo", "description", "drawingNo", "opsSystem", "estimator"] as const;
+export type StepOutFact = (typeof STEP_OUT_FACTS)[number];
 
 /** The crafts a refinery job is crewed by (any other can be typed). */
 export const CRAFTS: Array<{ code: string; word: string }> = [
@@ -342,7 +349,8 @@ export function hoursWord(h: number | null | undefined): string {
  *  name as the operations system, the unit (the list's own column, else
  *  the one read from the equipment number, the project or the registry:
  *  lib/woClass knownUnit), the package's drawing, and in the editor the
- *  person writing it as the estimator. What was typed always wins. */
+ *  person writing it as the estimator. What was typed always wins, and
+ *  what a person emptied on purpose (`blank`) stays empty. */
 export function stepOutWithDefaults(
   so: StepOut | undefined,
   ctx: { equipment?: string; description?: string; group?: ScopeWO[]; drawings?: string[]; estimator?: string; unit?: string },
@@ -356,15 +364,16 @@ export function stepOutWithDefaults(
   const equipmentNo = first ? [first.tag, first.equipment ? `(${first.equipment})` : ""].filter(Boolean).join(" ") : "";
   const words = g.map((w) => w.what.trim()).filter(Boolean);
   const pick = (typed: string | undefined, fallback: string) => (typed && typed.trim() ? typed : fallback);
+  const fact = (k: StepOutFact, fallback: string) => (so?.blank?.includes(k) && !so[k]?.trim() ? "" : pick(so?.[k], fallback));
   return {
     ...so,
     rev: pick(so?.rev, "0"),
-    unit: pick(so?.unit, extra(/^unit(\s*(no|number|#))?\.?$/i) || ctx.unit || ""),
-    equipmentNo: pick(so?.equipmentNo, equipmentNo || ctx.equipment || ""),
-    description: pick(so?.description, words.length ? [...new Set(words)].join("; ") : ctx.description ?? ""),
-    drawingNo: pick(so?.drawingNo, (ctx.drawings ?? [])[0] ?? ""),
-    opsSystem: pick(so?.opsSystem, first?.equipmentName ?? ""),
-    estimator: pick(so?.estimator, ctx.estimator ?? ""),
+    unit: fact("unit", extra(/^unit(\s*(no|number|#))?\.?$/i) || ctx.unit || ""),
+    equipmentNo: fact("equipmentNo", equipmentNo || ctx.equipment || ""),
+    description: fact("description", words.length ? [...new Set(words)].join("; ") : ctx.description ?? ""),
+    drawingNo: fact("drawingNo", (ctx.drawings ?? [])[0] ?? ""),
+    opsSystem: fact("opsSystem", first?.equipmentName ?? ""),
+    estimator: fact("estimator", ctx.estimator ?? ""),
     steps: (so?.steps ?? []).map((s) => ({ ...s, phase: phaseOf(s.phase) })),
   };
 }

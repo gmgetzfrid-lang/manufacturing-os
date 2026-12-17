@@ -10,6 +10,7 @@ import type { GraphNode, GraphEdge, GraphNodeType } from "@/lib/orgGraph";
 import type { MapRole } from "@/components/graph/graphTheme";
 import type { LitSev } from "@/components/graph/siteMapTypes";
 import { categoryOf } from "@/lib/estateTree";
+import { nameHolds, tagKey } from "@/lib/findCore";
 import { gapWhy, rulesFor, rulesByType, type AppliesRule, type Reach } from "@/lib/estate/reach";
 
 export { gapWhy };
@@ -446,8 +447,10 @@ export function findOnMap(q: string, nodes: GraphNode[], edges: GraphEdge[] = []
     const plain = n.type === "asset" ? `${kind} · ${type}` : n.type === "document" && n.meta?.status ? `${kind} · ${n.meta.status}`
       : n.type === "project" && n.sub ? `${kind} · ${n.sub.charAt(0).toUpperCase()}${n.sub.slice(1)}` : kind;
     let score = 0, why = plain;
-    if (label.startsWith(k)) score = 3;
-    else if (label.includes(k)) score = 2;
+    // A tag's leading zeros don't count: "v4" finds V-04 (lib/findCore).
+    // Zeros come off only for a typed tag ("v04" is V-4): "05" alone is not "5".
+    if (label.startsWith(k) || (/[a-z]\d/.test(k) && tagKey(label).startsWith(tagKey(k)))) score = 3;
+    else if (nameHolds(label, k)) score = 2;
     else if (n.type === "asset" && wordStarts(type, k)) { score = 1; why = `${kind} · type ${type}`; }
     else if (n.type === "asset" && area.has(n.id) && wordStarts(area.get(n.id)!, k)) { score = 1; why = `${kind} · in ${area.get(n.id)}`; }
     else if (n.type === "document" && n.meta?.status && wordStarts(n.meta.status, k)) { score = 1; why = `${kind} · ${n.meta.status}`; }

@@ -22,7 +22,7 @@ import StepPath from "@/components/ui/StepPath";
 import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { Field } from "@/components/ui/Field";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { bestDocs, pickRead, pickTerm } from "@/lib/docPick";
 
 interface MergeWizardProps {
@@ -281,18 +281,19 @@ function Step1Sources({
         return;
       }
       setLoading(true);
-      const { data } = await supabase
-        .from("documents")
-        .select("*")
-        .eq("org_id", orgId)
-        .eq("library_id", libraryId)
-        .neq("id", sourceDoc.id)
-        // The typed text, quoted for the database (a comma no longer breaks
-        // it); a tag however it's typed ("v4" is V-4), then the best 15.
-        .or(orTyped(["document_number", "title"], pickTerm(trimmed)))
-        .limit(pickRead(15));
+      // The typed text, quoted for the database (a comma no longer breaks
+      // it); a tag however it's typed ("v4" is V-4), then the best 15.
+      const rows = await readEach<Record<string, unknown> & { id: string; document_number?: string | null; title?: string | null }>(
+        typedFilters(["document_number", "title"], pickTerm(trimmed)), (f) => supabase
+          .from("documents")
+          .select("*")
+          .eq("org_id", orgId)
+          .eq("library_id", libraryId)
+          .neq("id", sourceDoc.id)
+          .or(f)
+          .limit(pickRead(15)));
       if (!alive) return;
-      const recs = bestDocs((data ?? []) as Array<Record<string, unknown> & { document_number?: string | null; title?: string | null }>, pickTerm(trimmed), 15).map(docRowToDocumentRecord);
+      const recs = bestDocs(rows, pickTerm(trimmed), 15).map(docRowToDocumentRecord);
       const otherIds = new Set(others.map((o) => o.id));
       setResults(recs.filter((d) => !otherIds.has(d.id)));
       setLoading(false);

@@ -240,7 +240,7 @@ export async function buildPackageCore(input: BuildInput, deps: BuildDeps): Prom
   }
 
   // The step-out: always page 2, with what the app knows filled in where it's blank.
-  const unit = pkg.stepOut?.unit?.trim() || !deps.unit ? "" : await deps.unit(input.orgId, input.projectId, input.group ?? []).catch(() => "");
+  const unit = pkg.stepOut?.unit?.trim() || pkg.stepOut?.blank?.includes("unit") || !deps.unit ? "" : await deps.unit(input.orgId, input.projectId, input.group ?? []).catch(() => "");
   parts.unshift({
     id: "stepout", title: "Step-out", kind: "stepout", bytes: new Uint8Array(0), mime: "application/pdf",
     stepOut: stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group: input.group, drawings: drawingNos, unit }),

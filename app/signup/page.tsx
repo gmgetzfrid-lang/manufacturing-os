@@ -63,7 +63,18 @@ function SignupForm() {
           <p className="text-body font-medium">{error ?? "The payment was canceled. Nothing was made."}</p>
         </div>
       )}
-      <form onSubmit={submit}>
+      <form onSubmit={submit}
+        onKeyDown={(e) => {
+          // The phone key on these boxes says "next": Enter goes to the next box,
+          // then to the plan. Only the button (or Enter on the plan) sends the form.
+          const el = e.target;
+          // (keyCode 229: Safari says a word being composed is done before the Enter that picks it.)
+          if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229 || !(el instanceof HTMLInputElement) || el.type === "radio") return;
+          e.preventDefault();
+          const order = ["su-company", "su-name", "su-email"];
+          const next = order[order.indexOf(el.id) + 1];
+          (next ? document.getElementById(next) : document.querySelector<HTMLInputElement>('input[name="plan"]:checked'))?.focus();
+        }}>
         <div>
           <label htmlFor="su-company" className={label}>Company</label>
           <input id="su-company" type="text" value={company} onChange={(e) => setCompany(e.target.value)} className={authField} placeholder="Kern Energy" autoComplete="organization" enterKeyHint="next" required />

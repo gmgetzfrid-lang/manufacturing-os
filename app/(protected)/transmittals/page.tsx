@@ -19,7 +19,7 @@ import {
 import { useRole } from "@/components/providers/RoleContext";
 import { useToast } from "@/components/providers/ToastProvider";
 import { supabase } from "@/lib/supabase";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { bestDocs, pickRead, pickTerm } from "@/lib/docPick";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, Card, heroPrimary, heroQuiet } from "@/components/ui/PageHero";
@@ -455,15 +455,16 @@ function TransmittalComposer({ orgId, editing, preloadDoc, actor, onClose, onSav
       // ("v4" is V-4), then the best 12 of a wider read (lib/docPick).
       const safe = pickTerm(q);
       try {
-        const { data } = await supabase
-          .from("documents")
-          .select("id, document_number, title, name, rev, current_version_id")
-          .eq("org_id", orgId)
-          .neq("status", "Archived")
-          .or(orTyped(["document_number", "title", "name"], safe))
-          .limit(pickRead(12));
+        const rows = await readEach<Record<string, unknown> & { id: string; document_number?: string | null; title?: string | null; name?: string | null }>(
+          typedFilters(["document_number", "title", "name"], safe), (f) => supabase
+            .from("documents")
+            .select("id, document_number, title, name, rev, current_version_id")
+            .eq("org_id", orgId)
+            .neq("status", "Archived")
+            .or(f)
+            .limit(pickRead(12)));
         if (cancelled) return;
-        setHits(bestDocs((data ?? []) as Array<Record<string, unknown> & { document_number?: string | null; title?: string | null; name?: string | null }>, safe, 12).map((d) => ({
+        setHits(bestDocs(rows, safe, 12).map((d) => ({
           id: String(d.id),
           number: (d.document_number as string) || (d.title as string) || (d.name as string) || "-",
           title: (d.title as string) || "",

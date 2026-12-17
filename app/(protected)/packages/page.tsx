@@ -30,7 +30,7 @@ import { useRole } from "@/components/providers/RoleContext";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { supabase } from "@/lib/supabase";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { bestDocs, pickLabel, pickRead, pickTerm } from "@/lib/docPick";
 import {
   listWorkPackages, createWorkPackage, refreshWorkPackage,
@@ -96,16 +96,16 @@ export default function PackagesPage() {
       return;
     }
     const t = setTimeout(async () => {
-      const { data } = await supabase
-        .from("documents")
-        .select("id, document_number, title, name, rev, status")
-        .eq("org_id", activeOrgId)
-        // A tag however it's typed ("v4" is V-4), then the best 8 of a wider read.
-        .or(orTyped(["document_number", "title"], pickTerm(query)))
-        .neq("status", "Archived")
-        .neq("status", "Superseded")
-        .limit(pickRead(8));
-      const rows = ((data ?? []) as Array<{ id: string; document_number: string | null; title: string | null; name: string | null; rev: string | null }>);
+      // A tag however it's typed ("v4" is V-4), then the best 8 of a wider read.
+      const rows = await readEach<{ id: string; document_number: string | null; title: string | null; name: string | null; rev: string | null }>(
+        typedFilters(["document_number", "title"], pickTerm(query)), (f) => supabase
+          .from("documents")
+          .select("id, document_number, title, name, rev, status")
+          .eq("org_id", activeOrgId)
+          .or(f)
+          .neq("status", "Archived")
+          .neq("status", "Superseded")
+          .limit(pickRead(8)));
       setResults(bestDocs(rows, pickTerm(query), 8).map((d) => ({ id: String(d.id), label: pickLabel(d), rev: d.rev ?? null })));
     }, 250);
     return () => clearTimeout(t);

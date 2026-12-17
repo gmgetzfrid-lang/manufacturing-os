@@ -209,6 +209,7 @@ export function ModalHeader({
       </div>
       {onClose && (
         <button
+          type="button"
           onClick={onClose}
           aria-label="Close" title="Close"
           className="ui-hit p-1.5 -m-1 rounded-lg text-[var(--color-text-faint)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"

@@ -26,7 +26,7 @@ import TypedPicks from "@/components/ui/TypedPicks";
 import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import {
   COMMON_STEPS, CRAFTS, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
-  byCraftLabel, craftHours, hoursBoth, isDecision, liftingWords, stepClock, stepOutTotals, stepOutWithDefaults, stepPlan, stepsUsedElsewhere, type DecisionOption, type JobStep, type OtherCondition, type StepOut, type StepPhase,
+  STEP_OUT_FACTS, byCraftLabel, craftHours, hoursBoth, isDecision, liftingWords, stepClock, stepOutTotals, stepOutWithDefaults, stepPlan, stepsUsedElsewhere, type DecisionOption, type JobStep, type OtherCondition, type StepOut, type StepPhase,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
 import type { ProjectType } from "@/lib/projectType";
@@ -47,6 +47,8 @@ export interface StepOutKnown {
   /** The drawing the job starts with, by its number as the print names it:
    *  the package's first, else the equipment's one drawing on file. */
   drawing?: string;
+  /** True when that drawing is one of the package's own: the print names it without a save. */
+  drawingInPackage?: boolean;
   /** Drawings to pick from in the Drawing box, by number: the package's, then the equipment's on file. */
   drawingChoices?: string[];
 }
@@ -83,7 +85,10 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   // The estimator is whoever writes it: the person signed in, for a
   // step-out not saved yet or last saved by them. Never someone only
   // looking, and never over another person's saved step-out.
-  const mine = editable && (!pkg.stepOut?.updatedAt || (!!actorEmail && pkg.stepOut.updatedBy === actorEmail)) ? known?.estimator : undefined;
+  // (Read once, as it opened: saving someone else's step-out doesn't turn
+  // it into yours half way through and drop your name in the box.)
+  const [wasMine] = useState(() => !pkg.stepOut?.updatedAt || (!!actorEmail && pkg.stepOut.updatedBy === actorEmail));
+  const mine = editable && wasMine ? known?.estimator : undefined;
   const drawing = known?.drawing ?? drawings[0];
   // What was saved or typed, with the work orders' own words where blank.
   const start = useMemo(() => stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group }), []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -95,7 +100,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   // opened (a drawing just added, the unit just read) and still land.
   // Like the other defaults, it isn't a change to save on its own.
   const so = useMemo<StepOut>(() => {
-    const fill = (k: "unit" | "drawingNo" | "estimator", v: string | undefined) => (v && !touched.has(k) && !typed[k]?.trim() ? v : typed[k]);
+    // (A box someone emptied on purpose and saved stays empty.)
+    const fill = (k: "unit" | "drawingNo" | "estimator", v: string | undefined) => (v && !touched.has(k) && !typed[k]?.trim() && !typed.blank?.includes(k) ? v : typed[k]);
     return { ...typed, unit: fill("unit", known?.unit), drawingNo: fill("drawingNo", drawing), estimator: fill("estimator", mine) };
   }, [typed, touched, known?.unit, drawing, mine]);
   const [dirty, setDirty] = useState(false);
@@ -122,6 +128,13 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   // or saved yet: said under them, so a guess never passes as checked.
   const choices = [...new Set(known?.drawingChoices ?? drawings)];
   const appFilled = editable ? FILLED.filter(([k]) => so[k]?.trim() && !pkg.stepOut?.[k]?.trim() && !touched.has(k)).map(([, word]) => word) : [];
+  // Of those, the ones the printed package doesn't have until Save: the
+  // print works out the unit and names the package's own drawing itself,
+  // never the estimator, nor a drawing that is only on file.
+  const waits = editable ? [
+    so.drawingNo?.trim() && !pkg.stepOut?.drawingNo?.trim() && !touched.has("drawingNo") && !known?.drawingInPackage ? "the drawing" : "",
+    so.estimator?.trim() && !pkg.stepOut?.estimator?.trim() && !touched.has("estimator") ? "the estimator" : "",
+  ].filter(Boolean) : [];
   const setStep = (id: string, patch: Partial<JobStep>) => change((s) => ({ ...s, steps: s.steps.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
   // An "Other" condition: changed, added (the blank one, once it's named) or removed (null).
   // The blank one keeps its id once it's named, so typing in it never loses its place.
@@ -132,6 +145,10 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     if (!list.some((c) => c.id === id)) return { ...s, otherConditions: [...list, { id, name: "", needed: null, ...patch }] };
     return { ...s, otherConditions: list.map((c) => (c.id === id ? { ...c, ...patch } : c)) };
   });
+
+  // The facts emptied on purpose: they stay empty, here and on the print
+  // (the look at the page before Save carries them too).
+  const emptied = STEP_OUT_FACTS.filter((k) => !so[k]?.trim() && (touched.has(k) || !!typed.blank?.includes(k)));
 
   const save = async (): Promise<boolean> => {
     setSaving(true); setErr(null);
@@ -149,6 +166,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
           return t;
         }),
         otherConditions: (so.otherConditions ?? []).filter((c) => c.name.trim()).map((c) => ({ ...c, name: c.name.trim() })),
+        blank: emptied,
         updatedAt: at, updatedBy: actorEmail ?? "",
       };
       await updatePackage(orgId, projectId, pkg.key, (p) => ({ ...p, stepOut: clean }));
@@ -166,8 +184,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   };
   const look = async () => {
     try {
-      const pdf = await stepOutPdf({ ...meta, projectType }, so);
-      setPreview({ pdf, fileName: `Step-out ${meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment}.pdf`, title: meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment, kicker: "Step-out · page 2 · as it prints" });
+      const pdf = await stepOutPdf({ ...meta, projectType }, { ...so, blank: emptied });
+      setPreview({ pdf, fileName: `Step-out ${meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment}.pdf`, title: meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment, kicker: dirty || waits.length ? "Step-out · page 2 · as it prints once saved" : "Step-out · page 2 · as it prints" });
     } catch (e) { setErr(sayError(e)); }
   };
 
@@ -276,10 +294,12 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
 
   const title = meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment;
   // Saved or not, look at the page, save: in the header (its own row on a phone).
+  // The words take their own line there: beside the two buttons a 320 px
+  // phone left them 32 px ("Saved Dec 17, 11:38 AM" on five lines).
   const actions = (
     <>
-      <span role="status" className="mr-auto sm:mr-0 text-caption text-[var(--color-text-muted)] tabular-nums">
-        {saving ? "Saving…" : dirty ? "Not saved yet" : savedAt ? `Saved ${when(savedAt)}` : "Not written yet"}
+      <span role="status" className="mr-auto sm:mr-0 max-sm:basis-full text-caption text-[var(--color-text-muted)] tabular-nums">
+        {saving ? "Saving…" : dirty ? "Not saved yet" : waits.length ? `Save to print ${waits.join(" and ")}` : savedAt ? `Saved ${when(savedAt)}` : "Not written yet"}
       </span>
       <Button variant="secondary" onClick={() => void look()}><Eye aria-hidden className="w-4 h-4" /> See the page</Button>
       {/* What the app filled in can be kept as it stands: Save is open for it too. */}
@@ -299,7 +319,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
           <div className="hidden sm:flex items-center gap-2">{actions}</div>
           <button type="button" onClick={close} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 shrink-0 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
         </div>
-        <div className="sm:hidden flex items-center gap-2">{actions}</div>
+        <div className="sm:hidden flex flex-wrap items-center justify-end gap-x-2 gap-y-1">{actions}</div>
         {nav && <PackageNavBar nav={nav} disabled={saving} onGo={goTo} />}
       </div>
 
@@ -384,6 +404,10 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
               </span>
               <ChevronDown aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${factsOpen ? "rotate-180" : ""}`} />
             </button>
+            {/* Folded, the line above reads as fact: say what the app put there. */}
+            {!factsOpen && appFilled.length > 0 && (
+              <p className="px-4 pb-3 -mt-1 text-caption text-[var(--color-text-muted)]">Filled in for you: {appFilled.join(", ")}. Open to change anything that&apos;s wrong, then Save.</p>
+            )}
             {factsOpen && (
               <div className="px-4 pb-4 grid gap-4">
                 <div>
@@ -554,13 +578,14 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                       const hrs = sure.reduce((a, x) => a + stepHours(x), 0), clock = sure.reduce((a, x) => a + stepClock(x), 0);
                       return (
                         <div key={o.id} className="sm:ml-8 border-l-2 border-[var(--state-held)] pl-2 sm:pl-3 grid gap-1">
-                          <div className="flex items-center gap-2 min-h-10">
+                          {/* On a phone the count and hours take their own line (hours and man-hours don't fit beside the box). */}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-h-10">
                             <span className="text-caption font-semibold uppercase tracking-[0.06em] text-[var(--color-text)]">If</span>
                             <input aria-label={`Way ${oi + 1}`} disabled={!editable} value={o.word} placeholder={oi === 0 ? "e.g. Reuse" : "e.g. Swap"} onChange={(e) => setWay(d.id, o.id, e.target.value)}
                               className={`${fieldCls} !h-9 pointer-coarse:!h-11 !w-44 font-semibold`} />
-                            <span className="flex-1 text-caption text-[var(--color-text-muted)] tabular-nums">{mine.length} step{mine.length === 1 ? "" : "s"}{hrs || clock ? ` · ${hoursBoth(clock, hrs)}` : ""}</span>
+                            <span className="max-sm:order-last max-sm:basis-full sm:flex-1 text-caption text-[var(--color-text-muted)] tabular-nums">{mine.length} step{mine.length === 1 ? "" : "s"}{hrs || clock ? ` · ${hoursBoth(clock, hrs)}` : ""}</span>
                             {editable && (d.options?.length ?? 0) > 2 && <button type="button" onClick={() => { setRemoved({ words: `the way "${o.word || `Way ${oi + 1}`}"`, steps: so.steps }); setWay(d.id, o.id, null); }} aria-label={`Remove the way ${o.word || oi + 1}`}
-                              className="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X aria-hidden className="w-4 h-4" /></button>}
+                              className="max-sm:ml-auto w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X aria-hidden className="w-4 h-4" /></button>}
                           </div>
                           {mine.length > 0 && <ol className="divide-y divide-[var(--color-border)] rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">{mine.map(stepRow)}</ol>}
                           {editable && <button type="button" onClick={() => addToWay(d.id, o.id)} className="justify-self-start min-h-10 pointer-coarse:min-h-11 px-1 text-body font-medium text-[var(--color-accent-text)] hover:underline">
@@ -574,10 +599,10 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
               };
               return (
                 <div key={ph.id} className="rounded-xl border border-[var(--color-border)] overflow-hidden">
-                  <div className="flex items-center gap-3 px-3 py-2 bg-[var(--color-surface-2)]">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 bg-[var(--color-surface-2)]">
                     <span className="text-caption font-semibold uppercase tracking-[0.08em] text-[var(--color-text)]">{ph.code}</span>
                     <span className="flex-1 text-body text-[var(--color-text-muted)]">{ph.word}</span>
-                    <span className="text-caption font-medium text-[var(--color-text-muted)] tabular-nums">{hoursBoth(totals.clockByPhase[ph.id], totals.byPhase[ph.id], totals.clockByPhaseUpTo[ph.id], totals.byPhaseUpTo[ph.id])}</span>
+                    <span className="max-sm:basis-full text-caption font-medium text-[var(--color-text-muted)] tabular-nums">{hoursBoth(totals.clockByPhase[ph.id], totals.byPhase[ph.id], totals.clockByPhaseUpTo[ph.id], totals.byPhaseUpTo[ph.id])}</span>
                   </div>
                   <ol className="divide-y divide-[var(--color-border)]">
                     {top.map((x) => (isDecision(x) ? decisionCard(x) : stepRow(x)))}

@@ -14,7 +14,7 @@
 import { supabase } from "@/lib/supabase";
 import { folderUnitsFrom } from "@/lib/estate/settle";
 import { searchDocuments } from "@/lib/search";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { listFilter, pickBest } from "@/lib/fuzzySearch";
 import { plainName } from "@/lib/equipmentPick";
 import { findEstate } from "@/lib/find/client";
@@ -85,7 +85,7 @@ async function folderNames(ids: string[]): Promise<Map<string, string>> {
 
 /** Documents each piece of equipment is tagged on: hand links and the
  *  equipment sweep's applied links. */
-async function docLinks(orgId: string, assetIds: string[]): Promise<Map<string, Set<string>>> {
+async function docLinks(orgId: string, assetIds: string[], strict = false): Promise<Map<string, Set<string>>> {
   const out = new Map<string, Set<string>>();
   if (!assetIds.length) return out;
   const add = (a: string, d: string) => { const s = out.get(a) ?? new Set<string>(); s.add(d); out.set(a, s); };
@@ -95,6 +95,8 @@ async function docLinks(orgId: string, assetIds: string[]): Promise<Map<string, 
     fetchAllRows<{ a: string; b: string }>((from, to) => supabase.from("estate_edges").select("a, b").eq("org_id", orgId).eq("type", "tagged_to").eq("status", "applied")
       .in("b", assetIds.map((id) => `asset:${id}`)).order("id").range(from, to), 20_000),
   ]);
+  // Strict: a read that failed is said, not passed off as "no documents".
+  if (strict && (hand.error || sweep.error)) throw new Error(hand.error ?? sweep.error ?? "read failed");
   for (const r of hand.rows) add(r.asset_id, r.document_id);
   for (const r of sweep.rows) if (r.a.startsWith("doc:")) add(r.b.slice(6), r.a.slice(4));
   return out;
@@ -139,7 +141,8 @@ export async function findQuick(orgId: string, q: string, opts: { controller?: b
     searchDocuments({ orgId, query: t, limit: 25 }).catch(() => []),
     safe.length >= 2
       // A folder named for a tag is found however the tag is typed ("v4" is the V-4 folder).
-      ? supabase.from("collections").select("id, name, library_id, parent_id, deleted_at, visibility").eq("org_id", orgId).or(orTyped(["name"], safe)).limit(40)
+      ? readEach<{ id: string }>(typedFilters(["name"], safe), (f) => supabase.from("collections").select("id, name, library_id, parent_id, deleted_at, visibility").eq("org_id", orgId).or(f).limit(40))
+        .then((rows) => ({ data: rows.slice(0, 40) as unknown[] }))
       : Promise.resolve({ data: [] as unknown[] }),
   ]);
 
@@ -229,9 +232,11 @@ export async function equipDetail(orgId: string, e: FindEquip, tagIsUnique: bool
     // A work order names its equipment any way it likes ("V4", "V-04"): all
     // of them are this piece, and "V-41 ..." is not.
     const tag = clean(plainName(e.tag));
-    const { data } = await supabase.from("milestones").select(sel).eq("org_id", orgId).or(orTyped(["name"], tag)).limit(60);
+    // The tag's own rows are read apart from "V-41 ..." and the like, which
+    // would fill the cap first on a big event.
+    const data = await readEach<(typeof rows)[number]>(typedFilters(["name"], tag), (f) => supabase.from("milestones").select(sel).eq("org_id", orgId).or(f).limit(60));
     const named = listFilter(tag);
-    for (const r of (data ?? []) as typeof rows) if (named(r.name) && !rows.some((x) => x.id === r.id)) rows.push(r);
+    for (const r of data) if (named(r.name) && !rows.some((x) => x.id === r.id)) rows.push(r);
   }
   // A work order, not each of its steps: drop rows whose parent also matched.
   const ids = new Set(rows.map((r) => r.id));
@@ -291,19 +296,21 @@ export async function equipOnDocs(orgId: string, docIds: string[]): Promise<Map<
 }
 
 /** Documents by id, with their folder names. */
-export async function docsByIds(ids: string[]): Promise<FindDoc[]> {
+export async function docsByIds(ids: string[], strict = false): Promise<FindDoc[]> {
   const want = [...new Set(ids)].slice(0, 100);
   if (!want.length) return [];
-  const { data } = await supabase.from("documents").select(DOC_COLS).in("id", want).neq("status", "Archived");
+  const { data, error } = await supabase.from("documents").select(DOC_COLS).in("id", want).neq("status", "Archived");
+  if (strict && error) throw new Error(error.message);
   const rows = (data ?? []) as DocRowLite[];
   const fnames = await folderNames(rows.map((r) => r.collection_id).filter((x): x is string => !!x));
   return rows.map((r) => toDoc(r, fnames));
 }
 
-/** The documents one piece of equipment is tagged on (for the map). */
+/** The documents one piece of equipment is tagged on. Throws when a read
+ *  fails, so "couldn't read" is never shown as "nothing on file". */
 export async function equipDocs(orgId: string, assetId: string): Promise<FindDoc[]> {
-  const links = await docLinks(orgId, [assetId]);
-  return docsByIds([...(links.get(assetId) ?? [])]);
+  const links = await docLinks(orgId, [assetId], true);
+  return docsByIds([...(links.get(assetId) ?? [])], true);
 }
 
 export interface DeepFind { order: string[]; docs: Record<string, FindDoc> }

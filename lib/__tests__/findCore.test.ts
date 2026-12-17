@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   tagKey, isTagLike, equipScore, rankEquip, exactTagMatches, whichOneLine, defaultPick,
-  unitFromFolderName, unitOfChain, docLabel, docMeta, equipLabel, unitName, otherDocs, type FindEquip,
+  unitFromFolderName, unitOfChain, docLabel, docMeta, equipLabel, unitName, otherDocs, nameHolds, type FindEquip,
 } from "@/lib/findCore";
 
 const units = [
@@ -117,5 +117,21 @@ describe("labels", () => {
   });
   it("lists other documents once", () => {
     expect(otherDocs(["a", "b", "c"], new Set(["b"]))).toEqual(["a", "c"]);
+  });
+});
+
+describe("a map's Find: does a name hold what was typed", () => {
+  it("a tag is found however it's written, zeros or not", () => {
+    expect(nameHolds("V-4 Stripper", "v4")).toBe(true);
+    expect(nameHolds("V-04 Feed Drum", "v4")).toBe(true);
+    expect(nameHolds("V-4 Stripper", "v04")).toBe(true);
+    expect(nameHolds("E-22 Cooler", "e022")).toBe(true);
+    expect(nameHolds("P-101 Pump", "feed")).toBe(false);
+    expect(nameHolds("P-101 Pump", "")).toBe(false);
+  });
+  it("digits typed alone keep their zeros: 05 is not every name with a 5", () => {
+    expect(nameHolds("E-25 Cooler", "05")).toBe(false);
+    expect(nameHolds("V-12 datasheet rev 3", "01")).toBe(false);
+    expect(nameHolds("D-1005 sheet", "05")).toBe(true);
   });
 });

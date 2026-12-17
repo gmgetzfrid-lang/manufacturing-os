@@ -1481,14 +1481,16 @@ function drawStepOutHead(P: PDFPage | null, fonts: Fonts, meta: PackMeta, so: St
   if (rev) { const w = caps(null, `Rev ${rev}`, 0, 0, bold); caps(P, `Rev ${rev}`, R - w, 723, bold); }
   const wo = clip(bold, plain(bold, woLabel(meta.wos) || "Work package"), PT.head, W);
   if (P) text(P, wo, M, 699, PT.head, bold, INK);
-  const equipment = plain(reg, so.equipmentNo || meta.equipment);
+  // (A box a person emptied on purpose prints empty: the package's own words don't fill it in again.)
+  const left = (k: "equipmentNo" | "description") => !!so.blank?.includes(k);
+  const equipment = plain(reg, so.equipmentNo || (left("equipmentNo") ? "" : meta.equipment));
   if (index > 0) {
     if (P) text(P, clip(reg, equipment, PT.body, W), M, 681, PT.body, reg, MUTED);
     return 660;
   }
   let y = 699;
   for (const line of equipment ? wrap(reg, equipment, PT.title, W, 1) : []) { y -= 22; if (P) text(P, line, M, y, PT.title, reg, INK); }
-  const words = plain(reg, so.description || meta.description, 4000);
+  const words = plain(reg, so.description || (left("description") ? "" : meta.description), 4000);
   if (words) {
     y -= 4;
     for (const line of wrap(reg, words, PT.body, W, 3)) { y -= 15; if (P) text(P, line, M, y, PT.body, reg, MUTED); }
@@ -1587,8 +1589,9 @@ function stepOutRows(fonts: Fonts, meta: PackMeta, so: StepOut | undefined, dens
         const whole = plain(fonts.reg, crewWords(step.crew), 200);
         const crew = fonts.reg.widthOfTextAtSize(whole, PT.body) <= crewW
           ? [whole]
-          // (Held together while it's laid out, so "3 MECH" breaks only when it must.)
-          : crewParts(step.crew).flatMap((p) => wrap(fonts.reg, plain(fonts.reg, p, 60).replace(/ /g, "\u00a0"), PT.body, crewW, 3)).map((l) => l.replace(/\u00a0/g, " "));
+          // (The count held to the craft's first word while it's laid out, so
+          // "3 MECH" breaks only when it must and "1 CRANE OP" breaks at its space.)
+          : crewParts(step.crew).flatMap((p) => wrap(fonts.reg, plain(fonts.reg, p, 60).replace(" ", "\u00a0"), PT.body, crewW, 3)).map((l) => l.replace(/\u00a0/g, " "));
         const rowH = dense ? SO.denseH : SO.rowH;
         const lineH = dense ? SO.denseLine2 : SO.line2;
         const h = Math.max(rowH + (lines2.length - 1) * lineH + (why ? SO.whyH : 0), rowH + (crew.length - 1) * lineH);
@@ -1626,7 +1629,8 @@ function drawBoxes(P: PDFPage, fonts: Fonts, options: DecisionOption[], x: numbe
 /** The words "up to ..." beside the totals: the most the job can take
  *  (a decision's longer way, the if-needed steps); "" when it can't take more. */
 function mostWords(totals: StepOutTotals): string {
-  return totals.upTo > totals.hours || totals.clockUpTo > totals.clock ? `up to ${hoursBoth(totals.clockUpTo, totals.upTo)}` : "";
+  // (The same room for rounding as the screen's figures: 1.1 + 2.2 is not "more" than 3.3.)
+  return totals.upTo > totals.hours + 1e-9 || totals.clockUpTo > totals.clock + 1e-9 ? `up to ${hoursBoth(totals.clockUpTo, totals.upTo)}` : "";
 }
 
 const CRAFT_GAP = 18;
@@ -1689,8 +1693,10 @@ function stepOutPaginate(fonts: Fonts, meta: PackMeta, so: StepOut, rows: SRow[]
   let room = first - SO.bottom;
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
-    // A phase's band never ends a page; the last page keeps room for the totals.
-    const need = r.h + (r.kind === "phase" && rows[i + 1] ? rows[i + 1].h : 0) + (i === rows.length - 1 ? totalH : 0);
+    // A phase's band never ends a page; the last page keeps room for the totals
+    // (a band whose one row is the last goes over with it).
+    const next = r.kind === "phase" ? rows[i + 1] : undefined;
+    const need = r.h + (next ? next.h : 0) + (i === rows.length - 1 || (next && i + 1 === rows.length - 1) ? totalH : 0);
     if (cur.length && need > room) { pages.push(cur); cur = []; room = later - SO.bottom; }
     cur.push(r);
     room -= r.h;

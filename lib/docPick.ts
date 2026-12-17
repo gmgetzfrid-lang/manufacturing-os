@@ -8,7 +8,7 @@
 // it's typed, as in every other search (lib/fuzzySearch).
 
 import { supabase } from "@/lib/supabase";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { pickBest } from "@/lib/fuzzySearch";
 
 export interface PickedDoc { id: string; label: string }
@@ -27,6 +27,8 @@ export const pickTerm = (typed: string) => typed.replace(/[%*\\]/g, " ").replace
  *  since "v-4" as typed is also inside "V-41" and those are dropped after. */
 export const pickRead = (shown: number) => Math.max(40, shown * 5);
 
+export { typedFilters, readEach };
+
 /** Of the rows read, the ones that hold what was typed, best first. */
 export function bestDocs<T extends Named>(rows: T[], term: string, shown: number): T[] {
   return pickBest(rows, term, (d) => `${d.document_number ?? ""} ${d.title ?? ""} ${d.name ?? ""}`, shown);
@@ -39,11 +41,8 @@ export async function pickDocuments(orgId: string, typed: string, limit = 8): Pr
   const term = pickTerm(typed);
   if (term.length < 2) return [];
   try {
-    const { data } = await supabase.from("documents").select("id, document_number, title, name")
-      .eq("org_id", orgId)
-      .or(orTyped(["document_number", "title", "name"], term))
-      .limit(pickRead(limit));
-    const rows = (data ?? []) as Array<{ id: string } & Named>;
+    const rows = await readEach<{ id: string } & Named>(typedFilters(["document_number", "title", "name"], term), (f) =>
+      supabase.from("documents").select("id, document_number, title, name").eq("org_id", orgId).or(f).limit(pickRead(limit)));
     return bestDocs(rows, term, limit).map((d) => ({ id: String(d.id), label: pickLabel(d) }));
   } catch {
     return [];

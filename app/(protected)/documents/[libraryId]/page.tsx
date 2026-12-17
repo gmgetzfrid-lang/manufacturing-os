@@ -230,6 +230,7 @@ import { readAsk, type Ask } from "@/lib/asks";
 import { shownRevision, uploadedName } from "@/lib/revisionShown";
 import LibraryAsk from "@/components/documents/LibraryAsk";
 import { FieldError } from "@/components/ui/Field";
+import { listFilter, typedTags } from "@/lib/fuzzySearch";
 // The selection bars float over the list: above a phone's Upload bar, and
 // above the staged tray when it shows (--staged-tray-h).
 const SELECTION_BAR_BOTTOM = "bottom-[calc(5rem_+_var(--staged-tray-h,0px))] sm:bottom-[calc(2.5rem_+_var(--staged-tray-h,0px))]";
@@ -290,9 +291,18 @@ function escapeLikeLiteral(s: string): string {
   return s.replace(/[\\%_]/g, (m) => `\\${m}`);
 }
 
-/** A filter that looks like one equipment tag or site ID: "x-31", "P11B", "2030.31". */
-const isTagQuery = (q: string) => /^[a-z]{1,5}-?\d{1,5}[a-z]?$/i.test(q.trim()) || /^\d{2,6}\.\w{1,6}$/.test(q.trim());
-/** A tag in its plain form: "X-31" and "x31" are one. */
+/** A filter that is one site ID: "2030.31". */
+const isSiteId = (q: string) => /^\d{2,6}\.\w{1,6}$/.test(q.trim());
+/** One equipment tag typed on its own ("x-31", "X31", "x 031", "P11B"), as
+ *  the pattern a row holds it by: any dash, space or zeros in front of the
+ *  number (or a file name's underscore or dot), and nothing joined on after it. X-31 is not X-310 or X-31A;
+ *  "X-31-DS-001" and "X-31_datasheet.pdf" are X-31's. A train letter may be
+ *  written with a dash ("p101a" is P-101A and P-101-A). Null for anything else. */
+const loneTag = (q: string): RegExp | null => {
+  const m = /^([a-z]{1,5})(?:[\s#-]{0,3}|[_.])0*(\d{1,5})([a-z]?)$/.exec(q.trim().toLowerCase());
+  return m ? new RegExp(`(^|[^a-z0-9])${m[1]}(?:[\\s#-]{0,3}|[_.])0*${m[2]}${m[3] ? `-?${m[3]}` : ""}(?![a-z0-9])`) : null;
+};
+/** A site ID in its plain form: "2030.31" and "203031" are one. */
 const tagKey = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "");
 /** Every tag-like word in a row's text, in its plain form. */
 const tagTokens = (hay: string) => new Set(hay.split(/[\s,;:"'()[\]{}/]+/).filter(Boolean).map(tagKey));
@@ -2370,15 +2380,23 @@ export default function LibraryExplorerPage() {
   const filteredDocs = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     if (!q) return readableDocs;
-    const tagQ = isTagQuery(q);
+    const siteId = isSiteId(q);
+    // A tag typed on its own finds that equipment only (lesson 33).
+    const only = loneTag(q);
+    // The app's one matcher (lesson 109): a tag is found however it's typed
+    // ("v4", "V-04", "v 4" are V-4, and V-4 is not V-41), every word typed
+    // must be found.
+    const found = listFilter(q);
+    const tagTyped = typedTags(q).length > 0;
     const qNorm = q.replace(/[^a-z0-9]+/g, "");
     return readableDocs.filter((docRecord) => {
       const f = docFinder.get(docRecord);
       if (!f) return false;
-      // An equipment tag ("x-31", "X31", "2030.31") finds that equipment
-      // only: X-31, not X-310 or X-31A.
-      if (tagQ) { f.tags ??= tagTokens(f.hay); return f.tags.has(tagKey(q)); }
-      if (f.hay.includes(q)) return true;
+      // A site ID ("2030.31") finds that equipment only, not 2030.310.
+      if (siteId) { f.tags ??= tagTokens(f.hay); return f.tags.has(tagKey(q)); }
+      if (only) return only.test(f.hay);
+      if (found(f.hay)) return true;
+      if (tagTyped) return false;
       // Identity-tolerant pass: "e22" should find "E-22" (and "203022" find
       // "2030.22") — compare token-by-token with punctuation squashed out of
       // both sides. Short queries only, so a sentence doesn't match
@@ -5003,7 +5021,16 @@ export default function LibraryExplorerPage() {
                     Showing the first <b>10,000</b> documents, newest first. This folder holds more: filter or open a subfolder to narrow it.
                   </div>
                 )}
-                {!loadingDocs && filteredDocs.length === 0 && filteredFolders.length === 0 ? (
+                {!loadingDocs && filteredDocs.length === 0 && filteredFolders.length === 0 && readableDocs.length > 0 && search.trim() ? (
+                  /* The filter found nothing: the folder is not empty, so it
+                     says so and offers the way back. */
+                  <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 sm:p-12 text-center" role="status">
+                    <p className="text-reading text-[var(--color-text)] max-w-full [overflow-wrap:anywhere]">No {noun.many} here match “{search.trim()}”.</p>
+                    <button type="button" onClick={() => setSearch("")} className={heroQuiet}>
+                      <X className="w-4 h-4" /> Clear filter
+                    </button>
+                  </div>
+                ) : !loadingDocs && filteredDocs.length === 0 && filteredFolders.length === 0 ? (
                   /* INTERACTIVE EMPTY STATE */
                   <div className="flex-1 flex flex-col items-center justify-center gap-3 p-12 text-center">
                     <p className="text-reading text-[var(--color-text)]">Nothing filed here yet. Drop files or a folder on this page to add them.</p>

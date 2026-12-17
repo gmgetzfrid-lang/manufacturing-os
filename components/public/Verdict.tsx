@@ -53,7 +53,7 @@ export function VerdictError({ title, error, hint, onRetry }: { title: string; e
       <h1 className="text-[34px] leading-[1.05] tracking-[-0.02em] font-bold mb-3">{title}</h1>
       <p className="text-reading opacity-90">{error}</p>
       {hint && <p className="text-body opacity-70 mt-4">{hint}</p>}
-      <button onClick={onRetry} className="mt-6 inline-flex items-center gap-2 h-11 px-4 rounded-lg bg-[var(--color-ink-fg)]/15 hover:bg-[var(--color-ink-fg)]/25 text-reading font-medium">
+      <button type="button" onClick={onRetry} className="mt-6 inline-flex items-center gap-2 h-11 px-4 rounded-lg bg-[var(--color-ink-fg)]/15 hover:bg-[var(--color-ink-fg)]/25 text-reading font-medium">
         <RefreshCw className="w-4 h-4" /> Try again
       </button>
     </div>
@@ -95,7 +95,7 @@ export function VerdictChecked({ at, onCheck }: { at: string; onCheck: () => voi
       <div className="mt-5 text-caption text-[var(--color-ink-fg)]/90">
         Checked {new Date(at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} by document control.
       </div>
-      <button onClick={onCheck} className="mt-3 inline-flex items-center gap-1.5 h-11 px-4 rounded-lg bg-[var(--color-ink-fg)]/15 hover:bg-[var(--color-ink-fg)]/25 text-[var(--color-ink-fg)] text-reading font-medium">
+      <button type="button" onClick={onCheck} className="mt-3 inline-flex items-center gap-1.5 h-11 px-4 rounded-lg bg-[var(--color-ink-fg)]/15 hover:bg-[var(--color-ink-fg)]/25 text-[var(--color-ink-fg)] text-reading font-medium">
         <RefreshCw className="w-4 h-4" /> Check again
       </button>
     </>

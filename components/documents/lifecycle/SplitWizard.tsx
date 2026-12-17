@@ -13,7 +13,7 @@
 // side effects (asset_tags, holds, project_documents, scope FKs,
 // audit, supersession links).
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { X, Split as SplitIcon, Plus, Trash2, ArrowRight, AlertTriangle, Loader2, Check, ChevronLeft } from "lucide-react";
 import { splitDocument, type SplitTargetSpec } from "@/lib/documentLifecycle";
 import type { DocumentRecord, AssetTag } from "@/types/schema";
@@ -66,6 +66,8 @@ export default function SplitWizard(props: SplitWizardProps) {
 
   // Step state
   const [step, setStep] = useState<1 | 2 | 3>(1);
+  // When Next was last pressed (a double-click on it must not confirm the split).
+  const nextAt = useRef(0);
 
   // Targets
   const [targets, setTargets] = useState<DraftTarget[]>([
@@ -219,7 +221,7 @@ export default function SplitWizard(props: SplitWizardProps) {
           {step < 3 ? (
             <button
               type="button"
-              onClick={() => setStep((s) => (s + 1) as 1 | 2 | 3)}
+              onClick={() => { nextAt.current = performance.now(); setStep((s) => (s + 1) as 1 | 2 | 3); }}
               disabled={step === 1 ? !step1Valid : false}
               className="inline-flex items-center gap-1.5 text-body font-medium bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] px-3 py-1.5 rounded disabled:opacity-40"
             >
@@ -228,7 +230,8 @@ export default function SplitWizard(props: SplitWizardProps) {
           ) : (
             <button
               type="button"
-              onClick={onSubmit}
+              // "Confirm Split" takes Next's place: the second click of a double-click on Next is not a confirm.
+              onClick={() => { if (performance.now() - nextAt.current < 600) return; void onSubmit(); }}
               disabled={submitting || !step3Valid}
               className="inline-flex items-center gap-1.5 text-body font-medium bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] px-3 py-1.5 rounded disabled:opacity-40"
             >

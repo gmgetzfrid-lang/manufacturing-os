@@ -13,10 +13,13 @@
 import React from "react";
 import { hasQuery, searchFilter } from "@/lib/fuzzySearch";
 
-export default function TypedPicks<T>({ typed, items, valueOf, textOf, labelOf, onPick, max = 4, lead = "Did you mean", className = "" }: {
+export default function TypedPicks<T>({ typed, items, listed, valueOf, textOf, labelOf, onPick, max = 4, lead = "Did you mean", className = "" }: {
   /** What's in the field now. */
   typed: string;
   items: readonly T[];
+  /** The choices the browser's own list really holds, when it's cut short
+   *  (the first 400 of a long registry). All of them when left out. */
+  listed?: readonly T[];
   /** What a pick puts in the field (also what the browser's own list offers). */
   valueOf: (x: T) => string;
   /** What a choice is found by (its value when left out): a work order's number, tag and job. */
@@ -33,9 +36,11 @@ export default function TypedPicks<T>({ typed, items, valueOf, textOf, labelOf, 
   if (!hasQuery(typed)) return null;
   // Already one of the choices: nothing to offer.
   if (items.some((x) => valueOf(x).trim().toLowerCase() === t)) return null;
+  const inList = listed ? new Set(listed) : null;
   const picks = searchFilter([...items], typed, textOf ?? valueOf)
-    // The browser's list already offers a choice that holds the typed text.
-    .filter((x) => !valueOf(x).toLowerCase().includes(t))
+    // The browser's list already offers a choice that holds the typed text
+    // (when that choice is in its list at all).
+    .filter((x) => (inList && !inList.has(x)) || !valueOf(x).toLowerCase().includes(t))
     .slice(0, max);
   if (!picks.length) return null;
   return (

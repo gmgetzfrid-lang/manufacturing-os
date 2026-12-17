@@ -9,6 +9,7 @@
 
 import React from "react";
 import type { GraphNode, GraphEdge, GraphNodeType, GraphEdgeType } from "@/lib/orgGraph";
+import { nameHolds } from "@/lib/findCore";
 import type { GraphSim } from "@/lib/graphSim";
 import { groupColorFor, type GraphSettings } from "@/lib/graphSettings";
 import { useTheme } from "@/components/providers/ThemeProvider";
@@ -242,7 +243,7 @@ export default function OrgGraph2D({
         const isNeighbour = neighbours.has(n.id);
         const isGold = highlightIds.has(n.id);
         const inPath = pathIds.has(n.id);
-        const matches = q.length >= 2 && n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(q);
+        const matches = q.length >= 2 && nameHolds(n.label, q);
 
         let dim = 1;
         if (spotId && !isSpot && !isNeighbour && !inPath) dim = 0.18;

@@ -115,6 +115,8 @@ export default function NewTicketPage() {
   }, []);
   // How many steps this visit moved forward (so Back can use the browser's own).
   const pushed = React.useRef(0);
+  // When Next was last pressed (a double-click on it must not send the request).
+  const nextAt = React.useRef(0);
   // Fields you've left: their problems show from then on (never while typing).
   const [touched, setTouched] = useState<Set<string>>(new Set());
   const touch = (k: string) => setTouched((p) => (p.has(k) ? p : new Set(p).add(k)));
@@ -594,7 +596,12 @@ export default function NewTicketPage() {
       </PageHero>
 
       <PageBody>
-        <form id="new-request" noValidate onSubmit={(e) => { if (!isLast) { e.preventDefault(); goNext(); return; } void handleSubmit(e); }}
+        <form id="new-request" noValidate onSubmit={(e) => {
+            if (!isLast) { e.preventDefault(); nextAt.current = performance.now(); goNext(); return; }
+            // "Send request" takes Next's place: the second click of a double-click on Next is not a send.
+            if (performance.now() - nextAt.current < 600) { e.preventDefault(); return; }
+            void handleSubmit(e);
+          }}
           className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]" aria-labelledby="req-step-title">
 
           {/* The document it came from, when it was sent here from the viewer. */}

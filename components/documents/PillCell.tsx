@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, X, Check, Pencil } from "lucide-react";
 import AssetTagChip from "@/components/assets/AssetTagChip";
+import { tagKey } from "@/lib/findCore";
 
 /** The cell's box: exactly two rows of pills (26px each, 4px apart, 1px
  *  above and below). More than that scrolls down inside the cell, so a row
@@ -116,7 +117,8 @@ export default function PillCell({
   };
 
   const q = highlight.trim().toLowerCase();
-  const plain = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  // The same tag however it's typed: "v4" lights V-4 and V-04.
+  const plain = tagKey;
   const isHit = (tag: string) => q.length > 0 && (plain(tag) === plain(q) || plain(tag.split(/[\s(]/)[0] ?? "") === plain(q) || (q.length >= 3 && !/\d/.test(q) && tag.toLowerCase().includes(q)));
   // A tag listed twice, with and without its site ID ("X-31 (2030.31)" and
   // "X-31"), shows once. What's saved stays as it is.

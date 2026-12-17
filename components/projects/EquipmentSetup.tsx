@@ -445,7 +445,7 @@ function EditRow({ m, data, busy, onSave, onCancel }: {
         </label>
       </div>
       {/* Typed by its number or name, or a tag past the drop list's first 400: the registry's own, one tap. */}
-      {!known && !busy && <TypedPicks typed={tag} items={data.registry} valueOf={(a) => a.tag.replace(/\s*\(.*$/, "")} textOf={(a) => `${a.tag} ${a.code ?? ""} ${a.description ?? ""}`} labelOf={equipmentLabel}
+      {!known && !busy && <TypedPicks typed={tag} items={data.registry} listed={data.registry.slice(0, 400)} valueOf={(a) => a.tag.replace(/\s*\(.*$/, "")} textOf={(a) => `${a.tag} ${a.code ?? ""} ${a.description ?? ""}`} labelOf={equipmentLabel}
         onPick={(a) => { setTag(a.tag.replace(/\s*\(.*$/, "")); if (a.unitCode) setUnit(a.unitCode); }} lead="In the registry:" />}
       <div className="flex flex-wrap items-center gap-2">
         <button type="submit" disabled={busy} className={btn}>{busy && <Loader2 className="w-4 h-4 animate-spin" />} Save</button>

@@ -22,7 +22,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { TAG_ENTITY_KINDS } from "@/lib/knowledgeEntityKinds";
 import type { ParamSpec } from "@/lib/orchestrator/protocol";
 import { tracePath, traceNeighbourhood, normalizeTag, type LineEdge } from "@/lib/pidTrace";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { pickEquipment } from "@/lib/equipmentIdentity";
 import { pastJobsForQuestion } from "@/lib/findingsAsk";
@@ -96,22 +96,25 @@ const findDocuments: ToolDef = {
     const q = String(args.query);
     const { excludedLibraryIds } = await import("@/lib/aiLibraries");
     const neverAi = [...(await excludedLibraryIds(supabaseAdmin, ctx.orgId))];
-    let docQ = supabaseAdmin
-      .from("documents")
-      .select("id, document_number, title, rev, status, library_id, updated_at")
-      .eq("org_id", ctx.orgId)
-      // PILLAR A. `ai_excluded` is the per-document carve-out a controller sets
-      // when a document must stay invisible to anything automated. It is
-      // honoured here explicitly because this code runs on the service-role
-      // key, where RLS would not stop us.
-      .eq("ai_excluded", false)
-      // A tag in the question is found however it's written ("v4" is V-4).
-      .or(orTyped(["document_number", "title"], q.replace(/[%*\\]/g, " ").trim()))
-      .neq("status", "Archived")
-      .order("updated_at", { ascending: false })
-      .limit(LIMIT);
-    if (neverAi.length) docQ = docQ.not("library_id", "in", `(${neverAi.join(",")})`);
-    const { data } = await docQ;
+    // A tag in the question is found however it's written ("v4" is V-4),
+    // in a read of its own so newer rows that only hold the letters can't
+    // fill the cap first (lib/orFilter readEach).
+    const data = (await readEach<Record<string, unknown> & { id: string }>(typedFilters(["document_number", "title"], q.replace(/[%*\\]/g, " ").trim()), (f) => {
+      const docQ = supabaseAdmin
+        .from("documents")
+        .select("id, document_number, title, rev, status, library_id, updated_at")
+        .eq("org_id", ctx.orgId)
+        // PILLAR A. `ai_excluded` is the per-document carve-out a controller sets
+        // when a document must stay invisible to anything automated. It is
+        // honoured here explicitly because this code runs on the service-role
+        // key, where RLS would not stop us.
+        .eq("ai_excluded", false)
+        .or(f)
+        .neq("status", "Archived")
+        .order("updated_at", { ascending: false })
+        .limit(LIMIT);
+      return neverAi.length ? docQ.not("library_id", "in", `(${neverAi.join(",")})`) : docQ;
+    })).slice(0, LIMIT);
     return {
       data: {
         matches: (data ?? []).map((d) => {

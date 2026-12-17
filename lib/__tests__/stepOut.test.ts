@@ -166,6 +166,20 @@ describe("step-out", () => {
     expect(stepOutWithDefaults(undefined, { group })).toMatchObject({ unit: "", drawingNo: "", estimator: "" });
   });
 
+  it("a box a person emptied on purpose stays empty, on screen and in print", () => {
+    const group = [{ wo: "900101", what: "Open and clean", equipment: "2010.04", tag: "V-4", equipmentName: "Stripper", category: "Vessel", notes: "", conditional: false, drafted: true, approved: true, extra: {} }] as ScopeWO[];
+    const known = { group, unit: "Crude Unit (20)", drawings: ["D-1004"], estimator: "A. Planner" };
+    const cleared = stepOutWithDefaults({ unit: "", drawingNo: " ", estimator: "", blank: ["unit", "drawingNo", "estimator"], steps: [] }, known);
+    expect(cleared).toMatchObject({ unit: "", drawingNo: "", estimator: "" });
+    // The others still fill themselves in.
+    expect(cleared.equipmentNo).toBe("V-4 (2010.04)");
+    expect(cleared.description).toBe("Open and clean");
+    // Typed again later: what was typed wins over the old "left empty" mark.
+    expect(stepOutWithDefaults({ unit: "Unit 100", blank: ["unit"], steps: [] }, known).unit).toBe("Unit 100");
+    // One emptied box doesn't empty the rest.
+    expect(stepOutWithDefaults({ unit: "", blank: ["unit"], steps: [] }, known)).toMatchObject({ unit: "", drawingNo: "D-1004", estimator: "A. Planner" });
+  });
+
   it("cuts a work order's words into what it asks for, and ticks what a step covers", () => {
     const items = scopePhrases("Open, clean, API 510 internal visual inspection; replace gaskets and torque flanges");
     expect(items).toEqual(["Open", "clean", "API 510 internal visual inspection", "replace gaskets", "torque flanges"]);
@@ -272,6 +286,24 @@ describe("step-out on paper", () => {
     expect(res.pages).toBe(2);
   });
 
+  it("an Equipment or description box emptied on purpose prints empty: the package's own words don't fill it in again", async () => {
+    const page = async (so: StepOut) => text(await PDFDocument.load((await assemblePackage(meta, [stepOutPart(so)])).pdf), 1);
+    const times = (hay: string, s: string) => hay.split(hex(s)).length - 1;
+    // Left blank and never touched: the package's equipment and words stand in.
+    // (The page's foot names the package's equipment too, whatever the step-out says.)
+    const plain = await page({ steps: [] });
+    const foot = times(plain, "V-9 Feed drum") - 1;
+    expect(foot).toBeGreaterThanOrEqual(0);
+    expect(plain).toContain(hex("Open and inspect"));
+    const cleared = await page({ equipmentNo: "", description: "", blank: ["equipmentNo", "description"], steps: [] });
+    expect(times(cleared, "V-9 Feed drum")).toBe(foot);
+    expect(cleared).not.toContain(hex("Open and inspect"));
+    // One emptied box doesn't empty the other.
+    const half = await page({ equipmentNo: "", blank: ["equipmentNo"], steps: [] });
+    expect(times(half, "V-9 Feed drum")).toBe(foot);
+    expect(half).toContain(hex("Open and inspect"));
+  });
+
   it("says each craft's hours and its man-hours under the totals, and never cuts the crew", async () => {
     const crewed: StepOut = { steps: [
       step("a", "pre", "Scaffold access", ["SCAFF", "SCAFF", "SCAFF"], 6),
@@ -295,6 +327,21 @@ describe("step-out on paper", () => {
       expect(p2, s).toContain(hex(s));
     }
     expect(await stepOutPages(meta, crewed)).toBe(1);
+    // A typed craft of two words breaks at its space, never inside a word ("1 CRANE O" / "P").
+    const two = text(await PDFDocument.load((await assemblePackage(meta, [stepOutPart({ steps: [step("y", "during", "Lift the bundle", ["CRANE OP"], 4)] })])).pdf), 1);
+    expect(two).toContain(hex("1 CRANE"));
+    expect(two).not.toContain(hex("1 CRANE O"));
+    // Two ways that take the same time, added up differently (1.1 + 2.2 and 3.3): no "up to" of the same figures.
+    const same: StepOut = { steps: [
+      { id: "q", phase: "during", task: "Reuse or swap?", crew: [], hours: null, kind: "decision", options: [{ id: "r", word: "Reuse" }, { id: "s", word: "Swap" }] },
+      { ...step("r1", "during", "Clean the old one", ["MECH"], 1.1), path: { decision: "q", option: "r" } },
+      { ...step("r2", "during", "Refit it", ["MECH"], 2.2), path: { decision: "q", option: "r" } },
+      { ...step("s1", "during", "Fit the new one", ["MECH"], 3.3), path: { decision: "q", option: "s" } },
+    ] };
+    // (The sums do differ, by rounding alone.)
+    expect(stepOutTotals(same).upTo).toBeGreaterThan(stepOutTotals(same).hours);
+    expect(stepOutTotals(same).upTo - stepOutTotals(same).hours).toBeLessThan(1e-9);
+    expect(text(await PDFDocument.load((await assemblePackage(meta, [stepOutPart(same)])).pdf), 1)).not.toContain(hex("up to"));
     // A craft typed in letters the print's font lacks still prints the page.
     const odd = await assemblePackage(meta, [stepOutPart({ steps: [step("z", "during", "Open it", ["溶接", "MECH", "LONGCRAFTNAM"], 4)] })]);
     expect(text(await PDFDocument.load(odd.pdf), 1)).toContain(hex("4 hrs · 4 man-hrs"));

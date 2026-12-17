@@ -49,6 +49,7 @@ import { ErrorNote } from "@/components/ui/ErrorNote";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { btnIcon, btnRow } from "@/components/admin/kit";
 import HelpTooltip from "@/components/ui/HelpTooltip";
+import { nameHolds } from "@/lib/findCore";
 
 // pdf.js only loads when someone actually opens a cited page.
 const CitedPageViewer = dynamic(() => import("@/components/knowledge/CitedPageViewer"), { ssr: false });
@@ -465,7 +466,6 @@ export default function KnowledgeLibraryPage() {
     uploaded: docs.filter((d) => !d.sourceDocumentId).length,
   };
   const shownDocs = (() => {
-    const squash = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "");
     const words = docQuery.toLowerCase().split(/\s+/).filter(Boolean);
     const list = docs.filter((d) => {
       if (docFilter === "ready" && (d.status !== "ready" || partlyRead(d))) return false;
@@ -474,9 +474,11 @@ export default function KnowledgeLibraryPage() {
       if (docFilter === "failed" && d.status !== "error") return false;
       if (docFilter === "uploaded" && d.sourceDocumentId) return false;
       if (!words.length) return true;
-      // "ep 5-2-3", "EP523" and "piping specs" all find their document.
+      // "ep 5-2-3", "EP523" and "piping specs" all find their document, and
+      // a tag's leading zeros don't count ("v4" finds V-04).
       const name = d.name.toLowerCase();
-      return words.every((w) => name.includes(w) || squash(name).includes(squash(w)));
+      // (A typed "&" or "-" on its own is no word to look for.)
+      return words.every((w) => name.includes(w) || !/[a-z0-9]/.test(w) || nameHolds(name, w));
     });
     const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     const rank = (d: typeof docs[number]) => (d.status === "error" ? 0 : partlyRead(d) ? 1 : d.status === "ready" ? 3 : 2);

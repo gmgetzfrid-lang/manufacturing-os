@@ -21,6 +21,7 @@ import { listEdgesFor, declareEdge, removeEdge, decideEdge } from "@/lib/estate/
 import { labelNodes, type NodeLabel } from "@/lib/estate/labels";
 import { nid, type EstateEdge } from "@/lib/estate/ids";
 import { sayError } from "@/components/projects/sayError";
+import { unitLink, forgetProjectUnits } from "@/lib/projectEquipment";
 
 export default function ProjectScopePanel({ orgId, projectId, projectName, canManage }: { orgId: string; projectId: string; projectName: string; canManage: boolean }) {
   const { uid, userEmail } = useRole();
@@ -54,6 +55,7 @@ export default function ProjectScopePanel({ orgId, projectId, projectName, canMa
     try {
       const u = units.find((x) => x.code === unitPick);
       await declareEdge({ orgId, a: node, b: nid.cbunit(unitPick), type: "project_scope", summary: `Project "${projectName}" covers ${u?.label ?? unitPick} (${unitPick}) - set by hand`, actor: me });
+      forgetProjectUnits(orgId, projectId);
       setUnitPick(""); await load(); setSaid(`Added ${u?.label ?? unitPick}.`);
     } catch (e) { setErr(sayError(e)); } finally { setBusy(false); }
   };
@@ -74,12 +76,13 @@ export default function ProjectScopePanel({ orgId, projectId, projectName, canMa
   };
   const drop = async (e: EstateEdge) => {
     setBusy(true);
-    try { if (e.origin === "human") await removeEdge(e.id); else await decideEdge(e.id, "dismissed", me); await load(); }
+    // (A unit taken off is kept as a "no": deleted, the work order list's unit would be read back in.)
+    try { if (e.origin === "human" && !unitLink(e)) await removeEdge(e.id); else await decideEdge(e.id, "dismissed", me); if (unitLink(e)) forgetProjectUnits(orgId, projectId); await load(); }
     catch (x) { setErr(sayError(x)); } finally { setBusy(false); }
   };
   const accept = async (e: EstateEdge) => {
     setBusy(true);
-    try { await decideEdge(e.id, "applied", me); await load(); } catch (x) { setErr(sayError(x)); } finally { setBusy(false); }
+    try { await decideEdge(e.id, "applied", me); if (unitLink(e)) forgetProjectUnits(orgId, projectId); await load(); } catch (x) { setErr(sayError(x)); } finally { setBusy(false); }
   };
 
   const L = (id: string) => labels.get(id) ?? { label: id };
@@ -103,8 +106,8 @@ export default function ProjectScopePanel({ orgId, projectId, projectName, canMa
                     <Icon id={e.b} />
                     {l.href ? <Link href={l.href} className="font-medium hover:underline">{l.label}</Link> : <span className="font-medium">{l.label}</span>}
                     {e.status === "pending" && <span className="text-caption text-[var(--state-held-text)]">proposed · {Math.round(e.confidence * 100)}%</span>}
-                    {canManage && e.status === "pending" && <button onClick={() => accept(e)} disabled={busy} className="text-body text-[var(--color-accent-text)] hover:underline">accept</button>}
-                    {canManage && <button onClick={() => drop(e)} disabled={busy} className="inline-flex items-center justify-center pointer-coarse:size-11 opacity-50 hover:opacity-100" title={e.origin === "human" ? "Remove" : "Dismiss"} aria-label={`${e.origin === "human" ? "Remove" : "Dismiss"} ${l.label}`}><X className="w-3 h-3" /></button>}
+                    {canManage && e.status === "pending" && <button type="button" onClick={() => accept(e)} disabled={busy} className="text-body text-[var(--color-accent-text)] hover:underline">accept</button>}
+                    {canManage && <button type="button" onClick={() => drop(e)} disabled={busy} className="inline-flex items-center justify-center pointer-coarse:size-11 opacity-50 hover:opacity-100" title={e.origin === "human" ? "Remove" : "Dismiss"} aria-label={`${e.origin === "human" ? "Remove" : "Dismiss"} ${l.label}`}><X className="w-3 h-3" /></button>}
                   </span>
                 );
               })}

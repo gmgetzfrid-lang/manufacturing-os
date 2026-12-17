@@ -39,3 +39,21 @@ export function orTyped(columns: string[], term: string): string {
   const tag = orTag(columns, term);
   return tag ? `${orIlike(columns, term)},${tag}` : orIlike(columns, term);
 }
+
+/** What a typed search asks the database when the read is capped, as
+ *  separate reads: the tag however it's written (when a tag was typed),
+ *  then the text as typed. */
+export const typedFilters = (columns: string[], term: string): Array<string | null> => [orTag(columns, term), orIlike(columns, term)];
+
+/** One read per filter, each with its own cap, joined into one list (the
+ *  first filter's rows first, a row once). A tag's rows and the rows that
+ *  only hold the letters typed ("Rev4" for "v4", E-101 to E-109 for "e-10")
+ *  must not share one capped read: the loose rows can fill it before the
+ *  tag's own rows are reached. `read` must build a new query each time it's
+ *  called. A read that fails gives no rows. */
+export async function readEach<T extends { id: unknown }>(filters: Array<string | null>, read: (filter: string) => PromiseLike<{ data: unknown }>): Promise<T[]> {
+  const lists = await Promise.all(filters.filter((f): f is string => !!f).map((f) => read(f)));
+  const out = new Map<string, T>();
+  for (const { data } of lists) for (const r of (Array.isArray(data) ? data : []) as T[]) if (!out.has(String(r.id))) out.set(String(r.id), r);
+  return [...out.values()];
+}

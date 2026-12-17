@@ -66,6 +66,12 @@ describe("what the step-out says about the drawings on file", () => {
     expect(say([pid, pid2], ["pid"]).rest).toContain("(1 not in the package yet)");
     expect(say([pid, pfd]).rest).toContain("2 linked documents have V-4 on them");
   });
+  it("a tied drawing outside its folder is never called missing equipment drawings", () => {
+    const tied = doc("t", "D-1004", "V-4 general arrangement", "f-vessels");
+    expect(say([tied]).lead).toBe("1 document on file for V-4 isn't in the package:");
+    expect(say([tied, pid]).lead).toBe("2 documents on file for V-4 aren't in the package:");
+    expect(say([tied], ["t"]).rest).toBe("The 1 document on file for V-4 is in the package.");
+  });
   it("drawings on file and not in the package: counted, named, offered", () => {
     const six = [ga, noz, pid, pid2, pfd, doc("ds", "D-1006", "V-4 datasheet", OWN)];
     const w = say(six);

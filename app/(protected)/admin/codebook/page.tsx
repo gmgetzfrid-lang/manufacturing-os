@@ -26,7 +26,7 @@ import { useEquipmentFilesSync } from "@/components/assets/useEquipmentFilesSync
 import { loadTree } from "@/lib/equipmentLibraryPush";
 import type { EquipmentTree } from "@/lib/equipmentLibrary";
 import { supabase } from "@/lib/supabase";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { pickRead, pickTerm } from "@/lib/docPick";
 import { pickBest } from "@/lib/fuzzySearch";
 import { PageShell } from "@/components/ui/PageShell";
@@ -59,9 +59,9 @@ const WRITER_ROLES = new Set(["Admin", "DocCtrl"]);
  *  file's name is found however it's typed ("v4" is V-4), as in every search. */
 async function readyFiles(orgId: string, typed: string): Promise<Array<{ id: string; name: string }>> {
   const term = pickTerm(typed);
-  const { data } = await supabase.from("knowledge_documents").select("id, name")
-    .eq("org_id", orgId).eq("status", "ready").or(orTyped(["name"], term)).limit(pickRead(8));
-  return pickBest((data ?? []) as Array<{ id: string; name: string }>, term, (d) => d.name, 8);
+  const rows = await readEach<{ id: string; name: string }>(typedFilters(["name"], term), (f) =>
+    supabase.from("knowledge_documents").select("id, name").eq("org_id", orgId).eq("status", "ready").or(f).limit(pickRead(8)));
+  return pickBest(rows, term, (d) => d.name, 8);
 }
 
 

@@ -14,6 +14,7 @@
 
 import React from "react";
 import type { GraphNode, GraphEdge, GraphNodeType, GraphEdgeType } from "@/lib/orgGraph";
+import { nameHolds } from "@/lib/findCore";
 import { GraphSim } from "@/lib/graphSim";
 import { groupColorFor, type GraphSettings } from "@/lib/graphSettings";
 import { EDGE_RGB, ACCENT, rgbOf, themeColor } from "@/components/graph/graphTheme";
@@ -1022,7 +1023,7 @@ export default function OrgGraph3D({
           const isSpot = spotId === n.id;
           const inPath = onPathSet.has(n.id);
           const isGold = gold.has(n.id);
-          const matches = q.length >= 2 && n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(q);
+          const matches = q.length >= 2 && nameHolds(n.label, q);
           const gi = pinnedNow ? inf?.get(n.id) : undefined;
           const isGap = gaps.has(n.id);
           // The view's subject reads first by size and ink, not by hue.
@@ -1261,7 +1262,7 @@ export default function OrgGraph3D({
             const d = camera.position.distanceTo(scratchV);
             scratchV.project(camera);
             if (scratchV.z > 1 || Math.abs(scratchV.x) > 1.05 || Math.abs(scratchV.y) > 1.05) continue;
-            const matches = q.length >= 2 && n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(q);
+            const matches = q.length >= 2 && nameHolds(n.label, q);
             let pri = ({ site: 60, area: 95, group: 75, project: 75, library: 55, category: 50, asset: 45, docgroup: 42, document: 20 } as Record<GlobeKind, number>)[kind] - d / 500;
             if (n.id === sel) pri += 1000;
             if (n.id === hoverId) pri += 900;
@@ -1341,7 +1342,7 @@ export default function OrgGraph3D({
         const labelRadius = 2600 / Math.max(0.15, st.labelThreshold);
         const want = new Set<string>();
         for (const n of ns) {
-          const matches = q.length >= 2 && n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(q);
+          const matches = q.length >= 2 && nameHolds(n.label, q);
           // Units, equipment and projects are the landmarks: named from
           // much further out, whatever their degree. Documents are named
           // up close or when they matter to the search.

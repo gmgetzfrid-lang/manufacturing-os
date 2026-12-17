@@ -10,7 +10,7 @@
 
 import { searchDocuments, searchAssets, searchTickets } from "@/lib/search";
 import { supabase } from "@/lib/supabase";
-import { orTyped } from "@/lib/orFilter";
+import { readEach, typedFilters } from "@/lib/orFilter";
 import { findUnits } from "@/lib/findEverywhere";
 import { tagKey } from "@/lib/findCore";
 import { onePerPiece, parseEquipmentLabel } from "@/lib/equipmentIdentity";
@@ -150,16 +150,18 @@ async function searchTransmittals(
   q: string,
   limit: number,
 ): Promise<Array<{ id: string; number: string; subject: string | null; recipient_name: string | null; status: string }>> {
-  const { data } = await supabase
-    .from("transmittals")
-    .select("id, number, subject, recipient_name, status")
-    .eq("org_id", orgId)
-    // Quoted for the database (a comma typed no longer breaks it); a tag in
-    // a subject is found however it's typed ("v4" is V-4).
-    .or(orTyped(["number", "subject", "recipient_name", "recipient_company"], typedTerm(q)))
-    .order("seq", { ascending: false })
-    .limit(limit);
-  return ((data || []) as Array<{ id: string; number: string; subject: string | null; recipient_name: string | null; status: string }>);
+  // Quoted for the database (a comma typed no longer breaks it); a tag in a
+  // subject is found however it's typed ("v4" is V-4), in a read of its own
+  // so newer rows that only hold the letters can't fill the cap first.
+  const data = await readEach<{ id: string; number: string; subject: string | null; recipient_name: string | null; status: string }>(
+    typedFilters(["number", "subject", "recipient_name", "recipient_company"], typedTerm(q)), (f) => supabase
+      .from("transmittals")
+      .select("id, number, subject, recipient_name, status")
+      .eq("org_id", orgId)
+      .or(f)
+      .order("seq", { ascending: false })
+      .limit(limit));
+  return data.slice(0, limit);
 }
 
 async function searchProjects(
@@ -167,14 +169,15 @@ async function searchProjects(
   q: string,
   limit: number,
 ): Promise<Array<{ id: string; name: string; description: string | null; status: string }>> {
-  const { data } = await supabase
-    .from("projects")
-    .select("id, name, description, status")
-    .eq("org_id", orgId)
-    .or(orTyped(["name", "description"], typedTerm(q)))
-    .order("last_activity_at", { ascending: false })
-    .limit(limit);
-  return ((data || []) as Array<{ id: string; name: string; description: string | null; status: string }>);
+  const data = await readEach<{ id: string; name: string; description: string | null; status: string }>(
+    typedFilters(["name", "description"], typedTerm(q)), (f) => supabase
+      .from("projects")
+      .select("id, name, description, status")
+      .eq("org_id", orgId)
+      .or(f)
+      .order("last_activity_at", { ascending: false })
+      .limit(limit));
+  return data.slice(0, limit);
 }
 
 async function searchNotes(
@@ -186,15 +189,15 @@ async function searchNotes(
   // so each result links to the surface that shows it. A note anchored to
   // nothing has no surface anymore (the standalone scratchpad is gone) — those
   // are skipped rather than linked to a dead end.
-  const { data } = await supabase
+  const data = (await readEach<Record<string, unknown> & { id: string }>(typedFilters(["body"], typedTerm(q)), (f) => supabase
     .from("notes")
     .select("id, body, created_by_name, document_id, project_id, asset_id, documents:document_id(library_id)")
     .eq("org_id", orgId)
-    .or(orTyped(["body"], typedTerm(q)))
+    .or(f)
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .limit(limit))).slice(0, limit);
   const out: Array<{ id: string; preview: string; created_by_name: string | null; href: string }> = [];
-  for (const r of (data || []) as Array<Record<string, unknown>>) {
+  for (const r of data) {
     const body = String(r.body ?? "");
     const preview = body.length > 80 ? body.slice(0, 77) + "…" : body;
     let href: string | null = null;

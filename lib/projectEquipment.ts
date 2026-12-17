@@ -234,10 +234,11 @@ export function projectUnitCodes(orgId: string, projectId: string): Promise<stri
 
 /** The project's links to units, oldest first, asked for by name (a busy
  *  project has hundreds of other links): the ones that stand, or every one
- *  (a link a person took off is kept as a "no"). */
+ *  a person has decided (a link taken off is kept as a "no"). A suggestion
+ *  still waiting for an answer is nobody's word yet. */
 async function unitLinkRows(orgId: string, projectId: string, standing: boolean): Promise<Array<{ b: string }>> {
   let q = supabase.from("estate_edges").select("b, status, created_at").eq("org_id", orgId).eq("type", "project_scope").eq("a", nid.proj(projectId)).like("b", "cbunit:%");
-  if (standing) q = q.eq("status", "applied");
+  q = standing ? q.eq("status", "applied") : q.in("status", ["applied", "dismissed"]);
   const { data, error } = await q.order("created_at", { ascending: true }).limit(50);
   if (error) throw new Error(error.message);
   return (data ?? []) as Array<{ b: string }>;
@@ -270,13 +271,20 @@ const actorOf = (a: { id: string | null; name: string | null }) => ({ userId: a.
  *  project's work order list (said as that until a person changes it). */
 export const FROM_LIST = "list";
 export const unitFromList = (e: EstateEdge) => e.evidence?.source === FROM_LIST;
+/** A project's link to a unit: taken off by its X in Documents › Scope, it
+ *  is kept as a "no" whoever set it. Deleted, nothing would say a person
+ *  had been here, and the work order list's unit would be read back in. */
+export const unitLink = (e: EstateEdge) => e.type === "project_scope" && e.b.startsWith("cbunit:");
+/** The project's unit links were changed somewhere else (Documents ›
+ *  Scope): the next step-out reads them again, not the minute-old answer. */
+export const forgetProjectUnits = (orgId: string, projectId: string) => forgetLoad(unitsKey(orgId, projectId));
 
-/** Take a unit link off. One a person set in Setup is deleted. One the app
- *  read from the work order list is kept as a "no", so it is never read
- *  back in. One drawn by hand in Documents › Scope stays where it is. */
+/** Take a unit link off. One set in Setup, or read from the work order
+ *  list, is kept as a "no": with no row left the list's unit would be read
+ *  back in on the next visit. (Picking the unit again turns it back on.)
+ *  One drawn by hand in Documents › Scope stays where it is. */
 async function takeOffUnit(input: { orgId: string; projectId: string; projectName: string; actor: { id: string | null; name: string | null } }, e: EstateEdge): Promise<void> {
-  if (e.evidence?.source === "setup") await removeEdge(e.id);
-  else if (unitFromList(e)) await dismissEdge({ orgId: input.orgId, a: e.a, b: e.b, type: "project_scope", summary: `Project "${input.projectName}" is not on this unit - taken off in Setup`, actor: actorOf(input.actor) });
+  if (e.evidence?.source === "setup" || unitFromList(e)) await dismissEdge({ orgId: input.orgId, a: e.a, b: e.b, type: "project_scope", summary: `Project "${input.projectName}" is not on this unit - taken off in Setup`, actor: actorOf(input.actor) });
 }
 
 /** Link a project to the units its work order list is on (lib/woClass

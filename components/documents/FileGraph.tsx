@@ -77,6 +77,9 @@ interface Props {
   upNode: FileGraphNode | null;
   sameBytes: Map<string, string[]>;
   lit: Map<string, FileGraphLight>;
+  /** Nodes in view that hold a match not in view: they stay bright, like the
+   *  way to a match, so a search never leaves the map with nothing to follow. */
+  litInside?: ReadonlySet<string>;
   /** Rank numbers to print on the best hits (1 = best). */
   ranks?: Map<string, number>;
   /** The result being looked at right now: drawn with the strongest ring. */
@@ -95,6 +98,11 @@ interface Props {
   /** Name every file, not only when zoomed in (a small folder's map, read
    *  beside its list): a name that would sit on another is still left out. */
   labelAll?: boolean;
+  /** Pixels at the top of the map that the page's own controls cover: the
+   *  view is framed below them, so no name runs under them. */
+  topInset?: number;
+  /** The same at the bottom (a page's how-to line). */
+  bottomInset?: number;
   className?: string;
 }
 
@@ -104,10 +112,22 @@ const VERDICT: Record<FileGraphLight["verdict"], string> = {
 };
 const isContainer = (k: FileNodeKind) => k !== "file" && k !== "extfile";
 
+/** Where the map puts these nodes. Shared, so a page can ask how big a view
+ *  would be before it opens more of the tree. */
+export function fileGraphLayout(visible: FileGraphNode[]): Map<string, Placed> {
+  const ids = new Set(visible.map((n) => n.id));
+  return balloonLayout(
+    // A container's name is drawn under it; a long one ("73 Vapor Recovery
+    // Unit") needs its neighbours further off or the names run together.
+    visible.map((n) => ({ id: n.id, parentId: n.parentId && ids.has(n.parentId) ? n.parentId : null, r: RADIUS[n.kind], labelPad: isContainer(n.kind) ? Math.max(16, Math.min(64, n.label.length * 2.6)) : 14 })),
+    { gap: 12 },
+  );
+}
+
 interface Camera { x: number; y: number; scale: number }
 
 const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
-  { visible, collapsed, upNode, sameBytes, lit, ranks, activeId = null, selectedId, onSelect, onDrill, onUp, onOpen, satellites = [], onSatellite, filedLinks = [], labelAll = false, className = "" }, ref,
+  { visible, collapsed, upNode, sameBytes, lit, litInside, ranks, activeId = null, selectedId, onSelect, onDrill, onUp, onOpen, satellites = [], onSatellite, filedLinks = [], labelAll = false, topInset = 0, bottomInset = 0, className = "" }, ref,
 ) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { images, hostRef } = useIconImages();
@@ -119,6 +139,8 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
 
   // Latest props for the render loop, synced in effects.
   const litRef = useRef(lit); useEffect(() => { litRef.current = lit; }, [lit]);
+  const insideRef = useRef(litInside); useEffect(() => { insideRef.current = litInside; }, [litInside]);
+  const insetRef = useRef({ top: topInset, bottom: bottomInset }); useEffect(() => { insetRef.current = { top: topInset, bottom: bottomInset }; }, [topInset, bottomInset]);
   const selRef = useRef(selectedId); useEffect(() => { selRef.current = selectedId; }, [selectedId]);
   const hoverRef = useRef(hoverId); useEffect(() => { hoverRef.current = hoverId; }, [hoverId]);
   const imagesRef = useRef(images); useEffect(() => { imagesRef.current = images; }, [images]);
@@ -136,12 +158,7 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
   const visibleRef = useRef(visible); useEffect(() => { visibleRef.current = visible; }, [visible]);
 
   // Target layout; current positions ease toward it.
-  const target = useMemo(() => balloonLayout(
-    // A container's name is drawn under it; a long one ("56 LPG Recovery
-    // Unit") needs its neighbours further off or the names run together.
-    visible.map((n) => ({ id: n.id, parentId: n.parentId && byId.has(n.parentId) ? n.parentId : null, r: RADIUS[n.kind], labelPad: isContainer(n.kind) ? Math.max(16, Math.min(64, n.label.length * 2.6)) : 14 })),
-    { gap: 12 },
-  ), [visible, byId]);
+  const target = useMemo(() => fileGraphLayout(visible), [visible]);
   /** Where the "up" node sits: above the whole layout, over the root. */
   const upPos = useMemo<Placed | null>(() => {
     if (!upNode || !target.size) return null;
@@ -168,10 +185,17 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
     }
     if (up) b.minY = Math.min(b.minY, up.y - 50);
     screenHalf = Math.min(screenHalf, canvas.clientWidth * 0.22);
-    const w = Math.max(80, canvas.clientWidth - 2 * screenHalf), h = Math.max(80, canvas.clientHeight - (screenHalf ? 36 : 0));
+    // The page's own controls cover a strip at the top and at the bottom:
+    // frame the view between them.
+    const top = Math.min(insetRef.current.top, canvas.clientHeight / 3), bottom = Math.min(insetRef.current.bottom, canvas.clientHeight / 4);
+    const w = Math.max(80, canvas.clientWidth - 2 * screenHalf), h = Math.max(80, canvas.clientHeight - (screenHalf ? 36 : 0) - top - bottom);
     const scale = Math.min(2.5, Math.max(0.08, Math.min(w / (b.maxX - b.minX), h / (b.maxY - b.minY))));
-    camTarget.current = { scale, x: -((b.minX + b.maxX) / 2) * scale, y: -((b.minY + b.maxY) / 2) * scale };
+    camTarget.current = { scale, x: -((b.minX + b.maxX) / 2) * scale, y: -((b.minY + b.maxY) / 2) * scale + (top - bottom) / 2 };
   }
+  // A strip changed (the path above the map wrapped to a second line): frame again.
+  useEffect(() => {
+    if (fitted.current && targetRef.current.size && !selRef.current) fitTo(targetRef.current, upPosRef.current);
+  }, [topInset, bottomInset]);
   useEffect(() => {
     targetRef.current = target;
     const pos = posRef.current;
@@ -279,11 +303,10 @@ const FileGraph = React.forwardRef<FileGraphHandle, Props>(function FileGraph(
       const placed: Array<[number, number, number, number]> = [];
       const litPath = new Set<string>();
       if (searching) {
-        for (const id of litNow.keys()) {
-          let p = byId.get(id)?.parentId ?? null;
-          const seen = new Set<string>();
-          while (p && !seen.has(p)) { seen.add(p); litPath.add(p); p = byId.get(p)?.parentId ?? null; }
-        }
+        const climb = (from: string | null) => { let p = from; const seen = new Set<string>(); while (p && !seen.has(p)) { seen.add(p); litPath.add(p); p = byId.get(p)?.parentId ?? null; } };
+        for (const id of litNow.keys()) climb(byId.get(id)?.parentId ?? null);
+        // What holds a match too deep to show is on the way to it.
+        for (const id of insideRef.current ?? []) if (byId.has(id)) climb(id);
       }
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

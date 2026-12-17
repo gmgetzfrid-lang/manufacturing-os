@@ -42,12 +42,19 @@ export const assetWords = (a: PackageAsset) => `${a.tag}${a.description ? ` ${a.
  *  it is filed under the equipment, any other is a sheet it's tagged on
  *  (lib/stepOutDrawings onFileSplit). */
 export async function assetDocs(orgId: string, assetId: string): Promise<{ docs: FindDoc[]; ownFolder: string | null }> {
-  const [tagged, tree] = await Promise.all([equipDocs(orgId, assetId), loadTree(orgId).catch(() => null)]);
+  // Current documents only: a superseded or void sheet is never offered to a package.
+  const current = (ds: FindDoc[]) => ds.filter((d) => d.status !== "Superseded" && d.status !== "Void");
+  // The folder map is a read like the others: when it fails the folder's documents can't be counted, so that is said too.
+  // (loadTree gives null, without throwing, when the workspace keeps no tree.)
+  const [all, tree] = await Promise.all([equipDocs(orgId, assetId), loadTree(orgId)]);
+  const tagged = current(all);
   const folder = tree?.assets?.[assetId] ?? null;
   if (!folder) return { docs: tagged, ownFolder: null };
-  const { data } = await supabase.from("documents").select("id").eq("collection_id", folder).neq("status", "Archived").limit(200);
-  const more = ((data ?? []) as Array<{ id: string }>).map((r) => r.id).filter((id) => !tagged.some((d) => d.id === id));
-  return { docs: more.length ? [...tagged, ...(await docsByIds(more))] : tagged, ownFolder: folder };
+  // A read that fails is said (the caller shows it), never passed off as "nothing on file".
+  const { data, error } = await supabase.from("documents").select("id").eq("collection_id", folder).neq("status", "Archived").limit(200);
+  if (error) throw new Error(error.message);
+  const more = ((data ?? []) as Array<{ id: string }>).map((r) => r.id).filter((id) => !all.some((d) => d.id === id));
+  return { docs: more.length ? [...tagged, ...current(await docsByIds(more, true))] : tagged, ownFolder: folder };
 }
 
 // ── The workspace's place for equipment files ───────────────────────────

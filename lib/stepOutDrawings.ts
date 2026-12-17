@@ -63,8 +63,10 @@ export function drawingsOnFile<T extends OnFileDoc>(o: { tag: string; docs: T[];
   const goes = `They go in the library under ${tag} and in this package.`;
   if (!docs.length) return { lead: `No drawings on file for ${tag} yet.`, rest: `Add them now. ${goes}`, missing, more: "Add drawings" };
   const { own, linked } = onFileSplit(docs, o.ownFolder);
-  if (own && !own.length) {
-    // Only sheets it's tagged on: said as that, never as its own drawings.
+  if (own && !own.length && linked.every((d) => sheetKind(d))) {
+    // Only P&IDs or PFDs it's tagged on: said as that, never as its own
+    // drawings. A tied document that isn't one of those may well be its
+    // drawing (filed in another folder), so nothing is claimed about it.
     const kinds = new Set(linked.map(sheetKind));
     const kind = kinds.size === 1 ? [...kinds][0] : null;
     const one = linked.length === 1;

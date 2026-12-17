@@ -158,7 +158,9 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const { logoUrl } = useOrgBranding();
 
   const loadPkgs = useCallback(() => {
-    loadPackages(orgId, projectId).then(setPkgs, () => setPkgs({ packages: {} }));
+    // A re-read that fails keeps the last good copy: an empty one would close
+    // an open package, and a step-out being written with it.
+    loadPackages(orgId, projectId).then(setPkgs, () => setPkgs((p) => p ?? { packages: {} }));
   }, [orgId, projectId]);
   const load = useCallback(() => {
     const s = loadScope(projectId).then(setScope, () => setScope(null));

@@ -32,7 +32,7 @@ import type { DocumentStatus, TicketStatus } from "@/types/schema";
 import { normalizeTag, type Asset } from "@/lib/assets";
 import { parseEquipmentLabel } from "@/lib/equipmentIdentity";
 import { expandQueryToTsquery } from "@/lib/searchSynonyms";
-import { orTag, orTyped } from "@/lib/orFilter";
+import { orTag, readEach, typedFilters } from "@/lib/orFilter";
 import { listFilter, tagPattern } from "@/lib/fuzzySearch";
 import { tagKey } from "@/lib/findCore";
 
@@ -223,25 +223,26 @@ export async function searchDocuments(params: DocumentSearchParams): Promise<Doc
   // tag was typed: the text index reads "V-4" as other words than "v4", so
   // a number or title that says V-4 was only found when typed with its dash
   // and nothing else matched. Here a tag is found however it's typed
-  // (lib/orFilter orTyped), and V-4 is not V-41 (listFilter below).
+  // (lib/orFilter typedFilters), and V-4 is not V-41 (listFilter below).
   const typedTag = trimmed ? tagPattern(trimmed) !== null : false;
   if ((rows.length === 0 || (typedTag && rows.length < limit)) && trimmed) {
     const safe = trimmed.replace(/[%*\\]/g, " ").replace(/\s+/g, " ").trim();
     if (safe) {
-      let q2 = supabase.from("documents").select("*").eq("org_id", orgId).limit(typedTag ? Math.max(limit, 100) : limit);
-      if (libraryId) q2 = q2.eq("library_id", libraryId);
-      if (collectionId) q2 = q2.eq("collection_id", collectionId);
-      if (plantId) q2 = q2.eq("plant_id", plantId);
-      if (unitId) q2 = q2.eq("unit_id", unitId);
-      if (systemId) q2 = q2.eq("system_id", systemId);
-      if (projectDocIds) q2 = q2.in("id", projectDocIds);
-      if (status) { if (Array.isArray(status)) q2 = q2.in("status", status); else q2 = q2.eq("status", status); }
-      if (notStatus) q2 = q2.or(`status.is.null,status.neq.${notStatus}`);
-      q2 = q2
-        .or(orTyped(["document_number", "title", "name"], safe))
-        .order("updated_at", { ascending: false, nullsFirst: false });
-      const { data: d2 } = await q2;
-      if (d2 && d2.length > 0) {
+      // The tag's rows and the text-as-typed rows are read apart, each with
+      // its own cap (lib/orFilter readEach).
+      const d2 = await readEach<DocumentRow>(typedFilters(["document_number", "title", "name"], safe), (f) => {
+        let q2 = supabase.from("documents").select("*").eq("org_id", orgId).limit(typedTag ? Math.max(limit, 100) : limit);
+        if (libraryId) q2 = q2.eq("library_id", libraryId);
+        if (collectionId) q2 = q2.eq("collection_id", collectionId);
+        if (plantId) q2 = q2.eq("plant_id", plantId);
+        if (unitId) q2 = q2.eq("unit_id", unitId);
+        if (systemId) q2 = q2.eq("system_id", systemId);
+        if (projectDocIds) q2 = q2.in("id", projectDocIds);
+        if (status) { if (Array.isArray(status)) q2 = q2.in("status", status); else q2 = q2.eq("status", status); }
+        if (notStatus) q2 = q2.or(`status.is.null,status.neq.${notStatus}`);
+        return q2.or(f).order("updated_at", { ascending: false, nullsFirst: false });
+      });
+      if (d2.length > 0) {
         const have = new Set(rows.map((r) => r.id));
         const found = listFilter(safe);
         const says = (r: DocumentRow) => found(`${r.document_number ?? ""} ${r.title ?? ""} ${r.name ?? ""}`);

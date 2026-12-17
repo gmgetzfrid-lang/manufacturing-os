@@ -40,7 +40,7 @@ export default function FormSheet({ open, onClose, title, subtitle, icon, size =
       {/* One column that can shrink: a wide child wraps or scrolls inside
           itself, it never pushes the dialog's side out. */}
       <ModalBody className="grid grid-cols-[minmax(0,1fr)] gap-3"><div ref={body} className="contents"><InSheet>{children}</InSheet></div></ModalBody>
-      <ModalFooter><Button variant="secondary" onClick={onClose}>Done</Button></ModalFooter>
+      <ModalFooter><Button type="button" variant="secondary" onClick={onClose}>Done</Button></ModalFooter>
     </Modal>
   );
 }

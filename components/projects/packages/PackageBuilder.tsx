@@ -183,6 +183,10 @@ export default function PackageBuilder({
   const [onFile, setOnFile] = useState<FindDoc[] | null>(null);
   // Its own folder in Equipment Files (null: the workspace keeps none for it).
   const [ownFolder, setOwnFolder] = useState<string | null>(null);
+  // The read of its equipment or its documents failed: said, with a way to
+  // try again, never passed off as "nothing on file".
+  const [onFileFailed, setOnFileFailed] = useState(false);
+  const [lookAgain, setLookAgain] = useState(0);
   const [suggestOff, setSuggestOff] = useState(false);
   // Files offered for filing to the equipment for good ("auto": it has nothing on file).
   const [offer, setOffer] = useState<{ ids: string[]; auto: boolean } | null>(null);
@@ -363,7 +367,7 @@ export default function PackageBuilder({
 
   // What the app already knows about the package's equipment.
   const loadOnFile = useCallback(async (a: PackageAsset) => {
-    try { const f = await assetDocs(orgId, a.id); setOwnFolder(f.ownFolder); setOnFile(f.docs); } catch { setOnFile([]); }
+    try { const f = await assetDocs(orgId, a.id); setOwnFolder(f.ownFolder); setOnFile(f.docs); setOnFileFailed(false); } catch { setOnFile([]); setOnFileFailed(true); }
   }, [orgId]);
   // Keyed on the work orders, not the list's array (a new one every time
   // the list draws, which looked the equipment up again and again).
@@ -372,9 +376,9 @@ export default function PackageBuilder({
   groupNow.current = group;
   useEffect(() => {
     let on = true;
-    void findPackageAsset(orgId, groupNow.current).then((a) => { if (!on) return; setAsset(a); if (a) void loadOnFile(a); }, () => { if (on) setAsset(null); });
+    void findPackageAsset(orgId, groupNow.current).then((a) => { if (!on) return; setAsset(a); if (a) void loadOnFile(a); else setOnFileFailed(false); }, () => { if (on) { setAsset(null); setOnFileFailed(true); } });
     return () => { on = false; };
-  }, [orgId, groupKey, loadOnFile]);
+  }, [orgId, groupKey, loadOnFile, lookAgain]);
   // The unit the work is on, as the app already knows it (the work orders'
   // equipment numbers, else the project's one unit, else the registry): the
   // step-out starts with it, on screen and in print alike.
@@ -506,7 +510,7 @@ export default function PackageBuilder({
   // offered: putting them in the library is what was asked there.
   const offerFiling = (ids: string[], asked = false) => {
     if (!ids.length || !asset || !canManage) return;
-    const none = !!onFile && onFile.length === 0;
+    const none = !!onFile && onFile.length === 0 && !onFileFailed;
     if (none || asked) setOffer((o) => ({ ids: [...new Set([...(o?.ids ?? []), ...ids])], auto: none }));
   };
   // A copy in a page's place: a form's signed copy, a drawing's marked-up
@@ -1185,7 +1189,7 @@ export default function PackageBuilder({
           onAdd={(ids) => { setAdding(null); void change("Adding forms", (p) => ({ ...p, items: [...p.items, ...kit.forms.filter((f) => ids.includes(f.id)).map((f) => kitItem(f))] })); }} />
       )}
       {adding === "app" && (
-        <AddFromApp orgId={orgId} asset={asset} assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile}
+        <AddFromApp orgId={orgId} asset={asset} failed={onFileFailed} assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile}
           inPkg={inPkgDocs} onAdd={addFromApp} onDone={() => setAdding(null)} />
       )}
 
@@ -1226,11 +1230,13 @@ export default function PackageBuilder({
               unit: soUnit, estimator: myName,
               // The package's first drawing, as the print names it. With none in the package yet, the one
               // drawing on file for the equipment: its drawing until someone says otherwise.
-              drawing: drawingNames[0] ?? (canManage && !filed ? (() => { const d = oneDrawing(onFile, ownFolder); return d ? drawingNo(d) : undefined; })() : undefined),
+              drawing: drawingNames[0] ?? (canManage && !filed && !onFileFailed ? (() => { const d = oneDrawing(onFile, ownFolder); return d ? drawingNo(d) : undefined; })() : undefined),
+              drawingInPackage: !!drawingNames[0],
               drawingChoices: [...drawingNames, ...(onFile ?? []).map(drawingNo)].filter(Boolean),
             }}
             drawingsHelp={canManage && !filed ? (
-              <StepOutDrawings orgId={orgId} asset={asset} assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile} ownFolder={ownFolder} inPkg={inPkgDocs}
+              <StepOutDrawings orgId={orgId} asset={asset} failed={onFileFailed} onRetry={() => { setOnFileFailed(false); setAsset(undefined); setOnFile(null); setLookAgain((n) => n + 1); }}
+                assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile} ownFolder={ownFolder} inPkg={inPkgDocs}
                 busy={busy} error={error} note={note} onAdd={addFromApp} onFiles={(fs) => void addFiles(fs)} onOpen={() => { setError(null); setNote(null); }} filing={filingPanel} />
             ) : null}
             coverPhoto={(() => { const p = kit.cover ? null : coverPhotos(items)[0]; return p?.path ? { path: p.path, title: p.title } : null; })()}

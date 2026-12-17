@@ -42,10 +42,14 @@ function bad(msg: string, status = 400) {
 
 /** The ways the index may hold a typed tag: as typed, with its dash (how
  *  tags read off a sheet are stored: "V4" is "V-4"), and with the number's
- *  leading zeros off ("V-04" is "V-4"). */
+ *  leading zeros off ("V-04" is "V-4") or on, the way a sheet may print
+ *  them ("V-4" is "V-04" and "V-004"). */
 function spellings(typed: string): string[] {
   const dashed = normalizeTag(typed);
-  return [...new Set([typed, dashed, dashed.replace(/^([A-Z]+-)0+(?=\d)/, "$1")])];
+  const bare = dashed.replace(/^([A-Z]+-)0+(?=\d)/, "$1");
+  const m = /^([A-Z]+-)(\d+)(.*)$/.exec(bare);
+  const padded = m ? [2, 3, 4].filter((n) => n > m[2].length).map((n) => `${m[1]}${m[2].padStart(n, "0")}${m[3]}`) : [];
+  return [...new Set([typed, dashed, bare, ...padded])];
 }
 
 export async function POST(req: NextRequest) {
@@ -127,11 +131,15 @@ export async function POST(req: NextRequest) {
   }> = [];
   if (missingHere.length > 0) {
     try {
+      // Another sheet may spell it its own way ("V-04"): each spelling asks
+      // for the tag it stands for.
+      const asked = new Map<string, string>();
+      for (const t of missingHere) for (const s of spellings(t)) if (!asked.has(s)) asked.set(s, t);
       const { data: elseRows } = await supabaseAdmin
         .from("knowledge_page_entities")
         .select("document_id, page, tag")
         .eq("library_id", doc.library_id as string)
-        .in("tag", missingHere)
+        .in("tag", [...asked.keys()])
         .limit(1000);
       const hits = (elseRows ?? []) as Array<{ document_id: string; page: number; tag: string }>;
       const hitDocIds = [...new Set(hits.map((r) => r.document_id))];
@@ -157,8 +165,9 @@ export async function POST(req: NextRequest) {
           const d = docsById.get(h.document_id);
           if (!d) continue;
           if (d.source_document_id && !readable.has(d.source_document_id as string)) continue;
-          const prev = best.get(h.tag);
-          if (!prev || score(h) < score(prev)) best.set(h.tag, h);
+          const tag = asked.get(h.tag) ?? h.tag;
+          const prev = best.get(tag);
+          if (!prev || score(h) < score(prev)) best.set(tag, h);
         }
         for (const [tag, hit] of best) {
           const d = docsById.get(hit.document_id)!;

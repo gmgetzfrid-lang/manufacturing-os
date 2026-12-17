@@ -71,6 +71,18 @@ export function tagKey(tag: string): string {
   return t.replace(/(^|[a-z])0+(?=\d)/g, "$1");
 }
 
+/** A map's Find: does a name hold what was typed, by its letters and digits
+ *  alone ("v4" is in "V-4 Stripper"), with a tag's leading zeros off on
+ *  both sides ("v4" is V-04, "e022" is E-22)? */
+export function nameHolds(name: string, typed: string): boolean {
+  const squash = (s: string) => (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const n = squash(name), t = squash(typed);
+  if (!t) return false;
+  if (n.includes(t)) return true;
+  // Zeros come off only for a tag (letters, then its number): "05" typed alone is not "5".
+  return /[a-z]\d/.test(t) && tagKey(n).includes(tagKey(t));
+}
+
 /** A short single token with letters and a number: typed as a tag. */
 export function isTagLike(q: string): boolean {
   const t = q.trim();

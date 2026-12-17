@@ -53,6 +53,7 @@ import { estateGlobe } from "@/lib/estate3d";
 import { gather, islandFor } from "@/lib/mapGather";
 import { motionPaused, reachLines, standardsFor, type ReachFacts } from "@/lib/siteShowcase";
 import { badgeText } from "@/lib/badge";
+import { nameHolds } from "@/lib/findCore";
 
 // three.js only downloads when 3D is switched on.
 const OrgGraph3D = React.lazy(() => import("@/components/graph/OrgGraph3D"));
@@ -252,6 +253,18 @@ function GraphPageInner() {
   // island with all its pieces, readable, as on Home: never a few specks.
   // As wide as the map is wide; letting go puts everything back.
   const mapWrap = React.useRef<HTMLDivElement>(null);
+  // The how-to line lies over the bottom of the map: how far up it reaches,
+  // so the Map view frames no name under it.
+  const [hintsOver, setHintsOver] = React.useState(0);
+  const hintsObs = React.useRef<ResizeObserver | null>(null);
+  const hintsRef = React.useCallback((el: HTMLDivElement | null) => {
+    hintsObs.current?.disconnect(); hintsObs.current = null;
+    if (!el || typeof ResizeObserver === "undefined") { setHintsOver(0); return; }
+    const read = () => setHintsOver(el.offsetHeight ? el.offsetHeight + 8 : 0);
+    read();
+    hintsObs.current = new ResizeObserver(read);
+    hintsObs.current.observe(el);
+  }, []);
   const [mapBox, setMapBox] = React.useState({ w: 0, h: 0 });
   React.useEffect(() => {
     const el = mapWrap.current;
@@ -292,7 +305,7 @@ function GraphPageInner() {
   const globeFound = React.useMemo(() => {
     if (!layered || query.length < 2) return null;
     const hits = new Set<string>();
-    for (const n of layered.nodes) if (n.label.toLowerCase().replace(/[^a-z0-9]+/g, "").includes(query)) hits.add(n.id);
+    for (const n of layered.nodes) if (nameHolds(n.label, query)) hits.add(n.id);
     return hits.size ? hits : null;
   }, [layered, query]);
 
@@ -704,7 +717,7 @@ function GraphPageInner() {
           <>
             {settings.mode === "map" ? (
               <EstateMap nodes={graph?.nodes ?? view.nodes} edges={graph?.edges ?? view.edges} folders={graph?.folders} query={query} selectedId={selected?.id ?? null}
-                highlightIds={highlightIds} flyTo={highlight} onSelect={handleSelect} onOpen={open} />
+                highlightIds={highlightIds} flyTo={highlight} onSelect={handleSelect} onOpen={open} bottomCover={hintsOver} />
             ) : settings.mode === "3d" ? (
               <Suspense fallback={
                 <div className={`absolute inset-0 flex items-center justify-center ${mode === "dark" ? "bg-[#0b1020]" : ""}`}>
@@ -933,7 +946,7 @@ function GraphPageInner() {
             )}
 
             {/* Hints + truncation */}
-            <div className="absolute bottom-2 inset-x-3 text-center space-y-1 pointer-events-none">
+            <div ref={hintsRef} className="absolute bottom-2 inset-x-3 text-center space-y-1 pointer-events-none">
               <div className="text-body text-[var(--color-text-muted)] max-md:hidden">
                 {settings.mode === "3d"
                   ? "Drag to turn it any way, even upside down. Shift-drag or right-drag to slide, scroll to dive in, double-click to open."

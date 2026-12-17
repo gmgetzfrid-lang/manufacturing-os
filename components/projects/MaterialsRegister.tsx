@@ -337,7 +337,8 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     const found = listFilter(query);
     return groups.map((g) => {
       const x = scopeByWo.get(g.key);
-      const headHay = [g.wo, x?.what, x?.tag, x?.equipmentName, x?.equipment].filter(Boolean).join(" ");
+      // The header reads "WO 3101": typed that way it is found too.
+      const headHay = [g.key && !g.key.startsWith("t:") ? `WO ${g.wo}` : g.wo, x?.what, x?.tag, x?.equipmentName, x?.equipment].filter(Boolean).join(" ");
       const headHit = !!query && found(headHay);
       const lines = g.lines.filter((r) => {
         if (filter === "late" && !delinquent(r, now)) return false;

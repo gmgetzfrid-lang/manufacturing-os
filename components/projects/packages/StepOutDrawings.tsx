@@ -21,10 +21,13 @@ import type { PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
 import { drawingsOnFile } from "@/lib/stepOutDrawings";
 
-export default function StepOutDrawings({ orgId, asset, assetMissing, onFile, ownFolder, inPkg, busy, error, note, onAdd, onFiles, onOpen, filing }: {
+export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMissing, onFile, ownFolder, inPkg, busy, error, note, onAdd, onFiles, onOpen, filing }: {
   orgId: string;
   /** The package's equipment in the registry (undefined while it loads). */
   asset: PackageAsset | null | undefined;
+  /** The read of the equipment or its documents failed: said, with a way to try again. */
+  failed?: boolean;
+  onRetry?: () => void;
   /** Its number or tag as the list has it, when the registry doesn't have it. */
   assetMissing: string | null;
   /** What's on file for it (null while it loads). */
@@ -45,27 +48,37 @@ export default function StepOutDrawings({ orgId, asset, assetMissing, onFile, ow
 }) {
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
-  const show = () => { onOpen?.(); setOpen(true); };
+  // What the builder was already saying when the step-out opened isn't
+  // this row's to repeat: only an error that followed something done here.
+  const [tried, setTried] = useState(false);
+  const show = () => { setTried(true); onOpen?.(); setOpen(true); };
 
-  const loading = asset === undefined || (!!asset && onFile === null);
-  const say = asset && onFile ? drawingsOnFile({ tag: asset.tag, docs: onFile, ownFolder, inPkg }) : null;
+  const loading = !failed && (asset === undefined || (!!asset && onFile === null));
+  const say = !failed && asset && onFile ? drawingsOnFile({ tag: asset.tag, docs: onFile, ownFolder, inPkg }) : null;
   const missing = say?.missing ?? [];
-  const addAll = async () => { setAdding(true); try { await onAdd(missing); } finally { setAdding(false); } };
+  const addAll = async () => { setTried(true); setAdding(true); try { await onAdd(missing); } finally { setAdding(false); } };
+  // The one add names what it puts in ("Add D-2001"): the words before it
+  // may be about adding the equipment's own drawings, which it doesn't do.
+  const addOne = missing.length === 1 && missing[0].number ? `Add ${missing[0].number}` : "Add it";
 
   return (
     <>
       <div className="rounded-lg bg-[var(--color-surface-2)] px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Library aria-hidden className="w-4 h-4 shrink-0 text-[var(--color-text-muted)]" />
         <p role="status" className="min-w-0 flex-1 basis-56 text-body text-[var(--color-text)]">
+          {/* In the sentence's own line: at 320 px an icon beside it was left on a line by itself. */}
+          <Library aria-hidden className="inline w-4 h-4 -mt-0.5 mr-2 text-[var(--color-text-muted)]" />
           {loading ? "Looking for its drawings…"
+            : failed ? "Couldn't read what's on file for this equipment. Try again, or find its drawings in the app and add them from this computer."
             : say ? <>{say.lead && <b>{say.lead} </b>}{say.rest}</>
             : assetMissing ? `${assetMissing} isn't in the equipment registry yet, so the app has no drawings on file for it. Find its drawings in the app, or add them from this computer.`
             : "This work is on a whole unit, so no one piece of equipment has drawings to offer. Find the unit's drawings in the app, or add them from this computer."}
         </p>
-        {!loading && missing.length > 0 && <Button variant="secondary" loading={adding} disabled={adding || !!busy} onClick={() => void addAll()}>{missing.length === 1 ? "Add it" : `Add all ${missing.length}`}</Button>}
-        {!loading && <Button variant={missing.length ? "ghost" : "secondary"} onClick={show}>{say?.more ?? "Add drawings"}</Button>}
+        {/* These name a document or a tag, as long as it is: they wrap, never push the row past the screen. */}
+        {!loading && missing.length > 0 && <Button variant="secondary" wrap className="max-w-full" loading={adding} disabled={adding || !!busy} onClick={() => void addAll()}>{missing.length === 1 ? addOne : `Add all ${missing.length}`}</Button>}
+        {failed && onRetry && <Button variant="secondary" wrap onClick={onRetry}>Try again</Button>}
+        {!loading && <Button variant={missing.length || failed ? "ghost" : "secondary"} wrap className="max-w-full" onClick={show}>{say?.more ?? "Add drawings"}</Button>}
         {/* An add from this row that failed says so here (the sheet says its own). */}
-        {error && !open && <ErrorNote compact title={error} next="" className="basis-full" />}
+        {error && tried && !open && <ErrorNote compact title={error} next="" className="basis-full" />}
       </div>
 
       <FormSheet open={open} onClose={() => setOpen(false)} icon={Library} size="lg"
@@ -74,7 +87,7 @@ export default function StepOutDrawings({ orgId, asset, assetMissing, onFile, ow
         {error && <ErrorNote title={error} />}
         {note && !busy && <p role="status" className="text-body text-[var(--color-text)]">{note}</p>}
         {filing}
-        <AddFromApp orgId={orgId} asset={asset} assetMissing={assetMissing} onFile={onFile} inPkg={inPkg} onAdd={onAdd} onDone={() => setOpen(false)} onFiles={onFiles} busy={busy} />
+        <AddFromApp orgId={orgId} asset={asset} failed={failed} assetMissing={assetMissing} onFile={onFile} inPkg={inPkg} onAdd={onAdd} onDone={() => setOpen(false)} onFiles={onFiles} busy={busy} />
       </FormSheet>
     </>
   );
