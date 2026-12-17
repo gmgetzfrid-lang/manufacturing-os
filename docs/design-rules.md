@@ -38,11 +38,13 @@ Our tokens live in `app/globals.css`. Type: 12 / 14 / 16 / 20 / 26 / 42 px (capt
 
 **F11. Attachments upload inside the box** with name, size and progress per file; no extra dialog. (Deh4XHEqzX_)
 
-**F12. Fill in what we already know.** The lookup field comes first, suggestions show under it, a pick fills the rest (still editable). Reuse earlier answers. (Del7XTgsuwI, De1Swx4hE8W)
+**F12. Fill in what we already know.** The lookup field comes first, suggestions show under it, a pick fills the rest (still editable). Reuse earlier answers. (Del7XTgsuwI, De1Swx4hE8W) That covers what the app knows without being asked: the project's unit, the equipment and its documents, the package's drawing, the person signed in. Each goes in as a proposal that can be changed, one line says what was filled in (S8), and a proposal is saved only when the person saves. Where the form needs something that is missing, it says so at that field and lets it be added there. (owner, Dec 17, 2026; lesson 110)
 
 **F13. Code entry:** one box per digit, focus on the first, moves on by itself, paste fills all, Backspace steps back, `one-time-code`. `app/share` CodeBoxes is the model. (DeefFnvTwrm)
 
 **F14. Consent, acknowledgement and sign-off boxes are never ticked in advance.** The confirm button stays off until the person ticks. "Keep me signed in" is a clear choice on a full-size row and starts off on shared PCs. Check: no `defaultChecked` or `useState(true)` on an acknowledgement. (C5Ih77VOcm2, DdxddtWBsl_, Ddg450QpmE2)
+
+**F15. A form is never inside a form, and every button in a form says its type.** A small adder inside a form (a craft, a tag, a chip) is a plain wrapper with a `type="button"` button and its own Enter key. A form inside a form sends the whole page away in Chrome and Safari (the address loses its tab and the person lands at the start); a button with no type sends the form. Check: `lib/__tests__/noFormInForm.test.ts`. (owner, Dec 17, 2026; lesson 112)
 
 ## 2. Errors and checking input
 
@@ -238,6 +240,8 @@ Nothing on the map piles into anything: every piece on a ring gets the same slic
 
 **N13. A meter leads with the answer.** For anything that can fill up, the big figure is the room left ("6.1 GB left"), then what is used of what, then the bar, then one sentence on what happens at the end. Something with no limit says so ("No size limit") and its bar and sentence are about cost; it never carries a percent or a "left". Every meter on a screen is built in the same order. A limit, a percent or a bar shows only from a reading; an old reading carries its date. (owner, Dec 15, 2026; lesson 107)
 
+**N14. Hours and man-hours are never one number.** Hours are time on the clock; man-hours are people times hours. Where one shows, the other shows beside it, each with its name ("13 hrs · 37 man-hrs"; column heads "Hours" and "Man-hours"): a step, a phase, a total, a craft, on screen and in print. (owner, Dec 17, 2026; lesson 111)
+
 ## 10. Lists, search and navigation
 
 **L1. A filtered list says "N of M" with a one-tap Clear.** In document control a hidden filter makes a drawing look missing. (Dd8tUtdhVYZ)
@@ -265,6 +269,8 @@ Nothing on the map piles into anything: every piece on a ring gets the same slic
 **L11. Trees:** a fixed indent per level, a chevron that turns (the icon doesn't swap), full keyboard (arrows, Home, End, type-ahead), one Tab stop, `role="tree"`. Big branches load in place with skeleton rows. (DejRN2Oh3p0)
 
 **L12. Every drag has a way to do it without dragging** ("Move to…"). While dragging: the source dimmed, a ghost with the name, an insertion line, the result shown after the drop. (DejRN2Oh3p0)
+
+**L13. Every search box uses the one matcher.** A tag is found however it is typed: v4, v 4 and V-04 all find V-4, and none of them finds V-41 or "REV 4". No screen filters with its own `includes`; lists call `listFilter`, pickers `pickBest`, database searches `orTyped` (`lib/fuzzySearch.ts`, `lib/orFilter.ts`). Check: type a tag without its dash into each kind of box. (owner, Dec 17, 2026; lesson 109)
 
 ## 11. Loading, empty and saving
 

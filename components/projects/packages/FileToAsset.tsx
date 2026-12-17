@@ -44,8 +44,10 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
   // No Equipment Files library yet: filed to a library picked for now.
   const [forNow, setForNow] = useState(false);
   const [where, setWhere] = useState<string | null>(null);
-  const [pick, setPick] = useState<Record<string, { on: boolean; number: string }>>(() =>
-    Object.fromEntries(items.map((it) => [it.id, { on: it.kind === "file" || it.mime === "application/pdf", number: numberFromName(it.title) }])));
+  // What's asked of each file; one added while this is open starts the same
+  // way (it used to come in unticked, its name as its number).
+  const [picked, setPick] = useState<Record<string, { on: boolean; number: string }>>({});
+  const pick: typeof picked = Object.fromEntries(items.map((it) => [it.id, picked[it.id] ?? { on: it.kind === "file" || it.mime === "application/pdf", number: numberFromName(it.title) }]));
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [taken, setTaken] = useState<Record<string, { id: string; libraryId: string; currentVersionId: string | null; rev: string | null }>>({});

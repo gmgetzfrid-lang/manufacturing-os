@@ -29,6 +29,7 @@ import FormSheet from "@/components/ui/FormSheet";
 import { SpendBar } from "@/components/projects/cost/Answer";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
 import { useNarrow } from "@/components/requests/RequestBits";
+import { listFilter } from "@/lib/fuzzySearch";
 
 /** Whole dollars unless there are cents ("$0", "$8,000", "$1,250.50"). */
 function fmtMoney(n: number, cur = "USD"): string {
@@ -70,9 +71,10 @@ export default function BudgetTable({ orgId, projectId, accounts, numbers, entri
   const closedCount = accounts.filter((a) => a.status === "closed").length;
   const openStatus = openStatusOf(accounts);
   const rows = useMemo(() => {
-    const needle = q.trim().toLowerCase();
+    // A line named for its equipment is found however the tag is typed (lib/fuzzySearch listFilter).
+    const found = listFilter(q);
     return accounts
-      .filter((a) => (showClosed || a.status !== "closed") && (!needle || `${a.code ?? ""} ${a.name} ${a.costType ?? ""} ${partyName.get(a.partyId ?? "") ?? ""}`.toLowerCase().includes(needle)))
+      .filter((a) => (showClosed || a.status !== "closed") && found(`${a.code ?? ""} ${a.name} ${a.costType ?? ""} ${partyName.get(a.partyId ?? "") ?? ""}`))
       .map((a) => ({ account: a, committed: numbers.get(a.id)?.committed ?? 0, spent: numbers.get(a.id)?.spent ?? 0 }));
   }, [accounts, numbers, q, showClosed, partyName]);
   const groups = useMemo(() => groupLines(rows, groupBy, (r) =>

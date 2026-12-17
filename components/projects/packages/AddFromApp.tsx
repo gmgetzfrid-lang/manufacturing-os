@@ -6,19 +6,20 @@
 // search, the same one Documents and the top bar use: equipment by tag or
 // number, document numbers and titles, tags read off drawings and words
 // inside the pages, each saying why it matched. Files from the computer
-// are dropped anywhere on the package.
+// are dropped anywhere on the package; in a sheet over the step-out (no
+// package under the pointer to drop on) it has its own drop zone.
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { Loader2, Search, Wrench } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import DropZone from "@/components/ui/DropZone";
+import { useInSheet } from "@/components/ui/InSheet";
 import { field as fieldCls } from "@/components/admin/kit";
 import { useFind } from "@/components/find/useFind";
 import { assetWords, type PackageAsset } from "@/lib/equipmentFiles";
-import { equipLabel, type FindDoc } from "@/lib/findEverywhere";
+import { docName, equipLabel, type FindDoc } from "@/lib/findEverywhere";
 
-const docName = (d: FindDoc) => [d.number, d.title && d.title !== d.number ? d.title : ""].filter(Boolean).join(" ") || d.name || "Document";
-
-export default function AddFromApp({ orgId, asset, assetMissing, onFile, inPkg, onAdd, onDone }: {
+export default function AddFromApp({ orgId, asset, assetMissing, onFile, inPkg, onAdd, onDone, onFiles, busy }: {
   orgId: string;
   /** The package's equipment in the registry (undefined while it loads). */
   asset: PackageAsset | null | undefined;
@@ -29,7 +30,14 @@ export default function AddFromApp({ orgId, asset, assetMissing, onFile, inPkg, 
   inPkg: Set<string>;
   onAdd: (docs: FindDoc[]) => Promise<void>;
   onDone: () => void;
+  /** Files from the computer, taken here (where there's no package under
+   *  the pointer to drop them on), and the words while they go in. */
+  onFiles?: (files: File[]) => void;
+  busy?: string | null;
 }) {
+  // In a sheet: the sheet has the frame and its own Done.
+  const inSheet = useInSheet();
+  const qId = useId();
   const [q, setQ] = useState("");
   const [adding, setAdding] = useState<string | null>(null);
   // Opened under the package's list: brought into view.
@@ -68,7 +76,7 @@ export default function AddFromApp({ orgId, asset, assetMissing, onFile, inPkg, 
   };
 
   return (
-    <section ref={box} aria-label="Add from the app" className="rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-3">
+    <section ref={box} aria-label="Add from the app" className={inSheet ? "grid gap-4" : "rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-3"}>
       {/* What's on file for the package's equipment, up front. */}
       <div className="grid gap-1.5">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -80,7 +88,7 @@ export default function AddFromApp({ orgId, asset, assetMissing, onFile, inPkg, 
         </div>
         {asset === null && <p className="text-body text-[var(--color-text-muted)]">{assetMissing ? `${assetMissing} isn't in the equipment registry, so nothing is on file for it. Search below; an admin can add it to the registry.` : "This work is on a whole unit, not one piece of equipment. Search below."}</p>}
         {asset && onFile === null && <p role="status" className="text-body text-[var(--color-text-muted)] inline-flex items-center gap-1.5"><Loader2 aria-hidden className="w-4 h-4 animate-spin" />Looking for its drawings…</p>}
-        {asset && onFile && !onFile.length && <p className="text-body text-[var(--color-text-muted)]">Nothing is on file for {asset.tag} yet. Drop its drawings on the package and the app offers to file them to {asset.tag} for good.</p>}
+        {asset && onFile && !onFile.length && <p className="text-body text-[var(--color-text-muted)]">Nothing is on file for {asset.tag} yet. {onFiles ? "Add its drawings below" : "Drop its drawings on the package"} and the app offers to file them to {asset.tag} for good.</p>}
         {asset && onFile && onFile.length > 0 && (
           <ul className="max-h-64 overflow-y-auto custom-scrollbar">{onFile.map((d) => <Row key={d.id} d={d} sub={why(d)} />)}</ul>
         )}
@@ -88,10 +96,10 @@ export default function AddFromApp({ orgId, asset, assetMissing, onFile, inPkg, 
 
       {/* The app's own search. */}
       <div className="grid gap-1.5">
-        <label htmlFor="afa-q" className="text-body font-semibold text-[var(--color-text)]">Search everything</label>
+        <label htmlFor={qId} className="text-body font-semibold text-[var(--color-text)]">Search everything</label>
         <div className="relative">
           <Search aria-hidden className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--color-text-muted)] pointer-events-none" />
-          <input id="afa-q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="A tag, a document number, words on a drawing" className={`${fieldCls} pl-9`} autoComplete="off" />
+          <input id={qId} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="A tag, a document number, words on a drawing" className={`${fieldCls} pl-9`} autoComplete="off" />
         </div>
         {searching && (
           <>
@@ -118,10 +126,20 @@ export default function AddFromApp({ orgId, asset, assetMissing, onFile, inPkg, 
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="ghost" onClick={onDone}>Done</Button>
-        <span className="text-caption text-[var(--color-text-muted)]">Files on your computer: drop them anywhere on the package.</span>
-      </div>
+      {onFiles ? (
+        <div className="grid gap-1.5">
+          <span className="text-body font-semibold text-[var(--color-text)]">Not in the app yet</span>
+          <DropZone variant="compact" multiple accept="application/pdf,image/jpeg,image/png" kinds="PDF, JPEG or PNG"
+            what={asset ? `${asset.tag}'s drawings` : "drawings"} chooseLabel="Choose files" busy={busy ?? false} onFiles={onFiles}
+            hint={asset ? `PDF, JPEG or PNG. They go in this package, and the app offers to file them to ${asset.tag} in the library.` : "PDF, JPEG or PNG. They go in this package."} />
+          {!inSheet && <Button variant="ghost" className="justify-self-start" onClick={onDone}>Done</Button>}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          {!inSheet && <Button variant="ghost" onClick={onDone}>Done</Button>}
+          <span className="text-caption text-[var(--color-text-muted)]">Files on your computer: drop them anywhere on the package.</span>
+        </div>
+      )}
     </section>
   );
 }

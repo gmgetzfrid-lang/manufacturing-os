@@ -14,6 +14,7 @@ import type { ChatThread } from "@/lib/chatClient";
 import { SCOPE_META, relativeTime } from "./shared";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import { listFilter } from "@/lib/fuzzySearch";
 
 export interface RailProps {
   threads: ChatThread[];
@@ -42,13 +43,11 @@ export default function ThreadRail(p: RailProps) {
   const [settledOpen, setSettledOpen] = useState(false);
 
   const filtered = useMemo(() => {
-    const needle = q.trim().toLowerCase();
+    // A question that names equipment ("V-4 ...") is found by "v4".
+    const found = listFilter(q);
     return p.threads.filter((t) => {
       if (mine && p.uid && t.createdBy !== p.uid) return false;
-      if (!needle) return true;
-      return t.title.toLowerCase().includes(needle)
-        || (t.createdByName ?? "").toLowerCase().includes(needle)
-        || (p.libraryNames.get(t.libraryId ?? "") ?? "").toLowerCase().includes(needle);
+      return found(`${t.title} ${t.createdByName ?? ""} ${p.libraryNames.get(t.libraryId ?? "") ?? ""}`);
     });
   }, [p.threads, q, mine, p.uid, p.libraryNames]);
 

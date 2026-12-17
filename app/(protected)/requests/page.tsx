@@ -43,6 +43,7 @@ import { useRouter } from 'next/navigation';
 import { bandInput, bandInputIcon, bandSelect, bandSeg, bandSegItem, plural } from '@/components/admin/band';
 import { isPastDue, isNearingDue } from '@/lib/notifications';
 import { StatusTag, stageLabel, stageTone, waitingOn, fmtDay, fmtWhen, relTime, lastChange, useNarrow } from '@/components/requests/RequestBits';
+import { listFilter } from '@/lib/fuzzySearch';
 import {
   isActionRequired as ticketNeedsAction,
   isManagementRole,
@@ -341,19 +342,12 @@ export default function RequestPortal() {
   // --------------------------------------------------------------------
   const filteredTickets = useMemo(() => {
     const currentUid = uid || '';
+    const found = listFilter(filters.search || '');
 
     return tickets.filter(ticket => {
       // Text Search
-      if (filters.search) {
-        const q = filters.search.toLowerCase();
-        const matches =
-          ticket.ticketId.toLowerCase().includes(q) ||
-          ticket.title.toLowerCase().includes(q) ||
-          (ticket.requesterName || '').toLowerCase().includes(q) ||
-          (ticket.assignedDrafterName || '').toLowerCase().includes(q) ||
-          (ticket.unit || '').toLowerCase().includes(q);
-        if (!matches) return false;
-      }
+      // A title names equipment ("Update P&ID for V-4"): "v4" finds it.
+      if (!found(`${ticket.ticketId} ${ticket.title} ${ticket.requesterName || ''} ${ticket.assignedDrafterName || ''} ${ticket.unit || ''}`)) return false;
 
       // Filters. A narrow status hides everything else, except that "Show
       // Closed" lets closed rows ride alongside the selected status.

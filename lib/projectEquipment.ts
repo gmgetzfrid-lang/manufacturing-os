@@ -16,11 +16,12 @@
 import { supabase } from "@/lib/supabase";
 import type { Milestone } from "@/types/schema";
 import { fetchAllRows } from "@/lib/fetchAllRows";
+import { forgetLoad, sharedLoad } from "@/lib/warmLoads";
 import { workOrderGroupsOf } from "@/lib/workOrderGroups";
 import { woOf } from "@/lib/workOrderCrew";
 import { loadCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
-import { classifyWorkOrder, EQUIP_UNIT, EQUIP_TYPE, type WoClass } from "@/lib/woClass";
-import { listEdgesFor, declareEdge, removeEdge } from "@/lib/estate/client";
+import { classifyWorkOrder, listUnits, EQUIP_UNIT, EQUIP_TYPE, type WoClass } from "@/lib/woClass";
+import { listEdgesFor, declareEdge, dismissEdge, removeEdge } from "@/lib/estate/client";
 import { nid, type EstateEdge } from "@/lib/estate/ids";
 import { createAsset, updateAsset } from "@/lib/assets";
 import { EQUIP_ID, EQUIP_NONE, EQUIP_TAG, leadTag, tagsIn, tagKey, registryTagKey, type Equipment } from "@/lib/findings";
@@ -219,6 +220,29 @@ export interface ProjectEquipmentData {
   edges: EstateEdge[];
 }
 
+/** The project's own scope links that stand (Setup, or Documents › Scope). */
+const scopeLinks = (edges: EstateEdge[], projectId: string) => edges.filter((e) => e.type === "project_scope" && e.status === "applied" && e.a === nid.proj(projectId));
+/** The units those links put the project on, in the order linked. */
+const unitCodesOf = (scope: EstateEdge[]) => [...new Set(scope.filter((e) => e.b.startsWith("cbunit:")).sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""))).map((e) => e.b.slice("cbunit:".length)))];
+
+const unitsKey = (orgId: string, projectId: string) => `project-units:${orgId}:${projectId}`;
+/** The units one project is on, alone (no registry read): what a package's
+ *  step-out asks for. One read serves a minute; setting a unit forgets it. */
+export function projectUnitCodes(orgId: string, projectId: string): Promise<string[]> {
+  return sharedLoad(unitsKey(orgId, projectId), async () => [...new Set((await unitLinkRows(orgId, projectId, true)).map((r) => r.b.slice("cbunit:".length)))], { maxAgeMs: 60_000 });
+}
+
+/** The project's links to units, oldest first, asked for by name (a busy
+ *  project has hundreds of other links): the ones that stand, or every one
+ *  (a link a person took off is kept as a "no"). */
+async function unitLinkRows(orgId: string, projectId: string, standing: boolean): Promise<Array<{ b: string }>> {
+  let q = supabase.from("estate_edges").select("b, status, created_at").eq("org_id", orgId).eq("type", "project_scope").eq("a", nid.proj(projectId)).like("b", "cbunit:%");
+  if (standing) q = q.eq("status", "applied");
+  const { data, error } = await q.order("created_at", { ascending: true }).limit(50);
+  if (error) throw new Error(error.message);
+  return (data ?? []) as Array<{ b: string }>;
+}
+
 export async function loadProjectEquipment(orgId: string, projectId: string): Promise<ProjectEquipmentData> {
   const [book, assets, edges] = await Promise.all([
     loadCodebook(orgId),
@@ -227,9 +251,8 @@ export async function loadProjectEquipment(orgId: string, projectId: string): Pr
     listEdgesFor(orgId, [nid.proj(projectId)]).catch(() => [] as EstateEdge[]),
   ]);
   const units = book.units.map((u) => ({ code: u.code, label: u.label }));
-  const scope = edges.filter((e) => e.type === "project_scope" && e.status === "applied" && e.a === nid.proj(projectId));
-  const codes = [...new Set(scope.filter((e) => e.b.startsWith("cbunit:")).sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? ""))).map((e) => e.b.slice("cbunit:".length)))];
-  const projectUnits = codes.map((code) => units.find((u) => u.code === code) ?? { code, label: `Unit ${code}` });
+  const scope = scopeLinks(edges, projectId);
+  const projectUnits = unitCodesOf(scope).map((code) => units.find((u) => u.code === code) ?? { code, label: `Unit ${code}` });
   return {
     units,
     registry: assets.rows.map((a) => ({ id: a.id, tag: a.tag, unitCode: a.unit_code, code: a.code, description: a.description })),
@@ -243,9 +266,53 @@ export async function loadProjectEquipment(orgId: string, projectId: string): Pr
 export const unitName = (u: UnitChoice | null | undefined) => (u ? `${u.label} (${u.code})` : "");
 const actorOf = (a: { id: string | null; name: string | null }) => ({ userId: a.id, name: a.name });
 
+/** Where a unit link came from: set by a person in Setup, or read from the
+ *  project's work order list (said as that until a person changes it). */
+export const FROM_LIST = "list";
+export const unitFromList = (e: EstateEdge) => e.evidence?.source === FROM_LIST;
+
+/** Take a unit link off. One a person set in Setup is deleted. One the app
+ *  read from the work order list is kept as a "no", so it is never read
+ *  back in. One drawn by hand in Documents › Scope stays where it is. */
+async function takeOffUnit(input: { orgId: string; projectId: string; projectName: string; actor: { id: string | null; name: string | null } }, e: EstateEdge): Promise<void> {
+  if (e.evidence?.source === "setup") await removeEdge(e.id);
+  else if (unitFromList(e)) await dismissEdge({ orgId: input.orgId, a: e.a, b: e.b, type: "project_scope", summary: `Project "${input.projectName}" is not on this unit - taken off in Setup`, actor: actorOf(input.actor) });
+}
+
+/** Link a project to the units its work order list is on (lib/woClass
+ *  listUnits), when nothing says its unit yet (Dec 17: a project made from
+ *  a work order list knew every equipment number and still had to be told
+ *  it was in the crude unit). Never once a person has said anything about
+ *  its units: a link that stands, or one taken off. Returns what it linked. */
+export async function linkUnitsFromList(input: {
+  orgId: string; projectId: string; projectName: string;
+  items: Array<{ equipment?: string | null; tag?: string | null }>;
+  actor: { id: string | null; name: string | null };
+}): Promise<UnitChoice[]> {
+  if (!input.items.length) return [];
+  const book = await loadCodebook(input.orgId);
+  const codes = listUnits(input.items, book);
+  if (!codes.length) return [];
+  // Any unit link, standing or turned down: a person has been here.
+  if ((await unitLinkRows(input.orgId, input.projectId, false)).length) return [];
+  const linked: UnitChoice[] = [];
+  for (const code of codes) {
+    const unit = { code, label: book.units.find((u) => u.code === code)?.label ?? `Unit ${code}` };
+    await declareEdge({
+      orgId: input.orgId, a: nid.proj(input.projectId), b: nid.cbunit(code), type: "project_scope",
+      summary: `Project "${input.projectName}" is on ${unitName(unit)} - read from its work order list`,
+      evidence: { source: FROM_LIST }, actor: actorOf(input.actor),
+    });
+    linked.push(unit);
+  }
+  forgetLoad(unitsKey(input.orgId, input.projectId));
+  return linked;
+}
+
 /** Put the project on a unit too (a scope link to it), or take it off one
  *  (only a link set here; one drawn by hand in Documents › Scope stays). */
 export async function setProjectUnitOn(input: { orgId: string; projectId: string; projectName: string; unit: UnitChoice; on: boolean; before: EstateEdge[]; actor: { id: string | null; name: string | null } }): Promise<void> {
+  forgetLoad(unitsKey(input.orgId, input.projectId));
   const node = nid.cbunit(input.unit.code);
   if (input.on) {
     if (input.before.some((e) => e.b === node && e.status === "applied")) return;
@@ -256,12 +323,13 @@ export async function setProjectUnitOn(input: { orgId: string; projectId: string
     });
     return;
   }
-  for (const e of input.before) if (e.b === node && e.evidence?.source === "setup") await removeEdge(e.id);
+  for (const e of input.before) if (e.b === node) await takeOffUnit(input, e);
 }
 
 /** Set the project's unit: one scope link to it (the one set here before
  *  is taken off). */
 export async function setProjectUnit(input: { orgId: string; projectId: string; projectName: string; unit: UnitChoice; before: EstateEdge[]; actor: { id: string | null; name: string | null } }): Promise<void> {
+  forgetLoad(unitsKey(input.orgId, input.projectId));
   // Linked already (by hand in Documents › Scope, or here): left as it is,
   // so a link someone drew is never taken over and later removed.
   const had = input.before.some((e) => e.b === nid.cbunit(input.unit.code) && e.status === "applied");
@@ -271,7 +339,7 @@ export async function setProjectUnit(input: { orgId: string; projectId: string; 
     evidence: { source: "setup" }, actor: actorOf(input.actor),
   });
   for (const e of input.before) {
-    if (e.b.startsWith("cbunit:") && e.b !== nid.cbunit(input.unit.code) && e.evidence?.source === "setup") await removeEdge(e.id);
+    if (e.b.startsWith("cbunit:") && e.b !== nid.cbunit(input.unit.code)) await takeOffUnit(input, e);
   }
 }
 

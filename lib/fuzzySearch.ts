@@ -158,3 +158,100 @@ export function searchFilter<T>(items: T[], query: string, textOf: (x: T) => str
   const m = searchMatcher(query);
   return items.map((x, i) => ({ x, i, s: m(textOf(x)) })).filter((y) => y.s > 0).sort((a, b) => b.s - a.s || a.i - b.i).map((y) => y.x);
 }
+
+/** For a short pick list fed by a wider read: the rows that hold what was
+ *  typed, best match first, cut to the number shown. The rows listFilter
+ *  keeps lead (V-4 before V-41). After them come rows that only hold the
+ *  text as typed: a number typed in part ("p-1" on the way to P-101,
+ *  "dr-00" on the way to DR-0012) still lists while it's being typed, as a
+ *  plain "contains" always did. Ties keep the order they came in. */
+export function pickBest<T>(rows: T[], query: string, textOf: (x: T) => string, limit: number): T[] {
+  if (!hasQuery(query)) return rows.slice(0, limit);
+  const found = listFilter(query), score = searchMatcher(query), plain = norm(query).trim();
+  return rows.map((x, i) => { const t = textOf(x); return { x, i, s: found(t) ? 1 + score(t) : norm(t).includes(plain) ? 0 : -1 }; })
+    .filter((y) => y.s >= 0).sort((a, b) => b.s - a.s || a.i - b.i)
+    .slice(0, limit).map((y) => y.x);
+}
+
+/** The tags in what was typed, squashed: "v 04 datasheet" -> ["v4"]. */
+export const typedTags = (query: string): string[] =>
+  termsOf(query).flatMap((t) => (t.kind === "tag" ? [t.tag] : []));
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** For a search the database runs: a "contains" there only finds text as
+ *  it's written, so "v4" misses a title that says "V-4". This is the typed
+ *  text as a pattern (Postgres "~*", case ignored) in which each tag is
+ *  found however it's written: "v4" finds V-4, V 4, V#4, V-04 and V4, and
+ *  not V-41 or "Rev 4". Null when no tag was typed (a plain "contains"
+ *  already finds everything). Used through lib/orFilter orTyped. */
+export function tagPattern(query: string): string | null {
+  const typed = norm(query).trim().replace(/\s+/g, " ");
+  const hits = [...typed.matchAll(/(^|[^a-z0-9])([a-z]{1,5})[\s#-]{0,3}(\d+)/g)];
+  if (!hits.length) return null;
+  // Typed words between the tags: as they stand, any run of spaces between them.
+  const plain = (s: string) => escapeRe(s).replace(/ /g, "[[:space:]]+");
+  let out = "", at = 0;
+  for (const m of hits) {
+    const from = (m.index ?? 0) + m[1].length;
+    // The tag starts a word ("v4" is not the end of "Rev 4").
+    out += (from === 0 ? "(^|[^a-z0-9])" : plain(typed.slice(at, from))) + `${m[2]}[-#[:space:]]{0,3}0*${zeros(m[3])}`;
+    at = (m.index ?? 0) + m[0].length;
+  }
+  // ...and its number ends there (V-4 is not V-41) unless more was typed after it.
+  return out + (at === typed.length ? "($|[^0-9])" : plain(typed.slice(at)));
+}
+
+/** A filter for a list that stays in its own order (a register, a table):
+ *  does a row's text hold what was typed? Every word typed must be found.
+ *  A tag is found however it's typed: "v4", "v 4" and "V-04" are V-4, and
+ *  V-4 is not V-41 (as in every other search here). Anything else is found
+ *  as it stands, anywhere in the text (so part of a work order number or of
+ *  a word still finds it), or as the same word or number written another
+ *  way ("debutanizer" is De-Butanizer, "2010.4" is 2010.04). Words are not
+ *  guessed at (no typos): a filter that keeps the rows a ranked search
+ *  would put last only adds noise. Nothing typed keeps every row. */
+export function listFilter(query: string): (text: string) => boolean {
+  const q = norm(query).trim();
+  if (!q) return () => true;
+  // A tag typed with a space ("v 4", "psv 823", and so "v 4 tunnel") is one thing to find.
+  const typed = q.split(/\s+/);
+  const tokens: string[] = [];
+  for (let i = 0; i < typed.length; i++) {
+    const pair = /^[a-z]+$/.test(typed[i]) && /^\d/.test(typed[i + 1] ?? "") ? `${typed[i]} ${typed[i + 1]}` : "";
+    const ts = pair ? termsOf(pair) : [];
+    if (ts.length === 1 && ts[0].kind === "tag") { tokens.push(pair); i++; } else tokens.push(typed[i]);
+  }
+  const wants = tokens.map((w) => {
+    const ts = termsOf(w);
+    const tag = ts.length === 1 && ts[0].kind === "tag" ? ts[0] : null;
+    // A word and a number typed with a space ("tower 310", "rf 300") read
+    // as a tag too, and may not be one: each half is also looked for on its
+    // own. Never for one letter ("v 4" is V-4 and nothing else).
+    const apart = tag && /\s/.test(w) && tag.letters.length >= 2 ? tag : null;
+    // As typed, but not the start of a longer number ("v-4" inside "V-41").
+    // A number typed with its zeros ("dr-00", "pid-01") is a padded number
+    // being typed as it's written: that one may go on ("DR-0012").
+    const padded = /(^|\D)0\d*\D*$/.test(w);
+    return { w, ts, tag, apart, asTyped: tag ? new RegExp(`${escapeRe(w)}${padded ? "" : "(?!\\d)"}`) : null };
+  });
+  return (text) => {
+    const hay = norm(text);
+    let ix: SearchIndex | null = null;
+    const index = () => (ix ??= searchIndex(hay));
+    // The number as a whole one, or the start of a long one (a WO number typed in part).
+    const numbered = (n: string) => index().nums.includes(n) || (n.length >= 3 && index().nums.some((x) => x.startsWith(n)));
+    return wants.every(({ w, ts, tag, apart, asTyped }) => {
+      if (tag) {
+        if (asTyped!.test(hay) || termScore(tag, index()) > 0) return true;
+        if (!apart) return false;
+        // Three letters or more is a word ("tower", "mech"): found as it
+        // always was, anywhere. Two ("rf", "pv") could be a tag's letters,
+        // so they must stand as their own word beside the number.
+        return apart.letters.length >= 3 ? w.split(/\s+/).every((p) => hay.includes(p)) : index().words.includes(apart.letters) && numbered(apart.num);
+      }
+      if (hay.includes(w)) return true;
+      return ts.length > 0 && ts.every((t) => (t.kind === "word" ? index().words.includes(t.s) : termScore(t, index()) > 0));
+    });
+  };
+}

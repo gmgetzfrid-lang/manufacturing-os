@@ -114,6 +114,17 @@ describe("the count and the marks agree", () => {
   it("keeps the page's own letters inside the mark", () => {
     expect(markOccurrences("Pump P-101 runs", "p 101")).toBe(`Pump ${FIND_MARK("P-101")} runs`);
   });
+  it("a tag typed without its dash finds it on the page, and only it", () => {
+    const line = "V-4 feeds V-41; see REV 4 of the V 04 datasheet (PV-4 closed).";
+    for (const term of ["v4", "V-4", "v 4", "V-04"]) {
+      const n = countHits(normalizeText(line), normalizeText(term));
+      expect(n, term).toBe(2);                                    // V-4 and V 04; not V-41, REV 4 or PV-4
+      expect(marks(markOccurrences(line, term)), term).toBe(n);
+    }
+    expect(markOccurrences("Open V-4 now", "v4")).toBe(`Open ${FIND_MARK("V-4")} now`);
+    expect(markOccurrences("Open V-41 now", "v4")).toBeNull();
+    expect(markOccurrences("Issued REV 4", "v4")).toBeNull();
+  });
   it("a term that is only punctuation marks nothing", () => {
     expect(markOccurrences("a - b", "--")).toBeNull();
   });

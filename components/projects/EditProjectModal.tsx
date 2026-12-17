@@ -10,6 +10,7 @@
 import React, { useEffect, useState } from "react";
 import { X, Loader2, Pencil, Lock, Globe, Plus, Target, FileText, Search, CircleAlert } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { pickDocuments, pickTerm } from "@/lib/docPick";
 import { updateProjectMeta } from "@/lib/projects";
 import type { Project, ProjectVisibility } from "@/types/schema";
 import TimeZoneSelect from "@/components/projects/TimeZoneSelect";
@@ -101,18 +102,11 @@ export default function EditProjectModal({ project, actorUserId, actorEmail, act
 
   // Summary of Work search: org documents by number or title.
   useEffect(() => {
-    const q = sowQuery.trim().replace(/[,().\\%]/g, " ").replace(/\s+/g, " ").trim();
-    if (q.length < 2) { setSowResults([]); return; }
-    const t = setTimeout(async () => {
-      const { data } = await supabase.from("documents").select("id, document_number, title, name")
-        .eq("org_id", project.orgId)
-        .or(`document_number.ilike.%${q}%,title.ilike.%${q}%,name.ilike.%${q}%`)
-        .limit(8);
-      setSowResults((((data ?? []) as Array<Record<string, unknown>>)).map((d) => ({
-        id: String(d.id), label: String(d.document_number || d.title || d.name || "Document"),
-      })));
-    }, 250);
-    return () => clearTimeout(t);
+    if (pickTerm(sowQuery).length < 2) { setSowResults([]); return; }
+    let live = true;
+    // The shared pick: a tag however it's typed ("v4" is V-4).
+    const t = setTimeout(() => { void pickDocuments(project.orgId, sowQuery).then((found) => { if (live) setSowResults(found); }); }, 250);
+    return () => { live = false; clearTimeout(t); };
   }, [sowQuery, project.orgId]);
 
   // Escape closes, like the X (not mid-save).

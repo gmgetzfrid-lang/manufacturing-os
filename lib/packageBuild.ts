@@ -48,6 +48,9 @@ export interface BuildDeps {
   logo(): Promise<{ bytes: Uint8Array; mime: "image/png" | "image/jpeg" } | null>;
   /** Marks drawn in the app, printed on their pages. Null where they can't be (no canvas). */
   bakeMarks: ((pdf: Uint8Array, marks: Record<number, object>) => Promise<Uint8Array>) | null;
+  /** The unit the package's work is on, in words (lib/woClass knownUnit):
+   *  the step-out's Unit when nobody typed one. */
+  unit?(orgId: string, projectId: string, group: ScopeWO[]): Promise<string>;
 }
 
 export interface BuildInput {
@@ -237,9 +240,10 @@ export async function buildPackageCore(input: BuildInput, deps: BuildDeps): Prom
   }
 
   // The step-out: always page 2, with what the app knows filled in where it's blank.
+  const unit = pkg.stepOut?.unit?.trim() || !deps.unit ? "" : await deps.unit(input.orgId, input.projectId, input.group ?? []).catch(() => "");
   parts.unshift({
     id: "stepout", title: "Step-out", kind: "stepout", bytes: new Uint8Array(0), mime: "application/pdf",
-    stepOut: stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group: input.group, drawings: drawingNos }),
+    stepOut: stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group: input.group, drawings: drawingNos, unit }),
   });
 
   say("Putting the cover and contents together");

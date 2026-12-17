@@ -22,6 +22,7 @@ import ProtectionRecord from "@/components/documents/ProtectionRecord";
 import { badgeText } from "@/lib/badge";
 
 import { friendlyError } from "@/lib/friendlyError";
+import { listFilter } from "@/lib/fuzzySearch";
 // Aging-distribution colors (cool → hot) for the per-column trail.
 const AGE_BUCKET_COLORS = ["#34d399", "#fde047", "#fbbf24", "var(--state-overdue)"]; // new, 7d, 30d, 90d+
 
@@ -139,8 +140,9 @@ export default function LifecycleBoard() {
 
   const byColumn = useMemo(() => {
     const map: Record<Column, BoardDoc[]> = { "Draft": [], "In Review": [], "IFC": [], "As-Built": [], "Superseded": [] };
-    const q = search.trim().toLowerCase();
-    const list = q ? (docs ?? []).filter((d) => d.number.toLowerCase().includes(q) || d.title.toLowerCase().includes(q)) : (docs ?? []);
+    // A tag in a number or title is found however it's typed ("v4" is V-4).
+    const found = listFilter(search);
+    const list = (docs ?? []).filter((d) => found(`${d.number} ${d.title}`));
     for (const d of list) map[lifecycleOf(d)].push(d);
     // Hottest (oldest in state) first within each column.
     for (const c of COLUMNS) map[c].sort((a, b) => ageDays(b.updatedAt) - ageDays(a.updatedAt));

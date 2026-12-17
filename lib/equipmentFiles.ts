@@ -17,7 +17,8 @@ import { supabase } from "@/lib/supabase";
 import { createDocumentWithFile } from "@/lib/revisions";
 import { linkDocumentToAsset } from "@/lib/operationalGraph";
 import { linkAssetFile } from "@/lib/assets";
-import { docsByIds, equipDocs, folderForUnit, tagKey, type FindDoc } from "@/lib/findEverywhere";
+import { docsByIds, equipDocs, folderForUnit, type FindDoc } from "@/lib/findEverywhere";
+import { findPackageAssetWith, type PackageAsset } from "@/lib/packageAsset";
 import { ensureAssetFolder, loadTree, saveTree } from "@/lib/equipmentLibraryPush";
 import type { EquipmentTree } from "@/lib/equipmentLibrary";
 import { accessWords } from "@/lib/libraryAccess";
@@ -26,43 +27,27 @@ import { getMyTeamIds } from "@/lib/teams";
 import type { AccessControl, Role } from "@/types/schema";
 import type { ScopeWO } from "@/lib/woIntake";
 
-export interface PackageAsset { id: string; tag: string; code: string | null; unitCode: string | null; description: string | null; typeId?: string | null }
+export type { PackageAsset } from "@/lib/packageAsset";
 
-/** The package's equipment in the registry: by its number, else by its tag
- *  when only one piece has it. Null when the registry doesn't have it (or
- *  the work is on a whole unit, "20 - Crude"). */
-export async function findPackageAsset(orgId: string, group: ScopeWO[]): Promise<PackageAsset | null> {
-  const first = group.find((x) => x.equipment || x.tag);
-  if (!first) return null;
-  type Row = { id: string; tag: string; code: string | null; unit_code: string | null; description: string | null; type_id: string | null };
-  const pick = (r: Row): PackageAsset => ({ id: r.id, tag: r.tag, code: r.code, unitCode: r.unit_code, description: r.description, typeId: r.type_id });
-  const cols = "id, tag, code, unit_code, description, type_id";
-  if (first.equipment) {
-    const { data } = await supabase.from("assets").select(cols).eq("org_id", orgId).eq("archived", false).eq("code", first.equipment).limit(3);
-    const rows = (data ?? []) as Row[];
-    if (rows.length) return pick(rows[0]);
-  }
-  if (first.tag) {
-    const key = tagKey(first.tag);
-    const { data } = await supabase.from("assets").select(`${cols}, tag_normalized`).eq("org_id", orgId).eq("archived", false).ilike("tag_normalized", key).limit(3);
-    const rows = (data ?? []) as Row[];
-    if (rows.length === 1) return pick(rows[0]);
-  }
-  return null;
-}
+/** The package's equipment in the registry, as the person signed in
+ *  (lib/packageAsset has the lookup; the QR page's copy uses it too). */
+export const findPackageAsset = (orgId: string, group: ScopeWO[]): Promise<PackageAsset | null> => findPackageAssetWith(supabase, orgId, group);
 
 /** "X-1 Middle Naphtha Cooler (2030.01)". */
 export const assetWords = (a: PackageAsset) => `${a.tag}${a.description ? ` ${a.description.replace(/\b\w+/g, (w) => w[0] + w.slice(1).toLowerCase())}` : ""}${a.code ? ` (${a.code})` : ""}`;
 
 /** The documents on file for it: tagged by a person or by the drawing
- *  reader, and everything in its Equipment Files folder. */
-export async function assetDocs(orgId: string, assetId: string): Promise<FindDoc[]> {
+ *  reader, and everything in its Equipment Files folder. `ownFolder` is
+ *  that folder (null when the workspace keeps none for it): a document in
+ *  it is filed under the equipment, any other is a sheet it's tagged on
+ *  (lib/stepOutDrawings onFileSplit). */
+export async function assetDocs(orgId: string, assetId: string): Promise<{ docs: FindDoc[]; ownFolder: string | null }> {
   const [tagged, tree] = await Promise.all([equipDocs(orgId, assetId), loadTree(orgId).catch(() => null)]);
-  const folder = tree?.assets?.[assetId];
-  if (!folder) return tagged;
+  const folder = tree?.assets?.[assetId] ?? null;
+  if (!folder) return { docs: tagged, ownFolder: null };
   const { data } = await supabase.from("documents").select("id").eq("collection_id", folder).neq("status", "Archived").limit(200);
   const more = ((data ?? []) as Array<{ id: string }>).map((r) => r.id).filter((id) => !tagged.some((d) => d.id === id));
-  return more.length ? [...tagged, ...(await docsByIds(more))] : tagged;
+  return { docs: more.length ? [...tagged, ...(await docsByIds(more))] : tagged, ownFolder: folder };
 }
 
 // ── The workspace's place for equipment files ───────────────────────────

@@ -18,6 +18,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { openAiKey } from "@/lib/ai/keyVault";
 import { loadPrincipal, readableControlledDocIds } from "@/lib/knowledgeAccess";
+import { normalizeTag } from "@/lib/codebook";
 import { callAiModel, type AiProviderId } from "@/lib/ai/providerCall";
 import { ALLOWED_PROVIDERS } from "@/lib/ai/pricing";
 import { getMonthUsage, getCapUsd, recordAskUsage } from "@/lib/ai/usageServer";
@@ -39,6 +40,14 @@ function bad(msg: string, status = 400) {
   return NextResponse.json({ error: msg }, { status });
 }
 
+/** The ways the index may hold a typed tag: as typed, with its dash (how
+ *  tags read off a sheet are stored: "V4" is "V-4"), and with the number's
+ *  leading zeros off ("V-04" is "V-4"). */
+function spellings(typed: string): string[] {
+  const dashed = normalizeTag(typed);
+  return [...new Set([typed, dashed, dashed.replace(/^([A-Z]+-)0+(?=\d)/, "$1")])];
+}
+
 export async function POST(req: NextRequest) {
   const startedAt = Date.now();
   const authHeader = req.headers.get("authorization");
@@ -51,9 +60,9 @@ export async function POST(req: NextRequest) {
   const orgId = String(body.orgId ?? "").trim();
   const documentId = String(body.documentId ?? "").trim();
   const page = Number(body.page ?? 0);
-  const tags = [...new Set((body.tags ?? []).map((t) => String(t).trim().toUpperCase()).filter(Boolean))]
+  const typed = [...new Set((body.tags ?? []).map((t) => String(t).trim().toUpperCase()).filter(Boolean))]
     .slice(0, MAX_TAGS);
-  if (!orgId || !documentId || !page || tags.length === 0) {
+  if (!orgId || !documentId || !page || typed.length === 0) {
     return bad("orgId, documentId, page and tags are required");
   }
 
@@ -80,7 +89,7 @@ export async function POST(req: NextRequest) {
   const { data: rows, error: entErr } = await supabaseAdmin
     .from("knowledge_page_entities")
     .select("tag, nx, ny, pos_source")
-    .eq("document_id", documentId).eq("page", page).in("tag", tags);
+    .eq("document_id", documentId).eq("page", page).in("tag", [...new Set(typed.flatMap(spellings))]);
   if (entErr) {
     const missing = entErr.code === "42P01" || /does not exist|nx/i.test(entErr.message);
     return bad(
@@ -96,10 +105,14 @@ export async function POST(req: NextRequest) {
     if (r.nx === null || r.ny === null || found.has(r.tag)) continue;
     found.set(r.tag, { tag: r.tag, nx: r.nx, ny: r.ny, source: r.pos_source ?? "text" });
   }
-  const unlocated = tags.filter((t) => !found.has(t));
   // Only tags this page actually carries are worth a model call — asking it
   // to find something that isn't there is how you get a confident wrong dot.
   const onThisPage = new Set(((rows ?? []) as Array<{ tag: string }>).map((r) => r.tag));
+  // From here on a tag goes by the spelling this page carries ("V4" typed
+  // is the page's "V-4"); one the page doesn't carry goes by the index's
+  // spelling, so the other sheets can be asked for it.
+  const tags = [...new Set(typed.map((t) => spellings(t).find((s) => onThisPage.has(s)) ?? normalizeTag(t)))];
+  const unlocated = tags.filter((t) => !found.has(t));
   const toLocate = unlocated.filter((t) => onThisPage.has(t));
 
   // ── Not here? Say WHERE. ───────────────────────────────────────────────

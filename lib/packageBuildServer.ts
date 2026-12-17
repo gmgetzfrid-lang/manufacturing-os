@@ -25,6 +25,9 @@ import { qrInks } from "@/lib/brandColors";
 import { brandOf } from "@/lib/brandServer";
 import { materialFromRow, type Material } from "@/lib/materials";
 import { woNumbers } from "@/lib/bom";
+import { loadCodebook } from "@/lib/codebook";
+import { knownUnit } from "@/lib/woClass";
+import { findPackageAssetWith } from "@/lib/packageAsset";
 import type { BuildDeps, DrawingFile } from "@/lib/packageBuild";
 
 // What a bill of materials prints, and what picks and orders its lines.
@@ -164,13 +167,24 @@ export function serverDeps(orgId: string, keptMaterials: unknown, more: { drawin
     },
     // No canvas here to draw the app's marks with: the copy says so.
     bakeMarks: null,
+    // The step-out's unit, found the way the app finds it (lib/woClass
+    // knownUnit), each read inside this workspace.
+    unit: (_org, projectId, group) => knownUnit(group, {
+      book: () => loadCodebook(orgId, supabaseAdmin),
+      projectUnits: async () => {
+        const { data } = await supabaseAdmin.from("estate_edges").select("b, created_at").eq("org_id", orgId).eq("type", "project_scope").eq("status", "applied")
+          .eq("a", `proj:${projectId}`).like("b", "cbunit:%").order("created_at").limit(50);
+        return [...new Set(((data ?? []) as Array<{ b: string }>).map((e) => e.b.slice("cbunit:".length)))];
+      },
+      asset: () => findPackageAssetWith(supabaseAdmin, orgId, group),
+    }),
   };
 }
 
 // ── The copy, kept ─────────────────────────────────────────────────────
 
 /** Bump when the copy itself changes (a new look): every kept copy is built again. */
-const COPY_FORMAT = "view-1";
+const COPY_FORMAT = "view-3";   // 2: the step-out's unit is filled in; 3: its hours and man-hours are both shown
 
 /** Where a package's phone copy is kept (one per package, replaced when it changes). */
 export const viewCopyPath = (orgId: string, projectId: string, key: string) =>

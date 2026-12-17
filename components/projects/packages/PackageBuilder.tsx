@@ -23,7 +23,7 @@ import {
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
 import PackageNavBar from "@/components/projects/packages/PackageNavBar";
 import type { PackageNav } from "@/lib/woPackages";
-import { hoursRange, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
+import { hoursBoth, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
 import { useProjectType } from "@/lib/shiftTimesStore";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -37,6 +37,9 @@ import { sayError } from "@/components/projects/sayError";
 import { DocScanner, warmScanner } from "@/components/scan/lazy";
 import { useScanStart } from "@/components/scan/useScanStart";
 import AddFromApp from "@/components/projects/packages/AddFromApp";
+import StepOutDrawings from "@/components/projects/packages/StepOutDrawings";
+import { stepOutUnit } from "@/lib/stepOutKnown";
+import { useProfileName } from "@/components/ui/PersonName";
 import FileToAsset, { type Filed } from "@/components/projects/packages/FileToAsset";
 import CoverRow from "@/components/projects/packages/CoverRow";
 import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
@@ -48,7 +51,8 @@ import dynamic from "next/dynamic";
 import { orNotLoaded } from "@/components/ui/NotLoaded";
 import { bomLinesFor, changedSince } from "@/lib/bom";
 import { assetDocs, findPackageAsset, type PackageAsset } from "@/lib/equipmentFiles";
-import type { FindDoc } from "@/lib/findEverywhere";
+import { docName, docsByIds, type FindDoc } from "@/lib/findEverywhere";
+import { drawingNo, oneDrawing } from "@/lib/stepOutDrawings";
 import { contentsAfterCover, contentsPages, stepOutPages } from "@/lib/packagePdf";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
@@ -177,6 +181,8 @@ export default function PackageBuilder({
   // The package's equipment in the registry, and what's on file for it.
   const [asset, setAsset] = useState<PackageAsset | null | undefined>(undefined);
   const [onFile, setOnFile] = useState<FindDoc[] | null>(null);
+  // Its own folder in Equipment Files (null: the workspace keeps none for it).
+  const [ownFolder, setOwnFolder] = useState<string | null>(null);
   const [suggestOff, setSuggestOff] = useState(false);
   // Files offered for filing to the equipment for good ("auto": it has nothing on file).
   const [offer, setOffer] = useState<{ ids: string[]; auto: boolean } | null>(null);
@@ -357,7 +363,7 @@ export default function PackageBuilder({
 
   // What the app already knows about the package's equipment.
   const loadOnFile = useCallback(async (a: PackageAsset) => {
-    try { setOnFile(await assetDocs(orgId, a.id)); } catch { setOnFile([]); }
+    try { const f = await assetDocs(orgId, a.id); setOwnFolder(f.ownFolder); setOnFile(f.docs); } catch { setOnFile([]); }
   }, [orgId]);
   // Keyed on the work orders, not the list's array (a new one every time
   // the list draws, which looked the equipment up again and again).
@@ -369,6 +375,28 @@ export default function PackageBuilder({
     void findPackageAsset(orgId, groupNow.current).then((a) => { if (!on) return; setAsset(a); if (a) void loadOnFile(a); }, () => { if (on) setAsset(null); });
     return () => { on = false; };
   }, [orgId, groupKey, loadOnFile]);
+  // The unit the work is on, as the app already knows it (the work orders'
+  // equipment numbers, else the project's one unit, else the registry): the
+  // step-out starts with it, on screen and in print alike.
+  const [soUnit, setSoUnit] = useState("");
+  useEffect(() => {
+    let on = true;
+    void stepOutUnit(orgId, projectId, groupNow.current).then((u) => { if (on) setSoUnit(u); }, () => undefined);
+    return () => { on = false; };
+  }, [orgId, projectId, groupKey]);
+  // The person signed in: the step-out's estimator until they say otherwise.
+  const myName = useProfileName(uid, actorEmail ?? "");
+  // The package's drawings by document number, as the print names them on
+  // the step-out (an item's own title carries the drawing's title too).
+  const drawingIds = (pkg?.items ?? []).filter((i) => i.kind === "drawing" && i.documentId).map((i) => i.documentId as string).join("|");
+  const [drawingNos, setDrawingNos] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!drawingIds) return;
+    let on = true;
+    void docsByIds(drawingIds.split("|")).then((ds) => { if (on) setDrawingNos(Object.fromEntries(ds.map((d) => [d.id, drawingNo(d)]))); }, () => undefined);
+    return () => { on = false; };
+  }, [drawingIds]);
+  const drawingNames = (pkg?.items ?? []).filter((i) => i.kind === "drawing").map((i) => (i.documentId && drawingNos[i.documentId]) || i.title);
 
   // The contents start on the cover; the pages they take after it (0: all
   // on the cover; null: a kit's own contents page), decided as the print
@@ -389,10 +417,11 @@ export default function PackageBuilder({
     const meta = { workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), status, letterhead: coverLh?.lh ?? null, projectType: ptype };
     void Promise.all([
       contentsAfterCover(meta, [{ title: "Step-out", kind: "stepout" as const }, ...parts], shown.size, { cover: !!kit.cover, toc: !!kit.toc }),
-      stepOutPages(meta, stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group })),
+      // Filled as the print fills it (its drawings, its unit), so the pages counted are the pages printed.
+      stepOutPages(meta, stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group, drawings: drawingNames, unit: soUnit })),
     ]).then(([v, s]) => { if (live) { setTocAfter(v); setSoPages(s); } }, () => undefined);
     return () => { live = false; };
-  }, [sheetKey, coverLh]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sheetKey, coverLh, soUnit, drawingNames.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const navBar = nav ? <PackageNavBar nav={nav} disabled={!!busy} onGo={(to) => nav.go(to.key)} /> : null;
 
@@ -462,7 +491,9 @@ export default function PackageBuilder({
       }
       if (added.length) await updatePackage(orgId, projectId, key, (p) => ({ ...p, items: [...p.items, ...added] }));
       sayPackagesChanged(projectId);
-      offerFiling(added.map((a) => a.id));
+      offerFiling(added.map((a) => a.id), stepOutOpen);
+      // From the step-out (the builder is behind it): said where it was asked.
+      if (stepOutOpen && added.length) setNote(`${added.length === 1 ? `${added[0].title} is` : `${added.length} files are`} in the package.`);
       // A photo dropped on the package (not on the cover row) is a page; the cover is a tap away.
       const room = kit.cover ? 0 : COVER_PHOTOS - coverPhotos(items).length;
       const photos = added.filter((a) => a.kind === "photo").map((a) => a.id).slice(0, Math.max(0, room));
@@ -470,10 +501,13 @@ export default function PackageBuilder({
     } catch (e) { setError(sayError(e)); }
     finally { setBusy(null); }
   };
-  // Equipment with nothing on file: the files just added are offered to it for good.
-  const offerFiling = (ids: string[]) => {
+  // Equipment with nothing on file: the files just added are offered to it
+  // for good. Added from the step-out's drawings prompt they're always
+  // offered: putting them in the library is what was asked there.
+  const offerFiling = (ids: string[], asked = false) => {
     if (!ids.length || !asset || !canManage) return;
-    if (onFile && onFile.length === 0) setOffer((o) => ({ ids: [...new Set([...(o?.ids ?? []), ...ids])], auto: true }));
+    const none = !!onFile && onFile.length === 0;
+    if (none || asked) setOffer((o) => ({ ids: [...new Set([...(o?.ids ?? []), ...ids])], auto: none }));
   };
   // A copy in a page's place: a form's signed copy, a drawing's marked-up
   // copy, a newer copy of a file or photo. The copy it replaces is kept
@@ -691,8 +725,7 @@ export default function PackageBuilder({
     try {
       const { data } = await supabase.from("documents").select("id, current_version_id").in("id", want.map((d) => d.id));
       const ver = new Map(((data ?? []) as Array<{ id: string; current_version_id: string | null }>).map((r) => [r.id, r.current_version_id]));
-      const name = (d: FindDoc) => [d.number, d.title && d.title !== d.number ? d.title : ""].filter(Boolean).join(" ") || d.name || "Document";
-      await change(want.length === 1 ? "Adding the drawing" : `Adding ${want.length} drawings`, (p) => ({ ...p, items: [...p.items, ...want.filter((d) => !p.items.some((i) => i.documentId === d.id)).map((d) => ({ id: newItemId(), kind: "drawing" as const, title: name(d), documentId: d.id, libraryId: d.libraryId, versionId: ver.get(d.id) ?? null, rev: d.rev }))] }));
+      await change(want.length === 1 ? "Adding the drawing" : `Adding ${want.length} drawings`, (p) => ({ ...p, items: [...p.items, ...want.filter((d) => !p.items.some((i) => i.documentId === d.id)).map((d) => ({ id: newItemId(), kind: "drawing" as const, title: docName(d), documentId: d.id, libraryId: d.libraryId, versionId: ver.get(d.id) ?? null, rev: d.rev }))] }));
     } catch (e) { setError(sayError(e)); }
   };
   // Filed to the equipment: each item becomes that controlled drawing.
@@ -714,6 +747,15 @@ export default function PackageBuilder({
     : pkg.status === "approved" ? { label: "Print for the field", icon: Printer, run: print }
     : { label: "File it", icon: FolderOpen, run: async () => setFiling(true) };
   const title = pkg.wos.length ? `WO ${pkg.wos.join(", ")}` : pkg.equipment;
+  // Files just added, offered to the equipment for good: shown where they
+  // were added (the package, or the step-out's drawings prompt).
+  const filingPanel = canManage && asset && offer && offer.ids.some((id) => items.some((i) => i.id === id && i.path)) ? (
+    <FileToAsset orgId={orgId} projectId={projectId} asset={asset} uid={uid ?? null} actorEmail={actorEmail}
+      items={items.filter((i) => offer.ids.includes(i.id) && i.path && (i.kind === "file" || i.kind === "photo"))}
+      nothingOnFile={offer.auto} from={`${title} package, ${projectName}`}
+      onFiled={onFiled} onCancel={() => setOffer(null)} />
+  ) : null;
+  const inPkgDocs = new Set(items.map((i) => i.documentId).filter(Boolean) as string[]);
   // Out of approved (or printed) and back to draft: nothing in it changes.
   // A printed copy's QR then says it's out of date, and takes no scans.
   const backToDraft = async () => {
@@ -763,7 +805,7 @@ export default function PackageBuilder({
   const toList = () => document.getElementById("pb-contents")?.scrollIntoView({ behavior: "smooth", block: "start" });
   const flow: FlowStep[] = [
     { title: "Cover", done: coverDone, meta: kit.cover ? "Your kit's cover" : coverDone ? `${coverPhotos(items).length === 1 ? "Photo" : "Photos"} on it` : "Add the equipment's photo", go: toList },
-    { title: "Step-out", done: soStarted, meta: soStarted ? `${soTotals.steps} steps · ${hoursRange(soTotals.hours, soTotals.upTo)} hrs` : "Write the job's steps", go: () => setStepOutOpen(true) },
+    { title: "Step-out", done: soStarted, meta: soStarted ? `${soTotals.steps} steps · ${hoursBoth(soTotals.clock, soTotals.hours, soTotals.clockUpTo, soTotals.upTo)}` : "Write the job's steps", go: () => setStepOutOpen(true) },
     { title: "Forms and drawings", done: listed.length > 0, meta: listed.length ? `${listed.length} item${listed.length === 1 ? "" : "s"}` : "Add the kit's forms and the drawings", go: toList },
     { title: pkg.status === "draft" ? "Approve and print" : "Print", done: pkg.status === "issued", meta: pkg.issuedAt ? `Printed ${when(pkg.issuedAt, tz)}` : "Preview it, then print", go: () => void preview() },
   ];
@@ -882,12 +924,7 @@ export default function PackageBuilder({
       })()}
 
       {/* Files just added, offered to the equipment for good. */}
-      {canManage && asset && offer && offer.ids.some((id) => items.some((i) => i.id === id && i.path)) && (
-        <FileToAsset orgId={orgId} projectId={projectId} asset={asset} uid={uid ?? null} actorEmail={actorEmail}
-          items={items.filter((i) => offer.ids.includes(i.id) && i.path && (i.kind === "file" || i.kind === "photo"))}
-          nothingOnFile={offer.auto} from={`${title} package, ${projectName}`}
-          onFiled={onFiled} onCancel={() => setOffer(null)} />
-      )}
+      {!stepOutOpen && filingPanel}
 
       {/* A scan to place: a signed form swapped in, or something new, named. */}
       {scanned && (
@@ -961,7 +998,7 @@ export default function PackageBuilder({
           <span className="min-w-0 flex-1 basis-56">
             <span className="block text-reading text-[var(--color-text)]">Step-out</span>
             <span className="block text-caption text-[var(--color-text-muted)] tabular-nums">
-              Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${hoursRange(soTotals.hours, soTotals.upTo)} hrs${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
+              Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${hoursBoth(soTotals.clock, soTotals.hours, soTotals.clockUpTo, soTotals.upTo)}${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
             </span>
           </span>
           {/* Nothing to read and no right to write: no button (the line above says it isn't written). */}
@@ -1149,7 +1186,7 @@ export default function PackageBuilder({
       )}
       {adding === "app" && (
         <AddFromApp orgId={orgId} asset={asset} assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile}
-          inPkg={new Set(items.map((i) => i.documentId).filter(Boolean) as string[])} onAdd={addFromApp} onDone={() => setAdding(null)} />
+          inPkg={inPkgDocs} onAdd={addFromApp} onDone={() => setAdding(null)} />
       )}
 
       {filing && (
@@ -1185,6 +1222,17 @@ export default function PackageBuilder({
     {stepOutOpen && (
           <StepOutEditor orgId={orgId} projectId={projectId} pkg={pkg} group={group}
             drawings={items.filter((i) => i.kind === "drawing").map((i) => i.title)}
+            known={{
+              unit: soUnit, estimator: myName,
+              // The package's first drawing, as the print names it. With none in the package yet, the one
+              // drawing on file for the equipment: its drawing until someone says otherwise.
+              drawing: drawingNames[0] ?? (canManage && !filed ? (() => { const d = oneDrawing(onFile, ownFolder); return d ? drawingNo(d) : undefined; })() : undefined),
+              drawingChoices: [...drawingNames, ...(onFile ?? []).map(drawingNo)].filter(Boolean),
+            }}
+            drawingsHelp={canManage && !filed ? (
+              <StepOutDrawings orgId={orgId} asset={asset} assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile} ownFolder={ownFolder} inPkg={inPkgDocs}
+                busy={busy} error={error} note={note} onAdd={addFromApp} onFiles={(fs) => void addFiles(fs)} onOpen={() => { setError(null); setNote(null); }} filing={filingPanel} />
+            ) : null}
             coverPhoto={(() => { const p = kit.cover ? null : coverPhotos(items)[0]; return p?.path ? { path: p.path, title: p.title } : null; })()}
             others={Object.values(all.packages ?? {}).filter((p) => p.key !== key).map((p) => p.stepOut)}
             meta={{ workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), timeZone: tz }}

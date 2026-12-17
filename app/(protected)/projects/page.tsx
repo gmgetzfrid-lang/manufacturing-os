@@ -35,6 +35,7 @@ import { Segmented } from "@/components/ui/Segmented";
 import { isLate, lifeOf, spansOf, todayFor, windowOf } from "@/components/projects/projectLife";
 import type { Project } from "@/types/schema";
 import { sayError } from "@/components/projects/sayError";
+import { listFilter } from "@/lib/fuzzySearch";
 
 type View = "all" | "active" | "planning" | "done" | "closed";
 const VIEW_WORD: Record<View, string> = { all: "", active: "active ", planning: "planning ", done: "done ", closed: "cancelled or archived " };
@@ -121,7 +122,8 @@ export default function ProjectsPage() {
   }, [facts, nowMs]);
 
   // The search: name, description and MOC number.
-  const matches = useCallback((p: Project) => !q || [p.name, p.description, p.mocReference].some((s) => (s ?? "").toLowerCase().includes(q)), [q]);
+  // A project named for equipment ("V-4 repair") is found by "v4".
+  const matches = useMemo(() => { const found = listFilter(q); return (p: Project) => found(`${p.name ?? ""} ${p.description ?? ""} ${p.mocReference ?? ""}`); }, [q]);
   const counts = useMemo(() => {
     const c: Record<View, number> = { all: 0, active: 0, planning: 0, done: 0, closed: 0 };
     for (const p of scopedAll) {

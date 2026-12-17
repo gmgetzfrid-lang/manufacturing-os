@@ -21,6 +21,7 @@ import { appConfirm } from "@/components/providers/DialogProvider";
 import { Button } from "@/components/ui/Button";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import { Input, FieldError } from "@/components/ui/Field";
+import { listFilter } from "@/lib/fuzzySearch";
 import {
   listKnowledgeSources, browseKnowledgeContainers, addKnowledgeSources,
   removeKnowledgeSource, syncKnowledgeSources,
@@ -127,11 +128,12 @@ function AddSourcesModal({ orgId, libraryId, existing, onClose, onAdded }: {
     .filter((l) => !q || l.name.toLowerCase().includes(q));
   // Filtering flattens: a search means you know the name — show matches with
   // full paths instead of making you dig the tree.
+  // An equipment folder is named for its tag: "v4" finds the V-4 folder.
+  const found = listFilter(filter);
   const filteredFolders = (browse?.folders ?? [])
     .filter((f) => q && (
-      f.name.toLowerCase().includes(q) ||
       f.pathNames.join("/").toLowerCase().includes(q) ||
-      f.libraryName.toLowerCase().includes(q)));
+      found(`${f.pathNames.join(" ")} ${f.name} ${f.libraryName}`)));
 
   // One folder row (recursive): chevron when it has children, checkbox,
   // "covered" state when a parent already includes it.

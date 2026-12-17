@@ -21,6 +21,7 @@ import { getLibraryCatalog, mapLibraryCatalog, markCatalog, unmarkCatalog, type 
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
 import { FieldError } from "@/components/ui/Field";
 import HelpTooltip from "@/components/ui/HelpTooltip";
+import { listFilter } from "@/lib/fuzzySearch";
 
 const TYPE_LABEL: Record<string, string> = {
   standard: "Standards", catalog: "Catalogs", form: "Forms", checklist: "Checklists",
@@ -274,7 +275,9 @@ function MarkCatalogModal({ orgId, libraryId, libraryName, docs, onClose, onDone
   const [error, setError] = useState<string | null>(null);
   // Biggest first: a catalog bound in one file is usually the largest there is.
   const ready = docs.filter((d) => d.status === "ready").sort((a, b) => (b.pageCount ?? 0) - (a.pageCount ?? 0));
-  const shown = ready.filter((d) => !query || d.name.toLowerCase().includes(query.toLowerCase())).slice(0, 50);
+  // A tag in a file's name is found however it's typed ("v4" is V-4).
+  const named = listFilter(query);
+  const shown = ready.filter((d) => named(d.name)).slice(0, 50);
   const can = name.trim().length > 0 && (scope === "library" || !!docId) && !busy;
 
   const save = async () => {

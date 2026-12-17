@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import type { LibraryCollection, NodeVisibility } from "@/types/schema";
 import { compareFolders } from "@/lib/folderOrder";
+import { listFilter } from "@/lib/fuzzySearch";
 import { ChevronRight, Folder, FolderOpen, Search } from "lucide-react";
 
 type FolderTreeProps = {
@@ -113,9 +114,10 @@ export default function FolderTree({
     const q = query.trim().toLowerCase();
     if (!q) return roots;
 
+    // An equipment folder is named for its tag: "v4" finds the V-4 folder.
+    const found = listFilter(query);
     const filterNode = (n: Node): Node | null => {
-      const name = (n.name ?? "").toLowerCase();
-      const matches = name.includes(q);
+      const matches = found(n.name ?? "");
 
       const keptChildren: Node[] = [];
       for (const ch of n.children) {

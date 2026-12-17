@@ -21,6 +21,7 @@ import { MoreDetails } from "@/components/ui/MoreDetails";
 import { controlClass } from "@/components/ui/Field";
 import FormSheet from "@/components/ui/FormSheet";
 import { supabase } from "@/lib/supabase";
+import { pickDocuments, pickTerm } from "@/lib/docPick";
 import { dayOfIso, endOfDayIso, extendedExpiry, isExpired } from "@/lib/intakeExpiry";
 import { finalizeReviewedRevision } from "@/lib/reviewControl";
 import { appConfirm } from "@/components/providers/DialogProvider";
@@ -239,24 +240,16 @@ export default function IntakePanel({ orgId, projectId, canManage, uid, userEmai
   const searchAssignable = (q: string) => {
     setAssignQ(q);
     if (searchTimer.current) clearTimeout(searchTimer.current);
-    // Strip characters that are grammar in PostgREST filter strings — raw
-    // interpolation let a comma or paren rewrite the query itself.
-    const term = q.trim().replace(/[,().\\%]/g, " ").replace(/\s+/g, " ").trim();
-    if (term.length < 2) { setAssignResults([]); setAssignSearching(false); return; }
+    if (pickTerm(q).length < 2) { setAssignResults([]); setAssignSearching(false); return; }
     setAssignSearching(true);
     const seq = ++searchSeq.current;
     searchTimer.current = setTimeout(async () => {
       try {
-        const { data } = await supabase
-          .from("documents")
-          .select("id, document_number, title, name")
-          .eq("org_id", orgId)
-          .or(`document_number.ilike.%${term}%,title.ilike.%${term}%,name.ilike.%${term}%`)
-          .limit(8);
+        // The shared pick (lib/docPick): the typed text is quoted for the
+        // database, and a tag is found however it's typed ("v4" is V-4).
+        const found = await pickDocuments(orgId, q);
         if (seq !== searchSeq.current) return; // a newer keystroke superseded us
-        setAssignResults((((data ?? []) as Array<Record<string, unknown>>)).map((d) => ({
-          id: String(d.id), label: String(d.document_number || d.title || d.name || "Document"),
-        })));
+        setAssignResults(found);
       } finally {
         if (seq === searchSeq.current) setAssignSearching(false);
       }

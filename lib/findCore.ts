@@ -42,6 +42,11 @@ export interface FindDoc {
   hit?: { page: number; text: string };
 }
 
+/** A document as it's named in a list or a package: its number, then its
+ *  title when that says more ("P-100 Feed drum general arrangement"). */
+export const docName = (d: Pick<FindDoc, "number" | "title" | "name">): string =>
+  [d.number, d.title && d.title !== d.number ? d.title : ""].filter(Boolean).join(" ") || d.name || "Document";
+
 /** A link to a document where it is filed: its folder opens with it picked
  *  (never the top of the library with the file out of sight). */
 export const docHref = (d: Pick<FindDoc, "id" | "libraryId"> & { folderId?: string | null }, full = false) =>

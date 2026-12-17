@@ -27,6 +27,7 @@ import {
   PFD_CHECKERS, checkOrder, checkPfdItem, claimDoubt, claimWords, flowTally, freshPfd, flowTallyWords, pfdProgress, pfdsChecked, progressWords, removeUnitPfd, thingName, type FlowCtx,
   type PfdItemRow, type PfdVerdict, type UnitPfd,
 } from "@/lib/pfdMaps";
+import { listFilter } from "@/lib/fuzzySearch";
 
 export interface PfdDocRef { id: string; label: string; title?: string | null; /** The revision on file now. */ rev?: string | null }
 
@@ -285,7 +286,9 @@ export function PfdFlowSection({ orgId, unitCode, docs, otherDocs, pfds, shown, 
 /** Pick one of the unit's drawings to map. */
 function PfdDocPicker({ docs, onPick, onClose }: { docs: PfdDocRef[]; onPick: (d: PfdDocRef) => void; onClose: () => void }) {
   const [q, setQ] = React.useState("");
-  const found = docs.filter((d) => !q.trim() || `${d.label} ${d.title ?? ""}`.toLowerCase().includes(q.trim().toLowerCase()));
+  // A tag in a drawing's number or title is found however it's typed ("v4" is V-4).
+  const holds = listFilter(q);
+  const found = docs.filter((d) => holds(`${d.label} ${d.title ?? ""}`));
   const shown = found.slice(0, 60);
   return (
     <Modal onClose={onClose} size="md" label="Map one of the unit's drawings">

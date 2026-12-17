@@ -37,6 +37,7 @@ import { draftMissing, kitItem, loadKit, loadPackages, navIn, packagesKept, sayP
 import type { PackageState } from "@/lib/woPackagesCore";
 import { codebookKey, sharedCodebook, EMPTY_CODEBOOK, type Codebook } from "@/lib/codebook";
 import { lastLoaded } from "@/lib/warmLoads";
+import { linkUnitsFromList, unitName, EQUIPMENT_CHANGED } from "@/lib/projectEquipment";
 import PackagesBar from "@/components/projects/packages/PackagesBar";
 import dynamic from "next/dynamic";
 import { orNotLoaded, OverlayNotLoaded } from "@/components/ui/NotLoaded";
@@ -191,6 +192,20 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
       .then((next) => { setPkgs(next); sayPackagesChanged(projectId); }, () => undefined)
       .finally(() => { syncing.current = false; });
   }, [fresh, scope, pkgs, canManage, orgId, projectId]);
+  // A project whose work order list says which unit it's on, with nothing
+  // linking it to a unit yet (made before the app linked it at the start):
+  // linked once (lib/projectEquipment linkUnitsFromList), and said. Its
+  // step-outs, equipment picks and Setup then start in the right unit.
+  const unitsTried = useRef(false);
+  useEffect(() => {
+    if (!fresh || !scope?.items.length || !canManage || unitsTried.current) return;
+    unitsTried.current = true;
+    void linkUnitsFromList({ orgId, projectId, projectName, items: scope.items, actor: { id: uid, name: actorEmail ?? null } }).then((units) => {
+      if (!units.length) return;
+      setPkgNote(`This project is now linked to ${units.map((u) => unitName(u)).join(" and ")}, read from its work orders' equipment numbers. Change it in Setup, under Unit & equipment.`);
+      window.dispatchEvent(new CustomEvent(EQUIPMENT_CHANGED));
+    }, () => undefined);
+  }, [fresh, scope, canManage, orgId, projectId, projectName, uid, actorEmail]);
   // Opened from a notification ("Signed form back") or the "to review"
   // card: straight to that package, and to the scan when it names one.
   // Read whenever the address changes, not only on the first load (a

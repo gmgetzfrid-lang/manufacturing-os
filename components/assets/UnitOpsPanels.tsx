@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import { SkeletonRows, SkeletonText } from "@/components/ui/Skeleton";
 import { friendlyError } from "@/lib/friendlyError";
+import { listFilter } from "@/lib/fuzzySearch";
 
 // ─── Auto-categorize ───────────────────────────────────────────────────────
 
@@ -428,8 +429,10 @@ function ReadFlowsModal({ orgId, onClose, onDone }: {
 
   // ── Search filter over the tree (folders fold away when emptied) ──────
   const q = query.trim().toLowerCase();
+  // A tag in a file's name is found however it's typed ("v4" is V-4).
+  const named = listFilter(query);
   const filterFolder = (f: DcFolderNode): DcFolderNode | null => {
-    const docs = q ? f.docs.filter((d) => d.name.toLowerCase().includes(q)) : f.docs;
+    const docs = q ? f.docs.filter((d) => named(d.name)) : f.docs;
     const folders = f.folders.map(filterFolder).filter((x): x is DcFolderNode => x !== null);
     const totalDocs = docs.length + folders.reduce((s, n) => s + n.totalDocs, 0);
     if (totalDocs === 0) return null;
@@ -438,7 +441,7 @@ function ReadFlowsModal({ orgId, onClose, onDone }: {
   const viewTree = (model?.tree ?? [])
     .filter((l) => !dcLibFilter || l.id === dcLibFilter)
     .map((l) => {
-      const docs = q ? l.docs.filter((d) => d.name.toLowerCase().includes(q)) : l.docs;
+      const docs = q ? l.docs.filter((d) => named(d.name)) : l.docs;
       const folders = l.folders.map(filterFolder).filter((x): x is DcFolderNode => x !== null);
       return { ...l, docs, folders, totalDocs: docs.length + folders.reduce((s, n) => s + n.totalDocs, 0) };
     })
@@ -446,7 +449,7 @@ function ReadFlowsModal({ orgId, onClose, onDone }: {
   const viewUploads = dcLibFilter === "" || dcLibFilter === "__uploads"
     ? (model?.uploads ?? []).map((g) => ({
         ...g,
-        docs: q ? g.docs.filter((d) => d.name.toLowerCase().includes(q)) : g.docs,
+        docs: q ? g.docs.filter((d) => named(d.name)) : g.docs,
       })).filter((g) => g.docs.length > 0)
     : [];
 

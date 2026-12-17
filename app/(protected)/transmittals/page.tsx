@@ -19,6 +19,8 @@ import {
 import { useRole } from "@/components/providers/RoleContext";
 import { useToast } from "@/components/providers/ToastProvider";
 import { supabase } from "@/lib/supabase";
+import { orTyped } from "@/lib/orFilter";
+import { bestDocs, pickRead, pickTerm } from "@/lib/docPick";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, Card, heroPrimary, heroQuiet } from "@/components/ui/PageHero";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
@@ -449,18 +451,19 @@ function TransmittalComposer({ orgId, editing, preloadDoc, actor, onClose, onSav
     let cancelled = false;
     const handle = window.setTimeout(async () => {
       setSearching(true);
-      // Sanitize for the PostgREST .or() filter (commas/parens/wildcards are meta).
-      const safe = q.replace(/[,()*%]/g, " ").trim();
+      // The typed text, quoted for the database; a tag however it's typed
+      // ("v4" is V-4), then the best 12 of a wider read (lib/docPick).
+      const safe = pickTerm(q);
       try {
         const { data } = await supabase
           .from("documents")
           .select("id, document_number, title, name, rev, current_version_id")
           .eq("org_id", orgId)
           .neq("status", "Archived")
-          .or(`document_number.ilike.*${safe}*,title.ilike.*${safe}*,name.ilike.*${safe}*`)
-          .limit(12);
+          .or(orTyped(["document_number", "title", "name"], safe))
+          .limit(pickRead(12));
         if (cancelled) return;
-        setHits(((data ?? []) as Array<Record<string, unknown>>).map((d) => ({
+        setHits(bestDocs((data ?? []) as Array<Record<string, unknown> & { document_number?: string | null; title?: string | null; name?: string | null }>, safe, 12).map((d) => ({
           id: String(d.id),
           number: (d.document_number as string) || (d.title as string) || (d.name as string) || "-",
           title: (d.title as string) || "",

@@ -21,10 +21,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { loadFinderData } from "@/lib/fileFinder/load";
 import { parseQuery, type ParsedQuery } from "@/lib/fileFinder/queryParse";
-import { rankEntries } from "@/lib/fileFinder/rank";
+import { rankEntries, CODE_IN_NAME, CODE_IN_FOLDER } from "@/lib/fileFinder/rank";
 import { clusterByHash, type IndexEntry } from "@/lib/fileFinder/fileIndex";
-import { canonicalForm, tagVariants } from "@/lib/fileFinder/tagForms";
-import { assetOnSheet, buildAssetIndex } from "./assetMatch";
+import { canonicalForm, isPlumbing, tagVariants } from "@/lib/fileFinder/tagForms";
+import { assetOnSheet, buildAssetIndex, typedAssets } from "./assetMatch";
+import { listFilter, typedTags } from "@/lib/fuzzySearch";
+import { tagKey } from "@/lib/findCore";
 import { words } from "@/lib/fileFinder/tokens";
 import type { FinderAlias } from "@/lib/fileFinder/aliasTypes";
 import { normalizeTag } from "@/lib/codebook";
@@ -90,6 +92,23 @@ export async function findEstate(admin: SupabaseClient, principal: KnowledgePrin
       assetHits.set(m.asset.id, { asset: m.asset, via: c.via === "alias" ? "alias" : m.via });
     }
   }
+  // A vessel or reactor tag reads like a revision stub ("V4" is also
+  // "version 4"), so the parser above never hands it over, and a tag typed
+  // with a space ("p 101") arrives as a bare number. The registry settles
+  // both: the tag typed is asked of it directly.
+  const typedOnly: AssetLite[] = [];
+  for (const m of typedAssets(aidx, assets, req.query)) {
+    if (assetHits.has(m.asset.id)) continue;
+    assetHits.set(m.asset.id, { asset: m.asset, via: m.via });
+    typedOnly.push(m.asset);
+  }
+  // Tags the name ranker cannot see, by how they are said: the equipment
+  // just found, and a lone tag typed that the registry has not heard of (a
+  // "v4" alone in the box is a tag, not a version of anything).
+  const unseenTags = new Map<string, string>();
+  for (const a of typedOnly) unseenTags.set(tagKey(a.tag), a.tag);
+  const typed = typedTags(req.query);
+  if (typed.length === 1 && tagKey(req.query) === tagKey(typed[0]) && isPlumbing(typed[0]) && !unseenTags.has(tagKey(typed[0]))) unseenTags.set(tagKey(typed[0]), normalizeTag(typed[0]));
   // Nicknames taught on the asset itself ("north furnace").
   const phraseKeys = [...q.phrases.map((c) => c.value), ...q.words.map((c) => c.value)].map(normalizeTag).filter((k) => k.length >= 3);
   if (phraseKeys.length) {
@@ -131,6 +150,15 @@ export async function findEstate(admin: SupabaseClient, principal: KnowledgePrin
   const entryByDoc = new Map(entries.map((e) => [e.id.replace(/^doc:/, ""), e]));
   const adds: LayerAdd[] = [];
   const add = (docId: string, a: Omit<LayerAdd, "entryId">) => { if (entryByDoc.has(docId)) adds.push({ entryId: `doc:${docId}`, ...a }); };
+  // Files and folders named for a tag the ranker could not see.
+  for (const said of unseenTags.values()) {
+    const names = listFilter(said);
+    for (const e of entries) {
+      const inName = names([e.name, e.number ?? "", e.title ?? ""].join(" "));
+      if (!inName && !names(e.path.join(" "))) continue;
+      adds.push({ entryId: e.id, evidence: [{ kind: "identifier", label: `${inName ? "Name" : "Folder"} says ${said}`, delta: inName ? CODE_IN_NAME : CODE_IN_FOLDER, layer: "L0", tier: "exact" }], relations: [], pages: [] });
+    }
+  }
 
   // ── L1: what the estate knows ──────────────────────────────────────────
   const assetIds = [...assetHits.keys()];
@@ -141,6 +169,7 @@ export async function findEstate(admin: SupabaseClient, principal: KnowledgePrin
   const tagForms = new Set<string>();
   for (const { asset } of assetHits.values()) { tagForms.add(normalizeTag(asset.tag)); for (const v of tagVariants(canonicalForm(asset.tag))) tagForms.add(v); tagForms.add(canonicalForm(asset.tag)); }
   for (const c of q.identifiers) { if (c.value.length >= 2) { tagForms.add(normalizeTag(c.label)); for (const v of tagVariants(c.value)) tagForms.add(v); tagForms.add(c.value); } }
+  for (const said of unseenTags.values()) { tagForms.add(normalizeTag(said)); for (const v of tagVariants(canonicalForm(said))) tagForms.add(v); tagForms.add(canonicalForm(said)); }
   const drawnUnregistered = new Map<string, number>();
   const drawnExtra = new Map<string, AssetLite>();
   if (assetIds.length || tagForms.size) {
@@ -281,6 +310,7 @@ export async function findEstate(admin: SupabaseClient, principal: KnowledgePrin
   // ── L2: the text itself ────────────────────────────────────────────────
   const terms: string[] = [];
   for (const c of q.identifiers) { terms.push(c.label); for (const v of tagVariants(c.value)) if (!terms.includes(v)) terms.push(v); }
+  for (const said of unseenTags.values()) for (const v of [said, ...tagVariants(canonicalForm(said))]) if (!terms.includes(v)) terms.push(v);
   for (const c of q.phrases) terms.push(c.value);
   for (const c of q.words) if (c.value.length >= 3) terms.push(c.value);
   if (terms.length) {

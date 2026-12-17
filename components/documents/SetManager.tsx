@@ -8,6 +8,8 @@ import {
   AlertCircle, Loader2, Search
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { orStartsWith, orTag } from "@/lib/orFilter";
+import { bestDocs, pickRead, pickTerm } from "@/lib/docPick";
 import { DocumentSet, DocumentRecord } from '@/types/schema';
 import { useEscapeClose } from "@/components/documents/useEscapeClose";
 
@@ -92,15 +94,22 @@ export default function SetManager({ isOpen, onClose, libraryId }: SetManagerPro
 
   const handleSearchDocs = async (term: string) => {
     setSearchTerm(term);
-    if (term.length < 3) return;
+    // Two characters is a tag ("v4"); a number starts to narrow at three.
+    const typed = pickTerm(term);
+    const tag = orTag(["document_number"], typed);
+    if (typed.length < (tag ? 2 : 3)) return;
     try {
-      const { data } = await supabase
+      const base = supabase
         .from('documents')
         .select('id, document_number, title, rev, status')
-        .eq('library_id', libraryId)
-        .ilike('document_number', `${term.toUpperCase()}%`)
-        .limit(10);
-      setSearchResults((data || []).map(r => ({
+        .eq('library_id', libraryId);
+      // The number starts with what was typed, as before; a tag typed is
+      // also found however the number writes it ("v4" finds V-4-...).
+      const { data } = await (tag
+        ? base.or(`${orStartsWith(["document_number"], typed)},${tag}`).limit(pickRead(10))
+        : base.ilike('document_number', `${typed}%`).limit(10));
+      const rows = tag ? bestDocs(data || [], typed, 10) : (data || []);
+      setSearchResults(rows.map(r => ({
         id: r.id, documentNumber: r.document_number, title: r.title, rev: r.rev, status: r.status,
       } as DocumentRecord)));
     } catch (e) { console.error(e); }

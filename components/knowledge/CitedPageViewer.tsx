@@ -34,7 +34,7 @@ import {
 import { getSignedUrlForPath } from "@/lib/storage";
 import { Modal } from "@/components/ui/Modal";
 import { locateTagsOnPage, type TagPosition, type TagElsewhere } from "@/lib/knowledge";
-import { escapeHtml, normalizeText as normalize, quotesByPage, proofLevel, PROOF_MARK, FIND_MARK } from "@/lib/proofMarks";
+import { escapeHtml, normalizeText as normalize, quotesByPage, proofLevel, countHits, PROOF_MARK, FIND_MARK } from "@/lib/proofMarks";
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
@@ -310,7 +310,8 @@ export default function CitedPageViewer({
   const textRenderer = useCallback(
     ({ str }: { str: string }) => {
       const safe = escapeHtml(str);
-      if (searchNorm && normalize(str).includes(searchNorm)) return FIND_MARK(safe);
+      // countHits reads a tag however it's typed ("v4" is the page's V-4).
+      if (searchNorm && (normalize(str).includes(searchNorm) || countHits(normalize(str), searchNorm) > 0)) return FIND_MARK(safe);
       // Fragmented layers: an item whose significant words ALL come from
       // ONE cited quote is marked a shade lighter (lib/proofMarks).
       const level = proofLevel(str, pageQuotes.get(pageNumber));

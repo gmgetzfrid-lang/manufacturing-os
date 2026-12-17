@@ -32,6 +32,7 @@ import { appAlert } from "@/components/providers/DialogProvider";
 import { sayError } from "@/components/projects/sayError";
 import { pickSheet, readScope, nameFrom, byCategory, shared, ROLE_WORD, type ColumnMap, type ColumnRole, type Sheet, type ScopeRead } from "@/lib/woIntake";
 import { readSheets, saveScope, LIST_ACCEPT } from "@/lib/scopeStore";
+import { linkUnitsFromList } from "@/lib/projectEquipment";
 import { parseScheduleFileFromBytes, type ScheduleFormat } from "@/lib/scheduleParsers";
 import { importMilestonesFromParsed } from "@/lib/milestones";
 import { readScheduleScope, scheduleSource, importRows, SCHEDULE_ACCEPT } from "@/lib/scheduleScope";
@@ -163,6 +164,9 @@ export default function NewTurnaround({ orgId, actorUserId, actorEmail, actorRol
           source: { file: file.name, sheet: read.sheet, headers: read.headers, map: read.map },
           imports: [{ at: new Date().toISOString(), by: actorEmail, file: file.name, sheet: read.sheet, added: read.items.length, changed: 0, dropped: 0 }],
         }).catch((e) => { problems.push(`the work order list (${sayError(e)})`); });
+        // The list's equipment numbers say which unit the work is on: the
+        // project starts linked to it (a convenience; Setup shows it and can change it).
+        await linkUnitsFromList({ orgId, projectId, projectName, items: read.items, actor: { id: actorUserId, name: actorEmail ?? null } }).catch(() => undefined);
       }
       if (start === "schedule" && parse && sched) {
         // The plan of record: baselined as it comes in.

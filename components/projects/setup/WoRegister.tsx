@@ -33,6 +33,7 @@ import { PACKAGE_STATES, PACKAGE_STATE_WORDS, packageStage, packageState, packag
 import { classChoices, classPasses, scopeClass, unitLabel, NONE } from "@/lib/woClass";
 import { equipmentOf, readScopePick, SCOPE_PICK, SCOPE_STATE, tally, tallyWords, typeName, writeScopePick, type ScopePick } from "@/lib/scopeTally";
 import { stepOutStarted } from "@/lib/stepOut";
+import { listFilter } from "@/lib/fuzzySearch";
 import type { Codebook } from "@/lib/codebook";
 
 type GroupBy = "category" | "equipment" | "none";
@@ -175,15 +176,16 @@ export default function WoRegister(p: RegisterProps) {
   const query = q.trim().toLowerCase();
   const words = query.split(/\s+/).filter(Boolean);
   const shown = useMemo(() => {
-    const ws = query.split(/\s+/).filter(Boolean);
-    if (!ws.length && !filterOn) return inScope;
+    if (!query && !filterOn) return inScope;
+    // A tag however it's typed: "v4" is V-4 (lib/fuzzySearch listFilter).
+    const found = listFilter(query);
     return inScope.filter((x) => {
       const at = byWo.get(x.wo);
       if (filterOn && (at?.state ?? "none") !== stateShown) return false;
-      if (!ws.length) return true;
-      const hay = [x.wo, x.what, x.equipment, x.tag, x.equipmentName, x.category, x.notes, x.addedBy, x.added, ...Object.values(x.extra ?? {}),
-        at?.pkg ? packageWords(at.pkg) : "", x.pkg?.label ?? "", p.noPkg ? "" : PACKAGE_STATE_WORDS[at?.state ?? "none"]].join(" ").toLowerCase();
-      return ws.every((w) => hay.includes(w));
+      if (!query) return true;
+      // The number as the row words it ("WO 310359", "No WO") and bare.
+      return found([isTypedItem(x.wo) ? "No WO" : `WO ${x.wo}`, x.wo, x.what, x.equipment, x.tag, x.equipmentName, x.category, x.notes, x.addedBy, x.added, ...Object.values(x.extra ?? {}),
+        at?.pkg ? packageWords(at.pkg) : "", x.pkg?.label ?? "", p.noPkg ? "" : PACKAGE_STATE_WORDS[at?.state ?? "none"]].join(" "));
     });
   }, [inScope, query, filterOn, stateShown, byWo, p.noPkg]);
   const narrowed = words.length > 0 || filterOn || classOn;

@@ -129,7 +129,8 @@ export async function listAssets(params: {
   if (params.archived === false) q = q.eq("archived", false);
   if (params.search && params.search.trim()) {
     const s = params.search.trim();
-    q = q.or(orIlike(["tag", "description", "location"], s));
+    // A tag is found however it is typed ("v4" is V-4), as in every search.
+    q = q.or(orTyped(["tag", "description", "location"], s.replace(/[%*\\]/g, " ").trim()));
   }
   const { data, error } = await q.order("tag", { ascending: true });
   if (error) throw new Error(error.message);
@@ -545,7 +546,7 @@ function ageLabel(days: number): string {
 // Lightweight cache so a list of tag chips doesn't make N queries.
 
 import { useState, useEffect, useCallback } from "react";
-import { orIlike } from "@/lib/orFilter";
+import { orTyped } from "@/lib/orFilter";
 
 const photoCountCache = new Map<string, number>();
 const fileCountCache = new Map<string, number>();         // assetId -> linked-file count

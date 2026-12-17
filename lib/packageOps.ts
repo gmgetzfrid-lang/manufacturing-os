@@ -16,6 +16,7 @@ import { workingPaths, type PkgItem, type WoPackage } from "@/lib/woPackagesCore
 import { letterheadFor } from "@/lib/letterheadStore";
 import { qrStyleFor } from "@/lib/workspaceQr";
 import { listMaterials } from "@/lib/materials";
+import { stepOutUnit } from "@/lib/stepOutKnown";
 import { buildPackageCore, type BuildDeps, type BuildInput, type Built, type DrawingFile } from "@/lib/packageBuild";
 
 export type { BuildInput, Built } from "@/lib/packageBuild";
@@ -126,6 +127,7 @@ function browserDeps(logoUrl?: string | null): BuildDeps {
       return null;
     },
     bakeMarks: async (pdf, marks) => (await import("@/lib/markupExport")).bakeMarkupIntoPdf(pdf, marks),
+    unit: stepOutUnit,
   };
 }
 

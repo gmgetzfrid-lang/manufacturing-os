@@ -30,7 +30,8 @@ import { useRole } from "@/components/providers/RoleContext";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { supabase } from "@/lib/supabase";
-import { orIlike } from "@/lib/orFilter";
+import { orTyped } from "@/lib/orFilter";
+import { bestDocs, pickLabel, pickRead, pickTerm } from "@/lib/docPick";
 import {
   listWorkPackages, createWorkPackage, refreshWorkPackage,
   setWorkPackageStatus, type WorkPackage,
@@ -99,15 +100,13 @@ export default function PackagesPage() {
         .from("documents")
         .select("id, document_number, title, name, rev, status")
         .eq("org_id", activeOrgId)
-        .or(orIlike(["document_number", "title"], query))
+        // A tag however it's typed ("v4" is V-4), then the best 8 of a wider read.
+        .or(orTyped(["document_number", "title"], pickTerm(query)))
         .neq("status", "Archived")
         .neq("status", "Superseded")
-        .limit(8);
-      setResults(((data as Array<Record<string, unknown>>) ?? []).map((d) => ({
-        id: String(d.id),
-        label: String(d.document_number || d.title || d.name || "Document"),
-        rev: (d.rev as string | null) ?? null,
-      })));
+        .limit(pickRead(8));
+      const rows = ((data ?? []) as Array<{ id: string; document_number: string | null; title: string | null; name: string | null; rev: string | null }>);
+      setResults(bestDocs(rows, pickTerm(query), 8).map((d) => ({ id: String(d.id), label: pickLabel(d), rev: d.rev ?? null })));
     }, 250);
     return () => clearTimeout(t);
   }, [query, activeOrgId]);

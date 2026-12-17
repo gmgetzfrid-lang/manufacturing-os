@@ -4,7 +4,8 @@
 // so the crew knows what to expect: each step's phase (before, during or
 // after the job: named for the kind of project, see phasesFor), what's
 // done, who does it (one craft per person:
-// MECH, MECH, INSP), the hours each, and the total; with the job's facts
+// MECH, MECH, INSP), the hours it takes and its man-hours (people x
+// hours), each totalled and named apart; with the job's facts
 // (unit, equipment, drawing, estimator) and its conditions (supplied air,
 // a crane and its size, a firewatch or holewatch). Kept on the package
 // (WoPackage.stepOut); printed by lib/packagePdf.
@@ -129,16 +130,28 @@ export const newStepId = () => `st_${Math.random().toString(36).slice(2, 9)}`;
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
-/** A step's total hours: people x hours each (0 when not estimated). */
+/** A step's man-hours: people x hours each (0 when not estimated). */
 export function stepHours(s: Pick<JobStep, "crew" | "hours">): number {
   return (s.crew?.length ?? 0) * (num(s.hours) ?? 0);
 }
 
-/** The crew as it reads: "3 MECH", "2 MECH · 1 INSP". */
-export function crewWords(crew: string[] | undefined): string {
+/** How long a step takes on the clock: its hours, however many people
+ *  work them (0 when not estimated). Three people for 4 hours is 4 hours
+ *  and 12 man-hours. */
+export function stepClock(s: Pick<JobStep, "hours">): number {
+  return num(s.hours) ?? 0;
+}
+
+/** The crew craft by craft, as entered: ["3 MECH", "2 RIG"]. */
+export function crewParts(crew: string[] | undefined): string[] {
   const counts = new Map<string, number>();
   for (const c of crew ?? []) { const k = String(c).trim().toUpperCase(); if (k) counts.set(k, (counts.get(k) ?? 0) + 1); }
-  return [...counts].map(([k, n]) => `${n} ${k}`).join(" · ");
+  return [...counts].map(([k, n]) => `${n} ${k}`);
+}
+
+/** The crew as it reads: "3 MECH", "2 MECH · 1 INSP". */
+export function crewWords(crew: string[] | undefined): string {
+  return crewParts(crew).join(" · ");
 }
 
 /** The steps in print order: phase by phase, each phase as entered. */
@@ -150,16 +163,27 @@ export function orderedSteps(steps: JobStep[] | undefined): JobStep[] {
 export interface StepOutTotals {
   /** Steps (not decisions). */
   steps: number;
-  /** The planned hours: every step that's always done, and each
-   *  decision's shortest path. */
+  /** The planned man-hours (people x hours): every step that's always
+   *  done, and each decision's shortest path. */
   hours: number;
   /** At most: each decision's longest path, and every if-needed step. */
   upTo: number;
   byPhase: Record<StepPhase, number>;
   byPhaseUpTo: Record<StepPhase, number>;
+  /** The planned hours on the clock: the same steps one after another,
+   *  each counted once however many people work it. */
+  clock: number;
+  clockUpTo: number;
+  clockByPhase: Record<StepPhase, number>;
+  clockByPhaseUpTo: Record<StepPhase, number>;
   decisions: number;
-  /** Hours per craft on the planned path, the most first; crafts on steps with no hours show 0. */
-  byCraft: Array<{ craft: string; hours: number }>;
+  /** Each craft on the planned path, the most man-hours first: `hours`
+   *  are its man-hours (each person's hours), `clock` the hours it is on
+   *  the job (a step's hours once, however many of that craft work it).
+   *  Two crafts on the same step each count its hours, so the crafts'
+   *  clocks can add to more than the job's. Crafts on steps with no hours
+   *  show 0. */
+  byCraft: Array<{ craft: string; hours: number; clock: number }>;
 }
 
 /** The path a step is on, when its decision and that way still exist. */
@@ -175,8 +199,21 @@ export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): St
   const decisions = new Map(live.filter(isDecision).map((d) => [d.id, d]));
   const byPhase: Record<StepPhase, number> = { pre: 0, during: 0, post: 0 };
   const byPhaseUpTo: Record<StepPhase, number> = { pre: 0, during: 0, post: 0 };
-  const craft = new Map<string, number>();
-  const addCraft = (s: JobStep) => { for (const c of s.crew ?? []) { const k = c.trim().toUpperCase(); if (k) craft.set(k, (craft.get(k) ?? 0) + (num(s.hours) ?? 0)); } };
+  const clockByPhase: Record<StepPhase, number> = { pre: 0, during: 0, post: 0 };
+  const clockByPhaseUpTo: Record<StepPhase, number> = { pre: 0, during: 0, post: 0 };
+  const craft = new Map<string, { man: number; clock: number }>();
+  const addCraft = (s: JobStep) => {
+    const h = num(s.hours) ?? 0;
+    const onStep = new Set<string>();
+    for (const c of s.crew ?? []) {
+      const k = c.trim().toUpperCase();
+      if (!k) continue;
+      const row = craft.get(k) ?? { man: 0, clock: 0 };
+      row.man += h;
+      if (!onStep.has(k)) { row.clock += h; onStep.add(k); }
+      craft.set(k, row);
+    }
+  };
   let steps = 0;
   for (const s of live) {
     if (isDecision(s)) continue;
@@ -185,8 +222,10 @@ export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): St
     const ph = phaseOf(s.phase);
     const h = stepHours(s);
     byPhaseUpTo[ph] += h;
+    clockByPhaseUpTo[ph] += stepClock(s);
     if (s.maybe) continue;
     byPhase[ph] += h;
+    clockByPhase[ph] += stepClock(s);
     addCraft(s);
   }
   // Each decision: its shortest way is planned, its longest the most it can take.
@@ -194,24 +233,62 @@ export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): St
     const ph = phaseOf(d.phase);
     const ways = (d.options ?? []).map((o) => {
       const mine = live.filter((s) => !isDecision(s) && s.path?.decision === d.id && s.path.option === o.id);
-      return { mine, planned: mine.filter((s) => !s.maybe).reduce((a, s) => a + stepHours(s), 0), most: mine.reduce((a, s) => a + stepHours(s), 0) };
+      const sure = mine.filter((s) => !s.maybe);
+      return {
+        mine, planned: sure.reduce((a, s) => a + stepHours(s), 0), most: mine.reduce((a, s) => a + stepHours(s), 0),
+        clock: sure.reduce((a, s) => a + stepClock(s), 0), clockMost: mine.reduce((a, s) => a + stepClock(s), 0),
+      };
     });
     if (!ways.length) continue;
-    const least = ways.reduce((a, w) => (w.planned < a.planned ? w : a), ways[0]);
+    // One way is the planned one for both counts: the one with the fewest
+    // man-hours (the fewest hours on the clock between equals).
+    const least = ways.reduce((a, w) => (w.planned < a.planned || (w.planned === a.planned && w.clock < a.clock) ? w : a), ways[0]);
     byPhase[ph] += least.planned;
     byPhaseUpTo[ph] += Math.max(...ways.map((w) => w.most));
+    clockByPhase[ph] += least.clock;
+    clockByPhaseUpTo[ph] += Math.max(...ways.map((w) => w.clockMost));
     for (const s of least.mine) if (!s.maybe) addCraft(s);
   }
   const sum = (r: Record<StepPhase, number>) => r.pre + r.during + r.post;
   return {
-    steps, hours: sum(byPhase), upTo: sum(byPhaseUpTo), byPhase, byPhaseUpTo, decisions: decisions.size,
-    byCraft: [...craft].map(([c, h]) => ({ craft: c, hours: h })).sort((a, b) => b.hours - a.hours),
+    steps, hours: sum(byPhase), upTo: sum(byPhaseUpTo), byPhase, byPhaseUpTo,
+    clock: sum(clockByPhase), clockUpTo: sum(clockByPhaseUpTo), clockByPhase, clockByPhaseUpTo, decisions: decisions.size,
+    byCraft: [...craft].map(([c, v]) => ({ craft: c, hours: v.man, clock: v.clock })).sort((a, b) => b.hours - a.hours),
   };
+}
+
+/** One craft's share as it reads, both counts named: "13 hrs · 37
+ *  man-hrs"; "–" while its steps have no hours. */
+export function craftHours(c: { hours: number; clock: number }): string {
+  return c.hours > 0 ? hoursBoth(c.clock, c.hours) : "–";
+}
+
+/** What the by-craft figures count: the planned way when the job can take
+ *  more (a decision's longer way, an if-needed step). */
+export function byCraftLabel(t: Pick<StepOutTotals, "hours" | "upTo" | "clock" | "clockUpTo">): string {
+  return t.upTo > t.hours + 1e-9 || t.clockUpTo > t.clock + 1e-9 ? "By craft, as planned" : "By craft";
 }
 
 /** Hours with their most when it's more: "52", "52, up to 76". */
 export function hoursRange(hours: number, upTo: number): string {
   return upTo > hours + 1e-9 ? `${hoursWord(hours)}, up to ${hoursWord(upTo)}` : hoursWord(hours);
+}
+
+/** A count of hours with what it counts: "4 hrs", "1 hr", "52, up to 76
+ *  hrs"; man-hours say so: "12 man-hrs". */
+export function hoursLabel(hours: number, upTo = hours, unit: "hr" | "man-hr" = "hr"): string {
+  const last = upTo > hours + 1e-9 ? upTo : hours;
+  return `${hoursRange(hours, upTo)} ${unit}${Math.abs(last - 1) < 1e-9 ? "" : "s"}`;
+}
+
+/** Both counts side by side, each labelled: "40 hrs · 132 man-hrs". Hours
+ *  are how long it takes on the clock; man-hours are people x hours. With
+ *  the most they can be, as its own pair: "12 hrs · 36 man-hrs, up to 20
+ *  hrs · 54 man-hrs". */
+export function hoursBoth(clock: number, manHours: number, clockUpTo = clock, manUpTo = manHours): string {
+  const pair = (c: number, m: number) => `${hoursLabel(c)} · ${hoursLabel(m, m, "man-hr")}`;
+  const more = clockUpTo > clock + 1e-9 || manUpTo > manHours + 1e-9;
+  return more ? `${pair(clock, manHours)}, up to ${pair(Math.max(clock, clockUpTo), Math.max(manHours, manUpTo))}` : pair(clock, manHours);
 }
 
 /** A line of the step-out as it reads: a step (with its printed number:
@@ -220,7 +297,7 @@ export function hoursRange(hours: number, upTo: number): string {
 export type StepLine =
   | { kind: "step"; step: JobStep; no: string; onPath: boolean }
   | { kind: "decision"; step: JobStep }
-  | { kind: "path"; decision: JobStep; option: DecisionOption; hours: number };
+  | { kind: "path"; decision: JobStep; option: DecisionOption; hours: number; clock: number };
 
 /** The step-out in reading order, phase by phase: each decision followed
  *  by its paths, way by way, each with its steps. Steps are numbered on
@@ -242,7 +319,8 @@ export function stepPlan(steps: JobStep[] | undefined): Array<{ phase: StepPhase
       let letter = 0;
       for (const o of s.options ?? []) {
         const mine = onIt.filter((x) => x.path!.option === o.id);
-        lines.push({ kind: "path", decision: s, option: o, hours: mine.filter((x) => !x.maybe).reduce((a, x) => a + stepHours(x), 0) });
+        const sure = mine.filter((x) => !x.maybe);
+        lines.push({ kind: "path", decision: s, option: o, hours: sure.reduce((a, x) => a + stepHours(x), 0), clock: sure.reduce((a, x) => a + stepClock(x), 0) });
         for (const x of mine) lines.push({ kind: "step", step: x, no: `${base}${String.fromCharCode(97 + (letter++ % 26))}`, onPath: true });
       }
       if (letter) n = base;
@@ -261,11 +339,13 @@ export function hoursWord(h: number | null | undefined): string {
 
 /** The step-out with what the app already knows filled in where it's
  *  blank: the work orders' words, the equipment (tag and number), its
- *  name as the operations system, the unit from the list's own column,
- *  the package's drawing. What was typed always wins. */
+ *  name as the operations system, the unit (the list's own column, else
+ *  the one read from the equipment number, the project or the registry:
+ *  lib/woClass knownUnit), the package's drawing, and in the editor the
+ *  person writing it as the estimator. What was typed always wins. */
 export function stepOutWithDefaults(
   so: StepOut | undefined,
-  ctx: { equipment?: string; description?: string; group?: ScopeWO[]; drawings?: string[]; estimator?: string },
+  ctx: { equipment?: string; description?: string; group?: ScopeWO[]; drawings?: string[]; estimator?: string; unit?: string },
 ): StepOut {
   const g = ctx.group ?? [];
   const first = g[0];
@@ -279,7 +359,7 @@ export function stepOutWithDefaults(
   return {
     ...so,
     rev: pick(so?.rev, "0"),
-    unit: pick(so?.unit, extra(/^unit(\s*(no|number|#))?\.?$/i)),
+    unit: pick(so?.unit, extra(/^unit(\s*(no|number|#))?\.?$/i) || ctx.unit || ""),
     equipmentNo: pick(so?.equipmentNo, equipmentNo || ctx.equipment || ""),
     description: pick(so?.description, words.length ? [...new Set(words)].join("; ") : ctx.description ?? ""),
     drawingNo: pick(so?.drawingNo, (ctx.drawings ?? [])[0] ?? ""),
@@ -321,7 +401,9 @@ const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9"'./-]+/g, " ").sp
 export function scopePhrases(text: string): string[] {
   const out: string[] = [];
   for (const raw of String(text ?? "").split(/[;,\n]+|\s+(?:and|&)\s+/i)) {
-    const p = raw.replace(/\s+/g, " ").replace(/^[-–•\d.)\s]+/, "").trim();
+    // Brackets left empty (the equipment number they held is shown beside
+    // the words already) are dropped, not printed as "( )".
+    const p = raw.replace(/[([]\s*[)\]]/g, " ").replace(/\s+/g, " ").replace(/^[-–•\d.)\s]+/, "").trim();
     if (p.length >= 3 && /[a-z]/i.test(p) && !out.some((x) => x.toLowerCase() === p.toLowerCase())) out.push(p);
   }
   return out;

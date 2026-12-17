@@ -255,3 +255,73 @@ export function fromWords(from: ClassFrom | null, c: WoClass): string {
     default: return "";
   }
 }
+
+// ─── A package's unit ───────────────────────────────────────────────────
+
+/** A unit in words, as the app says it everywhere: "Crude Unit (20)". Only
+ *  the code when the codebook has no name for it. */
+export const unitWords = (code: string, book: Codebook): string => {
+  const u = book.units.find((x) => x.code === code);
+  return u ? `${u.label} (${u.code})` : code;
+};
+
+/** Work on a whole unit, written in the equipment column as the unit's own
+ *  number ("20", "20 - Crude"): that unit, when the codebook has it. */
+function wholeUnit(equipment: string | null | undefined, book: Codebook): string | null {
+  const m = /^\s*(\d{1,6})(?:\s*[-–:]\s*\D.*)?\s*$/.exec(String(equipment ?? ""));
+  return m && book.units.some((u) => u.code === m[1]) ? m[1] : null;
+}
+
+/** The unit a package's work is on, in words. Read from its work orders'
+ *  equipment numbers ("2010.04" is unit 20); else the project's, when it
+ *  is on one unit only; else the registry's for its equipment. Empty when
+ *  nothing says (a project on several units is not guessed at). */
+export function packageUnit(o: {
+  group: Array<{ equipment?: string | null; tag?: string | null }>; book: Codebook;
+  projectUnits?: string[]; assetUnit?: string | null;
+}): string {
+  const read = [...new Set(o.group.map((w) => scopeClass(w, o.book).unit ?? wholeUnit(w.equipment, o.book)).filter((u): u is string => !!u))];
+  const codes = read.length ? read : o.projectUnits?.length === 1 ? [o.projectUnits[0]] : o.assetUnit ? [o.assetUnit] : [];
+  return codes.map((c) => unitWords(c, o.book)).join(", ");
+}
+
+/** The units a work order list is on, read from its equipment numbers: the
+ *  one most of its work orders are on, and any other with at least a
+ *  quarter of them (a few stray jobs in a neighbor unit name nothing).
+ *  Only units the codebook has. Empty when nothing reads. */
+export function listUnits(items: Array<{ equipment?: string | null; tag?: string | null }>, book: Codebook): string[] {
+  const n = new Map<string, number>();
+  let read = 0;
+  for (const w of items) {
+    const u = scopeClass(w, book).unit ?? wholeUnit(w.equipment, book);
+    if (!u || !book.units.some((x) => x.code === u)) continue;
+    read++;
+    n.set(u, (n.get(u) ?? 0) + 1);
+  }
+  const ranked = [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  return ranked.filter(([, k], i) => i === 0 || k >= read / 4).map(([u]) => u);
+}
+
+/** How the unit is looked up: the browser reads as the person signed in,
+ *  the server with its own key (the QR page's copy). */
+export interface UnitReads {
+  book(): Promise<Codebook>;
+  /** The units the project is on (Setup › Unit & equipment). */
+  projectUnits(): Promise<string[]>;
+  /** The package's equipment in the registry. */
+  asset(): Promise<{ unitCode: string | null } | null>;
+}
+
+/** packageUnit, asking only as far as it has to: the equipment number
+ *  answers most, the project next, the registry last. A read that fails
+ *  is skipped (the unit stays blank; it is never a reason not to print). */
+export async function knownUnit(group: Array<{ equipment?: string | null; tag?: string | null }>, reads: UnitReads): Promise<string> {
+  const book = await reads.book().catch(() => null);
+  if (!book) return "";
+  const read = packageUnit({ group, book });
+  if (read) return read;
+  const projectUnits = await reads.projectUnits().catch(() => [] as string[]);
+  if (projectUnits.length === 1) return packageUnit({ group, book, projectUnits });
+  const asset = await reads.asset().catch(() => null);
+  return packageUnit({ group, book, assetUnit: asset?.unitCode ?? null });
+}

@@ -22,6 +22,8 @@ import StepPath from "@/components/ui/StepPath";
 import DropZone from "@/components/ui/DropZone";
 import { tryUpload } from "@/lib/uploadRetry";
 import { Field } from "@/components/ui/Field";
+import { orTyped } from "@/lib/orFilter";
+import { bestDocs, pickRead, pickTerm } from "@/lib/docPick";
 
 interface MergeWizardProps {
   sourceDoc: DocumentRecord;
@@ -285,10 +287,12 @@ function Step1Sources({
         .eq("org_id", orgId)
         .eq("library_id", libraryId)
         .neq("id", sourceDoc.id)
-        .or(`document_number.ilike.%${trimmed}%,title.ilike.%${trimmed}%`)
-        .limit(15);
+        // The typed text, quoted for the database (a comma no longer breaks
+        // it); a tag however it's typed ("v4" is V-4), then the best 15.
+        .or(orTyped(["document_number", "title"], pickTerm(trimmed)))
+        .limit(pickRead(15));
       if (!alive) return;
-      const recs = (data as Array<Record<string, unknown>> || []).map(docRowToDocumentRecord);
+      const recs = bestDocs((data ?? []) as Array<Record<string, unknown> & { document_number?: string | null; title?: string | null }>, pickTerm(trimmed), 15).map(docRowToDocumentRecord);
       const otherIds = new Set(others.map((o) => o.id));
       setResults(recs.filter((d) => !otherIds.has(d.id)));
       setLoading(false);

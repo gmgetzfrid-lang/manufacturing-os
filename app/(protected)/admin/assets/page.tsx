@@ -73,6 +73,7 @@ import { useEquipmentFilesSync } from "@/components/assets/useEquipmentFilesSync
 import { assetHref } from "@/lib/equipmentIdentity";
 import { categoryOf } from "@/lib/estateTree";
 import { KindMark } from "@/components/graph/KindMark";
+import { listFilter } from "@/lib/fuzzySearch";
 
 /** Full-screen overlays live on <body>, above the top bar (the page is its
  *  own stacking layer while it animates between views). */
@@ -224,6 +225,7 @@ function AssetsPageInner() {
   }, [catFilter, oldTypeParam, mapCategoryOf, types]);
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const found = listFilter(search);
     return assets.filter((a) => {
       if (unitFilter === "__unassigned" && a.unit_code) return false;
       if (unitFilter && unitFilter !== "__unassigned" && a.unit_code !== unitFilter) return false;
@@ -241,7 +243,8 @@ function AssetsPageInner() {
           const qNorm = q.replace(/[^a-z0-9]+/g, "");
           const tolerant = qNorm.length >= 2 && qNorm.length <= 12 &&
             (normalizeTag(a.tag).includes(qNorm) || normalizeTag(a.code ?? "").includes(qNorm));
-          if (!tolerant) return false;
+          // "V 04" and "V-04" are V-4 too, as in every search.
+          if (!tolerant && !found(haystack)) return false;
         }
       }
       return true;

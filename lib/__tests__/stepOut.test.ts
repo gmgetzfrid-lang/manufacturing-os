@@ -3,7 +3,7 @@ import { PDFDocument, PDFArray, PDFRawStream, decodePDFRawStream } from "pdf-lib
 import { assemblePackage, contentsAfterCover, stepOutPages, type PackPart } from "@/lib/packagePdf";
 import { PROJECT_TYPES, DEFAULT_PROJECT_TYPE } from "@/lib/projectType";
 import {
-  crewWords, hoursRange, hoursWord, liftingWords, orderedSteps, phasesFor, stepPlan, phraseCovered, scopePhrases, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
+  byCraftLabel, craftHours, crewWords, hoursBoth, hoursLabel, hoursRange, hoursWord, liftingWords, orderedSteps, phasesFor, stepPlan, phraseCovered, scopePhrases, stepClock, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
   type JobStep, type StepOut,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -29,8 +29,44 @@ describe("step-out", () => {
     expect(t.steps).toBe(7);
     expect(t.hours).toBe(8 + 27 + 2 + 2.5 + 4);
     expect(t.byPhase).toEqual({ pre: 4, during: 37.5, post: 2 });
-    expect(t.byCraft[0]).toEqual({ craft: "MECH", hours: 8 + 27 + 2 + 4 });   // person-hours
+    // Man-hours (each person's hours), and the hours the craft is on the job.
+    expect(t.byCraft[0]).toEqual({ craft: "MECH", hours: 8 + 27 + 2 + 4, clock: 4 + 9 + 1 + 2 });
     expect(t.byCraft.map((c) => c.craft)).toEqual(expect.arrayContaining(["OPS", "SCAFF", "INSP"]));
+  });
+
+  it("says each craft's hours and its man-hours, each named", () => {
+    const t = stepOutTotals({ steps });
+    const by = Object.fromEntries(t.byCraft.map((c) => [c.craft, craftHours(c)]));
+    expect(by.MECH).toBe("16 hrs · 41 man-hrs");
+    expect(by.INSP).toBe("2.5 hrs · 2.5 man-hrs");
+    expect(by.OPS).toBe("–");                                  // on a step with no hours yet
+    expect(byCraftLabel(t)).toBe("By craft");
+    // Two crafts on one step each count its hours once: three MECH and an
+    // INSP for 4 hours is 4 hours each on the clock, 12 and 4 man-hours.
+    const both = stepOutTotals({ steps: [step("a", "during", "Open and look", ["MECH", "INSP", "MECH", "mech "], 4)] });
+    expect(both.byCraft).toEqual([{ craft: "MECH", hours: 12, clock: 4 }, { craft: "INSP", hours: 4, clock: 4 }]);
+    expect([both.clock, both.hours]).toEqual([4, 16]);
+    // One person for one hour reads in the singular.
+    expect(craftHours({ hours: 1, clock: 1 })).toBe("1 hr · 1 man-hr");
+  });
+
+  it("counts hours on the clock apart from man-hours, and names each", () => {
+    // Three people for 9 hours: 9 hours, 27 man-hours.
+    expect(stepClock(steps[3])).toBe(9);
+    expect(stepHours(steps[3])).toBe(27);
+    const t = stepOutTotals({ steps });
+    expect(t.clock).toBe(4 + 9 + 1 + 2.5 + 2);
+    expect(t.clockByPhase).toEqual({ pre: 2, during: 15.5, post: 1 });
+    expect(t.clockUpTo).toBe(t.clock);
+    expect(hoursBoth(t.clock, t.hours)).toBe("18.5 hrs · 43.5 man-hrs");
+    expect(hoursBoth(t.clockByPhase.post, t.byPhase.post)).toBe("1 hr · 2 man-hrs");
+    expect(hoursLabel(1, 1, "man-hr")).toBe("1 man-hr");
+    expect(hoursLabel(4, 6)).toBe("4, up to 6 hrs");
+    expect(hoursLabel(0)).toBe("– hrs");
+    // A step with hours and no crew still takes its time.
+    const wait: JobStep[] = [step("w", "during", "Let it cool", [], 8), step("x", "during", "Open it", ["MECH", "MECH"], 2)];
+    const w = stepOutTotals({ steps: wait });
+    expect([w.clock, w.hours]).toEqual([10, 4]);
   });
 
   it("says the crew and hours the way they read", () => {
@@ -86,6 +122,15 @@ describe("step-out", () => {
     expect(t.upTo).toBe(18 + 2 + 28 + 8 + 12 + 1);             // swap, and the retube if needed
     expect(hoursRange(t.hours, t.upTo)).toBe("47, up to 69");
     expect(hoursRange(4, 4)).toBe("4");
+    // On the clock the same way is the planned one: reuse (6), not swap (2 + 8).
+    expect(t.clock).toBe(6 + 2 + 6 + 4 + 1);
+    expect(t.clockUpTo).toBe(6 + 2 + 10 + 4 + 6 + 1);
+    expect(hoursBoth(t.clock, t.hours, t.clockUpTo, t.upTo)).toBe("19 hrs · 47 man-hrs, up to 29 hrs · 69 man-hrs");
+    const ways = stepPlan(fork).flatMap((p) => p.lines).flatMap((l) => (l.kind === "path" ? [[l.option.word, l.clock, l.hours]] : []));
+    expect(ways).toEqual([["Reuse", 6, 18], ["Swap", 10, 28]]);
+    // By craft is the planned way: reuse, without the if-needed retube.
+    expect(byCraftLabel(t)).toBe("By craft, as planned");
+    expect(t.byCraft).toEqual([{ craft: "MECH", hours: 18 + 18 + 8 + 1, clock: 6 + 6 + 4 + 1 }, { craft: "INSP", hours: 2, clock: 2 }]);
     // Read in order: the decision, then each way with its steps (7a, 7b ...), numbering going on after.
     const lines = stepPlan(fork).flatMap((p) => p.lines).map((l) => (l.kind === "step" ? `${l.no} ${l.step.task}` : l.kind === "decision" ? `? ${l.step.task}` : `IF ${l.option.word}`));
     expect(lines).toEqual(["1 Pull bundle", "2 Inspect bundle", "? Reuse the old bundle or swap in a spare?", "IF Reuse", "3a Set old bundle", "IF Swap", "3b Get spare bundle", "3c Set new bundle", "4 Torque all flanges", "5 Retube channel head", "6 Clean up"]);
@@ -106,9 +151,27 @@ describe("step-out", () => {
     expect(typed.steps).toHaveLength(7);
   });
 
+  it("fills in the unit, the drawing and who is writing it; each stays editable", () => {
+    const group = [{ wo: "900101", what: "Open and clean", equipment: "2010.04", tag: "V-4", equipmentName: "Stripper", category: "Vessel", notes: "", conditional: false, drafted: true, approved: true, extra: {} }] as ScopeWO[];
+    const known = { group, unit: "Crude Unit (20)", drawings: ["D-1004"], estimator: "A. Planner" };
+    expect(stepOutWithDefaults(undefined, known)).toMatchObject({ unit: "Crude Unit (20)", drawingNo: "D-1004", estimator: "A. Planner", equipmentNo: "V-4 (2010.04)" });
+    // The list's own Unit column is said before what the app worked out.
+    const listed = [{ ...group[0], extra: { "Unit No.": "20-CDU" } }] as ScopeWO[];
+    expect(stepOutWithDefaults(undefined, { ...known, group: listed }).unit).toBe("20-CDU");
+    // What a person typed is never written over, and blanks alone don't count as typed.
+    const typed = stepOutWithDefaults({ unit: "Unit 100", drawingNo: "D-9", estimator: "B. Other", steps: [] }, known);
+    expect(typed).toMatchObject({ unit: "Unit 100", drawingNo: "D-9", estimator: "B. Other" });
+    expect(stepOutWithDefaults({ unit: "  ", estimator: "", steps: [] }, known)).toMatchObject({ unit: "Crude Unit (20)", estimator: "A. Planner" });
+    // Nothing known: the boxes stay blank, never a guess.
+    expect(stepOutWithDefaults(undefined, { group })).toMatchObject({ unit: "", drawingNo: "", estimator: "" });
+  });
+
   it("cuts a work order's words into what it asks for, and ticks what a step covers", () => {
     const items = scopePhrases("Open, clean, API 510 internal visual inspection; replace gaskets and torque flanges");
     expect(items).toEqual(["Open", "clean", "API 510 internal visual inspection", "replace gaskets", "torque flanges"]);
+    // The equipment number taken out of the words leaves no empty brackets behind.
+    expect(scopePhrases("Open and clean tower ( )")).toEqual(["Open", "clean tower"]);
+    expect(scopePhrases("Clean tower (see note 2) []")).toEqual(["Clean tower (see note 2)"]);
     const mine = [{ task: "Inspect all components / API 510 internal visual inspect" }, { task: "Torque all flanges" }];
     expect(phraseCovered("API 510 internal visual inspection", mine)).toBe(true);
     expect(phraseCovered("torque flanges", mine)).toBe(true);
@@ -152,7 +215,9 @@ describe("step-out on paper", () => {
     expect(res.anchors).toEqual(["cover", "item:stepout:0", "item:f1:0"]);
     const doc = await PDFDocument.load(res.pdf);
     const p2 = text(doc, 1);
-    for (const s of ["STEP-OUT", "WO 900101", "V-9 (4400.01)", "12-ABC", "LIFTING", "Crane 40 ton", "Carry deck", "PRE", "JOB", "During the job", "POST", "Break (4) 3\"300 flanges", "3 MECH", "27", "43.5 hrs", "Page 2 of 3"]) {
+    for (const s of ["STEP-OUT", "WO 900101", "V-9 (4400.01)", "12-ABC", "LIFTING", "Crane 40 ton", "Carry deck", "PRE", "JOB", "During the job", "POST", "Break (4) 3\"300 flanges", "3 MECH", "27", "Page 2 of 3",
+      // Two counts, each named: hours on the clock, and man-hours.
+      "Hours", "Man-hours", "18.5 hrs", "43.5 man-hrs", "1 hr · 2 man-hrs"]) {
       expect(p2, s).toContain(hex(s));
     }
     expect(p2).not.toContain(hex("turnaround"));
@@ -169,7 +234,10 @@ describe("step-out on paper", () => {
     ] };
     const fd = await PDFDocument.load((await assemblePackage(meta, [stepOutPart(forked)])).pdf);
     const f2 = text(fd, 1);
-    for (const s2 of ["Decide: Reuse or swap the bundle?", "No one knows yet if there's a spare", "Reuse", "Swap", "IF REUSE", "IF SWAP", "2a", "2b", "If needed: it fails inspection", "(12)", "36 hrs", "up to 54 hrs"]) {
+    for (const s2 of ["Decide: Reuse or swap the bundle?", "No one knows yet if there's a spare", "Reuse", "Swap", "IF REUSE", "IF SWAP", "2a", "2b", "If needed: it fails inspection", "(6)", "(12)",
+      "12 hrs", "36 man-hrs", "up to 20 hrs · 54 man-hrs", "6 hrs · 18 man-hrs", "8 hrs · 24 man-hrs", "12 hrs · 36 man-hrs, up to 20 hrs · 54 man-hrs",
+      // By craft counts the planned way, and says so; its own pair of figures.
+      "By craft, as planned:", "12 hrs · 36 man-hrs"]) {
       expect(f2, s2).toContain(hex(s2));
     }
     // On a turnaround: TAR, "During the turnaround".
@@ -204,6 +272,34 @@ describe("step-out on paper", () => {
     expect(res.pages).toBe(2);
   });
 
+  it("says each craft's hours and its man-hours under the totals, and never cuts the crew", async () => {
+    const crewed: StepOut = { steps: [
+      step("a", "pre", "Scaffold access", ["SCAFF", "SCAFF", "SCAFF"], 6),
+      step("b", "during", "Pull bundle with crane", ["MECH", "MECH", "MECH", "RIG", "RIG"], 8),
+      step("c", "during", "Wash the bundle", ["CLEAN", "CLEAN"], 6),
+      step("d", "during", "Inspect bundle and shell", ["INSP"], 2),
+      step("e", "during", "NDE the welds", ["NDE"], 1.5),
+      step("f", "during", "Reinstall bundle", ["MECH", "MECH", "MECH", "RIG", "RIG"], 10),
+      step("g", "post", "Paint touch up", ["PAINT"], 2),
+      step("h", "post", "Replace insulation", ["INSUL", "INSUL"], 3),
+    ] };
+    const doc = await PDFDocument.load((await assemblePackage(meta, [stepOutPart(crewed)])).pdf);
+    const p2 = text(doc, 1);
+    for (const s of ["By craft:",
+      "18 hrs · 54 man-hrs",        // MECH: on the job 8 + 10 hours, three of them
+      "18 hrs · 36 man-hrs",        // RIG: the same two steps, two of them
+      "6 hrs · 18 man-hrs", "6 hrs · 12 man-hrs", "3 hrs · 6 man-hrs", "2 hrs · 2 man-hrs", "1.5 hrs · 1.5 man-hrs",
+      "MECH", "RIG", "SCAFF", "CLEAN", "INSUL", "INSP", "PAINT", "NDE",
+      // A crew of two crafts: a line for each, neither cut off.
+      "3 MECH", "2 RIG"]) {
+      expect(p2, s).toContain(hex(s));
+    }
+    expect(await stepOutPages(meta, crewed)).toBe(1);
+    // A craft typed in letters the print's font lacks still prints the page.
+    const odd = await assemblePackage(meta, [stepOutPart({ steps: [step("z", "during", "Open it", ["溶接", "MECH", "LONGCRAFTNAM"], 4)] })]);
+    expect(text(await PDFDocument.load(odd.pdf), 1)).toContain(hex("4 hrs · 4 man-hrs"));
+  });
+
   it("a long step-out runs onto more pages, the totals on the last", async () => {
     const long = Array.from({ length: 70 }, (_, i) => step(`x${i}`, i < 10 ? "pre" : "during", `Step number ${i + 1}`, ["MECH"], 1));
     const n = await stepOutPages(meta, { steps: long });
@@ -213,5 +309,13 @@ describe("step-out on paper", () => {
     const doc = await PDFDocument.load(res.pdf);
     expect(text(doc, 2)).toContain(hex("STEP-OUT, CONTINUED"));
     expect(text(doc, n)).toContain(hex("70 hrs"));
+    expect(text(doc, n)).toContain(hex("70 man-hrs"));
+    // Many crafts take more lines under the totals: still all on the last page.
+    const crafts = ["MECH", "RIG", "SCAFF", "CLEAN", "INSUL", "INSP", "PAINT", "NDE", "WELD", "ELEC", "OPS", "SAFETY"];
+    const mixed = Array.from({ length: 70 }, (_, i) => step(`y${i}`, "during", `Step number ${i + 1}`, [crafts[i % crafts.length]], 1.5));
+    const m = await stepOutPages(meta, { steps: mixed });
+    const last = text(await PDFDocument.load((await assemblePackage(meta, [stepOutPart({ steps: mixed })])).pdf), m);
+    expect(last).toContain(hex("By craft:"));
+    for (const c of crafts) expect(last, c).toContain(hex(c));
   });
 });

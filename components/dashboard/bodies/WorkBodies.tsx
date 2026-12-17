@@ -19,6 +19,11 @@ import { StatusTag, LateEdge, WorkBar, rowBtn, link, thead, th, humanDate } from
 import Timeline, { type TimelineItem } from "@/components/ui/Timeline";
 import { useProjectProgress } from "@/components/cockpit/projectProgress";
 import { assetHref } from "@/lib/equipmentIdentity";
+import { listFilter } from "@/lib/fuzzySearch";
+import { orTyped } from "@/lib/orFilter";
+import { pickTerm } from "@/lib/docPick";
+import { tagKey } from "@/lib/findCore";
+import { plainName } from "@/lib/equipmentPick";
 import {
   useWidget, useSetting, useWidgetData, Tabs, SearchField, useDebounced, Skeleton, Empty, timeAgo,
   headCount, fetchRecentDates, weekSplit, sum, FILL,
@@ -102,9 +107,11 @@ export function DraftingRequestsBody() {
     all: rows.length,
   };
   const stageCounts = STAGES.map((s) => ({ ...s, count: inScope.filter((t) => s.statuses.includes(t.status ?? "NEW")).length }));
+  // A title names equipment ("Update P&ID for V-4"): "v4" finds it.
+  const found = listFilter(dq);
   const shown = inScope.filter((t) => {
     if (stage && !STAGES.find((s) => s.key === stage)!.statuses.includes(t.status ?? "NEW")) return false;
-    if (dq && !`${t.ticket_id ?? ""} ${t.title ?? ""} ${t.requester_name ?? ""} ${t.assigned_drafter_name ?? ""}`.toLowerCase().includes(dq)) return false;
+    if (dq && !found(`${t.ticket_id ?? ""} ${t.title ?? ""} ${t.requester_name ?? ""} ${t.assigned_drafter_name ?? ""}`)) return false;
     return true;
   });
 
@@ -279,7 +286,8 @@ function ProjectsTable({ data, loading, scope, setScope, q, setQ, dq, uid }: {
     quiet: (p) => (p.quietDays ?? 99) > 14,
     due: (p) => !!p.due && (p.due.kind === "ends" || p.due.kind === "target" || p.due.kind === "past target") && (p.due.kind === "past target" || p.due.days <= 14),
   };
-  const shown = rows.filter(filters[scope]).filter((p) => !dq || `${p.name ?? ""} ${p.moc_reference ?? ""} ${p.owner_user_name ?? ""}`.toLowerCase().includes(dq));
+  const found = listFilter(dq);
+  const shown = rows.filter(filters[scope]).filter((p) => !dq || found(`${p.name ?? ""} ${p.moc_reference ?? ""} ${p.owner_user_name ?? ""}`));
   const buckets = dayBuckets(data?.activityDates ?? [], 14);
   const wk = weekSplit(data?.activityDates ?? []);
   const dueTag = (p: (typeof rows)[number]) => {
@@ -523,8 +531,8 @@ export function EquipmentBody() {
       .eq("org_id", orgId).eq("archived", false) as unknown as Promise<{ count: number | null }>);
     let s = supabase.from("assets").select("id, tag, code, description, location").eq("org_id", orgId).eq("archived", false);
     if (dq) {
-      const term = dq.replace(/[%_,()]/g, " ").trim();
-      s = s.or(`tag.ilike.%${term}%,description.ilike.%${term}%,location.ilike.%${term}%`).order("tag");
+      // A tag is found however it's typed ("v4" is V-4), as in every search.
+      s = s.or(orTyped(["tag", "description", "location"], pickTerm(dq))).order("tag");
     } else {
       s = s.order("created_at", { ascending: false });
     }
@@ -532,7 +540,10 @@ export function EquipmentBody() {
     return { count, rows: (rows ?? []) as AssetRow[] };
   }, [dq]);
   if (loading) return <Skeleton />;
-  const rows = data?.rows ?? [];
+  // The tag that was typed leads the list (V-4 before "... near V-4").
+  const typedKey = tagKey(dq);
+  const isTyped = (r: AssetRow) => !!typedKey && tagKey(plainName(r.tag)) === typedKey;
+  const rows = [...(data?.rows ?? [])].sort((a, b) => Number(isTyped(b)) - Number(isTyped(a)));
   return (
     <div className={FILL}>
       <div className="flex items-center gap-3 shrink-0">
@@ -541,7 +552,7 @@ export function EquipmentBody() {
         </span>
         <div className="flex-1 min-w-0">
           <SearchField value={q} onChange={setQ} placeholder="Find a tag, description or location, like P-101"
-            onSubmit={(v) => { const hit = rows.find((r) => r.tag.toLowerCase() === v.toLowerCase()) ?? rows[0]; if (hit) window.location.href = assetHref(hit); }} />
+            onSubmit={(v) => { const hit = rows.find((r) => tagKey(plainName(r.tag)) === tagKey(v)) ?? rows[0]; if (hit) window.location.href = assetHref(hit); }} />
         </div>
       </div>
       {rows.length === 0 ? (

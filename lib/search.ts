@@ -32,6 +32,9 @@ import type { DocumentStatus, TicketStatus } from "@/types/schema";
 import { normalizeTag, type Asset } from "@/lib/assets";
 import { parseEquipmentLabel } from "@/lib/equipmentIdentity";
 import { expandQueryToTsquery } from "@/lib/searchSynonyms";
+import { orTag, orTyped } from "@/lib/orFilter";
+import { listFilter, tagPattern } from "@/lib/fuzzySearch";
+import { tagKey } from "@/lib/findCore";
 
 /** Equipment-tag identity matching: people type "e22", "E22", "E-22", or
  *  "2030.22" and mean the same asset. The registry already stores the
@@ -40,7 +43,18 @@ import { expandQueryToTsquery } from "@/lib/searchSynonyms";
  *  a long sentence squashed to alphanumerics would match everything. */
 function tagLikeNorm(q: string): string | null {
   const norm = normalizeTag(q);
-  return norm.length >= 2 && norm.length <= 12 && !/\s/.test(q.trim()) ? norm : null;
+  const one = q.trim();
+  // One word, or one tag typed with a space ("V 04").
+  const single = !/\s/.test(one) || /^[a-z]{1,5}[\s#-]{0,3}\d+[a-z]{0,2}$/i.test(one);
+  return norm.length >= 2 && norm.length <= 12 && single ? norm : null;
+}
+
+/** The registry's tag_normalized holds this tag: asked both as typed and
+ *  with the number's leading zeros off ("v04" is V-4), as the quick find
+ *  does (lib/findEverywhere). */
+function tagNormOr(q: string, norm: string): string {
+  const key = tagKey(q);
+  return [`tag_normalized.ilike.%${norm}%`, key && key !== norm ? `tag_normalized.ilike.%${key}%` : null].filter(Boolean).join(",");
 }
 
 /** Assets reachable by a taught nickname / old tag / vendor name. Exact on
@@ -77,7 +91,7 @@ async function docIdsByEquipmentTag(orgId: string, q: string, cap = 200): Promis
       const { data: assets } = await supabase
         .from("assets").select("id")
         .eq("org_id", orgId)
-        .or(`tag_normalized.ilike.%${norm}%,code.ilike.%${q.trim().replace(/[%_,]/g, "")}%`)
+        .or(`${tagNormOr(q, norm)},code.ilike.%${q.trim().replace(/[%_,]/g, "")}%`)
         .limit(30);
       assetIds = [...new Set([
         ...aliasIds,
@@ -204,11 +218,17 @@ export async function searchDocuments(params: DocumentSearchParams): Promise<Doc
   // Fallback: the search_tsv index can be unpopulated for some documents (e.g.
   // older ingestions), in which case the tsvector match finds nothing. Retry
   // with a plain ILIKE on the key text columns so document search still works.
-  if (rows.length === 0 && trimmed) {
-    const safe = trimmed.replace(/[%,()*\\]/g, " ").trim();
+  //
+  // The same read also runs, on top of what the text search found, when a
+  // tag was typed: the text index reads "V-4" as other words than "v4", so
+  // a number or title that says V-4 was only found when typed with its dash
+  // and nothing else matched. Here a tag is found however it's typed
+  // (lib/orFilter orTyped), and V-4 is not V-41 (listFilter below).
+  const typedTag = trimmed ? tagPattern(trimmed) !== null : false;
+  if ((rows.length === 0 || (typedTag && rows.length < limit)) && trimmed) {
+    const safe = trimmed.replace(/[%*\\]/g, " ").replace(/\s+/g, " ").trim();
     if (safe) {
-      const like = `%${safe}%`;
-      let q2 = supabase.from("documents").select("*").eq("org_id", orgId).limit(limit);
+      let q2 = supabase.from("documents").select("*").eq("org_id", orgId).limit(typedTag ? Math.max(limit, 100) : limit);
       if (libraryId) q2 = q2.eq("library_id", libraryId);
       if (collectionId) q2 = q2.eq("collection_id", collectionId);
       if (plantId) q2 = q2.eq("plant_id", plantId);
@@ -218,10 +238,22 @@ export async function searchDocuments(params: DocumentSearchParams): Promise<Doc
       if (status) { if (Array.isArray(status)) q2 = q2.in("status", status); else q2 = q2.eq("status", status); }
       if (notStatus) q2 = q2.or(`status.is.null,status.neq.${notStatus}`);
       q2 = q2
-        .or(`document_number.ilike.${like},title.ilike.${like},name.ilike.${like}`)
+        .or(orTyped(["document_number", "title", "name"], safe))
         .order("updated_at", { ascending: false, nullsFirst: false });
       const { data: d2 } = await q2;
-      if (d2 && d2.length > 0) rows = d2 as DocumentRow[];
+      if (d2 && d2.length > 0) {
+        const have = new Set(rows.map((r) => r.id));
+        const found = listFilter(safe);
+        const says = (r: DocumentRow) => found(`${r.document_number ?? ""} ${r.title ?? ""} ${r.name ?? ""}`);
+        const fresh = (d2 as DocumentRow[]).filter((r) => !have.has(r.id));
+        // A number or title that says the tag comes before a document that
+        // only mentions it. Rows that hold the text only as typed ("V-41"
+        // for "v-4", a number typed in part) follow when nothing else was
+        // found, as this fallback always listed them.
+        rows = typedTag
+          ? [...fresh.filter(says), ...rows, ...(have.size ? [] : fresh.filter((r) => !says(r)))].slice(0, limit)
+          : [...rows, ...fresh];
+      }
     }
   }
 
@@ -296,7 +328,7 @@ export async function searchAssets(params: AssetSearchParams): Promise<Asset[]> 
     if (systemId) q2 = q2.eq("system_id", systemId);
     if (archived === false) q2 = q2.eq("archived", false);
     q2 = q2
-      .or(byId ?? `tag_normalized.ilike.%${norm}%,code.ilike.%${trimmed.replace(/[%_,]/g, "")}%`)
+      .or(byId ?? `${tagNormOr(trimmed, norm ?? "")},code.ilike.%${trimmed.replace(/[%_,]/g, "")}%`)
       .order("tag", { ascending: true });
     const { data: d2 } = await q2;
     if (d2 && d2.length > 0) {
@@ -425,7 +457,26 @@ export async function searchTickets(params: TicketSearchParams): Promise<TicketR
 
   const { data, error } = await q;
   if (error) throw new Error(error.message);
-  return (data as TicketRow[]) ?? [];
+  let rows = (data as TicketRow[]) ?? [];
+
+  // A request's title names equipment ("Update P&ID for V-4") and the text
+  // index reads "V-4" as other words than "v4". When a tag was typed, the
+  // number and title are also read for it however it's written.
+  const safe = trimmed.replace(/[%*\\]/g, " ").replace(/\s+/g, " ").trim();
+  const tag = safe && rows.length < limit ? orTag(["ticket_id", "title"], safe) : null;
+  if (tag) {
+    let q2 = supabase.from("tickets").select("*").eq("org_id", orgId).limit(limit);
+    if (status) { if (Array.isArray(status)) q2 = q2.in("status", status); else q2 = q2.eq("status", status); }
+    if (assignedDrafterId) q2 = q2.eq("assigned_drafter_id", assignedDrafterId);
+    if (assignedEngineerId) q2 = q2.eq("assigned_engineer_id", assignedEngineerId);
+    if (requesterId) q2 = q2.eq("requester_id", requesterId);
+    if (createdBefore) q2 = q2.lte("created_at", createdBefore);
+    if (createdAfter) q2 = q2.gte("created_at", createdAfter);
+    const { data: d2 } = await q2.or(tag).order("last_modified", { ascending: false, nullsFirst: false }).order("created_at", { ascending: false });
+    const have = new Set(rows.map((r) => r.id));
+    rows = [...rows, ...((d2 as TicketRow[] | null) ?? []).filter((r) => !have.has(r.id))].slice(0, limit);
+  }
+  return rows;
 }
 
 // ─── Hold-state search (Phase 5) ───────────────────────────────

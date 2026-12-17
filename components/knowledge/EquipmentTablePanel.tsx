@@ -9,6 +9,7 @@
 import React, { useState } from "react";
 import { ChevronRight, Crosshair, Table2, Search } from "lucide-react";
 import type { EquipmentTable } from "@/lib/knowledge";
+import { listFilter } from "@/lib/fuzzySearch";
 
 export default function EquipmentTablePanel({ table, onOpenTag }: {
   table: EquipmentTable;
@@ -27,10 +28,12 @@ export default function EquipmentTablePanel({ table, onOpenTag }: {
   });
 
   const q = filter.trim().toUpperCase();
+  // A tag is found however it's typed ("v4" is V-4), as in every search.
+  const found = listFilter(filter);
   const visible = table.categories
     .map((c) => ({
       ...c,
-      items: q ? c.items.filter((i) => i.tag.includes(q) || (i.note ?? "").toUpperCase().includes(q)) : c.items,
+      items: q ? c.items.filter((i) => found(`${i.tag} ${i.note ?? ""}`)) : c.items,
     }))
     .filter((c) => c.items.length > 0);
 

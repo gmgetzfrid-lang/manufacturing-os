@@ -18,6 +18,7 @@ import {
 import { archivedNotice, findInBackup } from "@/lib/archive";
 import { supabase } from "@/lib/supabase";
 import DropZone from "@/components/ui/DropZone";
+import { listFilter } from "@/lib/fuzzySearch";
 
 type ZipLike = {
   files: Record<string, { dir: boolean }>;
@@ -173,8 +174,10 @@ export default function BackupViewer({ target }: { target?: ArchiveTarget }) {
 
   const clearAll = () => { revoke(); setZip(null); setEntries([]); setPreview(null); setError(null); setFilter(""); setPicked(null); };
 
+  // A tag in a folder or file name is found however it's typed ("v4" is V-4).
+  const inPath = listFilter(filter);
   const shown = filter.trim()
-    ? entries.filter((e) => e.path.toLowerCase().includes(filter.trim().toLowerCase()))
+    ? entries.filter((e) => e.path.toLowerCase().includes(filter.trim().toLowerCase()) || inPath(e.path.replace(/[/\\_.]+/g, " ")))
     : entries;
 
   const notice = target ? archivedNotice({ archiveId: target.archiveId, root: target.root, kind: target.kind, fileName: target.fileName, note: target.note }) : null;

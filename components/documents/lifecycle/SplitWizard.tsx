@@ -267,7 +267,7 @@ function Step1Targets({
             <div className="flex items-center justify-between mb-2">
               <div className="text-body font-medium text-[var(--color-text)] ">Target {i + 1}</div>
               {targets.length > 2 && (
-                <button onClick={() => onRemove(i)} className="text-body text-[var(--state-overdue)] hover:text-[var(--state-overdue)] inline-flex items-center gap-1">
+                <button type="button" onClick={() => onRemove(i)} className="text-body text-[var(--state-overdue)] hover:text-[var(--state-overdue)] inline-flex items-center gap-1">
                   <Trash2 className="w-3 h-3" /> Remove
                 </button>
               )}
@@ -326,7 +326,7 @@ function Step1Targets({
         ))}
       </div>
 
-      <button onClick={onAdd} className="text-body font-medium text-[var(--color-accent-text)] hover:text-[var(--color-accent-hover)] inline-flex items-center gap-1">
+      <button type="button" onClick={onAdd} className="text-body font-medium text-[var(--color-accent-text)] hover:text-[var(--color-accent-hover)] inline-flex items-center gap-1">
         <Plus className="w-3 h-3" /> Add another target sheet
       </button>
     </div>

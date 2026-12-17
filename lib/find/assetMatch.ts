@@ -12,6 +12,8 @@ import { canonicalForm, splitCanonical } from "@/lib/fileFinder/tagForms";
 import { isClose } from "@/lib/fileFinder/fuzzy";
 import { idKey } from "@/lib/equipmentPick";
 import { looksLikeId, pieces, lookupOrder } from "@/lib/equipmentIdentity";
+import { typedTags } from "@/lib/fuzzySearch";
+import { tagKey } from "@/lib/findCore";
 
 export interface MatchableAsset { id: string; tag: string; code?: string | null; unit_code?: string | null; origin?: string | null; created_at?: string | null }
 
@@ -99,6 +101,24 @@ export function buildAssetIndex<A extends MatchableAsset>(assets: A[], unitCodes
   };
   const find = (raw: string): AssetMatch<A>[] => onePerPieceInOrder(findAll(raw));
   return { find, best: (c) => find(c)[0] ?? null, byId: (id) => byId.get(id) };
+}
+
+/** Equipment the typed line names by tag, asked of the registry itself.
+ *  The name parser leaves out a vessel or reactor tag, because "V4" and
+ *  "R2" also read as a version and a revision; the registry settles it:
+ *  when the tag typed is a piece of equipment here, it is one. Typed any
+ *  way ("v4", "V-04", "v 4"), and never a near miss. */
+export function typedAssets<A extends MatchableAsset>(index: AssetIndex<A>, assets: A[], query: string): AssetMatch<A>[] {
+  const out = new Map<string, AssetMatch<A>>();
+  for (const tag of typedTags(query)) {
+    const found = index.find(tag).filter((m) => m.tier !== "close");
+    const key = tagKey(tag);
+    // The registry may carry the number with leading zeros ("V-04").
+    const list = found.length ? found
+      : onePerPieceInOrder(assets.filter((a) => tagKey(a.tag) === key).map((a) => ({ asset: a, via: "typed", tier: "exact" as const })));
+    for (const m of list.slice(0, 4)) if (!out.has(m.asset.id)) out.set(m.asset.id, m);
+  }
+  return [...out.values()];
 }
 
 /** Which piece of equipment a tag read on a sheet is, among the ones that

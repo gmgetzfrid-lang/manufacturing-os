@@ -58,6 +58,9 @@ const W = {
   emptyFile: -60, junk: -50, superseded: -15,
 };
 
+/** What a code said outright is worth, in the name and in the folder chain. */
+export const CODE_IN_NAME = W.codeExactName, CODE_IN_FOLDER = W.codeExactPath;
+
 const JUNK = /^(thumbs\.db|desktop\.ini|\.ds_store|~\$.*|.*\.(tmp|bak|lnk|crdownload|part))$/i;
 
 export const STRONG_AT = 50;

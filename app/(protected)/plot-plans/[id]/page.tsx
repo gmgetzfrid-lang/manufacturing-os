@@ -26,6 +26,7 @@ import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, Card, heroPrimary, heroQuiet } from "@/components/ui/PageHero";
 import type { PlotPlan, PlotPlanMarker, WhiteboardState } from "@/types/schema";
 import { assetHref } from "@/lib/equipmentIdentity";
+import { listFilter } from "@/lib/fuzzySearch";
 
 export default function PlotPlanBoard() {
   const params = useParams();
@@ -166,10 +167,11 @@ export default function PlotPlanBoard() {
 
   const placedIds = useMemo(() => new Set(markers.map((m) => m.assetId)), [markers]);
   const pickerAssets = useMemo(() => {
-    const q = pickerSearch.trim().toLowerCase();
+    // A tag is found however it's typed ("v4" is V-4), as in every search.
+    const found = listFilter(pickerSearch);
     return assets
       .filter((a) => !placedIds.has(a.id))
-      .filter((a) => !q || a.tag.toLowerCase().includes(q) || (a.description ?? "").toLowerCase().includes(q))
+      .filter((a) => found(`${a.tag} ${a.code ?? ""} ${a.description ?? ""}`))
       .slice(0, 50);
   }, [assets, placedIds, pickerSearch]);
 

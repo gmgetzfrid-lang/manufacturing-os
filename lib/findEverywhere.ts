@@ -14,6 +14,9 @@
 import { supabase } from "@/lib/supabase";
 import { folderUnitsFrom } from "@/lib/estate/settle";
 import { searchDocuments } from "@/lib/search";
+import { orTyped } from "@/lib/orFilter";
+import { listFilter, pickBest } from "@/lib/fuzzySearch";
+import { plainName } from "@/lib/equipmentPick";
 import { findEstate } from "@/lib/find/client";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { loadCodebook } from "@/lib/codebook";
@@ -135,7 +138,8 @@ export async function findQuick(orgId: string, q: string, opts: { controller?: b
       : Promise.resolve({ data: [] as unknown[] }),
     searchDocuments({ orgId, query: t, limit: 25 }).catch(() => []),
     safe.length >= 2
-      ? supabase.from("collections").select("id, name, library_id, parent_id, deleted_at, visibility").eq("org_id", orgId).ilike("name", `%${safe}%`).limit(12)
+      // A folder named for a tag is found however the tag is typed ("v4" is the V-4 folder).
+      ? supabase.from("collections").select("id, name, library_id, parent_id, deleted_at, visibility").eq("org_id", orgId).or(orTyped(["name"], safe)).limit(40)
       : Promise.resolve({ data: [] as unknown[] }),
   ]);
 
@@ -177,7 +181,8 @@ export async function findQuick(orgId: string, q: string, opts: { controller?: b
   const folderRows = ((folderRes.data ?? []) as Array<{ id: string; name: string; library_id: string; parent_id: string | null; deleted_at: string | null; visibility: string | null }>)
     .filter((f) => !f.deleted_at && (opts.controller || (f.visibility ?? "normal") === "normal"));
   const parents = await folderNames(folderRows.map((f) => f.parent_id).filter((x): x is string => !!x));
-  const folders: FindFolder[] = folderRows.slice(0, 8).map((f) => ({ id: f.id, libraryId: f.library_id, name: f.name, parentName: f.parent_id ? parents.get(f.parent_id) ?? null : null }));
+  // The 8 that best hold what was typed (V-4's folder, not V-41's).
+  const folders: FindFolder[] = pickBest(folderRows, safe, (f) => f.name, 8).map((f) => ({ id: f.id, libraryId: f.library_id, name: f.name, parentName: f.parent_id ? parents.get(f.parent_id) ?? null : null }));
 
   return { q: t, equipment, docs, docOrder: directRows.map((r) => r.id), folders };
 }
@@ -221,8 +226,12 @@ export async function equipDetail(orgId: string, e: FindEquip, tagIsUnique: bool
     rows.push(...((data ?? []) as typeof rows));
   }
   if (tagIsUnique) {
-    const { data } = await supabase.from("milestones").select(sel).eq("org_id", orgId).ilike("name", `%${clean(e.tag)}%`).limit(40);
-    for (const r of (data ?? []) as typeof rows) if (!rows.some((x) => x.id === r.id)) rows.push(r);
+    // A work order names its equipment any way it likes ("V4", "V-04"): all
+    // of them are this piece, and "V-41 ..." is not.
+    const tag = clean(plainName(e.tag));
+    const { data } = await supabase.from("milestones").select(sel).eq("org_id", orgId).or(orTyped(["name"], tag)).limit(60);
+    const named = listFilter(tag);
+    for (const r of (data ?? []) as typeof rows) if (named(r.name) && !rows.some((x) => x.id === r.id)) rows.push(r);
   }
   // A work order, not each of its steps: drop rows whose parent also matched.
   const ids = new Set(rows.map((r) => r.id));

@@ -10,6 +10,7 @@
 
 import { searchDocuments, searchAssets, searchTickets } from "@/lib/search";
 import { supabase } from "@/lib/supabase";
+import { orTyped } from "@/lib/orFilter";
 import { findUnits } from "@/lib/findEverywhere";
 import { tagKey } from "@/lib/findCore";
 import { onePerPiece, parseEquipmentLabel } from "@/lib/equipmentIdentity";
@@ -153,7 +154,9 @@ async function searchTransmittals(
     .from("transmittals")
     .select("id, number, subject, recipient_name, status")
     .eq("org_id", orgId)
-    .or(`number.ilike.%${escape(q)}%,subject.ilike.%${escape(q)}%,recipient_name.ilike.%${escape(q)}%,recipient_company.ilike.%${escape(q)}%`)
+    // Quoted for the database (a comma typed no longer breaks it); a tag in
+    // a subject is found however it's typed ("v4" is V-4).
+    .or(orTyped(["number", "subject", "recipient_name", "recipient_company"], typedTerm(q)))
     .order("seq", { ascending: false })
     .limit(limit);
   return ((data || []) as Array<{ id: string; number: string; subject: string | null; recipient_name: string | null; status: string }>);
@@ -168,7 +171,7 @@ async function searchProjects(
     .from("projects")
     .select("id, name, description, status")
     .eq("org_id", orgId)
-    .or(`name.ilike.%${escape(q)}%,description.ilike.%${escape(q)}%`)
+    .or(orTyped(["name", "description"], typedTerm(q)))
     .order("last_activity_at", { ascending: false })
     .limit(limit);
   return ((data || []) as Array<{ id: string; name: string; description: string | null; status: string }>);
@@ -187,7 +190,7 @@ async function searchNotes(
     .from("notes")
     .select("id, body, created_by_name, document_id, project_id, asset_id, documents:document_id(library_id)")
     .eq("org_id", orgId)
-    .ilike("body", `%${escape(q)}%`)
+    .or(orTyped(["body"], typedTerm(q)))
     .order("created_at", { ascending: false })
     .limit(limit);
   const out: Array<{ id: string; preview: string; created_by_name: string | null; href: string }> = [];
@@ -211,6 +214,8 @@ async function searchNotes(
   return out;
 }
 
-function escape(s: string): string {
-  return s.replace(/[%_,]/g, "\\$&");
+/** Typed text for a quoted .or() value (lib/orFilter): the database's own
+ *  wildcards and its escape can't come from typing. */
+function typedTerm(s: string): string {
+  return s.replace(/[%*\\]/g, " ").replace(/\s+/g, " ").trim();
 }

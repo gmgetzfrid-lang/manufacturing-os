@@ -3,6 +3,7 @@ import { EMPTY_CODEBOOK, type Codebook, type CodebookEntry } from "@/lib/codeboo
 import type { Milestone } from "@/types/schema";
 import {
   decodeSiteCode, codesIn, codeOf, typeOfTag, classifyWorkOrder, classesFor, classOfStep, classPasses, classChoices, scopeClass, EQUIP_UNIT, EQUIP_TYPE, NONE,
+  knownUnit, listUnits, packageUnit, unitWords,
 } from "@/lib/woClass";
 import { matchWorkOrders, setupOrders, undecided } from "@/lib/projectEquipment";
 
@@ -238,5 +239,56 @@ describe("scopeClass (a row of the work order list)", () => {
     const cls = ["2030.01", "2030.02", "2010.04", "20 - Crude"].map((equipment) => scopeClass({ equipment }, book));
     expect(cls.filter((c) => classPasses(c, [], ["30"]))).toHaveLength(2);
     expect(classChoices(cls, book).types.map((t) => [t.label, t.n])).toEqual([["Exchangers", 2], ["Vessels", 1], ["No type set", 1]]);
+  });
+});
+
+describe("a package's unit, from what the app already knows", () => {
+  it("reads it from the work orders' equipment numbers, in words", () => {
+    expect(packageUnit({ group: [{ equipment: "2010.04", tag: "V-4" }], book })).toBe("Crude Unit (20)");
+    expect(packageUnit({ group: [{ equipment: "2010.04" }, { equipment: "2030.01" }], book })).toBe("Crude Unit (20)");
+    expect(packageUnit({ group: [{ equipment: "2010.04" }, { equipment: "7310.01" }], book })).toBe("Crude Unit (20), Vapor Recovery (73)");
+  });
+  it("work on a whole unit is written as the unit's own number", () => {
+    expect(packageUnit({ group: [{ equipment: "20 - Crude", tag: "V-7" }], book })).toBe("Crude Unit (20)");
+    expect(packageUnit({ group: [{ equipment: "20" }], book })).toBe("Crude Unit (20)");
+    // A number the codebook has no unit for names nothing.
+    expect(packageUnit({ group: [{ equipment: "99 - Yard" }], book })).toBe("");
+  });
+  it("no number to read: the project's one unit, else the registry's; several units are not guessed at", () => {
+    const group = [{ equipment: "", tag: "V-4" }];
+    expect(packageUnit({ group, book })).toBe("");
+    expect(packageUnit({ group, book, projectUnits: ["20"] })).toBe("Crude Unit (20)");
+    expect(packageUnit({ group, book, projectUnits: ["20", "73"] })).toBe("");
+    expect(packageUnit({ group, book, projectUnits: ["20", "73"], assetUnit: "73" })).toBe("Vapor Recovery (73)");
+    expect(packageUnit({ group, book, assetUnit: "88" })).toBe("88");
+    expect(unitWords("20", book)).toBe("Crude Unit (20)");
+  });
+  it("knownUnit asks only as far as it has to, and a failed read is skipped", async () => {
+    const asked: string[] = [];
+    const reads = (units: string[], asset: string | null) => ({
+      book: async () => book,
+      projectUnits: async () => { asked.push("project"); return units; },
+      asset: async () => { asked.push("asset"); return asset ? { unitCode: asset } : null; },
+    });
+    expect(await knownUnit([{ equipment: "2010.04" }], reads(["73"], "73"))).toBe("Crude Unit (20)");
+    expect(asked).toEqual([]);
+    expect(await knownUnit([{ tag: "V-4" }], reads(["20"], "73"))).toBe("Crude Unit (20)");
+    expect(asked).toEqual(["project"]);
+    asked.length = 0;
+    expect(await knownUnit([{ tag: "V-4" }], reads(["20", "73"], "73"))).toBe("Vapor Recovery (73)");
+    expect(asked).toEqual(["project", "asset"]);
+    expect(await knownUnit([{ tag: "V-4" }], reads([], null))).toBe("");
+    const broken = { book: async () => book, projectUnits: async () => { throw new Error("no"); }, asset: async () => { throw new Error("no"); } };
+    expect(await knownUnit([{ tag: "V-4" }], broken)).toBe("");
+    expect(await knownUnit([{ equipment: "2010.04" }], { ...broken, book: async () => { throw new Error("no"); } })).toBe("");
+  });
+  it("listUnits: the unit most of a list is on, and any other with a quarter of it", () => {
+    const on = (unit: string, n: number) => Array.from({ length: n }, (_, i) => ({ equipment: `${unit}10.${String(i + 1).padStart(2, "0")}` }));
+    expect(listUnits([...on("20", 9), ...on("73", 1)], book)).toEqual(["20"]);
+    expect(listUnits([...on("20", 6), ...on("73", 2)], book)).toEqual(["20", "73"]);
+    expect(listUnits([...on("73", 3), ...on("20", 3)], book)).toEqual(["20", "73"]);
+    expect(listUnits([{ equipment: "20 - Crude" }, { equipment: "" }, { tag: "V-4" }], book)).toEqual(["20"]);
+    expect(listUnits([{ equipment: "9910.01" }, { tag: "V-4" }], book)).toEqual([]);
+    expect(listUnits([], book)).toEqual([]);
   });
 });

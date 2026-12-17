@@ -56,6 +56,7 @@ import { returnAfterSignin } from "@/lib/afterSignin";
 import { useBackStep } from "@/hooks/useBackStep";
 import { escapeStackBusy } from "@/hooks/useEscapeClose";
 import { appConfirm } from "@/components/providers/DialogProvider";
+import { listFilter } from "@/lib/fuzzySearch";
 import type { ReturnsPackage, ReturnsPage, ReturnsView } from "@/app/api/package-returns/resolve/route";
 // Types only: the fill screen and pdf-lib load when a form is opened to fill
 // in (or a PDF holding several forms is dropped and has to be split); the
@@ -436,9 +437,11 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
 
   const pkg: ReturnsPackage | null = view?.packages.find((p) => p.key === open) ?? null;
   const shown = useMemo(() => {
-    const t = find.trim().toLowerCase();
     const list = view?.packages ?? [];
-    return t ? list.filter((p) => `${p.wos.join(" ")} ${p.equipment} ${p.description}`.toLowerCase().includes(t)) : list;
+    if (!find.trim()) return list;
+    // A tag however it's typed: "e101" is E-101 (lib/fuzzySearch listFilter).
+    const found = listFilter(find);
+    return list.filter((p) => found(`${p.wos.map((w) => `WO ${w}`).join(" ")} ${p.equipment} ${p.description}`));
   }, [view, find]);
   // Another package opened: start at its choices.
   useEffect(() => { setTray([]); setStep({ at: "home" }); setMsg(null); }, [open]);

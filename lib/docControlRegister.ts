@@ -16,6 +16,7 @@ import { getReviewSummaries, type ReviewSummary } from "@/lib/reviewControl";
 import { effectiveStatusFor } from "@/lib/effectiveDate";
 import { retentionStatusFor } from "@/lib/retention";
 import { describeOrigin } from "@/lib/documentOrigin";
+import { listFilter } from "@/lib/fuzzySearch";
 
 export interface RegisterRow {
   id: string;
@@ -201,7 +202,8 @@ export async function loadDocControlRegister(orgId: string, opts?: { limit?: num
 export type RegisterFilter = "all" | "unowned" | "review_overdue" | "review_due" | "acks_outstanding" | "in_review" | "effective_pending" | "legal_hold" | "disposition_eligible" | "external";
 
 export function filterRegister(rows: RegisterRow[], filter: RegisterFilter, libraryId: string | null, query: string): RegisterRow[] {
-  const q = query.trim().toLowerCase();
+  // A tag in a number or title is found however it's typed ("v4" is V-4).
+  const found = listFilter(query);
   return rows.filter((r) => {
     if (libraryId && r.libraryId !== libraryId) return false;
     if (filter === "unowned" && r.owned) return false;
@@ -213,7 +215,7 @@ export function filterRegister(rows: RegisterRow[], filter: RegisterFilter, libr
     if (filter === "legal_hold" && !r.legalHold) return false;
     if (filter === "disposition_eligible" && !r.dispositionEligible) return false;
     if (filter === "external" && !r.external) return false;
-    if (q && !(`${r.number} ${r.title} ${r.libraryName} ${r.ownerName ?? ""} ${r.originLabel}`.toLowerCase().includes(q))) return false;
+    if (!found(`${r.number} ${r.title} ${r.libraryName} ${r.ownerName ?? ""} ${r.originLabel}`)) return false;
     return true;
   });
 }

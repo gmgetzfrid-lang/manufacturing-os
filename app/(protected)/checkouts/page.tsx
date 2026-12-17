@@ -32,6 +32,7 @@ import DocViewTabs from "@/components/documents/DocViewTabs";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import { supabase } from "@/lib/supabase";
 import { Send } from "lucide-react";
+import { listFilter } from "@/lib/fuzzySearch";
 import type { CheckoutSession, Project, Timestamp } from "@/types/schema";
 
 type CheckoutWithContext = CheckoutSession & {
@@ -131,15 +132,12 @@ export default function CheckoutsPage() {
 
   // Filter chain
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    // A tag in a number or title is found however it's typed ("v4" is V-4).
+    const found = listFilter(search);
     return rows.filter((r) => {
       if (libraryFilter && r.libraryId !== libraryFilter) return false;
       if (userFilter && r.userId !== userFilter) return false;
-      if (q) {
-        const blob = `${r.docNumber || ""} ${r.docTitle || ""} ${r.userName || ""} ${r.project?.name || ""} ${r.purpose || r.note || ""}`.toLowerCase();
-        if (!blob.includes(q)) return false;
-      }
-      return true;
+      return found(`${r.docNumber || ""} ${r.docTitle || ""} ${r.userName || ""} ${r.project?.name || ""} ${r.purpose || r.note || ""}`);
     });
   }, [rows, search, libraryFilter, userFilter]);
 

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { DocumentRecord, LibraryCollection } from "@/types/schema";
 import { searchDocuments, type DocumentRow } from "@/lib/search";
+import { listFilter } from "@/lib/fuzzySearch";
 
 type CommandAction =
   | { kind: "navigate"; id: string | null; label: string; path?: string }
@@ -47,11 +48,13 @@ interface CommandPaletteProps {
   currentLibraryId?: string;
 }
 
-function score(text: string, query: string): number {
+function score(text: string, query: string, says: (text: string) => boolean): number {
   if (!query) return 1;
   const t = text.toLowerCase();
   const q = query.toLowerCase();
   if (t.startsWith(q)) return 100;
+  // The tag typed any way ("v4" for V-4) comes before a loose letters match.
+  if (says(text)) return 60;
   if (t.includes(q)) return 50;
   // Simple subseq match
   let qi = 0;
@@ -150,6 +153,7 @@ export default function CommandPalette({
       return [...actions, ...folderItems.slice(0, 6), ...docItems.slice(0, 12)];
     }
 
+    const says = listFilter(query);
     const scored = all
       .map((item) => {
         let label = "";
@@ -158,7 +162,7 @@ export default function CommandPalette({
         else if (item.kind === "stageDoc") label = `Stage ${item.doc.documentNumber || ""} ${item.doc.title || ""}`;
         else if (item.kind === "orgDoc") label = `${item.row.document_number || ""} ${item.row.title || item.row.name || ""}`;
         else label = item.label;
-        return { item, s: score(label, query) };
+        return { item, s: score(label, query, says) };
       })
       .filter((x) => x.s > 0)
       .sort((a, b) => b.s - a.s)

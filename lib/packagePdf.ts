@@ -24,7 +24,7 @@ import { qrLevelFor, qrMaker, roundRect, type QrCode, type QrLevel, type QrStyle
 import { drawQrPdf, pdfQrLook, type PdfQrLook } from "@/lib/brandQrPdf";
 import type { PDFFont, PDFPage, PDFImage } from "pdf-lib";
 import type { Letterhead, LhItem, LhLayer, LhPara } from "@/lib/letterhead";
-import { crewWords, hoursRange, hoursWord, liftingWords, phasesFor, stepHours, stepOutTotals, stepPlan, type DecisionOption, type JobStep, type StepOut, type StepPhase } from "@/lib/stepOut";
+import { byCraftLabel, craftHours, crewParts, crewWords, hoursBoth, hoursLabel, hoursWord, liftingWords, phasesFor, stepHours, stepOutTotals, stepPlan, type DecisionOption, type JobStep, type StepOut, type StepOutTotals, type StepPhase } from "@/lib/stepOut";
 import type { ProjectType } from "@/lib/projectType";
 import { drawLater, fillFields, isSignature, readFormBoxes, type FillValues, type FormBox } from "@/lib/formFields";
 
@@ -1461,10 +1461,10 @@ async function addImagePage(out: PDFDocument, bytes: Uint8Array, kind: "png" | "
 /** A line of the step-out's table: a phase's band, a step, or a blank row
  *  to write in by hand. */
 type SRow =
-  | { kind: "phase"; phase: StepPhase; hours: number; upTo: number; h: number }
-  | { kind: "step"; no: string; step: JobStep; lines: string[]; crew: string; why: string; onPath: boolean; h: number; d?: boolean }
+  | { kind: "phase"; phase: StepPhase; hours: number; upTo: number; clock: number; clockUpTo: number; h: number }
+  | { kind: "step"; no: string; step: JobStep; lines: string[]; crew: string[]; why: string; onPath: boolean; h: number; d?: boolean }
   | { kind: "decision"; step: JobStep; lines: string[]; why: string; boxesBelow: boolean; h: number }
-  | { kind: "path"; option: DecisionOption; hours: number; h: number }
+  | { kind: "path"; option: DecisionOption; hours: number; clock: number; h: number }
   | { kind: "blank"; h: number };
 
 const SO = { M: 60, R: 552, bottom: 64, tableHead: 20, totalH: 56, phaseH: 24, rowH: 22, blankH: 24, line2: 13, denseH: 18, denseLine2: 12, densePhaseH: 20, pathH: 20, whyH: 12 };
@@ -1554,8 +1554,9 @@ function drawStepOutTableHead(P: PDFPage, fonts: Fonts, top: number): number {
   text(P, "#", c.no, hb, PT.small, fonts.bold, MUTED);
   text(P, "Step", c.task, hb, PT.small, fonts.bold, MUTED);
   text(P, "Crew", c.crew, hb, PT.small, fonts.bold, MUTED);
-  textRight(P, "Hrs each", c.each, hb, PT.small, fonts.bold, MUTED);
-  textRight(P, "Total hrs", c.total, hb, PT.small, fonts.bold, MUTED);
+  // Two counts, each named: how long the step takes, and people x hours.
+  textRight(P, "Hours", c.each, hb, PT.small, fonts.bold, MUTED);
+  textRight(P, "Man-hours", c.total, hb, PT.small, fonts.bold, MUTED);
   rule(P, SO.M, SO.R, top - SO.tableHead + 1, 1, HAIR);
   return top - SO.tableHead;
 }
@@ -1574,14 +1575,24 @@ function stepOutRows(fonts: Fonts, meta: PackMeta, so: StepOut | undefined, dens
   const totals = stepOutTotals(so);
   const rows: SRow[] = [];
   for (const { phase, lines } of plan) {
-    rows.push({ kind: "phase", phase, hours: totals.byPhase[phase], upTo: totals.byPhaseUpTo[phase], h: dense ? SO.densePhaseH : SO.phaseH });
+    rows.push({ kind: "phase", phase, hours: totals.byPhase[phase], upTo: totals.byPhaseUpTo[phase], clock: totals.clockByPhase[phase], clockUpTo: totals.clockByPhaseUpTo[phase], h: dense ? SO.densePhaseH : SO.phaseH });
     for (const ln of lines) {
       if (ln.kind === "step") {
         const step = ln.step;
         const lines2 = wrap(fonts.reg, plain(fonts.reg, step.task, 400), PT.body, taskW, 3);
         const why = step.maybe ? plain(fonts.reg, step.why ? `If needed: ${step.why}` : "If needed", 200) : "";
-        const h = (dense ? SO.denseH + (lines2.length - 1) * SO.denseLine2 : SO.rowH + (lines2.length - 1) * SO.line2) + (why ? SO.whyH : 0);
-        rows.push({ kind: "step", no: ln.no, step, lines: lines2, crew: clip(fonts.reg, crewWords(step.crew), PT.body, c.each - 44 - c.crew), why, onPath: ln.onPath, h, ...(dense ? { d: true } : {}) });
+        // The crew on one line when it fits its column; else a line for each
+        // craft, so no one on the crew is cut off the page.
+        const crewW = c.each - 44 - c.crew;
+        const whole = plain(fonts.reg, crewWords(step.crew), 200);
+        const crew = fonts.reg.widthOfTextAtSize(whole, PT.body) <= crewW
+          ? [whole]
+          // (Held together while it's laid out, so "3 MECH" breaks only when it must.)
+          : crewParts(step.crew).flatMap((p) => wrap(fonts.reg, plain(fonts.reg, p, 60).replace(/ /g, "\u00a0"), PT.body, crewW, 3)).map((l) => l.replace(/\u00a0/g, " "));
+        const rowH = dense ? SO.denseH : SO.rowH;
+        const lineH = dense ? SO.denseLine2 : SO.line2;
+        const h = Math.max(rowH + (lines2.length - 1) * lineH + (why ? SO.whyH : 0), rowH + (crew.length - 1) * lineH);
+        rows.push({ kind: "step", no: ln.no, step, lines: lines2, crew, why, onPath: ln.onPath, h, ...(dense ? { d: true } : {}) });
       } else if (ln.kind === "decision") {
         // The question beside its tick boxes when they fit, else the boxes under it.
         const opts = ln.step.options ?? [];
@@ -1593,7 +1604,7 @@ function stepOutRows(fonts: Fonts, meta: PackMeta, so: StepOut | undefined, dens
         const why = plain(fonts.reg, ln.step.why ?? "", 200);
         rows.push({ kind: "decision", step: ln.step, lines: lines2, why, boxesBelow: !beside, h: 26 + (lines2.length - 1) * SO.line2 + (beside ? 0 : 18) + (why ? SO.whyH + 2 : 0) });
       } else {
-        rows.push({ kind: "path", option: ln.option, hours: ln.hours, h: SO.pathH });
+        rows.push({ kind: "path", option: ln.option, hours: ln.hours, clock: ln.clock, h: SO.pathH });
       }
     }
   }
@@ -1610,6 +1621,49 @@ function drawBoxes(P: PDFPage, fonts: Fonts, options: DecisionOption[], x: numbe
     text(P, w, at, base, PT.body, fonts.reg, INK);
     at += fonts.reg.widthOfTextAtSize(w, PT.body) + 14;
   }
+}
+
+/** The words "up to ..." beside the totals: the most the job can take
+ *  (a decision's longer way, the if-needed steps); "" when it can't take more. */
+function mostWords(totals: StepOutTotals): string {
+  return totals.upTo > totals.hours || totals.clockUpTo > totals.clock ? `up to ${hoursBoth(totals.clockUpTo, totals.upTo)}` : "";
+}
+
+const CRAFT_GAP = 18;
+const CRAFT_LINE = 12;
+
+/** Under the totals, each craft with its hours and its man-hours ("MECH
+ *  13 hrs · 37 man-hrs"), every craft shown: in columns that line up
+ *  (the craft, then its figures), onto as many lines as they take. The
+ *  first line leaves room for the "up to" words at its right. */
+function craftFlow(fonts: Fonts, totals: StepOutTotals): { label: string; start: number; nameW: number; cellW: number; lines: Array<Array<{ craft: string; words: string }>> } {
+  const { reg, bold } = fonts;
+  const c = soCols();
+  const label = `${byCraftLabel(totals)}:`;
+  const start = reg.widthOfTextAtSize(label, PT.small) + 8;
+  const most = mostWords(totals);
+  const full = SO.R - c.task - start;
+  const first = full - (most ? bold.widthOfTextAtSize(most, PT.small) + CRAFT_GAP : 0);
+  const items = totals.byCraft.map((x) => ({ craft: plain(bold, x.craft, 40), words: craftHours(x) }));
+  const wordsW = Math.max(0, ...items.map((it) => reg.widthOfTextAtSize(it.words, PT.small)));
+  // A typed craft name too long for the line is cut, its figures never.
+  const nameW = Math.min(Math.max(0, ...items.map((it) => bold.widthOfTextAtSize(it.craft, PT.small))), Math.max(20, full - wordsW - 5));
+  const cellW = nameW + 5 + wordsW;
+  const fits = (room: number) => Math.max(0, Math.floor((room + CRAFT_GAP) / (cellW + CRAFT_GAP)));
+  const perLine = Math.max(1, fits(full));
+  const lines: Array<Array<{ craft: string; words: string }>> = [];
+  // Beside the "up to" words when every craft fits there; else under them,
+  // so the columns stay even and read across in order (the most first).
+  if (items.length && fits(first) < items.length && most) lines.push([]);
+  for (let at = 0; at < items.length; at += perLine) lines.push(items.slice(at, at + perLine));
+  return { label, start, nameW, cellW, lines: lines.map((l) => l.map((it) => ({ craft: clip(bold, it.craft, PT.small, nameW), words: it.words }))) };
+}
+
+/** How tall the totals stand: the two lines they always take, and a line
+ *  more for each line of crafts past the first. */
+function stepOutTotalH(fonts: Fonts, so: StepOut | undefined): number {
+  const lines = craftFlow(fonts, stepOutTotals(so)).lines.length;
+  return SO.totalH + Math.max(0, lines - 1) * CRAFT_LINE;
 }
 
 /** The step-out's pages: rows onto pages by height, the totals on the last. */
@@ -1629,19 +1683,20 @@ function stepOutLayout(fonts: Fonts, meta: PackMeta, so: StepOut): SRow[][] {
 function stepOutPaginate(fonts: Fonts, meta: PackMeta, so: StepOut, rows: SRow[]): SRow[][] {
   const first = drawStepOutHead(null, fonts, meta, so, 0) - SO.tableHead;
   const later = 660 - SO.tableHead;
+  const totalH = stepOutTotalH(fonts, so);
   const pages: SRow[][] = [];
   let cur: SRow[] = [];
   let room = first - SO.bottom;
   for (let i = 0; i < rows.length; i += 1) {
     const r = rows[i];
     // A phase's band never ends a page; the last page keeps room for the totals.
-    const need = r.h + (r.kind === "phase" && rows[i + 1] ? rows[i + 1].h : 0) + (i === rows.length - 1 ? SO.totalH : 0);
+    const need = r.h + (r.kind === "phase" && rows[i + 1] ? rows[i + 1].h : 0) + (i === rows.length - 1 ? totalH : 0);
     if (cur.length && need > room) { pages.push(cur); cur = []; room = later - SO.bottom; }
     cur.push(r);
     room -= r.h;
   }
   pages.push(cur);
-  if (room < SO.totalH) pages.push([]);
+  if (room < totalH) pages.push([]);
   return pages;
 }
 
@@ -1686,18 +1741,18 @@ function addStepOut(out: PDFDocument, fonts: Fonts, meta: PackMeta, so: StepOut 
         const base = top - r.h / 2 - 3;
         const w = caps(P, ph.code, c.no + 6, base, bold, INK);
         text(P, ph.word, c.no + 6 + w + 10, base, PT.small, reg, MUTED);
-        if (r.hours || r.upTo) textRight(P, `${hoursRange(r.hours, r.upTo)} hrs`, c.total, base, PT.small, bold, MUTED);
+        if (r.hours || r.upTo || r.clock || r.clockUpTo) textRight(P, hoursBoth(r.clock, r.hours, r.clockUpTo, r.upTo), c.total, base, PT.small, bold, MUTED);
       } else if (r.kind === "step") {
         const base = top - (r.d ? 12.5 : 15);
         const step = r.d ? SO.denseLine2 : SO.line2;
         text(P, r.no, c.no + (r.onPath ? 8 : 0), base, PT.body, reg, MUTED);
         r.lines.forEach((line, i) => text(P, line, c.task + (r.onPath ? 8 : 0), base - i * step, PT.body, reg, INK));
         if (r.why) text(P, clip(reg, r.why, PT.small, c.crew - 14 - c.task), c.task + (r.onPath ? 8 : 0), base - (r.lines.length - 1) * step - 13, PT.small, bold, STATE_HELD);
-        text(P, r.crew, c.crew, base, PT.body, reg, MUTED);
-        textRight(P, hoursWord(r.step.hours), c.each, base, PT.body, reg, MUTED);
-        // An if-needed step's hours aren't in the planned total: in brackets.
-        const h = hoursWord(stepHours(r.step));
-        textRight(P, r.step.maybe && h !== "–" ? `(${h})` : h, c.total, base, PT.body, bold, r.step.maybe ? MUTED : INK);
+        r.crew.forEach((line, i) => text(P, line, c.crew, base - i * step, PT.body, reg, MUTED));
+        // An if-needed step's hours aren't in the planned totals: in brackets.
+        const inTotal = (h: string) => (r.step.maybe && h !== "–" ? `(${h})` : h);
+        textRight(P, inTotal(hoursWord(r.step.hours)), c.each, base, PT.body, reg, MUTED);
+        textRight(P, inTotal(hoursWord(stepHours(r.step))), c.total, base, PT.body, bold, r.step.maybe ? MUTED : INK);
         if (r.onPath) P.drawLine({ start: { x: c.no + 2, y: top }, end: { x: c.no + 2, y: top - r.h }, thickness: 1.2, color: STATE_HELD });
         rule(P, SO.M + (r.onPath ? 8 : 0), SO.R, top - r.h, 0.5, HAIR);
       } else if (r.kind === "decision") {
@@ -1719,24 +1774,45 @@ function addStepOut(out: PDFDocument, fonts: Fonts, meta: PackMeta, so: StepOut 
         const base = top - 13;
         P.drawLine({ start: { x: c.no + 2, y: top }, end: { x: c.no + 2, y: top - r.h }, thickness: 1.2, color: STATE_HELD });
         caps(P, `If ${plain(bold, r.option.word, 40)}`, c.task + 8, base, bold, INK);
-        if (r.hours) textRight(P, `${hoursWord(r.hours)} hrs`, c.total, base, PT.small, bold, MUTED);
+        if (r.hours || r.clock) textRight(P, hoursBoth(r.clock, r.hours), c.total, base, PT.small, bold, MUTED);
       } else {
         rule(P, SO.M, SO.R, top - r.h, 0.5, HAIR);
       }
       top -= r.h;
     }
     if (pi === pages.length - 1) {
-      // The totals: all the hours, then by craft.
+      // The totals: the hours it takes and the man-hours, each named, then by craft.
       rule(P, SO.M, SO.R, top - 4, 1, INK);
       const base = top - 22;
       text(P, "Total", c.task, base, PT.body, bold, INK);
       if (totals.steps) {
-        text(P, `${totals.steps} step${totals.steps === 1 ? "" : "s"}`, c.crew, base, PT.body, reg, MUTED);
-        textRight(P, `${hoursWord(totals.hours)} hrs`, c.total, base, PT.title, bold, INK);
+        text(P, `${totals.steps} step${totals.steps === 1 ? "" : "s"}`, c.task + bold.widthOfTextAtSize("Total", PT.body) + 10, base, PT.body, reg, MUTED);
+        const man = hoursLabel(totals.hours, totals.hours, "man-hr");
+        textRight(P, man, c.total, base, PT.title, bold, INK);
+        textRight(P, hoursLabel(totals.clock), c.total - bold.widthOfTextAtSize(man, PT.title) - 22, base, PT.title, bold, INK);
         // Decisions and if-needed steps: the most it can take.
-        if (totals.upTo > totals.hours) textRight(P, `up to ${hoursWord(totals.upTo)} hrs`, c.total, base - 16, PT.small, bold, STATE_HELD);
-        const by = totals.byCraft.map((x) => `${x.craft} ${x.hours ? `${hoursWord(x.hours)} hrs` : "–"}`).join("  ·  ");
-        if (by) text(P, clip(reg, `By craft:  ${by}`, PT.small, SO.R - c.task - 90), c.task, base - 16, PT.small, reg, MUTED);
+        textRight(P, mostWords(totals), c.total, base - 16, PT.small, bold, STATE_HELD);
+        // Each craft: the hours it is on the job and its man-hours, each named.
+        const flow = craftFlow(fonts, totals);
+        const firstLine = flow.lines.findIndex((l) => l.length);
+        if (firstLine >= 0) text(P, flow.label, c.task, base - 16 - firstLine * CRAFT_LINE, PT.small, reg, MUTED);
+        flow.lines.forEach((line, li) => {
+          const y = base - 16 - li * CRAFT_LINE;
+          line.forEach((it, i) => {
+            const x = c.task + flow.start + i * (flow.cellW + CRAFT_GAP);
+            text(P, it.craft, x, y, PT.small, bold, INK);
+            text(P, it.words, x + flow.nameW + 5, y, PT.small, reg, MUTED);
+          });
+        });
+      } else {
+        // Written by hand: a place for each total, named, so neither is left out.
+        const place = (label: string, right: number) => {
+          textRight(P, label, right, base, PT.body, reg, MUTED);
+          const x = right - reg.widthOfTextAtSize(label, PT.body) - 6;
+          rule(P, x - 46, x, base - 2, 0.5, MUTED);
+          return x - 46;
+        };
+        place("hrs", place("man-hrs", c.total) - 18);
       }
     }
   });

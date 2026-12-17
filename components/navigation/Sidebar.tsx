@@ -65,6 +65,7 @@ import { onTransitionClick } from '@/lib/viewTransition';
 import { useRunning, setRunningDock, type RunningItem } from '@/lib/runningWork';
 import { useOrgPresence, type OnNowPerson, type PresenceWhere } from '@/lib/orgPresence';
 import { cachedProfile, onProfilesChanged, requestProfile } from '@/lib/userProfiles';
+import { useProfileName } from '@/components/ui/PersonName';
 import {
   DOCUMENT_VIEWS, EQUIPMENT_VIEWS, HOME_VIEWS, ACTIVITY_VIEWS, INTELLIGENCE_VIEWS,
 } from '@/components/navigation/ViewTabs';
@@ -531,14 +532,6 @@ export default function Sidebar({
       )}
     </>
   );
-}
-
-/** This person's display name, once the profile cache has it. */
-function useProfileName(uid: string | null | undefined, fallback: string): string {
-  const [, bump] = useState(0);
-  useEffect(() => onProfilesChanged(() => bump((n) => n + 1)), []);
-  useEffect(() => { if (uid) requestProfile(uid); }, [uid]);
-  return (uid ? cachedProfile(uid)?.displayName : null) || fallback;
 }
 
 // ─── A row ───────────────────────────────────────────────────

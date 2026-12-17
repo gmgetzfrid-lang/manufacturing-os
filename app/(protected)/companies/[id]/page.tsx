@@ -32,7 +32,7 @@ import { ScoreFigure } from "../score";
 import { QUALITY_MANUAL_RUBRIC, type RubricFinding } from "@/lib/checklistEngine";
 import { CO_REASON_LABEL, type CoReason } from "@/lib/changeOrders";
 import { fmtMoney } from "@/lib/costs";
-import { orIlike } from "@/lib/orFilter";
+import { pickDocuments } from "@/lib/docPick";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, Card, heroPrimary, heroQuiet, type HeroFact } from "@/components/ui/PageHero";
 import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Modal";
@@ -273,17 +273,10 @@ function QualityManualPanel({ orgId, company, canManage, actorId, onChanged, set
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2 || doc) { setResults([]); return; }
-    const t = setTimeout(async () => {
-      const { data } = await supabase
-        .from("documents").select("id, document_number, title, name")
-        .eq("org_id", orgId)
-        .or(orIlike(["document_number", "title", "name"], q))
-        .limit(8);
-      setResults((((data ?? []) as Array<Record<string, unknown>>)).map((d) => ({
-        id: String(d.id), label: String(d.document_number || d.title || d.name || "Document"),
-      })));
-    }, 250);
-    return () => clearTimeout(t);
+    let live = true;
+    // The shared pick (lib/docPick): a tag however it's typed ("v4" is V-4).
+    const t = setTimeout(() => { void pickDocuments(orgId, q).then((found) => { if (live) setResults(found); }); }, 250);
+    return () => { live = false; clearTimeout(t); };
   }, [query, orgId, doc]);
 
   const evaluate = async () => {

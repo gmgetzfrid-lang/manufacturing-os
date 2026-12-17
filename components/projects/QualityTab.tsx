@@ -30,6 +30,7 @@ import {
   FileText, Loader2, Sparkles, Search, X, Plus, Check, ChevronRight, ShieldCheck, ListChecks, Ban, Wand2, Pencil, RotateCcw, Paperclip, Trash2, CircleAlert, ClipboardList,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { pickDocuments, pickTerm } from "@/lib/docPick";
 import { listParties, type Actor, type CostParty } from "@/lib/costs";
 import {
   type Checklist, type ChecklistItem, type ChecklistKind, CHECKLIST_KIND_LABEL,
@@ -332,20 +333,11 @@ export function NewChecklistFlow({ orgId, projectId, projectName, actor, onDone,
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2 || doc) { setResults([]); return; }
-    // Commas and brackets would break the search filter.
-    const safe = q.replace(/[,()%*\\]/g, " ").trim();
-    if (safe.length < 2) { setResults([]); return; }
-    const t = setTimeout(async () => {
-      const { data } = await supabase
-        .from("documents").select("id, document_number, title, name")
-        .eq("org_id", orgId)
-        .or(`document_number.ilike.%${safe}%,title.ilike.%${safe}%,name.ilike.%${safe}%`)
-        .limit(8);
-      setResults((((data ?? []) as Array<Record<string, unknown>>)).map((d) => ({
-        id: String(d.id), label: String(d.document_number || d.title || d.name || "Document"),
-      })));
-    }, 250);
-    return () => clearTimeout(t);
+    if (pickTerm(q).length < 2) { setResults([]); return; }
+    let live = true;
+    // The shared pick: a tag however it's typed ("v4" is V-4).
+    const t = setTimeout(() => { void pickDocuments(orgId, q).then((found) => { if (live) setResults(found); }); }, 250);
+    return () => { live = false; clearTimeout(t); };
   }, [query, orgId, doc]);
 
   const read = async (which: { id: string; label: string } | null = doc) => {
@@ -1061,19 +1053,10 @@ function DocPicker({ orgId, busy, onPick, onClear, onCancel }: {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Array<{ id: string; label: string }>>([]);
   useEffect(() => {
-    // Characters that are grammar in a PostgREST filter can't come from typing.
-    const q = query.trim().replace(/[,().\\%]/g, " ").replace(/\s+/g, " ").trim();
-    if (q.length < 2) return;
+    if (pickTerm(query).length < 2) return;
     let live = true;
-    const t = setTimeout(async () => {
-      const { data } = await supabase.from("documents").select("id, document_number, title, name")
-        .eq("org_id", orgId)
-        .or(`document_number.ilike.%${q}%,title.ilike.%${q}%,name.ilike.%${q}%`)
-        .limit(8);
-      if (live) setResults((((data ?? []) as Array<Record<string, unknown>>)).map((d) => ({
-        id: String(d.id), label: String(d.document_number || d.title || d.name || "Document"),
-      })));
-    }, 250);
+    // The shared pick: a tag however it's typed ("v4" is V-4).
+    const t = setTimeout(() => { void pickDocuments(orgId, query).then((found) => { if (live) setResults(found); }); }, 250);
     return () => { live = false; clearTimeout(t); };
   }, [query, orgId]);
   const shown = query.trim().length >= 2 ? results : [];

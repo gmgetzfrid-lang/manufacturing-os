@@ -20,12 +20,13 @@ import type { Milestone } from "@/types/schema";
 import { tagKey, registryTagKey } from "@/lib/findings";
 import {
   matchWorkOrders, setupOrders, undecided, withEquipment, setProjectUnitOn, setWorkOrderEquipment, pruneEquipmentLinks,
-  addToRegistry, moveToUnit, requestEquipment, unitName, EQUIPMENT_CHANGED, type ProjectEquipmentData, type RegistryAsset, type WorkOrderMatch, type UnitChoice,
+  addToRegistry, moveToUnit, requestEquipment, unitName, unitFromList, EQUIPMENT_CHANGED, type ProjectEquipmentData, type RegistryAsset, type WorkOrderMatch, type UnitChoice,
   drawnNamesForId, renameEquipment, type DrawnName,
 } from "@/lib/projectEquipment";
 import { typeLabel, fromWords, type WoClass } from "@/lib/woClass";
 import { sameEquipmentId, requestOf, equipmentLabel, linkedLabel } from "@/lib/equipmentPick";
 import { EquipmentField } from "@/components/projects/EquipmentPicker";
+import TypedPicks from "@/components/ui/TypedPicks";
 import { cache, read, noteSaved, savedHere, forgetRead } from "@/components/projects/equipmentData";
 import { sayError, rawMessage } from "@/components/projects/sayError";
 
@@ -198,10 +199,13 @@ export function EquipmentStep({ projectId, projectName, milestones, canManage, u
             <div className="flex flex-wrap items-center gap-1.5">
               {pUnits.map((u, i) => {
                 const n = woUnits.find(([c]) => c === u.code)?.[1] ?? 0;
-                const own = data.edges.some((e) => e.b === `cbunit:${u.code}` && e.evidence?.source === "setup");
+                // Read from the work order list by the app (said so until a person
+                // changes it), or set here: either comes off here.
+                const fromList = data.edges.some((e) => e.b === `cbunit:${u.code}` && unitFromList(e));
+                const own = fromList || data.edges.some((e) => e.b === `cbunit:${u.code}` && e.evidence?.source === "setup");
                 return (
                   <span key={u.code} className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border-strong)] bg-[var(--color-surface-2)] pl-2.5 pr-1 py-1 text-caption font-medium text-[var(--color-text)]">
-                    <span className="min-w-0">{unitName(u)}<span className="font-normal text-[var(--color-text-muted)]">{i === 0 && pUnits.length > 1 ? " · main" : ""}{n ? ` · ${n} WO${n === 1 ? "" : "s"}` : ""}</span></span>
+                    <span className="min-w-0">{unitName(u)}<span className="font-normal text-[var(--color-text-muted)]">{i === 0 && pUnits.length > 1 ? " · main" : ""}{n ? ` · ${n} WO${n === 1 ? "" : "s"}` : ""}{fromList ? " · read from the WO list" : ""}</span></span>
                     {busy === `unit:${u.code}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       : own ? <button type="button" disabled={!!busy} onClick={() => unitOn(u, false)} aria-label={`Take the project off ${u.label}`} className="ui-hit p-0.5 rounded-full hover:bg-[var(--color-surface-2)]"><X className="w-3.5 h-3.5" /></button>
                         : <span className="px-1 text-caption font-normal text-[var(--color-text-muted)]" title="Linked in Documents › Scope">Scope</span>}
@@ -440,6 +444,9 @@ function EditRow({ m, data, busy, onSave, onCancel }: {
           </select>
         </label>
       </div>
+      {/* Typed by its number or name, or a tag past the drop list's first 400: the registry's own, one tap. */}
+      {!known && !busy && <TypedPicks typed={tag} items={data.registry} valueOf={(a) => a.tag.replace(/\s*\(.*$/, "")} textOf={(a) => `${a.tag} ${a.code ?? ""} ${a.description ?? ""}`} labelOf={equipmentLabel}
+        onPick={(a) => { setTag(a.tag.replace(/\s*\(.*$/, "")); if (a.unitCode) setUnit(a.unitCode); }} lead="In the registry:" />}
       <div className="flex flex-wrap items-center gap-2">
         <button type="submit" disabled={busy} className={btn}>{busy && <Loader2 className="w-4 h-4 animate-spin" />} Save</button>
         <button type="button" disabled={busy} onClick={() => onSave(null, cls)} className={quiet}>No equipment</button>

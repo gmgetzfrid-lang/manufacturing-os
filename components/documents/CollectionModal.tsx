@@ -28,6 +28,7 @@ import { appConfirm } from "@/components/providers/DialogProvider";
 import { useDraft } from "@/hooks/useDraft";
 
 import { friendlyError } from "@/lib/friendlyError";
+import { listFilter } from "@/lib/fuzzySearch";
 type Mode = "create" | "view" | "edit";
 
 interface LibraryDoc {
@@ -289,12 +290,9 @@ export default function CollectionModal({
   // Doc picker list: docs not already in collection, filtered by search
   const availableDocs = useMemo(() => {
     const have = new Set(items.map((i) => i.document_id));
-    const q = pickerSearch.trim().toLowerCase();
-    return libraryDocs.filter((d) => {
-      if (have.has(d.id)) return false;
-      if (!q) return true;
-      return d.documentNumber.toLowerCase().includes(q) || d.title.toLowerCase().includes(q);
-    });
+    // A tag in a number or title is found however it's typed ("v4" is V-4).
+    const found = listFilter(pickerSearch);
+    return libraryDocs.filter((d) => !have.has(d.id) && found(`${d.documentNumber} ${d.title}`));
   }, [libraryDocs, items, pickerSearch]);
 
   // ── Render ────────────────────────────────────────────────────

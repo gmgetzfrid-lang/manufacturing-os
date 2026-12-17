@@ -6,7 +6,8 @@
 // a step covers it, so nothing is missed) and the package's drawings. On
 // the right: the job's facts and conditions, then the steps by phase, and
 // one bar that adds a step fast (phase, what's done, the crew by craft,
-// hours each; Enter adds, the crew and hours stay for the next one).
+// hours; Enter adds, the crew and hours stay for the next one). Every total
+// shows two counts, each named: hours on the clock, and man-hours.
 // Save keeps it on the package; the page prints from it (lib/packagePdf).
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -21,10 +22,11 @@ import { sayError } from "@/components/projects/sayError";
 import PackagePdfView, { type ShownPdf } from "@/components/projects/packages/PackagePdfView";
 import { sayPackagesChanged, updatePackage, type PackageNav, type WoPackage } from "@/lib/woPackages";
 import PackageNavBar from "@/components/projects/packages/PackageNavBar";
+import TypedPicks from "@/components/ui/TypedPicks";
 import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import {
   COMMON_STEPS, CRAFTS, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
-  hoursRange, isDecision, liftingWords, stepOutTotals, stepOutWithDefaults, stepPlan, stepsUsedElsewhere, type DecisionOption, type JobStep, type OtherCondition, type StepOut, type StepPhase,
+  byCraftLabel, craftHours, hoursBoth, isDecision, liftingWords, stepClock, stepOutTotals, stepOutWithDefaults, stepPlan, stepsUsedElsewhere, type DecisionOption, type JobStep, type OtherCondition, type StepOut, type StepPhase,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
 import type { ProjectType } from "@/lib/projectType";
@@ -34,12 +36,36 @@ const MAIN_CRAFTS = CRAFTS.slice(0, 6);
 /** A step or question is one line of text, however it's typed or pasted. */
 const oneLine = (v: string) => v.replace(/\s*\n+\s*/g, " ");
 
-export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, coverPhoto, others, meta, projectType, actorEmail, canEdit, onClose, nav }: {
+/** What the app already knows for the job's facts. Each can arrive after
+ *  the page opens (a read still on its way): it fills its box only while
+ *  that box is blank and nobody has typed in it. */
+export interface StepOutKnown {
+  /** The unit the work is on ("Crude Unit (20)"): lib/stepOutKnown. */
+  unit?: string;
+  /** The person signed in: the estimator of a step-out they are writing. */
+  estimator?: string;
+  /** The drawing the job starts with, by its number as the print names it:
+   *  the package's first, else the equipment's one drawing on file. */
+  drawing?: string;
+  /** Drawings to pick from in the Drawing box, by number: the package's, then the equipment's on file. */
+  drawingChoices?: string[];
+}
+
+/** The facts the app fills in, as they're said back ("Filled in for you: unit, drawing"). */
+const FILLED: Array<[keyof StepOut & ("unit" | "equipmentNo" | "drawingNo" | "opsSystem" | "estimator"), string]> = [
+  ["unit", "unit"], ["equipmentNo", "equipment"], ["drawingNo", "drawing"], ["opsSystem", "operations system"], ["estimator", "estimator"],
+];
+
+export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, known, drawingsHelp, coverPhoto, others, meta, projectType, actorEmail, canEdit, onClose, nav }: {
   orgId: string; projectId: string; pkg: WoPackage;
   /** The package's work orders as the list has them. */
   group: ScopeWO[];
   /** The package's drawings, by their names. */
   drawings: string[];
+  known?: StepOutKnown;
+  /** Under the facts: the equipment's drawings, offered to the package and
+   *  the library right here (the builder's own pieces; null for a viewer). */
+  drawingsHelp?: React.ReactNode;
   /** The equipment's photo on the cover (storage path), when there is one. */
   coverPhoto: { path: string; title: string } | null;
   /** The project's other step-outs: their steps are offered as you type. */
@@ -53,8 +79,25 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   /** The step-outs before and after this one in the list as filtered. */
   nav?: PackageNav | null;
 }) {
-  const start = useMemo(() => stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group, drawings }), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [so, setSo] = useState<StepOut>(start);
+  const editable = canEdit && pkg.status !== "filed";
+  // The estimator is whoever writes it: the person signed in, for a
+  // step-out not saved yet or last saved by them. Never someone only
+  // looking, and never over another person's saved step-out.
+  const mine = editable && (!pkg.stepOut?.updatedAt || (!!actorEmail && pkg.stepOut.updatedBy === actorEmail)) ? known?.estimator : undefined;
+  const drawing = known?.drawing ?? drawings[0];
+  // What was saved or typed, with the work orders' own words where blank.
+  const start = useMemo(() => stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group }), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [typed, setSo] = useState<StepOut>(start);
+  // The boxes a person has typed in: the app never fills those again.
+  const [touched, setTouched] = useState<ReadonlySet<keyof StepOut>>(() => new Set());
+  // What the app knows shows in a box nobody has typed in while it's
+  // blank: the unit, the drawing, the name. It can come after the page
+  // opened (a drawing just added, the unit just read) and still land.
+  // Like the other defaults, it isn't a change to save on its own.
+  const so = useMemo<StepOut>(() => {
+    const fill = (k: "unit" | "drawingNo" | "estimator", v: string | undefined) => (v && !touched.has(k) && !typed[k]?.trim() ? v : typed[k]);
+    return { ...typed, unit: fill("unit", known?.unit), drawingNo: fill("drawingNo", drawing), estimator: fill("estimator", mine) };
+  }, [typed, touched, known?.unit, drawing, mine]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(pkg.stepOut?.updatedAt ?? null);
@@ -66,7 +109,6 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const [factsOpen, setFactsOpen] = useState(!pkg.stepOut);
   const [ctxOpen, setCtxOpen] = useState(true);
   const [crewOpen, setCrewOpen] = useState<string | null>(null);
-  const editable = canEdit && pkg.status !== "filed";
 
   // On a phone the job's details fold into a band over the steps.
   useEffect(() => {
@@ -75,7 +117,11 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   }, []);
 
   const change = (fn: (s: StepOut) => StepOut) => { setSo(fn); setDirty(true); setErr(null); };
-  const set = <K extends keyof StepOut>(k: K, v: StepOut[K]) => change((s) => ({ ...s, [k]: v }));
+  const set = <K extends keyof StepOut>(k: K, v: StepOut[K]) => { setTouched((t) => (t.has(k) ? t : new Set(t).add(k))); change((s) => ({ ...s, [k]: v })); };
+  // The facts on screen that the app filled in and nobody has typed over
+  // or saved yet: said under them, so a guess never passes as checked.
+  const choices = [...new Set(known?.drawingChoices ?? drawings)];
+  const appFilled = editable ? FILLED.filter(([k]) => so[k]?.trim() && !pkg.stepOut?.[k]?.trim() && !touched.has(k)).map(([, word]) => word) : [];
   const setStep = (id: string, patch: Partial<JobStep>) => change((s) => ({ ...s, steps: s.steps.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
   // An "Other" condition: changed, added (the blank one, once it's named) or removed (null).
   // The blank one keeps its id once it's named, so typing in it never loses its place.
@@ -236,7 +282,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
         {saving ? "Saving…" : dirty ? "Not saved yet" : savedAt ? `Saved ${when(savedAt)}` : "Not written yet"}
       </span>
       <Button variant="secondary" onClick={() => void look()}><Eye aria-hidden className="w-4 h-4" /> See the page</Button>
-      {editable && <Button loading={saving} disabled={!dirty || saving} onClick={() => void save()}>Save</Button>}
+      {/* What the app filled in can be kept as it stands: Save is open for it too. */}
+      {editable && <Button loading={saving} disabled={!(dirty || appFilled.length > 0) || saving} onClick={() => void save()}>Save</Button>}
     </>
   );
   return (
@@ -332,7 +379,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
               <span className="flex-1 min-w-0">
                 <span id="so-facts" className="block text-reading font-semibold text-[var(--color-text)]">The job</span>
                 {!factsOpen && <span className="block text-body text-[var(--color-text-muted)] truncate">
-                  {[so.unit && `Unit ${so.unit}`, so.drawingNo && `Drawing ${so.drawingNo}`, so.estimator && `Estimated by ${so.estimator}`, ...(liftingWords(so) ?? []), so.suppliedAir ? "Supplied air" : "", so.firewatch ? "Firewatch" : "", ...(so.otherConditions ?? []).filter((c) => c.needed && c.name.trim()).map((c) => c.name.trim())].filter(Boolean).join(" · ") || "Unit, drawing, estimator, conditions"}
+                  {[so.unit && (/unit/i.test(so.unit) ? so.unit : `Unit ${so.unit}`), so.drawingNo && `Drawing ${so.drawingNo}`, so.estimator && `Estimated by ${so.estimator}`, ...(liftingWords(so) ?? []), so.suppliedAir ? "Supplied air" : "", so.firewatch ? "Firewatch" : "", ...(so.otherConditions ?? []).filter((c) => c.needed && c.name.trim()).map((c) => c.name.trim())].filter(Boolean).join(" · ") || "Unit, drawing, estimator, conditions"}
                 </span>}
               </span>
               <ChevronDown aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${factsOpen ? "rotate-180" : ""}`} />
@@ -347,10 +394,19 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                   {([["unit", "Unit", "Unit number"], ["equipmentNo", "Equipment", "Tag and number"], ["drawingNo", "Drawing", "Drawing number"], ["opsSystem", "Operations system", "System name"], ["estimator", "Estimator", "Who estimated it"], ["rev", "Rev", "0"]] as const).map(([k, lab, ph]) => (
                     <div key={k}>
                       <label htmlFor={`so-${k}`} className={labelCls}>{lab}</label>
-                      <input id={`so-${k}`} disabled={!editable} value={(so[k] as string | undefined) ?? ""} placeholder={ph} onChange={(e) => set(k, e.target.value)} className={fieldCls} />
+                      <input id={`so-${k}`} disabled={!editable} value={(so[k] as string | undefined) ?? ""} placeholder={ph} onChange={(e) => set(k, e.target.value)} className={fieldCls}
+                        {...(k === "drawingNo" && choices.length ? { list: "so-drawing-list", autoComplete: "off" } : {})} />
+                      {/* "v4" typed: the drawings that say V-4, one tap (the browser's list only offers text as typed). */}
+                      {k === "drawingNo" && editable && <TypedPicks typed={so.drawingNo ?? ""} items={choices} valueOf={(d) => d} onPick={(d) => set("drawingNo", d)} lead="On file:" />}
                     </div>
                   ))}
                 </div>
+                {/* The Drawing box's drop list: the package's drawings, then the equipment's on file. */}
+                {choices.length > 0 && <datalist id="so-drawing-list">{choices.map((d) => <option key={d} value={d} />)}</datalist>}
+                {appFilled.length > 0 && (
+                  <p className="-mt-1 text-caption text-[var(--color-text-muted)]">Filled in for you: {appFilled.join(", ")}. Change anything that&apos;s wrong, then Save.</p>
+                )}
+                {drawingsHelp}
                 <div className="grid gap-x-3 gap-y-4 sm:grid-cols-3">
                   <YesNo id="so-air" label="Supplied air" value={so.suppliedAir} disabled={!editable} onChange={(v) => set("suppliedAir", v)} />
                   <Lifting so={so} disabled={!editable} change={change} />
@@ -380,8 +436,14 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
           <section aria-labelledby="so-steps" className="grid gap-3">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <h3 id="so-steps" className="font-display text-section font-semibold text-[var(--color-text)]">Steps</h3>
-              <span className="text-body text-[var(--color-text-muted)] tabular-nums">{totals.steps} step{totals.steps === 1 ? "" : "s"}{totals.decisions ? ` · ${totals.decisions} decision${totals.decisions === 1 ? "" : "s"}` : ""} · <b className="font-semibold text-[var(--color-text)]">{hoursRange(totals.hours, totals.upTo)} hrs</b></span>
-              {totals.byCraft.length > 0 && <span className="text-caption text-[var(--color-text-muted)] tabular-nums">{totals.byCraft.map((c) => `${c.craft} ${hoursWord(c.hours)}`).join(" · ")}</span>}
+              <span className="text-body text-[var(--color-text-muted)] tabular-nums">{totals.steps} step{totals.steps === 1 ? "" : "s"}{totals.decisions ? ` · ${totals.decisions} decision${totals.decisions === 1 ? "" : "s"}` : ""} · <b className="font-semibold text-[var(--color-text)]">{hoursBoth(totals.clock, totals.hours, totals.clockUpTo, totals.upTo)}</b></span>
+              {/* Each craft's time on the job and its man-hours, each named. */}
+              {totals.byCraft.length > 0 && (
+                <p className="basis-full flex flex-wrap gap-x-4 gap-y-1 text-caption text-[var(--color-text-muted)] tabular-nums">
+                  <span>{byCraftLabel(totals)}</span>
+                  {totals.byCraft.map((c) => <span key={c.craft} className="whitespace-nowrap"><b className="font-medium text-[var(--color-text)]">{c.craft}</b> {craftHours(c)}</span>)}
+                </p>
+              )}
             </div>
 
             {removed && (
@@ -393,7 +455,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
 
             {ordered.length > 0 && (
               <div aria-hidden className="hidden sm:grid grid-cols-[2rem_1fr_9rem_5.5rem_3.5rem_2.75rem] gap-x-2 px-3 -mb-1 text-caption font-medium text-[var(--color-text-muted)]">
-                <span>#</span><span>Step</span><span className="px-2">Crew</span><span>Hrs each</span><span className="text-right">Total</span><span />
+                <span>#</span><span>Step</span><span className="px-2">Crew</span><span>Hours</span><span className="text-right">Man-hrs</span><span />
               </div>
             )}
             {PHASES.map((ph) => {
@@ -436,12 +498,12 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                         {crewWords(st.crew) || <span className="text-[var(--color-accent-text)]">Add the crew</span>}
                       </button>
                       <label className="col-start-2 sm:col-start-auto flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]">
-                        <input type="number" inputMode="decimal" min={0} step={0.5} disabled={!editable} aria-label={`Hours each, step ${n}`} value={st.hours ?? ""} placeholder="–"
+                        <input type="number" inputMode="decimal" min={0} step={0.5} disabled={!editable} aria-label={`Hours, step ${n}`} value={st.hours ?? ""} placeholder="–"
                           onChange={(e) => setStep(st.id, { hours: e.target.value === "" ? null : Math.max(0, Number(e.target.value)) })}
-                          className={`${fieldCls} !w-16 text-right tabular-nums`} /><span className="sm:hidden">hrs each</span>
-                        <span className="sm:hidden ml-2 text-body text-[var(--color-text-muted)] tabular-nums">= <b className="font-semibold text-[var(--color-text)]">{st.maybe ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</b> hrs</span>
+                          className={`${fieldCls} !w-16 text-right tabular-nums`} /><span className="sm:hidden">hrs</span>
+                        <span className="sm:hidden ml-2 text-body text-[var(--color-text-muted)] tabular-nums">= <b className="font-semibold text-[var(--color-text)]">{st.maybe ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</b> man-hrs</span>
                       </label>
-                      <span className={`hidden sm:block text-right text-reading font-semibold tabular-nums ${st.maybe ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`} title={st.maybe ? "Only if needed: in the \"up to\" hours" : undefined}>{st.maybe && stepHours(st) ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</span>
+                      <span className={`hidden sm:block text-right text-reading font-semibold tabular-nums ${st.maybe ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`} title={st.maybe ? "Only if needed: in the \"up to\" hours and man-hours" : "Man-hours: people x hours"}>{st.maybe && stepHours(st) ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</span>
                       {editable ? <MoreMenu items={menu} iconOnly label={`More for step ${n}`} /> : <span />}
                     </div>
                     {/* Only if needed: what it depends on. */}
@@ -488,14 +550,15 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                     {/* Its ways: each with its own steps. */}
                     {(d.options ?? []).map((o, oi) => {
                       const mine = onIt.filter((x) => x.path!.option === o.id);
-                      const hrs = mine.filter((x) => !x.maybe).reduce((a, x) => a + stepHours(x), 0);
+                      const sure = mine.filter((x) => !x.maybe);
+                      const hrs = sure.reduce((a, x) => a + stepHours(x), 0), clock = sure.reduce((a, x) => a + stepClock(x), 0);
                       return (
                         <div key={o.id} className="sm:ml-8 border-l-2 border-[var(--state-held)] pl-2 sm:pl-3 grid gap-1">
                           <div className="flex items-center gap-2 min-h-10">
                             <span className="text-caption font-semibold uppercase tracking-[0.06em] text-[var(--color-text)]">If</span>
                             <input aria-label={`Way ${oi + 1}`} disabled={!editable} value={o.word} placeholder={oi === 0 ? "e.g. Reuse" : "e.g. Swap"} onChange={(e) => setWay(d.id, o.id, e.target.value)}
                               className={`${fieldCls} !h-9 pointer-coarse:!h-11 !w-44 font-semibold`} />
-                            <span className="flex-1 text-caption text-[var(--color-text-muted)] tabular-nums">{mine.length} step{mine.length === 1 ? "" : "s"}{hrs ? ` · ${hoursWord(hrs)} hrs` : ""}</span>
+                            <span className="flex-1 text-caption text-[var(--color-text-muted)] tabular-nums">{mine.length} step{mine.length === 1 ? "" : "s"}{hrs || clock ? ` · ${hoursBoth(clock, hrs)}` : ""}</span>
                             {editable && (d.options?.length ?? 0) > 2 && <button type="button" onClick={() => { setRemoved({ words: `the way "${o.word || `Way ${oi + 1}`}"`, steps: so.steps }); setWay(d.id, o.id, null); }} aria-label={`Remove the way ${o.word || oi + 1}`}
                               className="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X aria-hidden className="w-4 h-4" /></button>}
                           </div>
@@ -514,7 +577,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                   <div className="flex items-center gap-3 px-3 py-2 bg-[var(--color-surface-2)]">
                     <span className="text-caption font-semibold uppercase tracking-[0.08em] text-[var(--color-text)]">{ph.code}</span>
                     <span className="flex-1 text-body text-[var(--color-text-muted)]">{ph.word}</span>
-                    <span className="text-caption font-medium text-[var(--color-text-muted)] tabular-nums">{hoursRange(totals.byPhase[ph.id], totals.byPhaseUpTo[ph.id])} hrs</span>
+                    <span className="text-caption font-medium text-[var(--color-text-muted)] tabular-nums">{hoursBoth(totals.clockByPhase[ph.id], totals.byPhase[ph.id], totals.clockByPhaseUpTo[ph.id], totals.byPhaseUpTo[ph.id])}</span>
                   </div>
                   <ol className="divide-y divide-[var(--color-border)]">
                     {top.map((x) => (isDecision(x) ? decisionCard(x) : stepRow(x)))}
@@ -595,13 +658,14 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                     <div className="text-body font-medium text-[var(--color-text)] mb-1.5">Crew <span className="font-normal text-[var(--color-text-muted)]">{crewWords(qCrew) || "tap a craft for each person"}</span></div>
                     <CrewPicker crew={qCrew} onChange={setQCrew} />
                   </div>
-                  <div className="flex items-end gap-3">
+                  {/* On a phone the button takes its own line: hours, man-hours and a button don't fit 320 px side by side. */}
+                  <div className="flex flex-wrap items-end gap-3">
                     <div>
-                      <label htmlFor="so-hrs" className={labelCls}>Hrs each</label>
+                      <label htmlFor="so-hrs" className={labelCls}>Hours</label>
                       <input id="so-hrs" type="number" inputMode="decimal" min={0} step={0.5} value={qHours} onChange={(e) => setQHours(e.target.value)} placeholder="–" className={`${fieldCls} !w-24 text-right tabular-nums`} />
                     </div>
-                    <div className="pb-2.5 text-body text-[var(--color-text-muted)] tabular-nums min-w-[4.5rem]">= <b className="text-[var(--color-text)]">{hoursWord(qCrew.length * (Number(qHours) || 0))}</b> hrs</div>
-                    <Button type="submit" variant="secondary" className="!h-11"><Plus aria-hidden className="w-4 h-4" /> Add step</Button>
+                    <div className="pb-2.5 text-body text-[var(--color-text-muted)] tabular-nums min-w-[6.5rem]">= <b className="text-[var(--color-text)]">{hoursWord(qCrew.length * (Number(qHours) || 0))}</b> man-hrs</div>
+                    <Button type="submit" variant="secondary" className="!h-11 max-sm:w-full"><Plus aria-hidden className="w-4 h-4" /> Add step</Button>
                   </div>
                 </div>
                 )}
@@ -690,6 +754,7 @@ function CrewPicker({ crew, onChange }: { crew: string[]; onChange: (crew: strin
   const extra = [...new Set(crew)].filter((c) => !CRAFTS.some((k) => k.code === c));
   const shown = [...(more ? CRAFTS : MAIN_CRAFTS).map((k) => k.code), ...extra];
   const take = (c: string) => { const i = crew.lastIndexOf(c); if (i >= 0) onChange(crew.filter((_, j) => j !== i)); };
+  const addOther = () => { const c = other.trim().toUpperCase().slice(0, 12); if (c) { onChange([...crew, c]); setOther(""); } };
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {shown.map((c) => {
@@ -707,10 +772,13 @@ function CrewPicker({ crew, onChange }: { crew: string[]; onChange: (crew: strin
       })}
       {!more
         ? <button type="button" onClick={() => setMore(true)} className="h-9 pointer-coarse:h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">More crafts</button>
-        : <form className="inline-flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); const c = other.trim().toUpperCase().slice(0, 12); if (c) { onChange([...crew, c]); setOther(""); } }}>
-            <input aria-label="Another craft" value={other} onChange={(e) => setOther(e.target.value)} placeholder="Other craft" className={`${fieldCls} !w-32`} />
-            <Button type="submit" variant="ghost" size="sm">Add</Button>
-          </form>}
+        // Not a form: this picker sits inside the add-step form, and a form
+        // inside a form sends the whole page away (lesson 112).
+        : <span className="inline-flex items-center gap-1.5">
+            <input aria-label="Another craft" value={other} onChange={(e) => setOther(e.target.value)} placeholder="Other craft" enterKeyHint="done" className={`${fieldCls} !w-32`}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); addOther(); } }} />
+            <Button type="button" variant="secondary" size="sm" onClick={addOther}>Add craft</Button>
+          </span>}
     </div>
   );
 }

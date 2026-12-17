@@ -26,6 +26,9 @@ import { useEquipmentFilesSync } from "@/components/assets/useEquipmentFilesSync
 import { loadTree } from "@/lib/equipmentLibraryPush";
 import type { EquipmentTree } from "@/lib/equipmentLibrary";
 import { supabase } from "@/lib/supabase";
+import { orTyped } from "@/lib/orFilter";
+import { pickRead, pickTerm } from "@/lib/docPick";
+import { pickBest } from "@/lib/fuzzySearch";
 import { PageShell } from "@/components/ui/PageShell";
 import { PageHero, PageBody, StepLine, heroPrimary } from "@/components/ui/PageHero";
 import { tbl, fieldBox, link, btnIcon, btnQuiet, btnLink, Section, Problem } from "@/components/admin/kit";
@@ -51,6 +54,15 @@ import DropZone from "@/components/ui/DropZone";
 const onBody = (node: React.ReactNode) => (typeof document === "undefined" ? node : createPortal(node, document.body));
 
 const WRITER_ROLES = new Set(["Admin", "DocCtrl"]);
+
+/** Indexed files whose name holds what was typed, best 8 first. A tag in a
+ *  file's name is found however it's typed ("v4" is V-4), as in every search. */
+async function readyFiles(orgId: string, typed: string): Promise<Array<{ id: string; name: string }>> {
+  const term = pickTerm(typed);
+  const { data } = await supabase.from("knowledge_documents").select("id, name")
+    .eq("org_id", orgId).eq("status", "ready").or(orTyped(["name"], term)).limit(pickRead(8));
+  return pickBest((data ?? []) as Array<{ id: string; name: string }>, term, (d) => d.name, 8);
+}
 
 
 type Tab = "units" | "equipment" | "drawings" | "numbering" | "legend";
@@ -561,9 +573,8 @@ function LegendTab({ book, canWrite, orgId, uid, onChanged, onError }: {
     const q = query.trim();
     const t = setTimeout(() => {
       if (q.length < 2) { setResults([]); return; }
-      void supabase.from("knowledge_documents").select("id, name")
-        .eq("org_id", orgId).ilike("name", `%${q}%`).eq("status", "ready").limit(8)
-        .then(({ data }) => setResults(((data ?? []) as Array<{ id: string; name: string }>).filter((d) => !book.legendDocIds.includes(d.id))));
+      void readyFiles(orgId, q)
+        .then((found) => setResults(found.filter((d) => !book.legendDocIds.includes(d.id))));
     }, 250);
     return () => clearTimeout(t);
   }, [query, orgId, book.legendDocIds]);
@@ -667,9 +678,7 @@ function ImportModal({ orgId, uid, book, onClose, onApplied }: {
     const q = docQuery.trim();
     const t = setTimeout(() => {
       if (q.length < 2) { setDocResults([]); return; }
-      void supabase.from("knowledge_documents").select("id, name")
-        .eq("org_id", orgId).ilike("name", `%${q}%`).eq("status", "ready").limit(8)
-        .then(({ data }) => setDocResults((data ?? []) as Array<{ id: string; name: string }>));
+      void readyFiles(orgId, q).then(setDocResults);
     }, 250);
     return () => clearTimeout(t);
   }, [docQuery, orgId]);

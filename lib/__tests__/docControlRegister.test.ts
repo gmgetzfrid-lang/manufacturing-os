@@ -59,6 +59,10 @@ describe("filterRegister", () => {
   it("filters by library and free-text search", () => {
     expect(filterRegister(rows, "all", "lib2", "").map((r) => r.id)).toEqual(["c", "d"]);
     expect(filterRegister(rows, "all", null, "202").map((r) => r.id)).toEqual(["b"]);
+    // A number typed without its dash, with a space or with zeros.
+    for (const q of ["p101", "P 101", "p-0101"]) expect(filterRegister(rows, "all", null, q).map((r) => r.id), q).toEqual(["a"]);
+    expect(filterRegister(rows, "all", null, "op1").map((r) => r.id)).toEqual(["c"]);
+    expect(filterRegister(rows, "all", null, "flare").map((r) => r.id)).toEqual(["a", "b", "c", "d"]);
   });
 });
 

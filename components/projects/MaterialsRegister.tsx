@@ -21,6 +21,7 @@ import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { SubTabs } from "@/components/projects/SubTabs";
 import { ChevronDown, ChevronRight, CircleAlert, Loader2, Package, Plus, Search, Trash2 } from "lucide-react";
 import DropZone from "@/components/ui/DropZone";
+import TypedPicks from "@/components/ui/TypedPicks";
 import { phaseIndex, type ProjectPhase } from "@/lib/projectPhases";
 import type { Milestone } from "@/types/schema";
 import { supabase } from "@/lib/supabase";
@@ -52,6 +53,7 @@ import { allInHandOn, byWorkOrder, delinquent, findAskedLine, missingInfo, woKey
 import { loadScope } from "@/lib/scopeStore";
 import { isTypedItem, type ScopeWO } from "@/lib/woIntake";
 import { packageKeyOf } from "@/lib/packageSync";
+import { listFilter } from "@/lib/fuzzySearch";
 import { field as fieldCls } from "@/components/admin/kit";
 import dynamic from "next/dynamic";
 import { orNotLoaded, OverlayNotLoaded } from "@/components/ui/NotLoaded";
@@ -331,18 +333,18 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
   // What shows of each work order: its lines under the tab picked, and
   // those the search finds (all of them when the work order itself matches).
   const shown = useMemo(() => {
-    const ws = query.split(/\s+/).filter(Boolean);
+    // A tag however it's typed: "v4" is V-4 (lib/fuzzySearch listFilter).
+    const found = listFilter(query);
     return groups.map((g) => {
       const x = scopeByWo.get(g.key);
-      const headHay = [g.wo, x?.what, x?.tag, x?.equipmentName, x?.equipment].filter(Boolean).join(" ").toLowerCase();
-      const headHit = ws.length > 0 && ws.every((w) => headHay.includes(w));
+      const headHay = [g.wo, x?.what, x?.tag, x?.equipmentName, x?.equipment].filter(Boolean).join(" ");
+      const headHit = !!query && found(headHay);
       const lines = g.lines.filter((r) => {
         if (filter === "late" && !delinquent(r, now)) return false;
         if (filter === "missing" && !missingInfo(r, now).length) return false;
         if (filter === "offsite" && r.kind !== "offsite") return false;
-        if (!ws.length || headHit) return true;
-        const hay = `${headHay} ${r.item} ${r.spec} ${r.size} ${r.qty} ${r.vendor} ${r.note} ${r.owner} ${r.crewOwner}`.toLowerCase();
-        return ws.every((w) => hay.includes(w));
+        if (!query || headHit) return true;
+        return found(`${headHay} ${r.item} ${r.spec} ${r.size} ${r.qty} ${r.vendor} ${r.note} ${r.owner} ${r.crewOwner}`);
       });
       return { g, lines };
     }).filter((x) => x.lines.length > 0);
@@ -446,6 +448,8 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     return out.sort((a, b) => a.value.localeCompare(b.value, undefined, { numeric: true }));
   }, [scopeItems, workOrders]);
   const woValues = useMemo(() => woChoices.map((c) => c.value), [woChoices]);
+  // What each is (its tag and job), so a work order can be found by its equipment.
+  const woLabels = useMemo(() => new Map(woChoices.map((c) => [c.value, c.label])), [woChoices]);
   const [verifyHeld, setVerifyHeld] = useState(false);
 
   // ── Adding, like a spreadsheet ──
@@ -562,7 +566,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
     );
   };
   const panel = (r: Material) => (
-    <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={woValues} owners={owners} known={known} phaseOf={phaseOf}
+    <LinePanel key={r.id} row={r} orgId={orgId} projectId={projectId} actor={me} phases={phases} workOrders={woValues} woLabels={woLabels} owners={owners} known={known} phaseOf={phaseOf}
       noCrewColumn={crewColumn === false}
       onClose={() => setOpenId(null)}
       onSaved={(s) => { saved(s); setOpenId(null); }}
@@ -866,7 +870,7 @@ export default function MaterialsRegister({ orgId, projectId, phases, canManage,
       </FormSheet>
       <FormSheet open={sheet === "bom"} onClose={() => setSheet(null)} size="lg" icon={Package} title="Bill of materials"
         subtitle="Read a filled one into the register, or set up the sheet every package prints.">
-        <BomImport rows={rows ?? []} workOrders={woValues} onApply={async (wo, plan, progress) => {
+        <BomImport rows={rows ?? []} workOrders={woValues} woLabels={woLabels} onApply={async (wo, plan, progress) => {
           // The new lines in one save, all or none; then the changed ones, counted as they go.
           if (plan.add.length) {
             progress(`Adding ${plan.add.length} line${plan.add.length === 1 ? "" : "s"}`);
@@ -905,11 +909,13 @@ function KindSwitch({ value, onChange }: { value: MaterialKind; onChange: (k: Ma
 }
 
 /** The opened line: every field of the record, grouped, changed in place. */
-function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, known, phaseOf, noCrewColumn, onClose, onSaved, onRemoved, quiet = false }: {
+function LinePanel({ row, orgId, projectId, actor, phases, workOrders, woLabels, owners, known, phaseOf, noCrewColumn, onClose, onSaved, onRemoved, quiet = false }: {
   /** Inside a screen that has its own main button (the package): Save isn't the accent. */
   quiet?: boolean;
   row: Material; orgId: string; projectId: string; actor: { id: string; name: string | null };
   phases: ProjectPhase[]; workOrders: string[]; owners: string[];
+  /** What each work order is (number, tag, job): typing the equipment offers its work orders. */
+  woLabels?: Map<string, string>;
   /** Every name or email someone here goes by (lowercase). */
   known: Set<string>;
   phaseOf: (wo: string) => string | null;
@@ -1019,7 +1025,11 @@ function LinePanel({ row, orgId, projectId, actor, phases, workOrders, owners, k
             <input type="number" min={1} inputMode="numeric" value={f.lineNo ?? ""} placeholder="In the order added" onChange={(e) => set({ lineNo: e.target.value ? Math.max(1, Math.round(Number(e.target.value))) : null })} disabled={busy !== null} className={controlClass} />
           </label>
         )}
-        <label className="block min-w-0"><span className={lab}>Work order or equipment</span><input list={listWo} value={f.workOrder} onChange={(e) => pickWorkOrder(e.target.value)} disabled={busy !== null} className={controlClass} /></label>
+        <div className="min-w-0">
+          <label className="block"><span className={lab}>Work order or equipment</span><input list={listWo} value={f.workOrder} onChange={(e) => pickWorkOrder(e.target.value)} disabled={busy !== null} className={controlClass} /></label>
+          {/* "v4" or the equipment typed: its work orders, one tap (the browser's own list only knows the numbers). */}
+          {busy === null && <TypedPicks typed={f.workOrder} items={workOrders} valueOf={(w) => w} textOf={(w) => woLabels?.get(w) ?? w} labelOf={(w) => woLabels?.get(w) ?? w} onPick={pickWorkOrder} lead="Work orders that match:" />}
+        </div>
         <div className="min-w-0"><span className={lab}>Kind</span><KindSwitch value={f.kind} onChange={(k) => set({ kind: k })} /></div>
         {phases.length > 0 && (
           <label className="block min-w-0"><span className={lab}>Phase</span>
@@ -1280,8 +1290,10 @@ export function BomEditor({ orgId, projectId, wos, phases, actor, lines, onChang
  *  register: its lines for the work order on it are added, or matched to the
  *  ones already there (a changed quantity or line number is updated). A scan
  *  of a hand-filled sheet has nothing typed in it to read. */
-function BomImport({ rows, workOrders, onApply }: {
+function BomImport({ rows, workOrders, woLabels, onApply }: {
   rows: Material[]; workOrders: string[];
+  /** What each work order is (number, tag, job): typing the equipment offers its work orders. */
+  woLabels?: Map<string, string>;
   onApply: (wo: string, plan: ReturnType<typeof planImport>, progress: (text: string) => void) => Promise<void>;
 }) {
   const [read, setRead] = useState<{ name: string; rows: ReadRow[] } | null>(null);
@@ -1324,6 +1336,7 @@ function BomImport({ rows, workOrders, onApply }: {
             <input list="bom-import-wo" value={wo} onChange={(e) => setWo(e.target.value)} className={controlClass} />
             <datalist id="bom-import-wo">{workOrders.map((w) => <option key={w} value={w} />)}</datalist>
           </label>
+          {!busy && <TypedPicks typed={wo} items={workOrders} valueOf={(w) => w} textOf={(w) => woLabels?.get(w) ?? w} labelOf={(w) => woLabels?.get(w) ?? w} onPick={setWo} lead="Work orders that match:" className="-mt-1" />}
           <p className="text-body text-[var(--color-text-muted)]">{plan.add.length} to add{plan.change.length ? `, ${plan.change.length} to update (quantity or line No.)` : ""}{plan.same ? `, ${plan.same} already on the register as they are` : ""}. What&apos;s on the register and not on the sheet stays.</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || !wo.trim() || (!plan.add.length && !plan.change.length)} onClick={() => void go()} className={pri}>{busy ? (doing ?? "Adding…") : `Add ${plan.add.length}${plan.change.length ? `, update ${plan.change.length}` : ""}`}</button>

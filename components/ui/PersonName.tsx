@@ -10,6 +10,16 @@ import { requestProfile, cachedProfile, onProfilesChanged } from "@/lib/userProf
 
 const looksLikeEmail = (s: string | null | undefined) => !!s && /@/.test(s);
 
+/** A person's display name once the profile cache has it; until then, or
+ *  when they have none, the fallback. (The side menu's "you", a form that
+ *  starts with the name of whoever is filling it in.) */
+export function useProfileName(uid: string | null | undefined, fallback: string): string {
+  const [, bump] = useState(0);
+  useEffect(() => onProfilesChanged(() => bump((n) => n + 1)), []);
+  useEffect(() => { if (uid) requestProfile(uid); }, [uid]);
+  return (uid ? cachedProfile(uid)?.displayName?.trim() : null) || fallback;
+}
+
 export function PersonName({ uid, fallback, className }: { uid?: string | null; fallback?: string | null; className?: string }) {
   const [, bump] = useState(0);
   useEffect(() => onProfilesChanged(() => bump((n) => n + 1)), []);

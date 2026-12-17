@@ -27,6 +27,7 @@ function docPill(status: string): string {
   return "";
 }
 import { supabase } from "@/lib/supabase";
+import { pickDocuments, pickTerm } from "@/lib/docPick";
 import { sayError } from "@/components/projects/sayError";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 
@@ -103,22 +104,15 @@ export default function ProjectDocumentsCard({ orgId, projectId, canManage, uid,
   const searchDocs = (text: string) => {
     setQ(text);
     if (timer.current) clearTimeout(timer.current);
-    const term = text.trim().replace(/[,().\\%]/g, " ").replace(/\s+/g, " ").trim();
-    if (term.length < 2) { setResults([]); setSearching(false); return; }
+    if (pickTerm(text).length < 2) { setResults([]); setSearching(false); return; }
     setSearching(true);
     const mySeq = ++seq.current;
     timer.current = setTimeout(async () => {
       try {
-        const { data } = await supabase
-          .from("documents")
-          .select("id, document_number, title, name")
-          .eq("org_id", orgId)
-          .or(`document_number.ilike.%${term}%,title.ilike.%${term}%,name.ilike.%${term}%`)
-          .limit(8);
+        // The shared pick: a tag however it's typed ("v4" is V-4).
+        const found = await pickDocuments(orgId, text);
         if (mySeq !== seq.current) return;
-        setResults((((data ?? []) as Array<Record<string, unknown>>)).map((d) => ({
-          id: String(d.id), label: String(d.document_number || d.title || d.name || "Document"),
-        })));
+        setResults(found);
       } finally {
         if (mySeq === seq.current) setSearching(false);
       }

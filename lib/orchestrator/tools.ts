@@ -22,7 +22,7 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { TAG_ENTITY_KINDS } from "@/lib/knowledgeEntityKinds";
 import type { ParamSpec } from "@/lib/orchestrator/protocol";
 import { tracePath, traceNeighbourhood, normalizeTag, type LineEdge } from "@/lib/pidTrace";
-import { orIlike } from "@/lib/orFilter";
+import { orTyped } from "@/lib/orFilter";
 import { fetchAllRows } from "@/lib/fetchAllRows";
 import { pickEquipment } from "@/lib/equipmentIdentity";
 import { pastJobsForQuestion } from "@/lib/findingsAsk";
@@ -105,7 +105,8 @@ const findDocuments: ToolDef = {
       // honoured here explicitly because this code runs on the service-role
       // key, where RLS would not stop us.
       .eq("ai_excluded", false)
-      .or(orIlike(["document_number", "title"], q))
+      // A tag in the question is found however it's written ("v4" is V-4).
+      .or(orTyped(["document_number", "title"], q.replace(/[%*\\]/g, " ").trim()))
       .neq("status", "Archived")
       .order("updated_at", { ascending: false })
       .limit(LIMIT);
