@@ -659,7 +659,14 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
   };
   const unsorted = tray.filter((x) => !x.target).length;
   const sendTray = async () => {
-    if (unsorted) { setMsg({ tone: "err", text: `Say which form ${unsorted === 1 ? "the file" : `the ${unsorted} files`} marked below ${unsorted === 1 ? "is" : "are"}, or take ${unsorted === 1 ? "it" : "them"} out.` }); return; }
+    if (unsorted) {
+      setMsg({ tone: "err", text: `Say which form ${unsorted === 1 ? "the file" : `the ${unsorted} files`} marked in red above ${unsorted === 1 ? "is" : "are"}, or take ${unsorted === 1 ? "it" : "them"} out.` });
+      // The first one still to sort comes into view with its box ready (it may have scrolled off the top).
+      const first = document.querySelector<HTMLSelectElement>('select[aria-invalid="true"][aria-label^="Which form"]');
+      first?.scrollIntoView({ block: "center", behavior: "smooth" });
+      first?.focus({ preventScroll: true });
+      return;
+    }
     if (!ready) { setEditWho(true); setMsg({ tone: "err", text: needCode ? "Put your name, company and the crew code first." : "Put your name and company first." }); return; }
     // Each file is its own send, and Sent is said once, when every one has
     // gone. One that fails stops it there: what went leaves the list, the
@@ -1329,7 +1336,7 @@ export default function PackageReturns({ code, token }: { code?: string; token?:
             {(!ready || editWho) && <div className="rounded-lg border border-[var(--color-border)] p-3 grid gap-2"><p className="text-body font-semibold text-[var(--color-text)]">Who&apos;s sending</p>{whoFields()}</div>}
             {progress && <p role="status" className="text-body text-[var(--color-text)]">{progress.saving ? "Saving it for the project team…" : `Sending… ${Math.round(progress.f * 100)}%`}</p>}
             {message}
-            <Button className="w-full" onClick={() => void sendTray()} loading={busy} disabled={busy || unsorted > 0}><Send className="w-4 h-4" /> {tray.length === 1 ? "Send it" : `Send all ${tray.length}`}</Button>
+            <Button className="w-full" onClick={() => void sendTray()} loading={busy} disabled={busy}><Send className="w-4 h-4" /> {tray.length === 1 ? "Send it" : `Send all ${tray.length}`}</Button>
           </div>
         )}
         {!tray.length && message}

@@ -10,12 +10,16 @@
 // the workspace (a library named for drawings or equipment is suggested).
 
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, Library } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { useInSheet } from "@/components/ui/InSheet";
 import { field as fieldCls } from "@/components/admin/kit";
 import { sayError } from "@/components/projects/sayError";
 import { deleteFile } from "@/lib/storage";
 import { fetchStored } from "@/lib/packageOps";
+import { ownedPaths } from "@/lib/packageItemFiles";
+import { appConfirm } from "@/components/providers/DialogProvider";
 import {
   assetWords, existingDoc, fileToAsset, folderFor, hasTree, listLibraries, loadEquipmentPlace, makesFolders, mayFileTo, numberFromName, saveEquipmentPlace, suggestLibrary,
   type EquipmentFilesPlace, type LibraryLite, type PackageAsset,
@@ -25,20 +29,26 @@ import { readableDocIds } from "@/lib/readableDocs";
 import { useRole } from "@/components/providers/RoleContext";
 import type { PkgItem } from "@/lib/woPackages";
 
-export interface Filed { itemId: string; documentId: string; libraryId: string; versionId: string | null; rev: string | null; title: string; deletePath?: string }
+export interface Filed { itemId: string; documentId: string; libraryId: string; versionId: string | null; rev: string | null; title: string; deletePaths?: string[] }
 
-export default function FileToAsset({ orgId, projectId, asset, items, nothingOnFile, from, uid, actorEmail, onFiled, onCancel }: {
+export default function FileToAsset({ orgId, projectId, asset, items, nothingOnFile, from, uid, actorEmail, onFiled, onCancel, footer }: {
+  /** In a dialog: the dialog's footer, where its buttons stand so they never
+   *  scroll away (rule D5). null while the footer isn't on the page yet;
+   *  left out, the buttons stand under the form. */
+  footer?: HTMLElement | null;
   orgId: string; projectId?: string; asset: PackageAsset;
   /** The package's files and photos to offer. */
   items: PkgItem[];
   /** The equipment has nothing on file: said up front. */
   nothingOnFile: boolean;
-  /** What they're filed from ("WO 300939 package"). */
+  /** What they're filed from ("WO 1001 package"). */
   from: string;
   uid: string | null; actorEmail?: string;
   onFiled: (done: Filed[], words: string) => Promise<void>;
   onCancel: () => void;
 }) {
+  // Inside the builder's sheet the sheet is the frame: no box in a box.
+  const inSheet = useInSheet();
   const [place, setPlace] = useState<EquipmentFilesPlace | null | undefined>(undefined);
   const [libs, setLibs] = useState<LibraryLite[]>([]);
   const [lib, setLib] = useState("");
@@ -49,7 +59,10 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
   // What's asked of each file; one added while this is open starts the same
   // way (it used to come in unticked, its name as its number).
   const [picked, setPick] = useState<Record<string, { on: boolean; number: string }>>({});
-  const pick: typeof picked = Object.fromEntries(items.map((it) => [it.id, picked[it.id] ?? { on: it.kind === "file" || it.mime === "application/pdf", number: numberFromName(it.title) }]));
+  // (Decided once, as it opens: when the others are filed and one photo is left, it doesn't tick itself.)
+  const [alone] = useState(() => items.length === 1);
+  const pick: typeof picked = Object.fromEntries(items.map((it) => [it.id, picked[it.id] ?? { on: it.kind === "file" || it.mime === "application/pdf" || alone, number: numberFromName(it.title) }]));
+  // (The only one offered starts ticked, a photo too: it was sent here by name.)
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [taken, setTaken] = useState<Record<string, { id: string; libraryId: string; currentVersionId: string | null; rev: string | null }>>({});
@@ -114,6 +127,17 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
   const go = async () => {
     if (!uid) { setErr("Sign in again to file documents."); return; }
     if (!libId) { setErr("Pick the library equipment files go in."); return; }
+    // Nothing ticked: said, and the first box takes focus (the button is never dead without a word why).
+    if (!chosen.length) { setErr(`Tick what goes to ${asset.tag}.`); document.getElementById("fta-first")?.focus(); return; }
+    // A file with other copies of it in the package (a newer scan put in its
+    // place): the copy that stands is what's filed, and that is asked first,
+    // because the other copies go with the package's own file.
+    const copied = chosen.filter((it) => it.signed || it.history?.length);
+    if (copied.length && !(await appConfirm({
+      title: copied.length === 1 ? `File ${copied[0].title} as it stands?` : `File ${copied.length} files as they stand?`,
+      message: `${copied.length === 1 ? "It has" : "They have"} other copies in the package. The copy that stands in ${copied.length === 1 ? "its" : "their"} place is what goes to ${asset.tag}. The other copies are deleted from the package once it's filed.`,
+      confirmLabel: copied.length === 1 ? "File it as it stands" : "File them as they stand", tone: "danger",
+    }))) return;
     setErr(null); setBusy("Filing");
     const p = target();
     try {
@@ -132,7 +156,9 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
       for (const [i, it] of chosen.entries()) {
         const number = (pick[it.id]?.number ?? "").trim();
         if (!number) { setErr(`Give ${it.title} a number.`); continue; }
-        if (!it.path) continue;
+        // What stands in the package: a newer copy put in its place, or the file as it was added.
+        const src = it.signed?.path ?? it.path, mime = it.signed?.mime ?? it.mime;
+        if (!src) continue;
         setBusy(`Filing ${i + 1} of ${chosen.length}`);
         const there = await existingDoc(orgId, number);
         if (there) {
@@ -143,16 +169,17 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
           else setErr(`${number} is already the number of a document ${there.currentVersionId ? "that isn't yours to read" : "with no file yet"}. Give this file another number, or ask Document Control.`);
           continue;
         }
-        const bytes = await fetchStored(it.path);
-        const file = new File([bytes as BlobPart], `${number}.${it.mime === "image/png" ? "png" : it.mime === "image/jpeg" ? "jpg" : "pdf"}`, { type: it.mime || "application/pdf" });
+        const bytes = await fetchStored(src);
+        const file = new File([bytes as BlobPart], `${number}.${mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpg" : "pdf"}`, { type: mime || "application/pdf" });
         const r = await fileToAsset({ orgId, place: p, asset, file, number, title: number, from, projectId, actorUserId: uid, actorEmail, canMakeFolders: canMake });
         words = r.words;
-        done.push({ itemId: it.id, documentId: r.documentId, libraryId: r.libraryId, versionId: r.versionId, rev: "0", title: number, deletePath: it.path });
+        done.push({ itemId: it.id, documentId: r.documentId, libraryId: r.libraryId, versionId: r.versionId, rev: "0", title: number, deletePaths: ownedPaths(it) });
       }
       setTaken(clash);
       if (done.length) {
         await onFiled(done, words);
-        for (const d of done) if (d.deletePath) void deleteFile(d.deletePath).catch(() => undefined);
+        // (A photo borrowed from the equipment's own page is the registry's, and stays.)
+        for (const d of done) for (const g of d.deletePaths ?? []) void deleteFile(g).catch(() => undefined);
       }
     } catch (e) { setErr(sayError(e)); } finally { setBusy(null); }
   };
@@ -160,6 +187,13 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
   const takeExisting = async (it: PkgItem) => {
     const t = taken[it.id];
     if (!t) return;
+    // The package's own file is deleted by this, so it's asked by name first.
+    const number = pick[it.id]?.number || it.title;
+    if (!(await appConfirm({
+      title: `Use ${number} from the library in place of ${it.title}?`,
+      message: `The package gets the library's ${number} at its current revision. The file added to this package${it.signed || it.history?.length ? ", and its other copies, are" : " is"} deleted.`,
+      confirmLabel: "Use the library's document", tone: "danger",
+    }))) return;
     setBusy("Adding"); setErr(null);
     try {
       // Checked again at the swap: the package's own copy is deleted after
@@ -168,16 +202,29 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
         setErr("That document can't stand in for this file. Give this file another number, or ask Document Control.");
         return;
       }
-      await onFiled([{ itemId: it.id, documentId: t.id, libraryId: t.libraryId, versionId: t.currentVersionId, rev: t.rev, title: pick[it.id]?.number || it.title, deletePath: it.path }], "");
-      if (it.path) void deleteFile(it.path).catch(() => undefined);
+      await onFiled([{ itemId: it.id, documentId: t.id, libraryId: t.libraryId, versionId: t.currentVersionId, rev: t.rev, title: number, deletePaths: ownedPaths(it) }], "");
+      for (const g of ownedPaths(it)) void deleteFile(g).catch(() => undefined);
       setTaken((x) => { const n = { ...x }; delete n[it.id]; return n; });
     } catch (e) { setErr(sayError(e)); } finally { setBusy(null); }
   };
 
+  // Its buttons, and what went wrong said beside them: in a dialog they
+  // stand in the dialog's footer, always in view; else under the form.
+  const inFooter = footer !== undefined;
+  const actions = (
+    <>
+      {err && <p role="alert" className={`text-body font-medium text-[var(--state-overdue-text)] ${inFooter ? "basis-full" : ""}`}>{err}</p>}
+      {inFooter && <Button variant={cant ? "secondary" : "ghost"} onClick={onCancel} disabled={!!busy}>{cant ? "Close" : "Not now"}</Button>}
+      {/* Off only while the answer it waits for is being read or is a no, and that is said in words above. */}
+      {!cant && <Button variant={inFooter ? "primary" : "secondary"} onClick={() => void go()} loading={!!busy} disabled={place === undefined || setUpFirst || may?.ok !== true}><Check className="w-4 h-4" /> {busy && busy !== "Filing" ? busy : `File ${chosen.length || ""} to ${asset.tag}`.replace("  ", " ")}</Button>}
+      {!inFooter && <Button variant={cant ? "secondary" : "ghost"} onClick={onCancel} disabled={!!busy}>{cant ? "Close" : "Not now"}</Button>}
+    </>
+  );
   return (
-    <section aria-label={`File to ${asset.tag}`} className="rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-3">
+    <section aria-label={`File to ${asset.tag}`} className={inSheet ? "grid gap-3" : "rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-3"}>
       <div>
-        <h3 className="text-body font-semibold text-[var(--color-text)]">{cant ? `Filing these to ${assetWords(asset)} for good` : nothingOnFile ? `${asset.tag} has no drawings on file yet. File these to it for good?` : `File to ${assetWords(asset)} for good?`}</h3>
+        {/* (In a dialog its title already says it.) */}
+        {!(inSheet && !nothingOnFile) && <h3 className="text-body font-semibold text-[var(--color-text)]">{cant ? `Filing these to ${assetWords(asset)} for good` : nothingOnFile ? `${asset.tag} has no drawings on file yet. File these to it for good?` : `File to ${assetWords(asset)} for good?`}</h3>}
         <p className="text-body text-[var(--color-text-muted)]">{cant ? "Once filed, they" : "They"} become controlled documents{where && !setUpFirst ? ` in ${where}` : ""}, tagged to {asset.tag}. Anyone looking at {asset.tag}, the library and the next package find them, at their current revision.</p>
       </div>
 
@@ -186,7 +233,7 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
           <div className="rounded-lg bg-[var(--color-surface-2)] p-3 grid gap-2">
             <p className="text-body text-[var(--color-text)]"><b>Equipment files don&apos;t have their library yet.</b> {setUpHref ? "Make it once" : "An admin makes it once"} in Operating areas: a library laid out like your units, equipment types and equipment, so this lands in {asset.tag}&apos;s own folder and shows on {asset.tag}&apos;s page. Then come back and file it.</p>
             <div className="flex flex-wrap items-center gap-2">
-              {setUpHref && <a href={setUpHref} className="inline-flex items-center min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">{setUpHref.includes("codebook") ? "Set it up in the site codebook" : "Set it up in Operating areas"}</a>}
+              {setUpHref && <a href={setUpHref} target="_blank" rel="noreferrer" className="inline-flex items-center min-h-10 pointer-coarse:min-h-11 px-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]">{setUpHref.includes("codebook") ? "Set it up in the site codebook" : "Set it up in Operating areas"}</a>}
               <button type="button" onClick={() => setForNow(true)} className="min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">Or file it to a library for now</button>
             </div>
           </div>
@@ -215,14 +262,14 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
       {/* Someone the library doesn't let add is told who can, and nothing
           here asks them for a number or shows a button that can't work. */}
       {!cant && <ul className="grid gap-2">
-        {items.map((it) => {
+        {items.map((it, k) => {
           const p = pick[it.id] ?? { on: false, number: it.title };
           const t = taken[it.id];
           return (
             <li key={it.id} className="grid gap-1.5 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center gap-x-3">
               <label className="flex items-center gap-2 min-h-11 cursor-pointer">
-                <input type="checkbox" checked={p.on} onChange={(e) => setPick((x) => ({ ...x, [it.id]: { ...p, on: e.target.checked } }))} className="w-4 h-4" />
-                <span className="text-body text-[var(--color-text)]">{it.title}<span className="text-caption text-[var(--color-text-muted)]"> · {it.kind === "photo" ? "photo" : `${it.pages ?? 1} page${(it.pages ?? 1) === 1 ? "" : "s"}`}</span></span>
+                <input id={k === 0 ? "fta-first" : undefined} type="checkbox" checked={p.on} onChange={(e) => { setErr(null); setPick((x) => ({ ...x, [it.id]: { ...p, on: e.target.checked } })); }} className="w-4 h-4" />
+                <span className="text-body text-[var(--color-text)]">{it.title}<span className="text-caption text-[var(--color-text-muted)]"> · {it.kind === "photo" && !it.signed ? "photo" : `${it.signed?.pages ?? it.pages ?? 1} page${(it.signed?.pages ?? it.pages ?? 1) === 1 ? "" : "s"}`}{it.signed ? ", the newer copy in its place" : ""}</span></span>
               </label>
               {p.on && (
                 <label className="grid gap-0.5 text-caption text-[var(--color-text-muted)]">Document number
@@ -238,11 +285,7 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
         })}
       </ul>}
 
-      {err && <p className="text-body font-medium text-[var(--state-overdue-text)]">{err}</p>}
-      <div className="flex flex-wrap items-center gap-2">
-        {!cant && <Button variant="secondary" onClick={() => void go()} loading={!!busy} disabled={!chosen.length || !libId || place === undefined || setUpFirst || may?.ok !== true}><Check className="w-4 h-4" /> {busy && busy !== "Filing" ? busy : `File ${chosen.length || ""} to ${asset.tag}`.replace("  ", " ")}</Button>}
-        <Button variant={cant ? "secondary" : "ghost"} onClick={onCancel} disabled={!!busy}>{cant ? "OK" : "Not now"}</Button>
-      </div>
+      {inFooter ? (footer ? createPortal(actions, footer) : null) : <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </section>
   );
 }

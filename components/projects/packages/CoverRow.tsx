@@ -8,19 +8,19 @@
 // photos in the registry, or a new upload. A photo dragged onto this row
 // goes on the cover (anywhere else in the package it's added as a page).
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import DropZone from "@/components/ui/DropZone";
 import { Button } from "@/components/ui/Button";
 import { Check, FileStack, ImagePlus, RefreshCw, Trash2 } from "lucide-react";
-import { purgeItemFiles } from "@/lib/packageItemFiles";
 import SignedImg from "@/components/assets/SignedImg";
 import { listAssetPhotos, type AssetPhoto } from "@/lib/assets";
 import { uploadToPath } from "@/lib/storage";
 import { COVER_PHOTOS, coverPhotos, newItemId, packageFilePath, type PackageKit, type PkgItem, type WoPackage } from "@/lib/woPackages";
 import type { PackageAsset } from "@/lib/equipmentFiles";
 import type { Letterhead } from "@/lib/letterhead";
+import { requestSetup } from "@/lib/scheduleSetup";
 
-const tileBtn = "inline-flex items-center gap-1 h-8 pointer-coarse:h-11 px-2 rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50";
+const tileBtn = "flex-1 inline-flex items-center justify-center gap-1 h-8 pointer-coarse:h-11 px-2 whitespace-nowrap rounded-md border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50";
 const link = "min-h-9 pointer-coarse:min-h-11 inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2";
 
 export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, letterhead, letterheadFrom, withQr, contents = false, canEdit, change }: {
@@ -34,7 +34,8 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
   /** The contents print on the cover (they fit: one page). */
   contents?: boolean;
   canEdit: boolean;
-  change: (words: string, fn: (p: WoPackage) => WoPackage) => Promise<unknown>;
+  /** Change the package; `said` is what was done, for its Undo ("Took out the photo"). */
+  change: (words: string, fn: (p: WoPackage) => WoPackage, said?: string) => Promise<unknown>;
 }) {
   const on = coverPhotos(items);
   const full = on.length >= COVER_PHOTOS;
@@ -42,20 +43,9 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
   const [theirs, setTheirs] = useState<AssetPhoto[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Removed (or swapped out), with an Undo: what it was and where it sat.
-  // Its file is deleted only once Undo is gone.
-  const [off, setOff] = useState<{ it: PkgItem; at: number; key: string; swapped: boolean } | null>(null);
-  const offNow = useRef(off);
-  useEffect(() => { offNow.current = off; }, [off]);
-  useEffect(() => {
-    if (!off) return;
-    const t = window.setTimeout(() => { purgeItemFiles(off.it); setOff(null); }, 30_000);
-    return () => window.clearTimeout(t);
-  }, [off]);
-  useEffect(() => {
-    if (offNow.current && offNow.current.key !== pkgKey) { purgeItemFiles(offNow.current.it); setOff(null); }
-  }, [pkgKey]);
-  useEffect(() => () => { if (offNow.current) purgeItemFiles(offNow.current.it); }, []);
+  // (A photo removed or swapped out is taken back with the package's own
+  // Undo, in view by its buttons: every change to the list is on that one
+  // history, and a removed file is kept until the package closes.)
   // Change: the photo the next pick replaces.
   const [swap, setSwap] = useState<PkgItem | null>(null);
   // The equipment's own photos, once the picker opens.
@@ -86,39 +76,20 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
   // replaces comes out of the package in the same step (Undo brings it back).
   const onCover = async (words: string, add: (items: PkgItem[]) => PkgItem[]) => {
     const old = swap;
-    const at = old ? items.findIndex((x) => x.id === old.id) : -1;
-    const before = offNow.current;
-    const ok = await change(old ? "Changing the photo" : words, (p) => ({ ...p, items: add(old ? p.items.filter((x) => x.id !== old.id) : p.items) }));
+    const ok = await change("Saving", (p) => ({ ...p, items: add(old ? p.items.filter((x) => x.id !== old.id) : p.items) }), old ? `Changed the cover photo (${old.title} is out)` : words);
     if (ok === false) return;
     setSwap(null); setPicking(false);
-    if (old) { if (before) purgeItemFiles(before.it); setOff({ it: old, at, key: pkgKey, swapped: true }); }
   };
-  const putOn = (it: PkgItem) => onCover("Putting it on the cover", (list) => list.map((x) => (x.id === it.id ? { ...x, cover: true } : x)));
-  // Remove: out of the package (not back to a page), with Undo.
+  const putOn = (it: PkgItem) => onCover(`Put ${it.title} on the cover`, (list) => list.map((x) => (x.id === it.id ? { ...x, cover: true } : x)));
+  // Remove: out of the package (not back to a page). The package's Undo puts it back.
   const removePhoto = async (it: PkgItem) => {
-    const at = items.findIndex((x) => x.id === it.id);
-    const before = offNow.current;
-    const ok = await change("Removing the photo", (p) => ({ ...p, items: p.items.filter((x) => x.id !== it.id) }));
+    const ok = await change("Saving", (p) => ({ ...p, items: p.items.filter((x) => x.id !== it.id) }), `Took out ${it.title}`);
     if (ok === false) return;
-    if (before) purgeItemFiles(before.it);
     setSwap(null); setPicking(false);
-    setOff({ it, at, key: pkgKey, swapped: false });
   };
-  const undoOff = async () => {
-    const o = offNow.current;
-    if (!o) return;
-    setOff(null);
-    const ok = await change("Putting it back", (p) => {
-      if (p.items.some((x) => x.id === o.it.id)) return p;
-      // Back on the cover if there's room; if not, as a page of its own.
-      const room = coverPhotos(p.items).length < COVER_PHOTOS;
-      const next = [...p.items];
-      next.splice(Math.min(Math.max(o.at, 0), next.length), 0, { ...o.it, cover: room });
-      return { ...p, items: next };
-    });
-    if (ok === false) setOff(o);
-  };
-  const borrow = (ph: AssetPhoto) => onCover("Putting it on the cover", (list) => [
+  // Off the cover and back to a page of its own (it stays in the package).
+  const toPage = (it: PkgItem) => change("Saving", (p) => ({ ...p, items: p.items.map((x) => (x.id === it.id ? { ...x, cover: undefined, coverOnly: undefined } : x)) }), `Moved ${it.title} off the cover, to a page of its own`);
+  const borrow = (ph: AssetPhoto) => onCover("Put a photo on the cover", (list) => [
     ...list, { id: newItemId(), kind: "photo", title: ph.caption?.trim() || `${asset?.tag ?? "Equipment"} photo`, path: ph.file_url, mime: ph.content_type ?? "image/jpeg", pages: 1, cover: true, shared: true },
   ]);
   const upload = async (f: File | undefined) => {
@@ -129,7 +100,7 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
     try {
       const path = packageFilePath(orgId, projectId, pkgKey, mime === "image/png" ? "png" : "jpg");
       await uploadToPath(f, path, { contentType: mime });
-      await onCover("Putting it on the cover", (list) => [...list, { id: newItemId(), kind: "photo", title: f.name.replace(/\.[a-z0-9]+$/i, ""), path, mime, pages: 1, cover: true, coverOnly: true }]);
+      await onCover("Put a photo on the cover", (list) => [...list, { id: newItemId(), kind: "photo", title: f.name.replace(/\.[a-z0-9]+$/i, ""), path, mime, pages: 1, cover: true, coverOnly: true }]);
     } catch (e) { setErr(e instanceof Error ? e.message : "The photo didn't upload."); }
     finally { setBusy(false); }
   };
@@ -141,7 +112,7 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
   // The row takes a dropped photo while the cover is the app's own and has room.
   const takesDrop = own && canEdit;
   return (
-    <li className="bg-[var(--color-surface-2)]">
+    <li id="pb-cover" className="bg-[var(--color-surface-2)]">
       <DropZone variant="wrap" accept="image/jpeg,image/png" kinds="JPEG or PNG" what="a photo for the cover"
         disabled={!takesDrop}
         refuse={full ? "Two photos fill the cover. Change or remove one first." : busy ? "One photo is still uploading. Drop the next when it's on." : null}
@@ -165,7 +136,7 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
           {on.length > 0 && (
             <ul aria-label="Photos on the cover" className="flex flex-wrap gap-2">
               {on.map((it) => (
-                <li key={it.id} className="w-40 grid gap-1.5">
+                <li key={it.id} className="w-48 grid gap-1.5">
                   <div className="h-24 rounded-md overflow-hidden border border-[var(--color-border)] bg-[var(--color-surface)]">
                     {it.path && <Thumb path={it.path} alt={it.title} />}
                   </div>
@@ -176,20 +147,16 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
                       <button type="button" disabled={busy} onClick={() => { setSwap(it); setPicking(true); }} aria-label={`Change ${it.title} for another photo`} className={tileBtn}>
                         <RefreshCw aria-hidden className="w-3.5 h-3.5" />Change
                       </button>
-                      <button type="button" disabled={busy} onClick={() => void removePhoto(it)} aria-label={`Remove ${it.title} from the package`} className={tileBtn}>
-                        <Trash2 aria-hidden className="w-3.5 h-3.5" />Remove
+                      <button type="button" disabled={busy} onClick={() => void removePhoto(it)} aria-label={`Take ${it.title} out of the package`} className={tileBtn}>
+                        <Trash2 aria-hidden className="w-3.5 h-3.5" />Take out
                       </button>
                     </span>
                   )}
+                  {/* Still wanted, just not on the cover: back to a page of its own. */}
+                  {canEdit && !it.shared && <button type="button" disabled={busy} onClick={() => void toPage(it)} className={`${link} justify-self-start`}>Make it a page instead</button>}
                 </li>
               ))}
             </ul>
-          )}
-          {off && canEdit && (
-            <p role="status" className="flex flex-wrap items-center gap-x-2 text-body text-[var(--color-text)]">
-              <span className="min-w-0">{off.swapped ? `${off.it.title} is swapped out of the package.` : `${off.it.title} is out of the package.`}</span>
-              <button type="button" onClick={() => void undoOff()} className={link}>Undo</button>
-            </p>
           )}
           {/* A photo in the package that isn't on the cover: said here, with the one tap that moves it. */}
           {canEdit && !picking && on.length === 0 && pkgPhotos.length > 0 && (
@@ -255,8 +222,11 @@ export default function CoverRow({ orgId, projectId, pkgKey, items, kit, asset, 
               <button type="button" onClick={() => { setPicking(false); setSwap(null); }} className="justify-self-start min-h-9 pointer-coarse:min-h-11 text-body text-[var(--color-text-muted)] hover:text-[var(--color-text)]">{swap ? "Keep this photo" : "Done"}</button>
             </div>
           )}
-          {letterhead && letterheadFrom && <p className="text-caption text-[var(--color-text-muted)]">The letterhead saved on {letterheadFrom} ({letterhead.name}). Give this project its own in the schedule setup&apos;s Printed reports to use another.</p>}
-          {letterhead === null && <p className="text-caption text-[var(--color-text-muted)]">No letterhead in this workspace yet: add it in a project&apos;s schedule setup, Printed reports, and every cover is printed on it.</p>}
+          {/* Whose letterhead it is, and the way to change it, in one line. */}
+          {letterhead && letterheadFrom && <p className="text-caption text-[var(--color-text-muted)]">It&apos;s the letterhead saved on {letterheadFrom}.</p>}
+          {letterhead && letterheadFrom && canEdit && <button type="button" onClick={() => requestSetup("print")} className={`${link} justify-self-start`}>Give this project its own letterhead</button>}
+          {letterhead === null && <p className="text-caption text-[var(--color-text-muted)]">No letterhead yet, so the cover prints on the plain logo page.</p>}
+          {letterhead === null && canEdit && <button type="button" onClick={() => requestSetup("print")} className={`${link} justify-self-start`}>Add the company letterhead</button>}
         </div>
       )}
       {kit.cover && items.some((i) => i.cover) && <p className="pl-[calc(1rem+1.5rem+1rem+1.875rem)] max-sm:pl-0 text-caption text-[var(--color-text-muted)]">The kit has its own cover sheet, so photos print on their own pages.</p>}

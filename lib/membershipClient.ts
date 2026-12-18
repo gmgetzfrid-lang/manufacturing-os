@@ -14,6 +14,7 @@
 // on the server.
 
 import { supabase } from "@/lib/supabase";
+import { clearPackageReturn } from "@/lib/packageReturn";
 
 export interface ServerMembership { id: string; orgId: string; orgName: string | null; role: string; roles: string[] | null; status: string; email: string | null }
 export interface MembershipAnswer { memberships: ServerMembership[]; defaultOrgId: string | null }
@@ -92,6 +93,13 @@ export async function signOutHere(): Promise<void> {
       for (const k of Object.keys(store)) if ((key && k.startsWith(key)) || /^sb-.+-auth-token/.test(k)) store.removeItem(k);
     }
   } catch { /* private mode */ }
+  // What was typed here and never sent or saved (hooks/useDraft) is this
+  // person's: it doesn't stay on the device for whoever signs in next.
+  try {
+    for (const k of Object.keys(window.localStorage)) if (k.startsWith("draft:")) window.localStorage.removeItem(k);
+  } catch { /* private mode */ }
+  // (The way back to a package goes too: lib/packageReturn.)
+  clearPackageReturn();
   // Nothing stored now, so this asks no server: it only tells the app
   // (which clears this account's data on this device).
   await Promise.race([auth.signOut({ scope: "local" }).catch(() => undefined), new Promise((r) => setTimeout(r, 3000))]);

@@ -26,9 +26,15 @@ export function nothingAbove(mark: number): boolean {
   return !stack.length || stack[stack.length - 1] <= mark;
 }
 
-export function useEscapeClose(onClose: () => void, enabled = true) {
+/** `enabled`: the layer is open (it is in the stack only then). `canClose`:
+ *  false while it must not be closed (a save in flight): it keeps its place
+ *  in the stack and Escape does nothing. It used to leave the stack and join
+ *  again on top, over whatever had opened above it since, so Escape in a
+ *  dialog over it closed the one underneath. */
+export function useEscapeClose(onClose: () => void, enabled = true, canClose = true) {
   const close = useRef(onClose);
-  useEffect(() => { close.current = onClose; });
+  const can = useRef(canClose);
+  useEffect(() => { close.current = onClose; can.current = canClose; });
 
   useEffect(() => {
     if (!enabled) return;
@@ -38,7 +44,7 @@ export function useEscapeClose(onClose: () => void, enabled = true) {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (stack[stack.length - 1] !== id) return;
       e.preventDefault();
-      close.current();
+      if (can.current) close.current();
     };
     window.addEventListener("keydown", onKey);
     return () => {

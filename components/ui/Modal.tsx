@@ -58,23 +58,41 @@ const SIZES = {
   xl: "max-w-4xl",
   "2xl": "max-w-6xl",
   full: "max-w-[min(96vw,1400px)]",
+  /** A list with a column to read beside it. */
+  split: "max-w-[min(96vw,1264px)]",
 } as const;
 export type ModalSize = keyof typeof SIZES;
+
+/** True around dialogs that a full-screen view opened from them is covering
+ *  (a drawing opened from a sheet over a dialog): every dialog inside steps
+ *  out of sight and out of reach, as `hidden` does for one, and is back as
+ *  it was left when the view closes. The view itself is drawn outside it. */
+export const ModalCover = React.createContext(false);
 
 export function Modal({
   onClose,
   size = "md",
   dismissable = true,
+  outsideCloses = true,
   zIndex = 400,
   className = "",
   labelledBy,
   label,
+  hidden: hiddenProp = false,
   children,
 }: {
   onClose: () => void;
   size?: ModalSize;
   /** false = backdrop click / Escape don't close (mid-flight operations). */
   dismissable?: boolean;
+  /** false = a press on the dimmed edge does nothing (a place someone works
+   *  in for a long while: a stray click must not close it). Escape, the X
+   *  and the pull still close it. */
+  outsideCloses?: boolean;
+  /** Kept as it is but out of sight and out of reach, while a full-screen
+   *  view opened from it covers the page: back from that view, its scroll
+   *  place and whatever was open in it are where they were left. */
+  hidden?: boolean;
   zIndex?: number;
   className?: string;
   /** The id of the dialog's title, or a label when it has none. */
@@ -84,7 +102,13 @@ export function Modal({
 }) {
   // Escape closes the dialog on top only: a dialog opened over another
   // closes first (one shared stack with every other dialog).
-  useEscapeClose(onClose, dismissable);
+  // It keeps its place in the stack while it can't be closed (Escape then
+  // does nothing), so it never ends up above a dialog opened over it.
+  const covered = React.useContext(ModalCover);
+  const hidden = hiddenProp || covered;
+  useEscapeClose(onClose, true, dismissable && !hidden);
+  const hiddenNow = React.useRef(hidden);
+  React.useEffect(() => { hiddenNow.current = hidden; });
 
   // Grow from the trigger: a short scale and fade (globals.css
   // .ui-float-in) whose origin is the button that opened the dialog.
@@ -101,9 +125,9 @@ export function Modal({
   // Focus: the dialog takes it when it opens, keeps Tab inside while it is
   // the layer on top, and gives it back to the button that opened it.
   // The mark is taken after useEscapeClose above has put this dialog in the
-  // stack (again when that changes): anything opened later is above it.
+  // stack: anything opened later is above it.
   const mark = React.useRef(0);
-  React.useEffect(() => { mark.current = layerMark(); }, [dismissable]);
+  React.useEffect(() => { mark.current = layerMark(); }, []);
   React.useEffect(() => {
     const el = panel.current;
     if (!el) return;
@@ -114,7 +138,8 @@ export function Modal({
     // the keyboard up over a sheet that sits at the bottom.
     const raf = requestAnimationFrame(() => { if (!el.contains(document.activeElement)) el.focus({ preventScroll: true }); });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || e.defaultPrevented || !nothingAbove(mark.current)) return;
+      // Hidden under a viewer or a box drawn over it: Tab belongs to that.
+      if (e.key !== "Tab" || e.defaultPrevented || hiddenNow.current || !nothingAbove(mark.current)) return;
       const at = document.activeElement as HTMLElement | null;
       const inside = !!at && el.contains(at);
       // Focus in a menu or picker drawn outside the dialog: left to it.
@@ -149,7 +174,8 @@ export function Modal({
   return createPortal(
     <div
       className="fixed inset-0 flex items-center justify-center p-4 max-sm:items-end max-sm:p-0"
-      style={{ zIndex }}
+      style={hidden ? { zIndex, visibility: "hidden" } : { zIndex }}
+      inert={hidden}
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledBy}
@@ -157,7 +183,7 @@ export function Modal({
     >
       <div
         className="absolute inset-0 bg-[var(--color-ink)]/55 animate-in fade-in"
-        onClick={dismissable ? onClose : undefined}
+        onClick={dismissable && outsideCloses ? onClose : undefined}
       />
       <div
         ref={panel}

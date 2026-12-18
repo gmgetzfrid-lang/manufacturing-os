@@ -604,6 +604,60 @@ export function stepsUsedElsewhere(others: Array<StepOut | undefined>, phase?: S
   return [...seen.values()].sort((a, b) => b.n - a.n).map((x) => x.task);
 }
 
+/** The crew and hours a step had where it was last written on another
+ *  package (the first one found that has either): a step picked from the
+ *  suggestions brings them along. Null when it was never given any. */
+export function stepAsUsed(others: Array<StepOut | undefined>, task: string): { crew: string[]; hours: number | null } | null {
+  const k = task.trim().toLowerCase();
+  if (!k) return null;
+  for (const so of others) {
+    for (const s of so?.steps ?? []) {
+      if (isDecision(s) || s.task.trim().toLowerCase() !== k) continue;
+      if (s.crew?.length || s.hours != null) return { crew: [...(s.crew ?? [])], hours: s.hours ?? null };
+    }
+  }
+  return null;
+}
+
+/** A step-out's steps as a fresh copy for another package: every step,
+ *  decision and way gets a new id and the ways' steps follow their
+ *  decision. A step whose decision isn't in the list comes over as an
+ *  always-done step. Blank steps are left behind. */
+export function copySteps(steps: JobStep[] | undefined, makeId: () => string = newStepId): JobStep[] {
+  const live = (steps ?? []).filter((s) => s.task.trim());
+  const ids = new Map<string, string>();
+  const ways = new Map<string, string>();
+  for (const s of live) {
+    ids.set(s.id, makeId());
+    if (isDecision(s)) for (const o of s.options ?? []) ways.set(`${s.id}:${o.id}`, makeId());
+  }
+  return live.map((s) => {
+    const { path, options, ...rest } = s;
+    const next: JobStep = { ...rest, id: ids.get(s.id)!, crew: [...(s.crew ?? [])] };
+    if (isDecision(s)) next.options = (options ?? []).map((o) => ({ ...o, id: ways.get(`${s.id}:${o.id}`)! }));
+    const way = path ? ways.get(`${path.decision}:${path.option}`) : undefined;
+    if (path && way) next.path = { decision: ids.get(path.decision)!, option: way };
+    return next;
+  });
+}
+
+/** The letters a tag starts with ("E" of "E-22", "TK" of "TK-7"): like
+ *  equipment shares them. */
+const tagLetters = (tag: string) => (/[A-Za-z]+/.exec(tag)?.[0] ?? "").toUpperCase();
+
+/** A written step-out on another package, to start this one from. */
+export interface StepOutLike { key: string; name: string; equipment: string; stepOut: StepOut }
+
+/** The project's other written step-outs, the ones on like equipment first
+ *  (same tag letters as `equipment`), then the rest; each group with the
+ *  most steps first. */
+export function stepOutsLike(others: StepOutLike[], equipment: string): StepOutLike[] {
+  const mine = tagLetters(equipment);
+  const count = (x: StepOutLike) => x.stepOut.steps.filter((s) => s.task.trim()).length;
+  const like = (x: StepOutLike) => (mine && tagLetters(x.equipment) === mine ? 0 : 1);
+  return others.filter((x) => count(x) > 0).sort((a, b) => like(a) - like(b) || count(b) - count(a) || a.name.localeCompare(b.name));
+}
+
 /** Whether the step-out has been written (one step with words). */
 export function stepOutStarted(so: StepOut | undefined): boolean {
   return !!so?.steps?.some((s) => s.task.trim());

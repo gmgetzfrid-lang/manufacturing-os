@@ -292,6 +292,10 @@ Nothing on the map piles into anything: every piece on a ring gets the same slic
 
 **D4. Shadows only on things that float** (menus, popovers, dialogs, toasts); panels on a page use a thin border. Settled: the sign-in card floats over the drawing, so it may cast one. (Dc-4jNbtyJg, DdxddtWBsl_, DfmTDE1B6uX)
 
+**D5. A dialog's main button never scrolls away.** The one accent button sits in the dialog's footer, in view at every size, and it is the next job for the state the thing is in (for a work package, the one rule in `lib/packageNext.ts`). The body scrolls under it; nothing in the body is dressed like it, and a second form opens as its own sheet on top, never as a panel further down. Check: open it at 320 px in each state; the accent button is on screen without scrolling, and there is one. (the owner, Dec 18: "you scroll and find out that the button you really wanted was hiding")
+
+**D6. A tool you type in keeps what you read beside it, and leaving it never loses your place.** What the job needs to be read while typing (the work order, drawings, materials, past jobs) sits in the same dialog, read only, with no accent button: a column on a wide screen, one pinned row that opens a sheet on a narrow one. A document opens on top and closes back to the same scroll, words and cursor. A click on the dimmed edge does not close a dialog that takes typing. Every way out leaves a way back (the address holds what is open, and a "Back to ..." chip waits on the other page), and typing that was not saved is kept on the device and put back with a line that says so. Check: type half an entry, open a document and close it, leave through each door and come back, reload; the words are still there each time. (the owner, Dec 18: "my place is lost and I have to do it 100 more times")
+
 ## 13. Steps and wizards
 
 **W1. Long forms split into named steps by topic** (about 3 fields each), one progress style plus "Step n of N": done ✓, current accent, later ones gray. (DgDnREtkizp, Del7XTgsuwI)

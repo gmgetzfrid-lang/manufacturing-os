@@ -1,4 +1,5 @@
-// /api/admin/orphans — find and reclaim R2 objects nothing references.
+// /api/admin/orphans — find and reclaim R2 objects nothing references, in
+// the caller's own workspace only (an Admin here never touches another's).
 //
 //   GET  ?orgId=…             → read-only scan: orphan list (largest first),
 //                               reclaimable bytes, bucket totals.
@@ -24,7 +25,8 @@ export async function GET(req: NextRequest) {
   const actor = await authorizeOrgRole(req, orgId, ROLES);
   if ("error" in actor) return NextResponse.json({ error: actor.error }, { status: actor.status });
   try {
-    const scan = await scanOrphans(actor.admin);
+    // This workspace's files only (lib/storageOrphans orgPrefix).
+    const scan = await scanOrphans(actor.admin, orgId);
     // Cap the listing payload; totals stay complete.
     return NextResponse.json({ ...scan, orphans: scan.orphans.slice(0, 500) });
   } catch (e) {
@@ -44,7 +46,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "confirm: true is required to delete orphans." }, { status: 400 });
   }
   try {
-    const result = await deleteOrphans(actor.admin);
+    const result = await deleteOrphans(actor.admin, orgId);
     await actor.admin.from("audit_logs").insert({
       action: "STORAGE_ORPHANS_PURGED",
       resource_type: "storage", resource_id: orgId,

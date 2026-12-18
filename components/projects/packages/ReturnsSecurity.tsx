@@ -10,6 +10,7 @@ import React, { useState } from "react";
 import { Check, ChevronRight, Copy, Lock, LockOpen, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ErrorNote } from "@/components/ui/ErrorNote";
+import { useInSheet } from "@/components/ui/InSheet";
 import { appConfirm } from "@/components/providers/DialogProvider";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
 import { sayError } from "@/components/projects/sayError";
@@ -61,15 +62,17 @@ export default function ReturnsSecurity({ projectId, all, onClose }: { projectId
     if (!shownCode) return;
     try { await navigator.clipboard.writeText(shownCode); setCopied(true); window.setTimeout(() => setCopied(false), 2000); } catch { /* the code is on screen to write down */ }
   };
+  const inSheet = useInSheet();
   const head = "text-body font-semibold text-[var(--color-text)]";
   const say = "text-body text-[var(--color-text-muted)]";
   return (
-    <div className="grid gap-4 rounded-lg border border-[var(--color-border)] p-3">
-      <div className="flex items-center gap-2">
+    <div className={inSheet ? "grid gap-4" : "grid gap-4 rounded-lg border border-[var(--color-border)] p-3"}>
+      {/* In a sheet the sheet has the title and Done: no box in a box. */}
+      {!inSheet && <div className="flex items-center gap-2">
         <ShieldCheck aria-hidden className="w-4 h-4 text-[var(--color-text-muted)]" />
         <h3 className="flex-1 text-reading font-semibold text-[var(--color-text)]">QR security</h3>
         <Button variant="ghost" onClick={onClose}>Done</Button>
-      </div>
+      </div>}
 
       {/* The answer first: is it locked? (The owner didn't follow a paragraph of guards.) */}
       <div role="status" className={`flex items-start gap-2.5 rounded-lg px-3 py-2.5 ${on ? "bg-[color-mix(in_srgb,var(--state-released)_12%,transparent)]" : "bg-[color-mix(in_srgb,var(--state-held)_14%,transparent)]"}`}>

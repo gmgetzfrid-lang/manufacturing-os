@@ -14,8 +14,22 @@ export function readDraft<T>(key: string): T | null {
   } catch { return null; }
 }
 
+/** Keep a draft now (no wait). False when this device won't keep it (full,
+ *  or a private window): the caller then asks before anything is lost. */
+export function writeDraft<T>(key: string, value: T): boolean {
+  try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); return true; } catch { return false; }
+}
+
 export function clearDraft(key: string) {
   try { localStorage.removeItem(PREFIX + key); } catch { /* private mode */ }
+}
+
+/** Every draft on this device: signing out ends them (what was typed here
+ *  is the person's, not the next person's at a shared plant PC). */
+export function clearAllDrafts() {
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX)) localStorage.removeItem(k);
+  } catch { /* private mode */ }
 }
 
 /**

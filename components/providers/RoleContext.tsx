@@ -1,6 +1,8 @@
 "use client";
 
 import { forgetLoads } from "@/lib/warmLoads";
+import { clearPackageReturn } from "@/lib/packageReturn";
+import { clearAllDrafts } from "@/hooks/useDraft";
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import type { Role } from "@/types/schema";
@@ -308,6 +310,10 @@ export function RoleProvider({ children }: { children: React.ReactNode }) {
         try { writeMember(window.localStorage, null); } catch { /* private mode */ }
         // Loads the sign-in page started for this account (lib/warmLoads).
         forgetLoads();
+        // The way back to a package this account had open (lib/packageReturn),
+        // and typing kept on this device (rule E3: plant PCs are shared).
+        clearPackageReturn();
+        clearAllDrafts();
         // Status snapshots persist in localStorage for instant paints —
         // they must not outlive the account that fetched them.
         try {

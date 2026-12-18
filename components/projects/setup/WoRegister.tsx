@@ -66,7 +66,8 @@ export interface RegisterProps {
   /** The site codebook: each work order's unit and equipment type, for picking them. */
   book?: Codebook | null;
   /** Open a package (`stepOut`: straight on its step-out). */
-  onBuild: (key: string, opts?: { stepOut?: boolean }) => void;
+  /** `walk`: go through just these (the ones with no step-out yet), not the whole list shown. */
+  onBuild: (key: string, opts?: { stepOut?: boolean; walk?: PackageWalk }) => void;
   /** The packages shown, in order: for Previous and Next in the package. */
   onWalk?: (walk: PackageWalk) => void;
   onAttach: (wo: string) => void;
@@ -232,7 +233,8 @@ export default function WoRegister(p: RegisterProps) {
   const { onWalk } = p;
   useEffect(() => { onWalk?.(walk); }, [walkSig]); // eslint-disable-line react-hooks/exhaustive-deps
   // The step-outs still to write, in that order: the button opens the first.
-  const soLeft = walk.items.filter((w) => !stepOutStarted(p.packages?.[w.key]?.stepOut));
+  // (A package marked "No step-out for this job" is dealt with: it isn't counted or walked.)
+  const soLeft = walk.items.filter((w) => { const pk = p.packages?.[w.key]; return !stepOutStarted(pk?.stepOut) && !pk?.noStepOut; });
   const soFirst = (p.canManage ? soLeft[0] : undefined) ?? walk.items[0];
 
   return (
@@ -274,7 +276,7 @@ export default function WoRegister(p: RegisterProps) {
           </span>
         )}
         {soFirst && (
-          <Button variant="secondary" className="ml-auto max-sm:ml-0 max-sm:w-full" onClick={() => p.onBuild(soFirst.key, { stepOut: true })}>
+          <Button variant="secondary" className="ml-auto max-sm:ml-0 max-sm:w-full" onClick={() => p.onBuild(soFirst.key, { stepOut: true, ...(p.canManage && soLeft.length ? { walk: { items: soLeft, said: [walk.said, "no step-out yet"].filter(Boolean).join(" · ") } } : {}) })}>
             <ListChecks className="w-4 h-4" /> {p.canManage && soLeft.length ? `Write the step-outs (${soLeft.length} left)` : "Go through the step-outs"}
           </Button>
         )}
@@ -385,7 +387,8 @@ function PackageBlock({ pkgKey, items, p, groupBy }: { pkgKey: string; items: Sc
               <span className="inline-flex items-center gap-1.5 text-caption text-[var(--color-text-muted)]"><span aria-hidden className={`w-2 h-2 rounded-full ${dot}`} />{word}{s && s.forms && s.issued ? `, ${s.signed} of ${s.forms} forms back` : ""}</span>
               {(pkg.pending?.length ?? 0) > 0 && <span className="text-caption font-medium text-[var(--state-held-text)]">{pkg.pending!.length} scan{pkg.pending!.length === 1 ? "" : "s"} to review</span>}
               {changed && <span className="text-caption font-medium text-[var(--state-held-text)]">List changed: {changeWords(changed)}</span>}
-              <button type="button" onClick={() => p.onBuild(pkgKey)} className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><Package aria-hidden className="w-3.5 h-3.5" />Open the package</button>
+              {/* The way in is a real button, the same as Build (it was a small text link). */}
+              <Button variant="secondary" onClick={() => p.onBuild(pkgKey)}><Package aria-hidden className="w-4 h-4" /> Open the package</Button>
             </>
           ) : canPkg ? (
             <Button variant="secondary" onClick={() => p.onBuild(pkgKey)} loading={!!p.attaching && all.some((g) => g.wo === p.attaching)}><Package className="w-4 h-4" /> Build the package ({all.length} {typedOnly ? "jobs" : "WOs"})</Button>

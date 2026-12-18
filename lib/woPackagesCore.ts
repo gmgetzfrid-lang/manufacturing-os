@@ -137,6 +137,13 @@ export interface WoPackage {
   /** Printed for the field. */
   issuedAt?: string;
   issuedBy?: string;
+  /** Its pages last changed (added, taken out, moved, renamed) after it was
+   *  approved: the builder says so, and "Print again" leads once the copy
+   *  in the field is older than the package. */
+  changedAt?: string;
+  /** "No step-out for this job": the builder stops asking for one. Page 2
+   *  keeps its place and prints blank, to fill by hand. */
+  noStepOut?: boolean;
   /** Filed: the finished PDF's path on the network drive. */
   filed?: { path: string; at: string; by: string; pages: number; bytes: number; how: "folder" | "download" };
   /** Scans sent from the QR or a returns link, waiting for the team (oldest first). */
@@ -146,6 +153,8 @@ export interface WoPackage {
   qrVersion?: number;
   /** The working copies were deleted (after filing). */
   purgedAt?: string;
+  /** Working copies a delete couldn't remove (it can be tried again); gone once they all are. */
+  copiesLeft?: number;
   /** Marks drawn on the package in the viewer (pen, text, clouds, stamps),
    *  by the sheet they're on (Assembled.anchors), as the viewer keeps them
    *  (at scale 1). Printed on every copy. */
@@ -378,10 +387,11 @@ export function moveItem(items: PkgItem[], from: number, to: number): PkgItem[] 
  *  copies): deleted once the package is filed. Kit forms and library
  *  drawings are never deleted here. */
 export function workingPaths(p: WoPackage): string[] {
-  return [
+  // (Each path once: a copy put back into place is in the history too.)
+  return [...new Set([
     ...p.items.flatMap((i) => [(i.kind === "photo" || i.kind === "file") && !i.shared ? i.path : undefined, i.signed?.path, ...(i.history ?? []).map((h) => h.path)]),
     ...(p.pending ?? []).map((x) => x.path),
-  ].filter((x): x is string => !!x);
+  ].filter((x): x is string => !!x))];
 }
 
 // ── Scans from outside: reviewed before they change anything ──

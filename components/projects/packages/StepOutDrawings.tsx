@@ -21,8 +21,11 @@ import type { PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
 import { drawingsOnFile } from "@/lib/stepOutDrawings";
 
-export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMissing, onFile, withheld = 0, ownFolder, inPkg, busy, error, note, onAdd, onFiles, onOpen, filing }: {
+export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMissing, onFile, withheld = 0, ownFolder, inPkg, busy, error, note, onAdd, onFiles, onOpen, onOpenDoc, filing }: {
   orgId: string;
+  /** Open a document over the work (it closes back to this sheet). Left
+   *  out: a name opens in a new tab. */
+  onOpenDoc?: (docId: string) => void;
   /** The package's equipment in the registry (undefined while it loads). */
   asset: PackageAsset | null | undefined;
   /** The read of the equipment or its documents failed: said, with a way to try again. */
@@ -70,10 +73,10 @@ export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMi
           {/* In the sentence's own line: at 320 px an icon beside it was left on a line by itself. */}
           <Library aria-hidden className="inline w-4 h-4 -mt-0.5 mr-2 text-[var(--color-text-muted)]" />
           {loading ? "Looking for its drawings…"
-            : failed ? "Couldn't read what's on file for this equipment. Try again, or find its drawings in the app and add them from this computer."
+            : failed ? "Couldn't read what's on file for this equipment. Try again, or find its drawings in the app and add them from this device."
             : say ? <>{say.lead && <b>{say.lead} </b>}{say.rest}</>
-            : assetMissing ? `${assetMissing} isn't in the equipment registry yet, so the app has no drawings on file for it. Find its drawings in the app, or add them from this computer.`
-            : "This work is on a whole unit, so no one piece of equipment has drawings to offer. Find the unit's drawings in the app, or add them from this computer."}
+            : assetMissing ? `${assetMissing} isn't in the equipment registry yet, so the app has no drawings on file for it. Find its drawings in the app, or add them from this device.`
+            : "This work is on a whole unit, so no one piece of equipment has drawings to offer. Find the unit's drawings in the app, or add them from this device."}
         </p>
         {/* These name a document or a tag, as long as it is: they wrap, never push the row past the screen. */}
         {!loading && missing.length > 0 && <Button variant="secondary" wrap className="max-w-full" loading={adding} disabled={adding || !!busy} onClick={() => void addAll()}>{missing.length === 1 ? addOne : `Add all ${missing.length}`}</Button>}
@@ -85,11 +88,11 @@ export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMi
 
       <FormSheet open={open} onClose={() => setOpen(false)} icon={Library} size="lg"
         title={asset ? `Drawings for ${asset.tag}` : "Drawings for this package"}
-        subtitle={asset ? `What you add goes in the package. Files from this computer can be filed to ${asset.tag} in the library too.` : "What you add goes in the package."}>
+        subtitle={asset ? `What you add goes in the package. Files from this device can be filed to ${asset.tag} in the library too.` : "What you add goes in the package."}>
         {error && <ErrorNote title={error} />}
         {note && !busy && <p role="status" className="text-body text-[var(--color-text)]">{note}</p>}
         {filing}
-        <AddFromApp orgId={orgId} asset={asset} failed={failed} assetMissing={assetMissing} onFile={onFile} withheld={withheld} inPkg={inPkg} onAdd={onAdd} onDone={() => setOpen(false)} onFiles={onFiles} busy={busy} />
+        <AddFromApp orgId={orgId} asset={asset} failed={failed} assetMissing={assetMissing} onFile={onFile} withheld={withheld} inPkg={inPkg} onAdd={onAdd} onDone={() => setOpen(false)} onFiles={onFiles} busy={busy} onOpenDoc={onOpenDoc} />
       </FormSheet>
     </>
   );

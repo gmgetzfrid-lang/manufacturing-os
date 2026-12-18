@@ -64,9 +64,12 @@ Follow the green button; each tap leads to the next.
    Draft and says what was made; the card says "check and approve the
    packages".
 3. "Check and approve WO ...": the first draft as listed opens (1 of N).
-   In a package: Cover, Step-out, Forms and drawings, Approve and print.
-   "Approve" is the one accent button; Previous and Next go package by
-   package.
+   In a package a strip shows its parts (Cover, Step-out, Pages, Approve;
+   Print and Signed once it's printed). One green button in the footer,
+   always in view, is the next job: Write the step-out, Add forms and
+   drawings, Approve, Print for the field, Add a signed copy, File it.
+   Add, Preview, More, Undo and Redo sit beside it. Previous and Next (in
+   the header) go package by package.
 4. Back on Packages, "Printing and forms back": "Print N approved".
 
 In the step-out: the Steps line says people, hours and man-hours for the
@@ -76,6 +79,17 @@ site. The Drawing line says what is on file for the equipment; "Add
 drawings" puts them in the package. A file from the computer is offered to
 the library too, when the library lets this person add; if not, the line
 names who can and the file stays in the package.
+
+Looking something up while building: "Look up" is beside the package and
+the step-out on a wide screen, and one row under the title on a narrow one.
+It lists the work orders and what the scope says, the drawings and
+documents (with a search of everything), the materials, and past jobs and
+step-outs already written on like equipment. Nothing in it changes the
+package. A document's name opens it on top; closing it returns to the same
+spot with the typing still there. "Open ...'s page", "Open the Materials
+tab" and "Browse the library" leave the package; a "Back to WO ..." chip on
+that page (or the browser's Back) opens it again where it was, with any
+step-out typing that was not saved put back.
 
 From the Overview later: "Open Packages (N to approve)" opens the Draft tab.
 

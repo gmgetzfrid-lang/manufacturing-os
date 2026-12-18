@@ -35,8 +35,10 @@ const PackagePdfView = dynamic(orNotLoaded(() => import("@/components/projects/p
 const ops = () => import("@/lib/packageOps");
 
 export default function PackagesBar({
-  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, items, kit, all, onOpenKit,
+  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, canManage, items, kit, all, onOpenKit, onOpen,
 }: {
+  /** Open that package (the scans count leads to the first one waiting). */
+  onOpen?: (key: string) => void;
   orgId: string; projectId: string; projectName: string; workspace: string; logoUrl?: string | null; tz?: string;
   uid: string | null; actorEmail?: string; canManage: boolean;
   items: ScopeWO[]; kit: PackageKit; all: ProjectPackages;
@@ -61,7 +63,8 @@ export default function PackagesBar({
   const pkgs = keys.map((k) => all.packages[k]).filter(Boolean);
   const stages = pkgs.map((p) => packageStage(p));
   const approvedOnly = pkgs.filter((p) => p.status === "approved");
-  const complete = pkgs.filter((p) => p.status === "issued" && packageStage(p).forms > 0 && packageStage(p).signed === packageStage(p).forms);
+  // (One with a scan still waiting for review isn't complete: the filed copy would be short.)
+  const complete = pkgs.filter((p) => p.status === "issued" && !p.pending?.length && packageStage(p).forms > 0 && packageStage(p).signed === packageStage(p).forms);
   const forms = stages.reduce((n, s) => n + s.forms, 0);
   const signed = stages.reduce((n, s) => n + s.signed, 0);
   const filed = pkgs.filter((p) => p.status === "filed").length;
@@ -110,13 +113,13 @@ export default function PackagesBar({
   const fileComplete = async () => {
     const path = (all.folder ?? "").trim();
     if (!path) { setPanel("folder"); setError("Set the network folder first: the app keeps each file's path in it."); return; }
-    const { buildPackagePdf, canWriteToFolder, deleteWorkingCopies, projectFolder, writeToFolder } = await ops();
+    const { buildPackagePdf, canWriteToFolder, projectFolder, writeToFolder } = await ops();
     if (!canWriteToFolder()) { setError("This browser can't write into a folder. Open each package and file it (it downloads to save there). Chrome and Edge can do them all at once."); return; }
     setError(null); setNote(null);
     const dir = await projectFolder(projectId);
     if (!dir) { setError("No folder picked."); return; }
     setBusy("Filing");
-    let ok = 0, deleted = 0;
+    let ok = 0;
     const problems: string[] = [];
     try {
       for (const [i, p] of complete.entries()) {
@@ -126,14 +129,13 @@ export default function PackagesBar({
           await writeToFolder(dir, b.fileName, b.pdf);
           const at = new Date().toISOString();
           await updatePackages(orgId, projectId, (a) => ({ ...a, packages: { ...a.packages, [p.key]: { ...a.packages[p.key], status: "filed", filed: { path: joinPath(path, b.fileName), at, by: actorEmail ?? "", pages: b.pages, bytes: b.pdf.byteLength, how: "folder" }, updatedAt: at } } }));
-          const r = await deleteWorkingCopies(p);
-          deleted += r.deleted;
-          if (!r.failed) await updatePackages(orgId, projectId, (a) => ({ ...a, packages: { ...a.packages, [p.key]: { ...a.packages[p.key], purgedAt: new Date().toISOString() } } }));
+          // (Its working copies stay, as in the package's own File it: a
+          // filed package can be reopened, and deletes them when asked.)
           ok++;
         } catch (e) { problems.push(`${p.wos[0] ? `WO ${p.wos[0]}` : p.equipment}: ${sayError(e)}`); }
       }
       sayPackagesChanged(projectId);
-      setNote(`${ok} filed to ${path}.${deleted ? ` ${deleted} working copies deleted.` : ""}`);
+      setNote(`${ok} filed to ${path}. Their working copies are kept: open a filed package to reopen it or delete them.`);
       if (problems.length) setError(problems.join("; "));
     } finally { setBusy(null); }
   };
@@ -175,7 +177,10 @@ export default function PackagesBar({
           <div className="text-reading font-semibold text-[var(--color-text)]">Printing and forms back</div>
           <div className="text-body text-[var(--color-text-muted)] tabular-nums">
             {printed + filed ? `${printed + filed} of ${pkgs.length} printed` : "None printed yet"}{printed + filed && forms ? ` · ${signed} of ${forms} forms back` : ""}{filed ? ` · ${filed} filed` : ""}
-            {toReview > 0 && <> · <b className="font-semibold text-[var(--state-held-text)]">{toReview} scan{toReview === 1 ? "" : "s"} to review</b></>}
+            {/* The count opens the first package with a scan waiting (it used to be plain words). */}
+            {toReview > 0 && <> · {onOpen
+              ? <button type="button" onClick={() => { const p = pkgs.find((x) => x.pending?.length); if (p) onOpen(p.key); }} className="ui-hit font-semibold text-[var(--state-held-text)] underline underline-offset-2">{toReview} scan{toReview === 1 ? "" : "s"} to review</button>
+              : <b className="font-semibold text-[var(--state-held-text)]">{toReview} scan{toReview === 1 ? "" : "s"} to review</b>}</>}
           </div>
         </div>
         {busy && <span role="status" className="text-body text-[var(--color-text-muted)] max-sm:order-last max-sm:basis-full">{busy}…</span>}
@@ -211,7 +216,7 @@ export default function PackagesBar({
           </div>
           <Button type="submit" variant="secondary" loading={busy === "Saving the folder"}>Save</Button>
           <Button type="button" variant="ghost" onClick={() => setPanel(null)}>Cancel</Button>
-          <p className="sm:col-span-3 text-caption text-[var(--color-text-muted)]">Filed packages are saved there; the app keeps only each file&apos;s path and deletes its working copies.</p>
+          <p className="sm:col-span-3 text-caption text-[var(--color-text-muted)]">Filed packages are saved there. The app keeps their working copies until you delete them from the filed package.</p>
         </form>
       )}
       {panel === "security" && <ReturnsSecurity projectId={projectId} all={all} onClose={() => setPanel(null)} />}

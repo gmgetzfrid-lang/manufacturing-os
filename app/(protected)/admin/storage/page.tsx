@@ -1227,7 +1227,7 @@ export default function StorageBackupPage() {
                   {orphanScan && (
                     orphanScan.orphans.length === 0 ? (
                       <p className="text-body text-[var(--color-text)]">
-                        All {fmtNum(orphanScan.totalObjects)} files in storage are in use.
+                        All {fmtNum(orphanScan.totalObjects)} files checked are in use.
                         {orphanScan.skippedYoung > 0 && <span className="text-[var(--color-text-muted)]"> {orphanScan.skippedYoung} too new to judge yet.</span>}
                       </p>
                     ) : (

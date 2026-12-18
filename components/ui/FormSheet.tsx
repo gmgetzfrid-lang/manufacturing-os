@@ -10,11 +10,18 @@ import { Modal, ModalBody, ModalFooter, ModalHeader, type ModalSize } from "@/co
 import { Button } from "@/components/ui/Button";
 import { InSheet } from "@/components/ui/InSheet";
 
-export default function FormSheet({ open, onClose, title, subtitle, icon, size = "md", children }: {
+export default function FormSheet({ open, onClose, title, subtitle, icon, size = "md", action, closeLabel = "Done", children }: {
+  /** The closing button's word: "Done" after adding, "Cancel" beside a Save. */
+  closeLabel?: string;
   open: boolean; onClose: () => void;
   title: string; subtitle?: React.ReactNode;
   icon?: React.ComponentType<{ className?: string }>;
   size?: ModalSize;
+  /** The form's own main button (Add, Save), stood in the footer so it is
+   *  always in view: a long form never shows Done while the button that
+   *  does the work waits below the fold. Give it `form="<the form's id>"`
+   *  and `type="submit"`. */
+  action?: React.ReactNode;
   children: React.ReactNode;
 }) {
   // A computer: the first box is ready to type in when the sheet opens (each
@@ -35,12 +42,14 @@ export default function FormSheet({ open, onClose, title, subtitle, icon, size =
   }, [open]);
   if (!open) return null;
   return (
-    <Modal onClose={onClose} size={size} label={title}>
+    // A form takes typing: a click on the dimmed edge never closes it and
+    // loses what's typed (rule D6). Done, Cancel, × and Escape close it.
+    <Modal onClose={onClose} size={size} label={title} outsideCloses={false}>
       <ModalHeader icon={icon} title={title} subtitle={subtitle} onClose={onClose} />
       {/* One column that can shrink: a wide child wraps or scrolls inside
           itself, it never pushes the dialog's side out. */}
       <ModalBody className="grid grid-cols-[minmax(0,1fr)] gap-3"><div ref={body} className="contents"><InSheet>{children}</InSheet></div></ModalBody>
-      <ModalFooter><Button type="button" variant="secondary" onClick={onClose}>Done</Button></ModalFooter>
+      <ModalFooter><Button type="button" variant={action ? "ghost" : "secondary"} onClick={onClose}>{closeLabel}</Button>{action}</ModalFooter>
     </Modal>
   );
 }

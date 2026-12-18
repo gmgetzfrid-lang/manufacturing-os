@@ -96,7 +96,13 @@ export default function ListChanges({ className = "", orgId, projectId, changes,
               </button>
             ) : canManage && (c.pkg.status === "draft" || c.pkg.status === "approved") ? (
               <Button variant="ghost" onClick={() => void remove(c)} loading={busy === c.key} disabled={!!busy}><Trash2 className="w-4 h-4" /> Delete</Button>
-            ) : null}
+            ) : (
+              // Printed or filed, its work orders off the list: it still opens (its scans, and filing).
+              <button type="button" onClick={() => onOpen(c.key)}
+                className="inline-flex items-center gap-1 min-h-9 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2">
+                <Package aria-hidden className="w-3.5 h-3.5" />Open the package
+              </button>
+            )}
           </li>
         ))}
       </ul>

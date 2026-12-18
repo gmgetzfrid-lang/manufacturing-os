@@ -55,7 +55,7 @@ import { Modal, ModalHeader, ModalBody, ModalFooter } from "@/components/ui/Moda
 import { Button } from "@/components/ui/Button";
 import { FieldError } from "@/components/ui/Field";
 import DropZone from "@/components/ui/DropZone";
-import { useEscapeClose } from "@/hooks/useEscapeClose";
+import { layerMark, nothingAbove, useEscapeClose } from "@/hooks/useEscapeClose";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import CopyId from "@/components/ui/CopyId";
 import { vDim, vPanel, vKicker, vTitle, vIcon, vTool, vQuiet, vGroup, vPrimary, vClose, vNote } from "@/components/viewers/viewerChrome";
@@ -1200,10 +1200,40 @@ export default function FullScreenViewer({
     if (st.boxOpen) { closeBoxRef.current(); return; }
     if (st.stampMenuOpen || st.tool !== "pan") { setStampMenuOpen(false); setTool("pan"); return; }
     if (st.editing) { leaveRef.current("view"); return; }
+    // A box being typed in keeps the key, and the first Escape leaves the box.
+    // A slider or a tick box is not typing: Escape and Back still close from there.
     const active = document.activeElement;
-    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
+    const typing = active instanceof HTMLTextAreaElement
+      || (active instanceof HTMLInputElement && !["range", "checkbox", "radio", "button", "submit"].includes(active.type));
+    if (typing) { (active as HTMLElement).blur(); return; }
     closeBtnRef.current?.click();
   }, isOpen);
+  // Focus: the viewer takes it when it opens (the button that opened it may
+  // sit in a dialog now hidden under it) and keeps Tab inside while it is the
+  // layer on top, so Tab never wanders through the page behind. (The mark is
+  // taken after useEscapeClose above has put it in the stack.)
+  useEffect(() => {
+    if (!isOpen) return;
+    const el = rootRef.current;
+    if (!el) return;
+    const mark = layerMark();
+    const raf = requestAnimationFrame(() => { if (!el.contains(document.activeElement)) el.focus({ preventScroll: true }); });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || e.defaultPrevented || !nothingAbove(mark)) return;
+      const at = document.activeElement as HTMLElement | null;
+      const inside = !!at && el.contains(at);
+      // Focus in a menu or picker drawn outside the viewer: left to it.
+      if (!inside && at && at !== document.body) return;
+      const stops = Array.from(el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]'))
+        .filter((x) => x.tabIndex >= 0 && x.getClientRects().length > 0);
+      const first = stops[0], last = stops[stops.length - 1];
+      if (!first) { e.preventDefault(); el.focus({ preventScroll: true }); return; }
+      const out = e.shiftKey ? (!inside || at === first || at === el) : (!inside || at === last);
+      if (out) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => { cancelAnimationFrame(raf); document.removeEventListener("keydown", onKey); };
+  }, [isOpen]);
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -1668,8 +1698,8 @@ export default function FullScreenViewer({
   const chromeError = !pending ? (actionError || markupError || saveError) : null;
 
   return (
-    <div ref={rootRef} data-fullscreen-viewer role="dialog" aria-modal="true" aria-label={title}
-      className="fixed inset-0 z-[100]" style={lift} onPointerUp={onCanvasMouseUp} onPointerCancel={onCanvasMouseUp} onMouseLeave={onCanvasMouseUp}>
+    <div ref={rootRef} data-fullscreen-viewer role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
+      className="fixed inset-0 z-[100] outline-none" style={lift} onPointerUp={onCanvasMouseUp} onPointerCancel={onCanvasMouseUp} onMouseLeave={onCanvasMouseUp}>
       {/* The page behind stays in view at the edges, dimmed. */}
       <div className={vDim} aria-hidden="true" />
 
@@ -1809,7 +1839,7 @@ export default function FullScreenViewer({
                     </button>
                   )}
                   <button type="button" onClick={() => void runFile(file.primary!.run)} disabled={actionBusy}
-                    className={`${vPrimary} ${file.secondary ? "max-sm:hidden" : ""}`} aria-label={file.primary.label}>
+                    className={`${vPrimary} max-sm:hidden`} aria-label={file.primary.label}>
                     {actionBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />}
                     <span className={file.secondary ? "" : "max-md:hidden"}>{file.primary.label}</span>
                   </button>
@@ -2154,17 +2184,19 @@ export default function FullScreenViewer({
           </div>
         </div>
 
-        {/* A choice to make on a phone (Accept or Reject): both, full width, at the bottom. */}
-        {file?.primary && file.secondary && !editing && (() => {
+        {/* The file's main button on a phone, with its words (Approve, Print
+            for the field; Accept or Reject as a pair): full width at the
+            bottom, where the thumb is. In the top row it was an icon alone. */}
+        {file?.primary && !editing && (() => {
           const Icon = file.primary.icon ?? Check;
-          const Second = file.secondary.icon;
+          const Second = file.secondary?.icon;
           return (
             <div className="sm:hidden shrink-0 border-t border-[var(--color-border)] px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex gap-2">
-              <button type="button" onClick={() => void file.secondary!.run()} disabled={actionBusy}
+              {file.secondary && <button type="button" onClick={() => void file.secondary!.run()} disabled={actionBusy}
                 className={`${vQuiet} flex-1`} aria-label={file.secondary.label}>
                 {Second && <Second className="w-4 h-4" />}
                 <span>{file.secondary.label}</span>
-              </button>
+              </button>}
               <button type="button" onClick={() => void runFile(file.primary!.run)} disabled={actionBusy}
                 className={`${vPrimary} flex-1`} aria-label={file.primary.label}>
                 {actionBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Icon className="w-4 h-4" />}

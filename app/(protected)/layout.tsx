@@ -20,6 +20,7 @@ import TrialBanner from "@/components/subscription/TrialBanner";
 import SubscriptionGate from "@/components/subscription/SubscriptionGate";
 import RelationshipGraphHost from "@/components/documents/RelationshipGraphHost";
 import BackToGraphChip from "@/components/graph/BackToGraphChip";
+import PackageReturnChip from "@/components/projects/packages/PackageReturnChip";
 import StagingTray from "@/components/documents/StagingTray";
 import SignatureCaptureHost from "@/components/signatures/SignatureCaptureHost";
 import { DialogHost } from "@/components/providers/DialogProvider";
@@ -131,6 +132,7 @@ const ProtectedContent = ({ children }: { children: React.ReactNode }) => {
               <SubscriptionGate>{children}</SubscriptionGate>
             </div>
             <BackToGraphChip />
+            <PackageReturnChip />
             <RelationshipGraphHost />
             <SignatureCaptureHost />
             <DialogHost />

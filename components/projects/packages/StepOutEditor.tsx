@@ -9,12 +9,26 @@
 // hours; Enter adds, the crew and hours stay for the next one). Every total
 // shows two counts, each named: hours on the clock, and man-hours.
 // Save keeps it on the package; the page prints from it (lib/packagePdf).
+//
+// Adding a step is always in view: on a wide screen the add bar stands
+// under the steps and never scrolls away (one line until it's used); on a
+// narrow one a bar at the bottom holds Undo, Redo, Add a step and Save, and
+// the add form opens in a sheet. Every change can be undone and redone
+// (lib/editHistory; Ctrl+Z, Ctrl+Shift+Z).
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, CornerDownRight, Eye, GitFork, GripVertical, ImageOff, Minus, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, BookOpen, Check, ChevronDown, Copy, CornerDownRight, Eye, GitFork, GripVertical, ImageOff, Minus, Plus, Redo2, Trash2, Undo2, X } from "lucide-react";
+import LookUp, { LookUpRow, LookUpSheet, type LookUpData, type LookUpState } from "@/components/projects/packages/LookUp";
+import { clearDraft, readDraft, writeDraft } from "@/hooks/useDraft";
+import { draftBackNote, draftBody, isDraftBackNote, readSoDraft, soDraftKey } from "@/lib/stepOutDraft";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
+import FormSheet from "@/components/ui/FormSheet";
+import { Segmented } from "@/components/ui/Segmented";
 import MoreMenu, { type MoreItem } from "@/components/ui/MoreMenu";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { layerMark, nothingAbove } from "@/hooks/useEscapeClose";
+import { NO_SNAPS, back, forward, snap, type Snaps } from "@/lib/editHistory";
 import { ErrorNote } from "@/components/ui/ErrorNote";
 import SignedImg from "@/components/assets/SignedImg";
 import { field as fieldCls, label as labelCls } from "@/components/admin/kit";
@@ -27,8 +41,8 @@ import { stepOutPdf, type PackMeta } from "@/lib/packagePdf";
 import CrewNames, { type CrewNaming } from "@/components/projects/packages/CrewNames";
 import {
   APP_CRAFTS, COMMON_STEPS, PEOPLE_COUNTED, crewLine, crewWords, hoursWord, newStepId, orderedSteps, phasesFor, phraseCovered, scopePhrases, stepHours,
-  STEP_OUT_FACTS, byCraftLabel, craftCode, craftHours, crewAndHours, crewCount, crewShown, isDecision, liftingWords, peopleWord, stepClock, stepOutShown, stepOutTotals, stepOutWithDefaults, stepPlan, stepsUsedElsewhere, totalsWords,
-  type CraftName, type DecisionOption, type JobStep, type OtherCondition, type StepOut, type StepPhase,
+  STEP_OUT_FACTS, byCraftLabel, copySteps, craftCode, craftHours, crewAndHours, crewCount, crewShown, isDecision, liftingWords, peopleWord, stepAsUsed, stepClock, stepOutShown, stepOutTotals, stepOutWithDefaults, stepOutsLike, stepPlan, stepsUsedElsewhere, totalsWords,
+  type CraftName, type DecisionOption, type JobStep, type OtherCondition, type StepOut, type StepOutLike, type StepPhase,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
 import type { ProjectType } from "@/lib/projectType";
@@ -58,13 +72,34 @@ export interface StepOutKnown {
   drawingChoices?: string[];
 }
 
+/** What's being written: the step-out as typed, and the boxes typed in. */
+interface Draft { typed: StepOut; touched: ReadonlySet<keyof StepOut> }
+/** The draft, every change to it kept for Undo and Redo, and the last
+ *  removal said back ("Removed: Pull the bundle"). */
+interface Doc extends Draft { hist: Snaps<Draft>; note: string | null }
+/** How a change is kept: `key` names the box being typed in (more typing
+ *  there within a moment is the same change); `touch` marks a fact as typed
+ *  by a person; `say` is a change said back with its Undo ("Removed: Pull the bundle"). */
+interface ChangeHow { key?: string; touch?: keyof StepOut; say?: string }
+/** A step's boxes that are typed or tapped a few times in a row. */
+const TYPED_IN = new Set(["task", "why", "hours", "crew"]);
+
 /** The facts the app fills in, as they're said back ("Filled in for you: unit, drawing"). */
 const FILLED: Array<[keyof StepOut & ("unit" | "equipmentNo" | "drawingNo" | "opsSystem" | "estimator"), string]> = [
   ["unit", "unit"], ["equipmentNo", "equipment"], ["drawingNo", "drawing"], ["opsSystem", "operations system"], ["estimator", "estimator"],
 ];
 
-export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, known, drawingsHelp, coverPhoto, others, meta, projectType, actorEmail, canEdit, onClose, nav, naming }: {
+export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, inPackage, lookUp, known, drawingsHelp, coverPhoto, others, like, meta, projectType, actorEmail, canEdit, onClose, nav, naming }: {
   orgId: string; projectId: string; pkg: WoPackage;
+  /** What can be read beside the step-out: the builder's own Look up (the
+   *  same column, in the same place, as in the package). A document opens
+   *  over the step-out; a way out keeps what's typed. */
+  lookUp: { data: LookUpData; state: LookUpState; onOpenDoc: (docId: string) => void; onDoor: (href: string, to: string) => void };
+  /** The package's drawings, each one opening over the step-out. */
+  inPackage?: Array<{ title: string; docId?: string }>;
+  /** The project's other written step-outs, by package: a new one can
+   *  start from one of them (like equipment is offered first). */
+  like?: StepOutLike[];
   /** The names the crafts go by (the project's own, else the site's), and
    *  how they're changed. Left out: the app's names, not changed here. */
   naming?: CrewNaming;
@@ -100,9 +135,18 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const drawing = known?.drawing ?? drawings[0];
   // What was saved or typed, with the work orders' own words where blank.
   const start = useMemo(() => stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group }), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [typed, setSo] = useState<StepOut>(start);
-  // The boxes a person has typed in: the app never fills those again.
-  const [touched, setTouched] = useState<ReadonlySet<keyof StepOut>>(() => new Set());
+  // What's typed, the boxes a person has typed in (the app never fills those
+  // again), and every change, kept for Undo and Redo.
+  // What was typed here and never saved is back as it was, said, with Undo
+  // back to what's saved (lib/stepOutDraft: kept on this device only).
+  const draftKey = editable && actorEmail ? soDraftKey(actorEmail, projectId, pkg.key) : null;
+  const [draft0] = useState(() => (draftKey ? readSoDraft(readDraft<unknown>(draftKey)) : null));
+  const [doc, setDoc] = useState<Doc>(() => (draft0?.typed
+    ? { typed: draft0.typed, touched: new Set(draft0.touched as Array<keyof StepOut>), hist: snap<Draft>(NO_SNAPS, { typed: start, touched: new Set() }, undefined, 0), note: draftBackNote(draft0.at, new Date()) }
+    : { typed: start, touched: new Set(), hist: NO_SNAPS, note: null }));
+  const { typed, touched } = doc;
+  // What the package has: the step-out as it opened, then as last saved.
+  const [saved, setSaved] = useState<StepOut>(start);
   // What the app knows shows in a box nobody has typed in while it's
   // blank: the unit, the drawing, the name. It can come after the page
   // opened (a drawing just added, the unit just read) and still land.
@@ -112,16 +156,31 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     const fill = (k: "unit" | "drawingNo" | "estimator", v: string | undefined) => (v && !touched.has(k) && !typed[k]?.trim() && !typed.blank?.includes(k) ? v : typed[k]);
     return { ...typed, unit: fill("unit", known?.unit), drawingNo: fill("drawingNo", drawing), estimator: fill("estimator", mine) };
   }, [typed, touched, known?.unit, drawing, mine]);
-  const [dirty, setDirty] = useState(false);
+  // Changed since it was saved. Undo all the way back to what's saved and
+  // there is nothing to save again.
+  const dirty = typed !== saved;
   const [saving, setSaving] = useState(false);
-  const [savedAt, setSavedAt] = useState<string | null>(pkg.stepOut?.updatedAt ?? null);
+  // (Typing that came back was typed over the save of its own day: if
+  // someone has saved since, saving asks before theirs is replaced.)
+  const [savedAt, setSavedAt] = useState<string | null>(draft0?.typed ? draft0.base : pkg.stepOut?.updatedAt ?? null);
+  // The package's own save, as last known here. Undo all the way back to
+  // it and what's on screen is that save again: no ask on the next save.
+  const [serverAt, setServerAt] = useState<string | null>(pkg.stepOut?.updatedAt ?? null);
+  // The save the typing on screen was built on.
+  const baseAt = dirty ? savedAt : serverAt;
   const [err, setErr] = useState<string | null>(null);
   // Leaving with changes not saved: where to (closing, or another package's step-out).
   const [leaving, setLeaving] = useState<null | { then: () => void; to?: string }>(null);
+  // Someone else saved this step-out while it was open here: ask before theirs is replaced.
+  const [clash, setClash] = useState<null | { by: string; at: string; theirs: StepOut }>(null);
   const [preview, setPreview] = useState<ShownPdf | null>(null);
-  const [removed, setRemoved] = useState<{ words: string; steps: JobStep[] } | null>(null);
-  const [factsOpen, setFactsOpen] = useState(!pkg.stepOut);
-  const [ctxOpen, setCtxOpen] = useState(true);
+  // The job's facts start folded: the line says what's in them (and what the
+  // app filled in, and what isn't answered), so the steps are in view first.
+  const [factsOpen, setFactsOpen] = useState(false);
+  // A wide screen: Look up beside the steps, the add bar standing under
+  // them. Narrower: one column, Look up and the add form each in a sheet.
+  const wide = useMediaQuery("(min-width: 1024px)");
+  const [lookOpen, setLookOpen] = useState(false);
   const [crewOpen, setCrewOpen] = useState<string | null>(null);
   // The crafts by the names in force: a step keeps each person's craft by
   // its key, the screen and the page show its name.
@@ -129,14 +188,21 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   const [namesOpen, setNamesOpen] = useState(false);
   const named = (crew: string[] | undefined) => crewShown(crew, crafts);
 
-  // On a phone the job's details fold into a band over the steps.
-  useEffect(() => {
-    const m = window.matchMedia("(min-width: 1024px)");
-    setCtxOpen(m.matches);
-  }, []);
-
-  const change = (fn: (s: StepOut) => StepOut) => { setSo(fn); setDirty(true); setErr(null); };
-  const set = <K extends keyof StepOut>(k: K, v: StepOut[K]) => { setTouched((t) => (t.has(k) ? t : new Set(t).add(k))); change((s) => ({ ...s, [k]: v })); };
+  // Every change keeps what there was before it, for Undo.
+  const change = (fn: (s: StepOut) => StepOut, how?: ChangeHow) => {
+    const at = Date.now();
+    setDoc((d) => {
+      const next = fn(d.typed);
+      if (next === d.typed) return d;
+      const touched = how?.touch && !d.touched.has(how.touch) ? new Set(d.touched).add(how.touch) : d.touched;
+      return { typed: next, touched, hist: snap(d.hist, { typed: d.typed, touched: d.touched }, how?.key, at), note: how?.say ?? null };
+    });
+    setErr(null);
+  };
+  const undo = () => { setDoc((d) => { const r = back(d.hist, { typed: d.typed, touched: d.touched }); return r ? { ...r.to, hist: r.h, note: null } : d; }); setErr(null); };
+  const redo = () => { const at = Date.now(); setDoc((d) => { const r = forward(d.hist, { typed: d.typed, touched: d.touched }, at); return r ? { ...r.to, hist: r.h, note: null } : d; }); setErr(null); };
+  const canUndo = doc.hist.past.length > 0, canRedo = doc.hist.future.length > 0;
+  const set = <K extends keyof StepOut>(k: K, v: StepOut[K]) => change((s) => ({ ...s, [k]: v }), { key: `fact:${String(k)}`, touch: k });
   // The facts on screen that the app filled in and nobody has typed over
   // or saved yet: said under them, so a guess never passes as checked.
   const choices = [...new Set(known?.drawingChoices ?? drawings)];
@@ -148,7 +214,10 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     so.drawingNo?.trim() && !pkg.stepOut?.drawingNo?.trim() && !touched.has("drawingNo") && !known?.drawingInPackage ? "the drawing" : "",
     so.estimator?.trim() && !pkg.stepOut?.estimator?.trim() && !touched.has("estimator") ? "the estimator" : "",
   ].filter(Boolean) : [];
-  const setStep = (id: string, patch: Partial<JobStep>) => change((s) => ({ ...s, steps: s.steps.map((x) => (x.id === id ? { ...x, ...patch } : x)) }));
+  const setStep = (id: string, patch: Partial<JobStep>) => {
+    const boxes = Object.keys(patch);
+    change((s) => ({ ...s, steps: s.steps.map((x) => (x.id === id ? { ...x, ...patch } : x)) }), boxes.every((b) => TYPED_IN.has(b)) ? { key: `step:${id}:${boxes.join()}` } : undefined);
+  };
   // An "Other" condition: changed, added (the blank one, once it's named) or removed (null).
   // The blank one keeps its id once it's named, so typing in it never loses its place.
   const [blankId] = useState(newStepId);
@@ -157,17 +226,23 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     if (patch === null) return { ...s, otherConditions: list.filter((c) => c.id !== id) };
     if (!list.some((c) => c.id === id)) return { ...s, otherConditions: [...list, { id, name: "", needed: null, ...patch }] };
     return { ...s, otherConditions: list.map((c) => (c.id === id ? { ...c, ...patch } : c)) };
-  });
+  }, patch && "name" in patch ? { key: `other:${id}` } : undefined);
 
   // The facts emptied on purpose: they stay empty, here and on the print
   // (the look at the page before Save carries them too).
   const emptied = STEP_OUT_FACTS.filter((k) => !so[k]?.trim() && (touched.has(k) || !!typed.blank?.includes(k)));
 
-  const save = async (): Promise<boolean> => {
+  // `over`: save over what someone else saved meanwhile (asked first).
+  const save = async (over = false): Promise<boolean> => {
     setSaving(true); setErr(null);
+    // What's being saved: anything typed while it saves is a new change.
+    const was = typed;
+    let other: { by: string; at: string; theirs: StepOut } | null = null;
+    // A step typed in the add bar and not added yet goes in with the save.
+    const extra = barStep();
     try {
       const at = new Date().toISOString();
-      const kept = so.steps.filter((x) => x.task.trim());
+      const kept = [...so.steps, ...(extra ? [extra] : [])].filter((x) => x.task.trim());
       const ways = new Map(kept.filter(isDecision).map((d) => [d.id, new Set((d.options ?? []).map((o) => o.id))]));
       const clean: StepOut = {
         ...so,
@@ -182,18 +257,63 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
         blank: emptied,
         updatedAt: at, updatedBy: actorEmail ?? "",
       };
-      await updatePackage(orgId, projectId, pkg.key, (p) => ({ ...p, stepOut: clean }));
+      await updatePackage(orgId, projectId, pkg.key, (p) => {
+        // Saved by someone else since this one opened (or was last saved
+        // here): theirs isn't replaced without asking.
+        other = !over && p.stepOut?.updatedAt && p.stepOut.updatedAt !== baseAt ? { by: p.stepOut.updatedBy ?? "", at: p.stepOut.updatedAt, theirs: p.stepOut } : null;
+        if (other) throw new Error("clash");
+        return { ...p, stepOut: clean };
+      });
       sayPackagesChanged(projectId);
-      setSo(clean); setDirty(false); setSavedAt(at);
+      // Anything typed while it was saving stays, still to be saved.
+      const now = Date.now();
+      // ("Your typing is back. It isn't saved yet." isn't true now: it goes.)
+      setDoc((d) => {
+        const note = extra || isDraftBackNote(d.note) ? null : d.note;
+        if (d.typed === was) return { ...d, typed: clean, hist: extra ? snap(d.hist, { typed: d.typed, touched: d.touched }, undefined, now) : d.hist, note };
+        return extra ? { ...d, typed: { ...d.typed, steps: [...d.typed.steps, extra] }, note } : { ...d, note };
+      });
+      setSaved(clean); setSavedAt(at); setServerAt(at); setClash(null);
+      dropDraft();
+      if (extra) barAdded(extra);
       return true;
-    } catch (e) { setErr(sayError(e)); return false; }
+    } catch (e) {
+      if (other) { setClash(other); setLeaving(null); } else setErr(sayError(e));
+      return false;
+    }
     finally { setSaving(false); }
   };
-  const close = () => { if (dirty) setLeaving({ then: onClose }); else onClose(); };
+  const close = () => { if (unsaved) setLeaving({ then: onClose }); else { dropDraft(); onClose(); } };
+
+  // Ctrl+Z takes back the last change, Ctrl+Shift+Z (or Ctrl+Y) puts it
+  // back: anywhere in the editor while it is the dialog on top. The add
+  // bar's own boxes keep the browser's undo (what's typed there isn't a
+  // step yet).
+  const keys = useRef({ undo, redo });
+  useEffect(() => { keys.current = { undo, redo }; });
+  const mark = useRef(0);
+  useEffect(() => {
+    if (!editable) return;
+    mark.current = layerMark();
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.defaultPrevented) return;
+      const k = e.key.toLowerCase();
+      const again = (k === "z" && e.shiftKey) || k === "y";
+      if (k !== "z" && !again) return;
+      if (!nothingAbove(mark.current)) return;
+      // (Boxes whose words aren't the step-out's own, the search in Look up
+      // and a craft being named, keep the browser's undo too.)
+      if ((e.target as HTMLElement | null)?.closest?.("#so-add, [data-lookup], [data-own-undo]")) return;
+      e.preventDefault();
+      if (again) keys.current.redo(); else keys.current.undo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editable]);
   const goTo = (to: { key: string; label: string }) => {
     if (!nav) return;
     const then = () => nav.go(to.key);
-    if (dirty) setLeaving({ then, to: to.label }); else then();
+    if (unsaved) setLeaving({ then, to: to.label }); else { dropDraft(); then(); }
   };
   const look = async () => {
     try {
@@ -201,45 +321,179 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
       setPreview({ pdf, fileName: `Step-out ${meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment}.pdf`, title: meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment, kicker: dirty || waits.length ? "Step-out · page 2 · as it prints once saved" : "Step-out · page 2 · as it prints" });
     } catch (e) { setErr(sayError(e)); }
   };
+  // Theirs, as they saved it: read over the step-out, with what's typed
+  // here kept as it is (saving asks again while theirs is the newer save).
+  const lookTheirs = async (c: { by: string; at: string; theirs: StepOut }) => {
+    try {
+      const pdf = await stepOutPdf({ ...meta, projectType }, stepOutShown(c.theirs, crafts));
+      setClash(null);
+      setPreview({ pdf, fileName: `Step-out ${meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment} (theirs).pdf`, title: meta.wos.length ? `WO ${meta.wos.join(", ")}` : meta.equipment, kicker: `Step-out · as ${c.by || "someone else"} saved it ${when(c.at)}` });
+    } catch (e) { setErr(sayError(e)); }
+  };
 
   // ── The add bar ──
   const PHASES = phasesFor(projectType);
   const lastPhase = so.steps.length ? so.steps[so.steps.length - 1].phase : "pre";
-  const [qPhase, setQPhase] = useState<StepPhase>(lastPhase);
-  const [qTask, setQTask] = useState("");
-  const [qCrew, setQCrew] = useState<string[]>([]);
-  const [qHours, setQHours] = useState("");
+  // (A step typed here and never added is back in the bar, as it was.)
+  const [qPhase, setQPhase] = useState<StepPhase>(draft0?.bar?.phase ?? lastPhase);
+  const [qTask, setQTask] = useState(draft0?.bar?.task ?? "");
+  const [qCrew, setQCrew] = useState<string[]>(draft0?.bar?.crew ?? []);
+  const [qHours, setQHours] = useState(draft0?.bar?.hours ?? "");
   // A step, or a decision (its question, why it isn't settled, its ways).
-  const [qMode, setQMode] = useState<"step" | "decision">("step");
-  const [qWhy, setQWhy] = useState("");
-  const [qWays, setQWays] = useState<string[]>(["", ""]);
+  const [qMode, setQMode] = useState<"step" | "decision">(draft0?.bar?.mode ?? "step");
+  const [qWhy, setQWhy] = useState(draft0?.bar?.why ?? "");
+  const [qWays, setQWays] = useState<string[]>(draft0?.bar?.ways ?? ["", ""]);
   // Adding steps onto one way of a decision.
-  const [qPath, setQPath] = useState<{ decision: string; option: string } | null>(null);
+  const [qPath, setQPath] = useState<{ decision: string; option: string } | null>(draft0?.bar?.path ?? null);
   const taskIn = useRef<HTMLInputElement>(null);
-  const toBar = () => requestAnimationFrame(() => { document.getElementById("so-add")?.scrollIntoView({ behavior: "smooth", block: "end" }); taskIn.current?.focus({ preventScroll: true }); });
+  // The add bar: on a wide screen it stands under the steps, one line until
+  // it's used (`barOpen`); narrower, it opens in a sheet (`addOpen`).
+  const [barOpen, setBarOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  // What was just added, said back in the bar (in a sheet the list is behind it).
+  const [added, setAdded] = useState<string | null>(null);
+  const toBar = () => {
+    if (wide) { setBarOpen(true); requestAnimationFrame(() => taskIn.current?.focus()); }
+    else setAddOpen(true);
+  };
+  // A press anywhere else folds the wide bar again, when nothing is typed in it.
+  useEffect(() => {
+    if (!wide || !barOpen || qTask.trim() || qMode === "decision") return;
+    const away = (e: PointerEvent) => {
+      const t = e.target as HTMLElement | null;
+      // Only a press in the editor itself (not in a sheet opened over it).
+      const editor = document.getElementById("so-title")?.closest("[role='dialog']");
+      // (Nor a press in Look up: reading beside the bar leaves it as it is.)
+      if (t && editor?.contains(t) && !t.closest("#so-add") && !t.closest("[data-lookup]")) setBarOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [wide, barOpen, qTask, qMode]);
+  const show = (id: string) => requestAnimationFrame(() => document.querySelector(`[data-step="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
   const pathDecision = qPath ? so.steps.find((x) => x.id === qPath.decision && isDecision(x)) : undefined;
   const pathWay = pathDecision?.options?.find((o) => o.id === qPath?.option);
-  const add = (task = qTask) => {
+  // What the add bar holds, as the step or decision it adds (null: nothing typed).
+  const barStep = (task = qTask): JobStep | null => {
     const t = task.trim();
-    if (!t) { taskIn.current?.focus(); return; }
+    if (!t) return null;
     if (qMode === "decision") {
-      const id = newStepId();
       const options: DecisionOption[] = qWays.map((w, i) => ({ id: newStepId(), word: w.trim() || `Way ${i + 1}` }));
-      change((s) => ({ ...s, steps: [...s.steps, { id, phase: qPhase, task: t, crew: [], hours: null, kind: "decision", options, ...(qWhy.trim() ? { why: qWhy.trim() } : {}) }] }));
-      // Straight on to the first way's steps.
-      setQMode("step"); setQWhy(""); setQWays(["", ""]); setQTask("");
-      setQPath({ decision: id, option: options[0].id });
-      taskIn.current?.focus();
-      return;
+      return { id: newStepId(), phase: qPhase, task: t, crew: [], hours: null, kind: "decision", options, ...(qWhy.trim() ? { why: qWhy.trim() } : {}) };
     }
     const h = qHours.trim() === "" ? null : Math.max(0, Number(qHours));
     const path = pathDecision && pathWay ? { decision: pathDecision.id, option: pathWay.id } : undefined;
-    change((s) => ({ ...s, steps: [...s.steps, { id: newStepId(), phase: pathDecision ? pathDecision.phase : qPhase, task: t, crew: qCrew, hours: Number.isFinite(h as number) ? h : null, ...(path ? { path } : {}) }] }));
-    setQTask("");
-    taskIn.current?.focus();
+    return { id: newStepId(), phase: pathDecision ? pathDecision.phase : qPhase, task: t, crew: qCrew, hours: Number.isFinite(h as number) ? h : null, ...(path ? { path } : {}) };
   };
+  // The bar once its step is in: said back, and ready for the next (the crew and hours stay).
+  const barAdded = (st: JobStep) => {
+    const code = PHASES.find((p) => p.id === st.phase)?.code ?? "";
+    if (isDecision(st)) {
+      // Straight on to the first way's steps.
+      setQMode("step"); setQWhy(""); setQWays(["", ""]);
+      setQPath({ decision: st.id, option: st.options![0].id });
+      setAdded(`the decision "${st.task}" in ${code}. Now the steps if ${st.options![0].word}.`);
+    } else setAdded(`"${st.task}" ${st.path && pathWay ? `if ${pathWay.word || "this way"}` : `in ${code}`}. Type the next one.`);
+    setQTask("");
+  };
+  const add = (task = qTask) => {
+    const st = barStep(task);
+    if (!st) { taskIn.current?.focus(); return; }
+    change((s) => ({ ...s, steps: [...s.steps, st] }));
+    barAdded(st);
+    taskIn.current?.focus(); show(st.id);
+  };
+  // A computer: the box is ready to type in. Never on a phone: the keyboard
+  // would come up over the sheet for a tap that only picked something.
+  const focusTask = () => { if (window.matchMedia("(pointer: fine)").matches) taskIn.current?.focus(); };
+  // A step typed in the bar and not added yet counts as not saved: Save
+  // puts it in, and leaving asks.
+  const unsaved = dirty || (editable && !!qTask.trim());
+  // Leaving the page (a refresh, the tab closed) with changes not saved: the browser asks first.
+  useEffect(() => {
+    if (!unsaved) return;
+    const ask = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [unsaved]);
   const addTo = (ph: StepPhase) => { setQPhase(ph); setQPath(null); setQMode("step"); toBar(); };
   const addToWay = (decision: string, option: string) => { setQPath({ decision, option }); setQMode("step"); toBar(); };
+
+  // ── Kept on this device until it's saved (lib/stepOutDraft) ──
+  // A moment after typing stops, what isn't saved is kept here; once it's
+  // saved (or undone back to what's saved) it's cleared. A way out of the
+  // step-out keeps it at once, so there is nothing to answer before going
+  // to read something.
+  const kept = useRef<string | null>(draft0 ? draftBody(draft0) : null);
+  const keepDraft = (): boolean => {
+    if (!draftKey) return false;
+    const d = { base: baseAt, typed: dirty ? typed : null, touched: [...touched] as string[], bar: qTask.trim() ? { task: qTask, crew: qCrew, hours: qHours, mode: qMode, why: qWhy, ways: qWays, phase: qPhase, path: qPath } : null };
+    const body = draftBody(d);
+    if (kept.current === body) return true;
+    if (!writeDraft(draftKey, { ...d, at: new Date().toISOString() })) return false;
+    kept.current = body;
+    return true;
+  };
+  const dropDraft = () => { if (draftKey) clearDraft(draftKey); kept.current = null; };
+  const drafts = useRef({ keepDraft, dropDraft });
+  useEffect(() => { drafts.current = { keepDraft, dropDraft }; });
+  useEffect(() => {
+    if (!draftKey) return;
+    const t = setTimeout(() => { if (unsaved) drafts.current.keepDraft(); else drafts.current.dropDraft(); }, 400);
+    return () => clearTimeout(t);
+  }, [draftKey, unsaved, typed, touched, qTask, qCrew, qHours, qMode, qWhy, qWays, qPhase, qPath, baseAt]);
+  // A step that was typed in the add bar and never added: the bar is open on it.
+  const openBarOn = useRef(() => { if (window.matchMedia("(min-width: 1024px)").matches) setBarOpen(true); else setAddOpen(true); });
+  useEffect(() => {
+    if (!draft0?.bar) return;
+    const raf = requestAnimationFrame(() => openBarOn.current());
+    return () => cancelAnimationFrame(raf);
+  }, [draft0]);
+  // Let in to edit only after it opened (who may edit is read after the
+  // page draws): what was kept here comes back then, the same as at
+  // opening. A draft is never thrown away before it has been read.
+  const tookDraft = useRef(!!draftKey);
+  useEffect(() => {
+    if (!draftKey || tookDraft.current) return;
+    tookDraft.current = true;
+    const d = readSoDraft(readDraft<unknown>(draftKey));
+    if (!d) return;
+    kept.current = draftBody(d);
+    const t = d.typed;
+    if (t) {
+      setDoc((x) => (x.typed !== start || x.hist.past.length ? x
+        : { typed: t, touched: new Set(d.touched as Array<keyof StepOut>), hist: snap<Draft>(NO_SNAPS, { typed: start, touched: new Set() }, undefined, 0), note: draftBackNote(d.at, new Date()) }));
+      setSavedAt(d.base);
+    }
+    const b = d.bar;
+    if (b) {
+      setQTask(b.task); setQCrew(b.crew); setQHours(b.hours); setQMode(b.mode); setQWhy(b.why); setQWays(b.ways);
+      if (b.phase) setQPhase(b.phase);
+      setQPath(b.path ?? null);
+      requestAnimationFrame(() => openBarOn.current());
+    }
+  }, [draftKey, start]);
+
+  // ── Look up ──
+  // A way out (the equipment's page, the Materials tab, the library):
+  // what's typed stays on this device and is back with the step-out. Only
+  // when this device won't keep it does leaving ask.
+  const door = (href: string, to: string) => {
+    const go = () => lookUp.onDoor(href, to);
+    if (!unsaved) { dropDraft(); go(); } else if (keepDraft()) go(); else setLeaving({ then: go, to });
+  };
+  // A part of the work order, or a step from a step-out already written,
+  // lands in the add bar: nothing is added until Add.
+  const toStep = (task: string, crew?: string[], hours?: number | null) => {
+    setLookOpen(false); setQMode("step"); setQTask(task);
+    if (crew) setQCrew(crew);
+    if (hours !== undefined) setQHours(hours == null ? "" : String(hours));
+    toBar();
+  };
+  const toDecision = (wo: ScopeWO) => {
+    setLookOpen(false); setQMode("decision"); setQPath(null); setQPhase(PHASES[1].id);
+    setQTask("What's found on inspection?"); setQWhy(`WO ${wo.wo} depends on what's found`); setQWays(["As found", "More work"]);
+    toBar();
+  };
 
   const ordered = orderedSteps(so.steps);
   // Counted under the names in force (two crafts given one name count as one).
@@ -281,8 +535,17 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
     [next[i], next[j]] = [next[j], next[i]];
     return { ...s, steps: next };
   });
-  const removeWith = (words: string, ids: Set<string>) => { setRemoved({ words, steps: so.steps }); change((s) => ({ ...s, steps: s.steps.filter((x) => !ids.has(x.id)) })); };
-  const setWay = (decisionId: string, optionId: string, word: string | null) => change((s) => ({
+  const removeWith = (words: string, ids: Set<string>) => change((s) => ({ ...s, steps: s.steps.filter((x) => !ids.has(x.id)) }), { say: `Removed: ${words}` });
+  // A new step-out can start from one already written on like equipment:
+  // its steps come over as a copy (crew, hours, decisions and all).
+  const startFrom = (from: StepOutLike) => {
+    const steps = copySteps(from.stepOut.steps);
+    change((s) => ({ ...s, steps: [...s.steps, ...steps] }), { say: `Copied ${steps.length} step${steps.length === 1 ? "" : "s"} from ${from.name}` });
+  };
+  const likes = useMemo(() => stepOutsLike(like ?? [], pkg.equipment), [like, pkg.equipment]);
+  const [likesAll, setLikesAll] = useState(false);
+  // A way renamed, or taken off (`word` null; `gone` is how it's said back).
+  const setWay = (decisionId: string, optionId: string, word: string | null, gone?: string) => change((s) => ({
     ...s,
     steps: s.steps.flatMap((x) => {
       if (x.id === decisionId) return [{ ...x, options: word === null ? (x.options ?? []).filter((o) => o.id !== optionId) : (x.options ?? []).map((o) => (o.id === optionId ? { ...o, word } : o)) }];
@@ -290,7 +553,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
       if (word === null && x.path?.decision === decisionId && x.path.option === optionId) return [];
       return [x];
     }),
-  }));
+  }), word === null ? { say: `Removed: ${gone ?? "a way"}` } : { key: `way:${optionId}` });
   const numbers = new Map(stepPlan(so.steps).flatMap((p) => p.lines).flatMap((l) => (l.kind === "step" ? [[l.step.id, l.no] as const] : [])));
   const [drag, setDrag] = useState<string | null>(null);
   const dropOn = (targetId: string) => change((s) => {
@@ -313,101 +576,134 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
   // Saved or not, look at the page, save: in the header (its own row on a phone).
   // The words take their own line there: beside the two buttons a 320 px
   // phone left them 32 px ("Saved Dec 17, 11:38 AM" on five lines).
-  const actions = (
-    <>
-      <span role="status" className="mr-auto sm:mr-0 max-sm:basis-full text-caption text-[var(--color-text-muted)] tabular-nums">
-        {saving ? "Saving…" : dirty ? "Not saved yet" : waits.length ? `Save to print ${waits.join(" and ")}` : savedAt ? `Saved ${when(savedAt)}` : "Not written yet"}
-      </span>
-      <Button variant="secondary" onClick={() => void look()}><Eye aria-hidden className="w-4 h-4" /> See the page</Button>
-      {/* What the app filled in can be kept as it stands: Save is open for it too. */}
-      {editable && <Button loading={saving} disabled={!(dirty || appFilled.length > 0) || saving} onClick={() => void save()}>Save</Button>}
-    </>
+  // Undo and Redo: beside Save on a wide screen, in the bottom bar on a narrow one.
+  const tool = "w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 pointer-coarse:flex-col pointer-coarse:gap-1 shrink-0 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)] disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed";
+  const tools = editable && (
+    <span className="inline-flex items-center shrink-0">
+      {/* (On a touch screen the word stands under the arrow: no tooltip there.) */}
+      <button type="button" onClick={undo} disabled={!canUndo} aria-label="Undo" title="Undo the last change (Ctrl+Z)" className={tool}><Undo2 aria-hidden className="w-4 h-4" /><span aria-hidden className="hidden pointer-coarse:block text-caption leading-none">Undo</span></button>
+      <button type="button" onClick={redo} disabled={!canRedo} aria-label="Redo" title="Redo (Ctrl+Shift+Z)" className={tool}><Redo2 aria-hidden className="w-4 h-4" /><span aria-hidden className="hidden pointer-coarse:block text-caption leading-none">Redo</span></button>
+    </span>
+  );
+  // What the app filled in can be kept as it stands: Save is open for it too.
+  const saveBtn = editable && <Button loading={saving} disabled={!(unsaved || appFilled.length > 0) || saving} onClick={() => void save()}>Save</Button>;
+  // The whole add form shows in a sheet, and under the steps once it's in use.
+  const full = !wide || barOpen;
+  // The job's conditions with no answer yet (the print leaves them blank).
+  const unanswered = [so.suppliedAir == null ? "supplied air" : "", liftingWords(so) === null ? "lifting" : "", so.firewatch == null ? "firewatch" : ""].filter(Boolean);
+  // A step picked from the suggestions brings the crew and hours it had on
+  // another package, when the bar has none set yet.
+  const pickSug = (sug: string) => {
+    setQTask(sug);
+    const was = !qCrew.length && !qHours.trim() ? stepAsUsed(others, sug) : null;
+    if (was) { setQCrew(was.crew); setQHours(was.hours == null ? "" : String(was.hours)); }
+    focusTask();
+  };
+  const status = saving ? "Saving…" : unsaved ? "Not saved yet" : waits.length ? `Save to print ${waits.join(" and ")}` : baseAt ? `Saved ${when(baseAt)}` : "Not written yet";
+  const seePage = <Button variant="secondary" onClick={() => void look()}><Eye aria-hidden className="w-4 h-4" /> See the page</Button>;
+  // The last change that is said back (a removal, steps copied in), with
+  // its Undo: pinned over the add bar, in view wherever the list is scrolled.
+  const noteBand = doc.note && (
+    <p role="status" className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface-2)] px-4 sm:px-6 flex items-center gap-3 text-body text-[var(--color-text)]">
+      <span className="flex-1 min-w-0 truncate">{doc.note}</span>
+      <button type="button" className="shrink-0 min-h-10 pointer-coarse:min-h-11 font-medium text-[var(--color-accent-text)] hover:underline" onClick={undo}>Undo</button>
+    </p>
+  );
+  // ── Look up: what the job is and what the app has on it ──
+  // The builder's own column, with what the step-out adds to it: the
+  // equipment's photo, and each part of the work orders ticked once a step
+  // covers it (one press makes a step of one that isn't).
+  // No photo is one quiet line, never an empty box: the facts under it are
+  // what was come for. In the sheet the photo keeps to a strip so the work
+  // orders start on the first screen.
+  const figure = (docked: boolean) => coverPhoto ? (
+    <figure className="grid gap-1.5">
+      <SignedImg path={coverPhoto.path} alt={coverPhoto.title || "The equipment"}
+        className={`w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] ${docked ? "aspect-[4/3] object-cover" : "h-44 object-contain"}`} />
+      {coverPhoto.title && <figcaption className="text-caption text-[var(--color-text-muted)]">{coverPhoto.title}</figcaption>}
+    </figure>
+  ) : (
+    <p className="flex items-start gap-2 text-caption text-[var(--color-text-muted)]">
+      <ImageOff aria-hidden className="w-4 h-4 shrink-0 mt-0.5" />
+      <span>No photo on the cover yet.{editable ? " Add one on the cover sheet so the crew sees the equipment." : ""}</span>
+    </p>
+  );
+  const woExtra = (wo: ScopeWO) => {
+    const items = scope.find((x) => x.wo.wo === wo.wo)?.items ?? [];
+    return (
+      <>
+        {wo.conditional && (
+          <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-[var(--color-text)]">
+            <span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-held)]" />Depends on what&apos;s found
+            {editable && <button type="button" onClick={() => toDecision(wo)} className="min-h-8 pointer-coarse:min-h-11 px-1 font-medium text-[var(--color-accent-text)] hover:underline">Add a decision for it</button>}
+          </p>
+        )}
+        {items.length > 0 && (
+          <ul className="mt-1 grid gap-1">
+            {items.map(({ p, done }) => (
+              <li key={p} className="flex items-start gap-2">
+                <span aria-hidden className={`mt-0.5 w-4 h-4 shrink-0 rounded-full grid place-items-center ${done ? "bg-[var(--state-released)] text-white" : "border border-[var(--color-border-strong)]"}`}>{done && <Check className="w-3 h-3" strokeWidth={3} />}</span>
+                <span className={`flex-1 min-w-0 text-body [overflow-wrap:anywhere] ${done ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`}>{p}<span className="sr-only">{done ? " (has a step)" : " (no step yet)"}</span></span>
+                {!done && editable && <button type="button" onClick={() => toStep(p)} className="shrink-0 min-h-8 pointer-coarse:min-h-11 px-1 text-caption font-medium text-[var(--color-accent-text)] hover:underline">Make it a step</button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </>
+    );
+  };
+  const scopeSays = scope.some((x) => x.items.length);
+  const lookUpEl = (docked: boolean) => (
+    <LookUp data={lookUp.data} state={lookUp.state} onOpenDoc={lookUp.onOpenDoc} onDoor={door} docked={docked} className={docked ? "px-4 py-5" : ""}
+      photo={figure(docked)} inPackage={inPackage ?? drawings.map((d) => ({ title: d }))}
+      woNote={!scopeSays ? undefined : scopeLeft ? `${scopeLeft} not in a step` : "All in a step"} woExtra={woExtra}
+      onUseStep={editable ? (s) => toStep(s.task, s.crew ?? [], s.hours ?? null) : undefined} />
   );
   return (
-    <Modal onClose={close} size="full" dismissable={!saving} labelledBy="so-title">
-      {/* Header: what this is, saved or not, look at the page, save. */}
-      <div className="px-4 sm:px-6 pt-4 pb-3 border-b border-[var(--color-border)] grid gap-2 shrink-0">
+    <Modal onClose={close} size="full" dismissable={!saving} outsideCloses={false} labelledBy="so-title">
+      {/* Header: what this is, saved or not, look at the page. On a wide
+          screen Undo, Redo and Save are here too; narrower, they are in the
+          bar at the bottom, in reach, with Add a step. */}
+      <div className="px-4 sm:px-6 pt-4 max-sm:pt-1 pb-3 border-b border-[var(--color-border)] grid gap-2 shrink-0">
         <div className="flex items-start gap-3">
           <div className="flex-1 min-w-0">
             <div className="text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Step-out · page 2</div>
             <h2 id="so-title" className="font-display text-section font-semibold text-[var(--color-text)] truncate">{title}</h2>
-            <p className="text-body text-[var(--color-text-muted)] truncate">{so.equipmentNo || pkg.equipment}</p>
+            {/* (A phone keeps the room: the equipment is in the job's band just below.) */}
+            <p className="max-sm:hidden text-body text-[var(--color-text-muted)] truncate">{so.equipmentNo || pkg.equipment}</p>
           </div>
-          <div className="hidden sm:flex items-center gap-2">{actions}</div>
+          <div className="hidden sm:flex items-center gap-2">
+            <span role="status" className="text-caption text-[var(--color-text-muted)] tabular-nums">{status}</span>
+            {wide && tools}
+            {seePage}
+            {wide && saveBtn}
+          </div>
           <button type="button" onClick={close} aria-label="Close" className="-mr-2 w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 shrink-0 inline-flex items-center justify-center rounded-lg hover:bg-[var(--color-surface-2)] text-[var(--color-text-muted)] hover:text-[var(--color-text)]"><X className="w-4 h-4" /></button>
         </div>
-        <div className="sm:hidden flex flex-wrap items-center justify-end gap-x-2 gap-y-1">{actions}</div>
+        <div className="sm:hidden flex items-center gap-2">
+          <span role="status" className="flex-1 min-w-0 text-caption text-[var(--color-text-muted)] tabular-nums">{status}</span>
+          {seePage}
+        </div>
+        {/* Narrower than the column: one row, always here, opens it over the step-out. */}
+        {!wide && <LookUpRow onClick={() => setLookOpen(true)}
+          second={scopeLeft ? `${scopeLeft} thing${scopeLeft === 1 ? "" : "s"} from the work orders not in a step yet` : scopeSays ? "Every part of the work orders has a step" : "The work order, drawings, materials, past jobs"} />}
         {nav && <PackageNavBar nav={nav} disabled={saving} onGo={goTo} />}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar lg:grid lg:grid-cols-[minmax(280px,360px)_1fr] lg:overflow-hidden">
-        {/* ── What the job is ── */}
-        <aside aria-label="What the job is" className="border-b lg:border-b-0 lg:border-r border-[var(--color-border)] bg-[var(--color-surface-2)] lg:overflow-y-auto custom-scrollbar">
-          <button type="button" onClick={() => setCtxOpen((v) => !v)} aria-expanded={ctxOpen}
-            className="lg:hidden w-full min-h-12 px-4 flex items-center gap-3 text-left">
-            {coverPhoto && <SignedImg path={coverPhoto.path} alt="" className="w-10 h-10 rounded-md object-cover" />}
-            <span className="flex-1 min-w-0">
-              <span className="block text-body font-medium text-[var(--color-text)]">What the job is</span>
-              <span className="block text-caption text-[var(--color-text-muted)] truncate">{scopeLeft ? `${scopeLeft} thing${scopeLeft === 1 ? "" : "s"} from the work orders not in a step yet` : "Every part of the work orders has a step"}</span>
-            </span>
-            <ChevronDown aria-hidden className={`w-4 h-4 text-[var(--color-text-muted)] transition-transform ${ctxOpen ? "rotate-180" : ""}`} />
-          </button>
-          {ctxOpen && (
-            <div className="px-4 pb-5 lg:pt-5 grid gap-5 content-start">
-              <figure className="grid gap-1.5">
-                {coverPhoto
-                  ? <SignedImg path={coverPhoto.path} alt={coverPhoto.title || "The equipment"} className="w-full aspect-[4/3] object-cover rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]" />
-                  : <div className="w-full aspect-[4/3] rounded-lg border border-dashed border-[var(--color-border-strong)] grid place-items-center text-center px-6">
-                      <span className="grid gap-1 justify-items-center text-body text-[var(--color-text-muted)]"><ImageOff aria-hidden className="w-5 h-5" />No photo on the cover yet. Add one on the cover sheet so the crew sees the equipment.</span>
-                    </div>}
-                {coverPhoto?.title && <figcaption className="text-caption text-[var(--color-text-muted)]">{coverPhoto.title}</figcaption>}
-              </figure>
+      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar lg:grid lg:grid-cols-[minmax(280px,360px)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+        {/* ── Look up ── the same column, in the same place, as in the
+            package: the work orders, drawings, materials, the equipment.
+            (Narrower, the row under the title opens it in a sheet.) */}
+        {wide && (
+          <aside aria-label="Look up" className="border-r border-[var(--color-border)] bg-[var(--color-surface-2)] overflow-y-auto custom-scrollbar">
+            {lookUpEl(true)}
+          </aside>
+        )}
 
-              <section aria-labelledby="so-wos" className="grid gap-3">
-                <div className="flex items-baseline gap-2">
-                  <h3 id="so-wos" className="flex-1 text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">The work orders</h3>
-                  {scope.some((x) => x.items.length) && <span className="text-caption text-[var(--color-text-muted)] tabular-nums">{scopeLeft ? `${scopeLeft} not in a step` : "All in a step"}</span>}
-                </div>
-                {scope.map(({ wo, items }) => (
-                  <div key={wo.wo} className="grid gap-1.5">
-                    <div className="font-display text-reading font-semibold text-[var(--color-text)]">WO {wo.wo}</div>
-                    <p className="text-body text-[var(--color-text)]">{wo.what}</p>
-                    {wo.notes && <p className="text-body text-[var(--color-text-muted)]">{wo.notes}</p>}
-                    {wo.conditional && (
-                      <p className="flex flex-wrap items-center gap-x-1.5 text-caption text-[var(--color-text)]">
-                        <span aria-hidden className="w-2 h-2 rounded-full bg-[var(--state-held)]" />Depends on what&apos;s found
-                        {editable && <button type="button" onClick={() => { setQMode("decision"); setQPath(null); setQPhase(PHASES[1].id); setQTask("What's found on inspection?"); setQWhy(`WO ${wo.wo} depends on what's found`); setQWays(["As found", "More work"]); toBar(); }}
-                          className="min-h-8 pointer-coarse:min-h-11 px-1 font-medium text-[var(--color-accent-text)] hover:underline">Add a decision for it</button>}
-                      </p>
-                    )}
-                    {items.length > 0 && (
-                      <ul className="mt-1 grid gap-1">
-                        {items.map(({ p, done }) => (
-                          <li key={p} className="flex items-start gap-2">
-                            <span aria-hidden className={`mt-0.5 w-4 h-4 shrink-0 rounded-full grid place-items-center ${done ? "bg-[var(--state-released)] text-white" : "border border-[var(--color-border-strong)]"}`}>{done && <Check className="w-3 h-3" strokeWidth={3} />}</span>
-                            <span className={`flex-1 text-body ${done ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`}>{p}<span className="sr-only">{done ? " (has a step)" : " (no step yet)"}</span></span>
-                            {!done && editable && <button type="button" onClick={() => { setQTask(p); taskIn.current?.focus(); }} className="shrink-0 min-h-8 pointer-coarse:min-h-11 px-1 text-caption font-medium text-[var(--color-accent-text)] hover:underline">Make it a step</button>}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                ))}
-                {!group.length && <p className="text-body text-[var(--color-text-muted)]">{pkg.description || "No work order words for this package."}</p>}
-              </section>
-
-              {drawings.length > 0 && (
-                <section aria-labelledby="so-dwgs" className="grid gap-1.5">
-                  <h3 id="so-dwgs" className="text-caption font-medium uppercase tracking-[0.08em] text-[var(--color-text-muted)]">Drawings in the package</h3>
-                  <ul className="grid gap-1">{drawings.map((d) => <li key={d} className="text-body text-[var(--color-text)]">{d}</li>)}</ul>
-                </section>
-              )}
-            </div>
-          )}
-        </aside>
-
-        {/* ── The step-out ── */}
-        <div className="lg:overflow-y-auto custom-scrollbar px-4 sm:px-6 py-5 grid gap-6 content-start">
+        {/* ── The step-out ── (one column that can shrink: a long line wraps
+            or cuts short inside it, it never pushes the page's side out) */}
+        <div className="min-w-0 lg:min-h-0 lg:flex lg:flex-col">
+        <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto custom-scrollbar px-4 sm:px-6 py-5 grid grid-cols-[minmax(0,1fr)] gap-6 content-start">
           {err && <ErrorNote title={err} />}
 
           {/* The job's facts and conditions (filled from the work orders where blank). */}
@@ -424,6 +720,13 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
             {/* Folded, the line above reads as fact: say what the app put there. */}
             {!factsOpen && appFilled.length > 0 && (
               <p className="px-4 pb-3 -mt-1 text-caption text-[var(--color-text-muted)]">Filled in for you: {appFilled.join(", ")}. Open to change anything that&apos;s wrong, then Save.</p>
+            )}
+            {/* The conditions nobody has answered: said here, so folding them away never hides a question. */}
+            {!factsOpen && editable && unanswered.length > 0 && (
+              <p className="px-4 pb-3 -mt-1 text-caption text-[var(--color-text)]">
+                <span aria-hidden className="inline-block w-2 h-2 mr-1.5 rounded-full bg-[var(--state-held)]" />Not answered yet: {unanswered.join(", ")}.{" "}
+                <button type="button" onClick={() => setFactsOpen(true)} className="ui-hit font-medium text-[var(--color-accent-text)] hover:underline">Answer them</button>
+              </p>
             )}
             {factsOpen && (
               <div className="px-4 pb-4 grid gap-4">
@@ -462,6 +765,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                       </div>
                       <input id={`so-other-${c.id}`} disabled={!editable} value={c.name} placeholder="What is it, e.g. Vac truck" onChange={(e) => setOther(c.id, { name: e.target.value })} className={fieldCls} />
                       <YesNo id={`so-other-yn-${c.id}`} label={c.name.trim() ? `${c.name.trim()} needed` : "Needed"} quiet value={c.needed} disabled={!editable || !c.name.trim()} onChange={(v) => setOther(c.id, { needed: v })} />
+                      {/* Why No and Yes can't be pressed yet. */}
+                      {editable && !c.name.trim() && <p className="-mt-1 text-caption text-[var(--color-text-muted)]">Name it first, then say if it&apos;s needed.</p>}
                     </div>
                   ))}
                 </div>
@@ -489,15 +794,35 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
               )}
             </div>
 
-            {removed && (
-              <p role="status" className="flex items-center gap-3 text-body text-[var(--color-text)]">
-                Removed: {removed.words}
-                <button type="button" className="min-h-11 font-medium text-[var(--color-accent-text)] hover:underline" onClick={() => { const r = removed; setRemoved(null); change((s) => ({ ...s, steps: r.steps })); }}>Undo</button>
-              </p>
+            {editable && !ordered.length && (
+              <div className="grid gap-3">
+                <p className="text-body text-[var(--color-text-muted)]">No steps yet. Start with the first thing the crew does{wide ? ": type it in the bar below." : ": Add a step, below."}</p>
+                {/* Or start from a step-out already written, like equipment first. */}
+                {likes.length > 0 && (
+                  <div className="grid gap-1.5">
+                    <h4 className="text-body font-medium text-[var(--color-text)]">Or start from a step-out already written</h4>
+                    <ul className="rounded-xl border border-[var(--color-border)] divide-y divide-[var(--color-border)]">
+                      {(likesAll ? likes : likes.slice(0, 3)).map((x) => {
+                        const t = stepOutTotals(stepOutShown(x.stepOut, crafts));
+                        return (
+                          <li key={x.key} className="px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="flex-1 min-w-[9rem]">
+                              <span className="block text-body font-medium text-[var(--color-text)] break-words">{x.name}{x.equipment && !x.name.includes(x.equipment) ? ` · ${x.equipment}` : ""}</span>
+                              <span className="block text-caption text-[var(--color-text-muted)] tabular-nums">{t.steps} step{t.steps === 1 ? "" : "s"}{t.decisions ? ` · ${t.decisions} decision${t.decisions === 1 ? "" : "s"}` : ""} · {totalsWords(t)}</span>
+                            </span>
+                            <Button type="button" variant="secondary" size="sm" onClick={() => startFrom(x)} aria-label={`Copy the steps of ${x.name}`}><Copy aria-hidden className="w-4 h-4" /> Copy its steps</Button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {!likesAll && likes.length > 3 && <button type="button" onClick={() => setLikesAll(true)} className="justify-self-start min-h-10 pointer-coarse:min-h-11 text-body font-medium text-[var(--color-accent-text)] hover:underline">Show all {likes.length}</button>}
+                  </div>
+                )}
+              </div>
             )}
 
             {ordered.length > 0 && (
-              <div aria-hidden className="hidden sm:grid grid-cols-[2rem_1fr_9rem_5.5rem_3.5rem_2.75rem] gap-x-2 px-3 -mb-1 text-caption font-medium text-[var(--color-text-muted)]">
+              <div aria-hidden className="hidden sm:grid grid-cols-[2rem_minmax(0,1fr)_9rem_5.5rem_3.5rem_4.5rem] pointer-coarse:grid-cols-[2rem_minmax(0,1fr)_9rem_5.5rem_3.5rem_5.5rem] gap-x-2 px-3 -mb-1 text-caption font-medium text-[var(--color-text-muted)]">
                 <span>#</span><span>Step</span><span className="px-2">Crew</span><span>Hours</span><span className="text-right">Man-hrs</span><span />
               </div>
             )}
@@ -522,15 +847,14 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                     ]
                     : PHASES.filter((p) => p.id !== st.phase).map((p) => ({ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: `Move to ${p.code} (${p.word.toLowerCase()})`, onClick: () => setStep(st.id, { phase: p.id }) }))),
                   { icon: <Copy aria-hidden className="w-4 h-4" />, label: "Copy the step", onClick: () => change((s) => { const i = s.steps.findIndex((x) => x.id === st.id); const next = [...s.steps]; next.splice(i + 1, 0, { ...st, id: newStepId() }); return { ...s, steps: next }; }) },
-                  { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: "Remove the step", tone: "bad", line: true, onClick: () => removeWith(st.task || "a step", new Set([st.id])) },
                 ];
                 return (
-                  <li key={st.id} draggable={editable} onDragStart={() => setDrag(st.id)} onDragEnd={() => setDrag(null)}
+                  <li key={st.id} data-step={st.id} draggable={editable} onDragStart={() => setDrag(st.id)} onDragEnd={() => setDrag(null)}
                     onDragOver={(e) => { if (drag) e.preventDefault(); }} onDrop={() => { dropOn(st.id); setDrag(null); }}
                     className={`px-2 sm:px-3 py-2 grid gap-2 ${drag === st.id ? "opacity-50" : ""}`}>
-                    <div className="grid grid-cols-[2rem_1fr_auto] sm:grid-cols-[2rem_1fr_9rem_5.5rem_3.5rem_auto] items-center gap-x-2 gap-y-2">
+                    <div className="grid grid-cols-[2rem_minmax(0,1fr)_auto] sm:grid-cols-[2rem_minmax(0,1fr)_9rem_5.5rem_3.5rem_auto] items-center gap-x-2 gap-y-2">
                       <span className="flex items-center text-body text-[var(--color-text-muted)] tabular-nums">
-                        <GripVertical aria-hidden className="w-3.5 h-3.5 -ml-1 hidden sm:block pointer-coarse:hidden cursor-grab" />{n}
+                        {editable && <GripVertical aria-hidden className="w-3.5 h-3.5 -ml-1 hidden sm:block pointer-coarse:hidden cursor-grab" />}{n}
                       </span>
                       <div className="min-w-0">
                         <textarea rows={1} aria-label={`Step ${n}`} disabled={!editable} value={st.task} onChange={(e) => setStep(st.id, { task: oneLine(e.target.value) })}
@@ -547,7 +871,15 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                         <span className="sm:hidden ml-2 text-body text-[var(--color-text-muted)] tabular-nums">= <b className="font-semibold text-[var(--color-text)]">{st.maybe ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</b> <span className="whitespace-nowrap">man-hrs</span></span>
                       </label>
                       <span className={`hidden sm:block text-right text-reading font-semibold tabular-nums ${st.maybe ? "text-[var(--color-text-muted)]" : "text-[var(--color-text)]"}`} title={st.maybe ? "Only if needed: in the \"up to\" hours and man-hours" : "Man-hours: people x hours"}>{st.maybe && stepHours(st) ? `(${hoursWord(stepHours(st))})` : hoursWord(stepHours(st))}</span>
-                      {editable ? <MoreMenu items={menu} iconOnly label={`More for step ${n}`} /> : <span />}
+                      {/* Remove is on the row, one tap, with its Undo pinned in view; the rest is in the menu.
+                          (On a phone the two stand one over the other, beside the step.) */}
+                      {editable ? (
+                        <span className="max-sm:col-start-3 max-sm:row-start-1 max-sm:row-span-2 max-sm:self-start flex max-sm:flex-col-reverse items-center">
+                          <button type="button" onClick={() => removeWith(st.task || "a step", new Set([st.id]))} aria-label={`Remove step ${n}`} title="Remove the step"
+                            className="w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"><X aria-hidden className="w-4 h-4" /></button>
+                          <MoreMenu items={menu} iconOnly label={`More for step ${n}`} />
+                        </span>
+                      ) : <span />}
                     </div>
                     {/* Only if needed: what it depends on. */}
                     {st.maybe && (
@@ -574,10 +906,10 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                   ...(at < sib.length - 1 ? [{ icon: <ArrowDown aria-hidden className="w-4 h-4" />, label: "Move down", onClick: () => move(d.id, 1) }] : []),
                   { icon: <Plus aria-hidden className="w-4 h-4" />, label: "Add a way", onClick: () => setStep(d.id, { options: [...(d.options ?? []), { id: newStepId(), word: "" }] }) },
                   { icon: <Trash2 aria-hidden className="w-4 h-4" />, label: onIt.length ? `Remove the decision and its ${onIt.length} step${onIt.length === 1 ? "" : "s"}` : "Remove the decision", tone: "bad", line: true,
-                    onClick: () => removeWith(d.task || "a decision", new Set([d.id, ...onIt.map((x) => x.id)])) },
+                    onClick: () => removeWith(`${d.task || "a decision"}${onIt.length ? ` and its ${onIt.length} step${onIt.length === 1 ? "" : "s"}` : ""}`, new Set([d.id, ...onIt.map((x) => x.id)])) },
                 ];
                 return (
-                  <li key={d.id} className="px-2 sm:px-3 py-3 grid gap-2 bg-[color-mix(in_srgb,var(--state-held)_5%,var(--color-surface))]">
+                  <li key={d.id} data-step={d.id} className="px-2 sm:px-3 py-3 grid gap-2 bg-[color-mix(in_srgb,var(--state-held)_5%,var(--color-surface))]">
                     <div className="grid grid-cols-[2rem_1fr_auto] items-start gap-x-2">
                       <span aria-hidden className="mt-3 ml-1 w-3 h-3 rotate-45 bg-[var(--state-held)]" />
                       <div className="min-w-0 grid gap-1">
@@ -604,7 +936,7 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                             <input aria-label={`Way ${oi + 1}`} disabled={!editable} value={o.word} placeholder={oi === 0 ? "e.g. Reuse" : "e.g. Swap"} onChange={(e) => setWay(d.id, o.id, e.target.value)}
                               className={`${fieldCls} !h-9 pointer-coarse:!h-11 !w-44 font-semibold`} />
                             <span className="max-sm:order-last max-sm:basis-full sm:flex-1 text-caption text-[var(--color-text-muted)] tabular-nums">{mine.length} step{mine.length === 1 ? "" : "s"}{hrs || clock || people ? ` · ${crewAndHours({ crew: people, clock, man: hrs })}` : ""}</span>
-                            {editable && (d.options?.length ?? 0) > 2 && <button type="button" onClick={() => { setRemoved({ words: `the way "${o.word || `Way ${oi + 1}`}"`, steps: so.steps }); setWay(d.id, o.id, null); }} aria-label={`Remove the way ${o.word || oi + 1}`}
+                            {editable && (d.options?.length ?? 0) > 2 && <button type="button" onClick={() => setWay(d.id, o.id, null, `the way "${o.word || `Way ${oi + 1}`}"${mine.length ? ` and its ${mine.length} step${mine.length === 1 ? "" : "s"}` : ""}`)} aria-label={`Remove the way ${o.word || oi + 1}`}
                               className="max-sm:ml-auto w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)]"><X aria-hidden className="w-4 h-4" /></button>}
                           </div>
                           {mine.length > 0 && <ol className="divide-y divide-[var(--color-border)] rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">{mine.map(stepRow)}</ol>}
@@ -634,49 +966,58 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
               );
             })}
 
-            {/* The add bar: one step at a time, fast. */}
+            {!editable && !so.steps.length && <p className="text-body text-[var(--color-text-muted)]">No steps written.</p>}
+          </section>
+        </div>
+
+            {wide && noteBand}
+            {/* The add bar: one step at a time, fast. Always in view: it
+                stands under the steps on a wide screen (one line until it's
+                used), and opens in a sheet from the bottom bar on a narrow one. */}
             {editable && (
-              <form id="so-add" aria-label="Add a step" className="rounded-xl border-2 border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 sm:p-4 grid gap-3 scroll-mb-6 shadow-[var(--shadow-control)]"
-                onSubmit={(e) => { e.preventDefault(); add(); }}>
-                <div role="radiogroup" aria-label="What to add" className="inline-flex justify-self-start rounded-lg border border-[var(--color-border-strong)] p-0.5">
-                  {([["step", "A step"], ["decision", "A decision"]] as const).map(([m, w]) => (
-                    <button key={m} type="button" role="radio" aria-checked={qMode === m} onClick={() => { setQMode(m); if (m === "decision") setQPath(null); taskIn.current?.focus(); }}
-                      className={`h-9 pointer-coarse:h-11 px-3 rounded-md text-body font-medium inline-flex items-center gap-1.5 ${qMode === m ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>
-                      {m === "decision" && <GitFork aria-hidden className="w-4 h-4" />}{w}
-                    </button>
-                  ))}
-                </div>
+              <AddPlace wide={wide} open={addOpen} onClose={() => setAddOpen(false)} title={qMode === "decision" ? "Add a decision" : "Add a step"}>
+              <form id="so-add" aria-label="Add a step" className="grid grid-cols-[minmax(0,1fr)] gap-3"
+                onFocus={() => setBarOpen(true)} onSubmit={(e) => { e.preventDefault(); add(); }}>
+                {full && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <Segmented label="What to add" value={qMode} options={[{ value: "step", label: "A step" }, { value: "decision", label: "A decision", title: "A fork in the job: a question, and the steps for each way it can go" }]}
+                  onChange={(m) => { setQMode(m); if (m === "decision") setQPath(null); focusTask(); }} />
                 {qMode === "step" && pathDecision && pathWay ? (
-                  <div className="flex items-center gap-2 rounded-lg border-l-2 border-[var(--state-held)] bg-[color-mix(in_srgb,var(--state-held)_6%,var(--color-surface))] px-3 py-2">
+                  <div className="basis-full min-w-0 flex items-center gap-2 rounded-lg border-l-2 border-[var(--state-held)] bg-[color-mix(in_srgb,var(--state-held)_6%,var(--color-surface))] px-3 py-2">
                     <CornerDownRight aria-hidden className="w-4 h-4 shrink-0 text-[var(--state-held-text)]" />
-                    <span className="flex-1 min-w-0 text-body text-[var(--color-text)]">Adding steps <b className="font-semibold">if {pathWay.word || "this way"}</b><span className="text-[var(--color-text-muted)]"> · {pathDecision.task}</span></span>
+                    <span className="flex-1 min-w-0 break-words text-body text-[var(--color-text)]">Adding steps <b className="font-semibold">if {pathWay.word || "this way"}</b><span className="text-[var(--color-text-muted)]"> · {pathDecision.task}</span></span>
                     <button type="button" onClick={() => setQPath(null)} className="shrink-0 min-h-10 pointer-coarse:min-h-11 px-2 text-body font-medium text-[var(--color-accent-text)] hover:underline">Done with this way</button>
                   </div>
                 ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-body font-medium text-[var(--color-text)] mr-1">{qMode === "decision" ? "Decide in" : so.steps.length ? "Next step" : "First step"}</span>
-                  <div role="radiogroup" aria-label="Phase" className="inline-flex rounded-lg border border-[var(--color-border-strong)] p-0.5">
-                    {PHASES.map((p) => (
-                      <button key={p.id} type="button" role="radio" aria-checked={qPhase === p.id} onClick={() => setQPhase(p.id)} title={p.word}
-                        className={`h-9 pointer-coarse:h-11 px-3 rounded-md text-body font-semibold tracking-[0.04em] ${qPhase === p.id ? "bg-[var(--color-text)] text-[var(--color-surface)]" : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>{p.code}</button>
-                    ))}
-                  </div>
+                  <Segmented label="Phase" value={qPhase} options={PHASES.map((p) => ({ value: p.id, label: p.code, title: p.word }))} onChange={setQPhase} />
                   <span className="text-caption text-[var(--color-text-muted)]">{PHASES.find((p) => p.id === qPhase)?.word}</span>
                 </div>
                 )}
-                <div>
-                  <label htmlFor="so-new" className="sr-only">{qMode === "decision" ? "What has to be decided" : "What's done"}</label>
-                  <input id="so-new" ref={taskIn} value={qTask} onChange={(e) => setQTask(e.target.value)} autoComplete="off"
-                    placeholder={qMode === "decision" ? "What has to be decided, e.g. Reuse the old bundle or swap in a spare?" : 'What\'s done, e.g. Install (1) 4"300 slip blind'} className={`${fieldCls} !h-12 text-reading`} />
-                  {qMode === "step" && suggestions.length > 0 && (
+                {/* The wide bar folds back to one line (nothing typed is lost). */}
+                {wide && <button type="button" onClick={() => setBarOpen(false)} aria-label="Fold the add bar" title="Fold the add bar"
+                  className="ml-auto w-9 h-9 pointer-coarse:w-11 pointer-coarse:h-11 inline-flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]"><ChevronDown aria-hidden className="w-4 h-4" /></button>}
+                </div>
+                )}
+                <div className={full ? "" : "flex items-center gap-3"}>
+                  <label htmlFor="so-new" className={full ? labelCls : "shrink-0 inline-flex items-center gap-1.5 text-body font-medium text-[var(--color-text)]"}>
+                    {full ? (qMode === "decision" ? "What has to be decided" : "What's done") : <><Plus aria-hidden className="w-4 h-4" />Add a step</>}
+                  </label>
+                  <input id="so-new" ref={taskIn} value={qTask} onChange={(e) => setQTask(e.target.value)} autoComplete="off" enterKeyHint="done"
+                    placeholder={qMode === "decision" ? "e.g. Reuse the old bundle or swap in a spare?" : full ? 'e.g. Install (1) 4"300 slip blind' : "Type what's done, then the crew and hours"} className={`${fieldCls} !h-12 text-reading ${full ? "" : "flex-1 min-w-0"}`} />
+                  {full && qMode === "step" && suggestions.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Steps to start from">
-                      {suggestions.map((sug) => (
-                        <button key={sug} type="button" className="ui-chip" onClick={() => { setQTask(sug); taskIn.current?.focus(); }}>{sug}</button>
+                      {/* (Standing under the steps it keeps to one short row; typing narrows it.) */}
+                      {suggestions.slice(0, wide ? 4 : 8).map((sug) => (
+                        <button key={sug} type="button" className="ui-chip max-w-full !shrink" onClick={() => pickSug(sug)}><span className="truncate">{sug}</span></button>
                       ))}
                     </div>
                   )}
+                  {/* In the sheet: what to type is one tap away, and the sheet is still here after. */}
+                  {!wide && <button type="button" onClick={() => setLookOpen(true)} className="mt-1 min-h-11 inline-flex items-center gap-1.5 text-left text-body font-medium text-[var(--color-accent-text)] hover:underline underline-offset-2"><BookOpen aria-hidden className="w-4 h-4 shrink-0" />Look up the drawing or the work order</button>}
                 </div>
-                {qMode === "decision" ? (
+                {!full ? null : qMode === "decision" ? (
                   <div className="grid gap-3">
                     <div>
                       <label htmlFor="so-why" className={labelCls}>Why it isn&apos;t settled yet <span className="font-normal text-[var(--color-text-muted)]">(optional)</span></label>
@@ -695,7 +1036,8 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                         <button type="button" onClick={() => setQWays((v) => [...v, ""])} className="min-h-10 pointer-coarse:min-h-11 px-1 text-body font-medium text-[var(--color-accent-text)] hover:underline">Add a way</button>
                       </div>
                     </div>
-                    <Button type="submit" variant="secondary" className="justify-self-start !h-11"><GitFork aria-hidden className="w-4 h-4" /> Add the decision</Button>
+                    {/* In the sheet the button stands in the sheet's footer, always in view (never a second one here). */}
+                    {wide && <Button type="submit" variant="secondary" className="justify-self-start !h-11"><GitFork aria-hidden className="w-4 h-4" /> Add the decision</Button>}
                   </div>
                 ) : (
                 <div className="grid gap-3 sm:grid-cols-[1fr_auto] items-end">
@@ -710,50 +1052,95 @@ export default function StepOutEditor({ orgId, projectId, pkg, group, drawings, 
                       <input id="so-hrs" type="number" inputMode="decimal" min={0} step={0.5} value={qHours} onChange={(e) => setQHours(e.target.value)} placeholder="–" className={`${fieldCls} !w-24 text-right tabular-nums`} />
                     </div>
                     <div className="pb-2.5 text-body text-[var(--color-text-muted)] tabular-nums min-w-[6.5rem]">= <b className="text-[var(--color-text)]">{hoursWord(qCrew.length * (Number(qHours) || 0))}</b> man-hrs</div>
-                    <Button type="submit" variant="secondary" className="!h-11 max-sm:w-full"><Plus aria-hidden className="w-4 h-4" /> Add step</Button>
+                    {/* In the sheet the button stands in the sheet's footer, always in view. */}
+                    {wide && <Button type="submit" variant="secondary" className="!h-11"><Plus aria-hidden className="w-4 h-4" /> Add step</Button>}
                   </div>
                 </div>
                 )}
+                {/* What was just added, said back (in a sheet the list is behind it). */}
+                {full && added && <p role="status" className="text-body text-[var(--color-text-muted)] break-words"><Check aria-hidden className="inline w-4 h-4 -mt-0.5 mr-1 text-[var(--state-released-text)]" />Added {added}</p>}
               </form>
+              </AddPlace>
             )}
-            {!editable && !so.steps.length && <p className="text-body text-[var(--color-text-muted)]">No steps written.</p>}
-          </section>
         </div>
       </div>
+
+      {!wide && noteBand}
+      {/* A narrow screen: what changes the step-out, in reach at the bottom
+          and always in view. Undo, Redo, Add a step, Save. */}
+      {editable && !wide && (
+        <div className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 sm:px-6 py-2 flex items-center gap-1.5">
+          {tools}
+          <Button type="button" variant="secondary" className="flex-1 sm:flex-none min-w-0 !px-3" onClick={toBar}><Plus aria-hidden className="w-4 h-4 max-[359px]:hidden" /> Add a step</Button>
+          <span className="sm:ml-auto">{saveBtn}</span>
+        </div>
+      )}
 
       {/* Leaving with changes not saved: ask. */}
       {leaving && (
         <Modal onClose={() => setLeaving(null)} size="sm" labelledBy="so-leave" zIndex={460}>
           <div className="p-5 grid gap-3">
             <h3 id="so-leave" className="text-section font-semibold text-[var(--color-text)]">Save the step-out?</h3>
-            <p className="text-body text-[var(--color-text-muted)]">Your changes to the steps aren&apos;t saved yet.{leaving.to ? ` Next is ${leaving.to}.` : ""}</p>
+            <p className="text-body text-[var(--color-text-muted)]">{dirty ? "Your changes to the step-out aren't saved yet." : "The step you typed isn't added yet. Saving adds it."}{leaving.to ? ` Next is ${leaving.to}.` : ""}</p>
             <div className="flex flex-wrap justify-end gap-2">
               <Button variant="ghost" onClick={() => setLeaving(null)}>Keep editing</Button>
-              <Button variant="secondary" onClick={() => { const l = leaving; setLeaving(null); l.then(); }}>{leaving.to ? "Go on without saving" : "Close without saving"}</Button>
+              <Button variant="secondary" onClick={() => { const l = leaving; setLeaving(null); dropDraft(); l.then(); }}>{leaving.to ? "Go on without saving" : "Close without saving"}</Button>
               <Button loading={saving} onClick={() => { const l = leaving; void save().then((ok) => { if (ok) { setLeaving(null); l.then(); } }); }}>{leaving.to ? "Save and go on" : "Save and close"}</Button>
             </div>
           </div>
         </Modal>
       )}
+      {/* Saved by someone else while it was open here: theirs isn't replaced without asking. */}
+      {clash && (
+        <Modal onClose={() => setClash(null)} size="sm" labelledBy="so-clash" zIndex={470}>
+          <div className="p-5 grid gap-3">
+            <h3 id="so-clash" className="text-section font-semibold text-[var(--color-text)]">Someone else saved this step-out</h3>
+            <p className="text-body text-[var(--color-text-muted)] break-words">{clash.by || "Someone"} saved it {when(clash.at)}, after you opened it. Saving yours replaces theirs. Read theirs first if you like: your typing stays here.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="ghost" onClick={() => setClash(null)}>Keep editing</Button>
+              <Button variant="secondary" onClick={() => void lookTheirs(clash)}><Eye aria-hidden className="w-4 h-4" /> Read theirs</Button>
+              <Button variant="danger" loading={saving} onClick={() => void save(true)}>Save mine over theirs</Button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {preview && <PackagePdfView shown={preview} onClose={() => setPreview(null)} />}
+      {/* Look up on a narrow screen: over the step-out (and over the add
+          sheet), which stay as they were underneath. */}
+      {lookOpen && !wide && (
+        <LookUpSheet subtitle="What the job is, and what the app has on it." onClose={() => setLookOpen(false)}>{lookUpEl(false)}</LookUpSheet>
+      )}
       {/* The crafts' names, changed in a sheet (out here, never inside the add-step form). */}
       {namesOpen && naming && <CrewNames naming={naming} typed={typedCrafts} projectName={meta.project} onClose={() => setNamesOpen(false)} />}
     </Modal>
   );
 }
 
+/** Where the add bar is: standing under the steps on a wide screen, in a
+ *  sheet (opened from the bottom bar) on a narrow one. What's typed in it
+ *  lives in the editor, so closing the sheet loses nothing. */
+function AddPlace({ wide, open, onClose, title, children }: { wide: boolean; open: boolean; onClose: () => void; title: string; children: React.ReactNode }) {
+  if (wide) return <div className="shrink-0 max-h-[70%] overflow-y-auto custom-scrollbar border-t border-[var(--color-border-strong)] bg-[var(--color-surface)] px-6 py-3">{children}</div>;
+  return (
+    <FormSheet open={open} onClose={onClose} title={title} subtitle="It goes at the end of its phase. Move it after, from its menu." icon={Plus}
+      action={<Button type="submit" form="so-add" variant="primary"><Plus aria-hidden className="w-4 h-4" /> {title}</Button>}>
+      {children}
+    </FormSheet>
+  );
+}
+
 /** The lifting the job needs: None, or any of a crane, a carry deck and a
  *  forklift together (each a toggle); a crane's and a carry deck's size
  *  when picked. */
-function Lifting({ so, disabled, change }: { so: StepOut; disabled?: boolean; change: (fn: (s: StepOut) => StepOut) => void }) {
+function Lifting({ so, disabled, change }: { so: StepOut; disabled?: boolean; change: (fn: (s: StepOut) => StepOut, how?: ChangeHow) => void }) {
   const lifts = liftingWords(so);
   const none = lifts !== null && lifts.length === 0;
   const kinds = [["crane", "Crane"], ["carryDeck", "Carry deck"], ["forklift", "Forklift"]] as const;
-  const btn = (on: boolean, amber: boolean) => `h-9 pointer-coarse:h-11 px-3 rounded-md text-body font-medium disabled:opacity-50 ${on ? (amber ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-text)] text-[var(--color-surface)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`;
+  const btn = (on: boolean, amber: boolean) => `h-9 pointer-coarse:h-11 px-3 rounded-md text-body font-medium disabled:opacity-50 ${on ? (amber ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-surface)] text-[var(--color-text)] shadow-[var(--shadow-control)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`;
   return (
     <div className="grid gap-2 content-start">
       <div id="so-lift" className={labelCls}>Lifting <span className="font-normal text-[var(--color-text-muted)]">· pick any</span></div>
-      <div role="group" aria-labelledby="so-lift" className="inline-flex flex-wrap justify-self-start rounded-lg border border-[var(--color-border-strong)] p-0.5">
+      <div role="group" aria-labelledby="so-lift" className="inline-flex flex-wrap justify-self-start rounded-xl p-1 bg-[color-mix(in_srgb,var(--color-text)_7%,transparent)]">
         <button type="button" aria-pressed={none} disabled={disabled} onClick={() => change((s) => ({ ...s, crane: false, carryDeck: false, forklift: false }))} className={btn(none, false)}>None</button>
         {kinds.map(([k, w]) => (
           <button key={k} type="button" aria-pressed={!!so[k]} disabled={disabled}
@@ -769,7 +1156,7 @@ function Lifting({ so, disabled, change }: { so: StepOut; disabled?: boolean; ch
       {([["crane", "craneSize", "Crane", "40 ton"], ["carryDeck", "carryDeckSize", "Carry deck", "15 ton"]] as const).filter(([k]) => so[k]).map(([k, sizeKey, w, eg]) => (
         <label key={k} className="flex items-center gap-2">
           <span className="w-20 shrink-0 text-body text-[var(--color-text-muted)]">{w}</span>
-          <input aria-label={`${w} size`} disabled={disabled} value={so[sizeKey] ?? ""} placeholder={`Size, e.g. ${eg}`} onChange={(e) => { const v = e.target.value; change((s) => ({ ...s, [sizeKey]: v })); }} className={fieldCls} />
+          <input aria-label={`${w} size`} disabled={disabled} value={so[sizeKey] ?? ""} placeholder={`Size, e.g. ${eg}`} onChange={(e) => { const v = e.target.value; change((s) => ({ ...s, [sizeKey]: v }), { key: `fact:${sizeKey}` }); }} className={fieldCls} />
         </label>
       ))}
     </div>
@@ -782,10 +1169,10 @@ function YesNo({ id, label, quiet, value, disabled, onChange }: { id: string; la
     <div>
       {/* `quiet`: the label is for screen readers (the field above names it). */}
       <div id={id} className={quiet ? "sr-only" : labelCls}>{label}</div>
-      <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-lg border border-[var(--color-border-strong)] p-0.5">
+      <div role="radiogroup" aria-labelledby={id} className="inline-flex rounded-xl p-1 bg-[color-mix(in_srgb,var(--color-text)_7%,transparent)]">
         {([[false, "No"], [true, "Yes"]] as const).map(([v, w]) => (
           <button key={w} type="button" role="radio" aria-checked={value === v} disabled={disabled} onClick={() => onChange(v)}
-            className={`h-9 pointer-coarse:h-11 min-w-[3.5rem] px-3 rounded-md text-body font-medium disabled:opacity-50 disabled:cursor-not-allowed ${value === v ? (v ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-text)] text-[var(--color-surface)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>{w}</button>
+            className={`h-9 pointer-coarse:h-11 min-w-[3.5rem] px-3 rounded-md text-body font-medium disabled:opacity-50 disabled:cursor-not-allowed ${value === v ? (v ? "bg-[var(--state-held)] text-white" : "bg-[var(--color-surface)] text-[var(--color-text)] shadow-[var(--shadow-control)]") : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"}`}>{w}</button>
         ))}
       </div>
     </div>
@@ -835,7 +1222,7 @@ function CrewPicker({ crew, crafts, onNames, onChange }: { crew: string[]; craft
         // Not a form: this picker sits inside the add-step form, and a form
         // inside a form sends the whole page away (lesson 112).
         : <span className="inline-flex items-center gap-1.5">
-            <input aria-label="Another craft" value={other} onChange={(e) => setOther(e.target.value)} placeholder="Other craft" enterKeyHint="done" className={`${fieldCls} !w-32`}
+            <input data-own-undo aria-label="Another craft" value={other} onChange={(e) => setOther(e.target.value)} placeholder="Other craft" enterKeyHint="done" className={`${fieldCls} !w-32`}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); addOther(); } }} />
             <Button type="button" variant="secondary" size="sm" onClick={addOther}>Add craft</Button>
           </span>}

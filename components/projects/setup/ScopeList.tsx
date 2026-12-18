@@ -49,6 +49,8 @@ import ListChanges, { ListChangesPreview } from "@/components/projects/packages/
 import { groupsWithPackages, packageChanges, syncPackages } from "@/lib/packageSync";
 import WoRegister from "@/components/projects/setup/WoRegister";
 import { goToPlanPart, scrollToEl, showPlanPart } from "@/lib/planView";
+import { backStepDepth, stepBackOneLayer, useBackStep } from "@/hooks/useBackStep";
+import { clearPackageReturn, packageHref, packageLabel, rememberPackage } from "@/lib/packageReturn";
 import { showScopeState, writeScopePick } from "@/lib/scopeTally";
 import MoreMenu from "@/components/ui/MoreMenu";
 import FormSheet from "@/components/ui/FormSheet";
@@ -137,15 +139,42 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const [liveWalk, setLiveWalk] = useState<PackageWalk>({ items: [], said: "" });
   const [walk, setWalk] = useState<PackageWalk | null>(null);
   const [soFirst, setSoFirst] = useState(false);
-  const openPackage = (key: string, opts?: { stepOut?: boolean }) => {
-    setWalk((w) => w ?? liveWalk);
+  // The open package's step-out is open (the builder says): the address
+  // carries it, so a reload or the way back lands in the step-out again.
+  const [soOpen, setSoOpen] = useState(false);
+  // Opened from its row in the list (closing goes back to that row), or from
+  // somewhere else: the packages bar, a notice, the change list (the page
+  // stays where it was).
+  const fromRow = useRef(false);
+  const openPackage = (key: string, opts?: { stepOut?: boolean; walk?: PackageWalk; row?: boolean }) => {
+    // (Previous and Next keep how the run began.)
+    if (!building) fromRow.current = !!opts?.row;
+    setWalk((w) => opts?.walk ?? w ?? liveWalk);
     setSoFirst(!!opts?.stepOut);
     setBuilding(key);
   };
   // A scan to review, from its notice or the project's "to review" card:
   // the package opens with the scan in the viewer.
   const [reviewing, setReviewing] = useState<string | null>(null);
-  const closePackage = () => { setBuilding(null); setWalk(null); setSoFirst(false); setReviewing(null); };
+  // Opened from the Materials tab ("In its package"): its bill of materials open.
+  const [bomAsk, setBomAsk] = useState(false);
+  /** Nothing open any more: the walk and what was asked of the package go with it. */
+  const dropPackage = () => {
+    setBuilding(null); setWalk(null); setSoFirst(false); setSoOpen(false); setReviewing(null); setBomAsk(false);
+  };
+  const closePackage = () => {
+    const was = building;
+    dropPackage();
+    // Back on the list at the row it was opened from, lit for a moment
+    // (closing used to land wherever the list happened to be). Opened from
+    // anywhere else, the page doesn't jump away from what was just used.
+    if (was) requestAnimationFrame(() => {
+      const el = document.getElementById(`wo-${was}`);
+      if (!el) return;
+      if (fromRow.current) scrollToEl(el, "nearest");
+      el.animate?.([{ backgroundColor: "var(--color-accent-soft)" }, { backgroundColor: "transparent" }], { duration: 2200, easing: "ease-out" });
+    });
+  };
   // The site codebook: each work order's unit and equipment type.
   const [book, setBook] = useState<Codebook | null>(() => lastLoaded<Codebook>(codebookKey(orgId)) ?? null);
   const [kitOpen, setKitOpen] = useState(false);
@@ -154,6 +183,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const openKit = (focus?: "bom") => { setKitFocus(focus); setKitOpen(true); };
   const [drafting, setDrafting] = useState(false);
   const [pkgNote, setPkgNote] = useState<string | null>(null);
+  const [scopeFailed, setScopeFailed] = useState(false);
   const [workspace, setWorkspace] = useState("");
   const { logoUrl } = useOrgBranding();
 
@@ -163,7 +193,9 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
     loadPackages(orgId, projectId).then(setPkgs, () => setPkgs((p) => p ?? { packages: {} }));
   }, [orgId, projectId]);
   const load = useCallback(() => {
-    const s = loadScope(projectId).then(setScope, () => setScope(null));
+    // A read that fails is not "no list": the last good copy stays, and it is
+    // said with a way to try again (a package asked for by a link is kept).
+    const s = loadScope(projectId).then((v) => { setScope(v); setScopeFailed(false); }, () => { setScope((was) => was ?? null); setScopeFailed(true); });
     const f = scheduleFacts(projectId).then(setFacts, () => setFacts(null));
     // Both of this visit's reads are in (or failed): see `fresh` above.
     void Promise.all([s, f]).then(() => setFresh(true));
@@ -215,28 +247,127 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
   const search = useSearchParams();
   const askedPkg = search?.get("package") ?? null;
   const askedReview = search?.get("review") ?? null;
+  /** The address rewritten in place. Quietly by default: the router's own
+   *  state is kept and it isn't told, so nothing re-renders. `tell` lets the
+   *  router see it: used to take an ask (package, review, bom) off, so the
+   *  router forgets it and the same link opens it again the next time. The
+   *  entry's Back-step mark is kept either way. */
+  const writeAddress = (fn: (u: URL) => void, tell = false) => {
+    try {
+      const u = new URL(window.location.href);
+      fn(u);
+      if (u.href === window.location.href) return;
+      const depth = backStepDepth();
+      window.history.replaceState(tell ? (depth ? { backStep: depth } : null) : window.history.state, "", u.href);
+    } catch { /* a convenience */ }
+  };
+  /** What a link asked for comes off the address, and the router is told. */
+  const forgetAsk = () => writeAddress((u) => { for (const k of ["package", "stepout", "review", "bom"]) u.searchParams.delete(k); }, true);
+  const buildingNow = useRef(building);
+  useEffect(() => { buildingNow.current = building; });
+  // A package named in the address opens: a link, a reload with one open, or
+  // Back from a page a link in the package led to. The ask stays in the
+  // address until the package is on screen (a reload while it loads still
+  // opens it); it comes off below, as the Back step goes in over it.
   useEffect(() => {
-    if (askedPkg) setBuilding((b) => (b === askedPkg ? b : askedPkg));
+    if (!askedPkg && !askedReview) return;
     if (askedReview) setReviewing(askedReview);
+    if (!askedPkg || askedPkg === buildingNow.current) return;
+    fromRow.current = false;
+    const asked = new URLSearchParams(window.location.search);
+    if (asked.has("bom")) setBomAsk(true);
+    // Left with its step-out open (a reload, or the way back): open on it.
+    if (asked.has("stepout")) setSoFirst(true);
+    setBuilding(askedPkg);
   }, [askedPkg, askedReview]);
+  // Bumped whenever the address should be read again (see the effect below).
+  const [pops, setPops] = useState(0);
   /** The scan named in the address is open (or isn't waiting): off the address. */
   const reviewShown = useCallback(() => {
     setReviewing(null);
     try {
+      if (!new URLSearchParams(window.location.search).has("review")) return;
+      // The router is told (the same notice opens it again later). The open
+      // package goes back on the address right after (the effect below).
       const u = new URL(window.location.href);
-      if (u.searchParams.has("review")) { u.searchParams.delete("review"); window.history.replaceState(window.history.state, "", u.href); }
+      for (const k of ["package", "stepout", "review", "bom"]) u.searchParams.delete(k);
+      const depth = backStepDepth();
+      window.history.replaceState(depth ? { backStep: depth } : null, "", u.href);
+      setPops((n) => n + 1);
     } catch { /* a convenience */ }
   }, []);
-  // The open package stays in the address: a phone that reloads comes back to it.
-  const urlRead = useRef(false);
+  // The phone's Back with a package open steps out one layer (a viewer, a
+  // sheet, then the package, each with its own ask) instead of leaving the
+  // project. Held only while the package is really on screen: while it is
+  // still loading, or isn't there at all, Back leaves as it should.
+  const builderOn = !!building && !!kit && !!pkgs && !!scope;
+  // The package is on screen. The entry a link came in on is cleaned before
+  // the Back step goes in over it (closing steps back onto this entry: it
+  // must not name the package still, or the package opens again by itself).
+  // An entry that is already a step (a reload with the package open) is the
+  // step itself: it keeps the package, and the hook takes it over.
+  // (Before useBackStep: this runs first, then the step goes in.)
   useEffect(() => {
-    if (!urlRead.current) { urlRead.current = true; return; }
-    try {
-      const u = new URL(window.location.href);
-      if (building) u.searchParams.set("package", building); else u.searchParams.delete("package");
-      if (u.href !== window.location.href) window.history.replaceState(window.history.state, "", u.href);
-    } catch { /* a convenience */ }
-  }, [building]);
+    if (builderOn && !backStepDepth()) forgetAsk();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only as the package comes on screen
+  }, [builderOn]);
+  useBackStep(builderOn, stepBackOneLayer);
+  // The open package stays in the address: a phone that reloads comes back
+  // to it. Written again after any Back (one that only closed a sheet over
+  // the package put the step back in on the bare address under it), after
+  // the router has caught up with an ask taken off, and as the page is put
+  // away (a phone that drops the tab while he is in another app).
+  useEffect(() => {
+    const again = () => setPops((n) => n + 1);
+    const away = () => { if (document.visibilityState === "hidden") again(); };
+    window.addEventListener("popstate", again);
+    document.addEventListener("visibilitychange", away);
+    return () => { window.removeEventListener("popstate", again); document.removeEventListener("visibilitychange", away); };
+  }, []);
+  const lastBuilt = useRef<string | null>(null);
+  useEffect(() => {
+    const was = lastBuilt.current;
+    lastBuilt.current = building;
+    // Open: on the address once it is on screen (until then a link's ask stays as it came).
+    // (Only on the package's own step in the history, the one the Back step
+    // holds. Back has just taken that step off when the entry has no mark:
+    // written there, the page's own entry would carry the package, and the
+    // step back home would open it again.)
+    // (Its step-out with it, while that is open: the same reload, or the way
+    // back from a page a link led to, lands in the step-out again.)
+    if (building) {
+      if (builderOn && backStepDepth() > 0) writeAddress((u) => { u.searchParams.set("package", building); if (soOpen) u.searchParams.set("stepout", "1"); else u.searchParams.delete("stepout"); });
+      return;
+    }
+    // Just closed: off the address. The router is told when it still holds the ask.
+    if (was) writeAddress((u) => { u.searchParams.delete("package"); u.searchParams.delete("stepout"); }, !!askedPkg);
+  }, [building, builderOn, soOpen, pops, askedPkg, askedReview]);
+  // The way back ("Back to WO 1001", lib/packageReturn). With a package on
+  // screen there is nothing to go back to: an older one is cleared. Leaving
+  // this page with one still open (a jump from the command bar, say) keeps
+  // the way back to it, on its step-out when that was open.
+  useEffect(() => { if (builderOn) clearPackageReturn(); }, [builderOn, building]);
+  const openNow = useRef<{ href: string; label: string } | null>(null);
+  useEffect(() => {
+    openNow.current = builderOn && building ? { href: packageHref(projectId, building, soOpen), label: packageLabel(pkgs?.packages[building]) } : null;
+  });
+  useEffect(() => () => { if (openNow.current) rememberPackage(openNow.current); }, []);
+
+  // A link to a package that is gone (its work orders off the list, nothing
+  // built for them, or no list at all): said, instead of an address that
+  // opens nothing. The walk and the scan it asked for go with it.
+  useEffect(() => {
+    // (A list that didn't load says so by itself: the package is not called gone.)
+    if (!building || !fresh || scope === undefined || scopeFailed) return;
+    if (scope) {
+      if (!pkgs) return;
+      if (pkgs.packages[building] || scope.items.some((x) => x.wo === building) || groupsWithPackages(scope.items, pkgs.packages).has(building)) return;
+    }
+    setPkgNote("That package isn't in this project any more: its work orders are off the list.");
+    dropPackage();
+    forgetAsk();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dropPackage and forgetAsk only set state and the address
+  }, [building, fresh, scope, pkgs, scopeFailed]);
 
   const vs = useMemo(() => (scope ? scheduleMatch(scope.items, facts) : null), [scope, facts]);
 
@@ -692,12 +823,14 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
         </ol>
         {!life && <p className="px-1 text-caption text-[var(--color-text-muted)]">{nextIdx < 0 ? "Planning is done. " : ""}Then the work (a shift report every shift, on the Shift tab), then close-out.</p>}
         {pkgNote && <p role="status" className="px-1 text-body text-[var(--color-text)]">{pkgNote}</p>}
+        {scopeFailed && <ErrorNote title="The work order list didn't load." onRetry={load} />}
         {error && <ErrorNote title={error} />}
       </section>
       </>}
       {/* The path's note and errors, said in the list too (they come from its buttons). */}
-      {(part === "list" || part === "none") && (pkgNote || error) && <div className="grid gap-2">
+      {(part === "list" || part === "none") && (pkgNote || error || scopeFailed) && <div className="grid gap-2">
         {pkgNote && <p role="status" className="px-1 text-body text-[var(--color-text)]">{pkgNote}</p>}
+        {scopeFailed && <ErrorNote title="The work order list didn't load." onRetry={load} />}
         {error && <ErrorNote title={error} />}
       </div>}
 
@@ -724,7 +857,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           path's Packages step leads (set up the kit, build them). */}
       {n > 0 && scope && kit && pkgs && Object.keys(pkgs.packages).length > 0 && !sc.skipped?.includes("pkg") && (
         <PackagesBar orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} uid={uid} actorEmail={actorEmail} canManage={canManage}
-          items={sc.items} kit={kit} all={pkgs} onOpenKit={() => setKitOpen(true)} />
+          items={sc.items} kit={kit} all={pkgs} onOpenKit={() => setKitOpen(true)} onOpen={(k) => openPackage(k)} />
       )}
 
       {n > 0 && scope && <section id="scope-list" className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] overflow-hidden" aria-labelledby="scope-title">
@@ -802,7 +935,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
           title={`The list changed ${listChanges.length} package${listChanges.length === 1 ? "" : "s"}`}
           subtitle="Since the work order list last came in. Open each to see what to add or take out.">
           <ListChanges bare orgId={orgId} projectId={projectId} changes={listChanges} canManage={canManage} tz={tz}
-            onOpen={(key) => { setSheet(null); setWalk({ items: listChanges.filter((c) => c.group).map((c) => ({ key: c.key, label: c.pkg.wos.length ? `WO ${c.pkg.wos.join(", ")}` : c.pkg.equipment })), said: "changed by the list" }); setSoFirst(false); setBuilding(key); }}
+            onOpen={(key) => { setSheet(null); openPackage(key, { walk: { items: listChanges.filter((c) => c.group).map((c) => ({ key: c.key, label: c.pkg.wos.length ? `WO ${c.pkg.wos.join(", ")}` : c.pkg.equipment })), said: "changed by the list" } }); }}
             onChanged={(next) => setPkgs(next)} />
         </FormSheet>
         <FormSheet open={sheet === "coming" && scope.coming.length > 0} onClose={() => setSheet(null)} icon={ClipboardList} title="Scope still coming"
@@ -815,7 +948,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
         {/* Every work order on its own row, with all the list says about it. */}
         <WoRegister projectId={projectId} items={scope.items} canManage={canManage} attaching={attaching} noPkg={!!sc.skipped?.includes("pkg")}
           onSched={vs ? onSched : null} byWo={facts?.byWo} since={since} packages={pkgs?.packages} listChanges={listChanges} book={book}
-          onBuild={openPackage} onWalk={setLiveWalk} onAttach={(wo) => pickPackage(wo)} onApprove={(wo) => void approve(wo)}
+          onBuild={(k, o) => openPackage(k, { ...o, row: true })} onWalk={setLiveWalk} onAttach={(wo) => pickPackage(wo)} onApprove={(wo) => void approve(wo)}
           onRemove={(x) => void remove(x)} onSave={(x, v) => saveEdit(x, v)} />
         {/* Taken off the scope, with why: each can be put back. Quiet: the
             number struck through, the why in quotes, who as an avatar. */}
@@ -878,12 +1011,19 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
       </>}
 
       {building && kit && pkgs && scope && (() => {
-        const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building) : null);
+        const own = pkgs.packages[building];
+        // Its work orders left the list (a re-import, a removal) but the
+        // package is still here: it opens from what the package itself says,
+        // so a printed one can still take its scans and be filed.
+        const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building)
+          : own ? (own.wos.length ? own.wos : [building]).map((wo): ScopeWO => ({ wo, what: own.description ?? "", equipment: "", tag: own.equipment, equipmentName: "", category: "Other", notes: "", conditional: false, drafted: true, approved: own.status !== "draft" }))
+          : null);
         return g ? (
           <PackageBuilder key={building} orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
             uid={uid} phases={phases} group={g} pkgKey={building} listChange={listChanges.find((c) => c.key === building) ?? null} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit} onKit={setKit}
-            nav={navIn(walk ?? liveWalk, building, openPackage)} openStepOut={soFirst}
-            reviewId={reviewing} onReviewShown={reviewShown}
+            nav={navIn(walk ?? liveWalk, building, openPackage)} openStepOut={soFirst} onStepOut={setSoOpen}
+            scopeItems={scope.items} byWo={facts?.byWo}
+            reviewId={reviewing} onReviewShown={reviewShown} openBom={bomAsk} onBomShown={() => setBomAsk(false)}
             onMarkScope={(what) => markScope(g.map((x) => x.wo), what)} />
         ) : null;
       })()}
