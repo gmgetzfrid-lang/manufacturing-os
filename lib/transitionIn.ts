@@ -24,6 +24,7 @@ import { onePerPiece } from "@/lib/equipmentIdentity";
 import { generateTicketNumber } from "@/lib/ticketNumber";
 import { resolveTicketRecipients } from "@/lib/ticketRouting";
 import { emit } from "@/lib/notify/dispatch";
+import { refusedByDatabase } from "@/lib/libraryAddRule";
 
 /** Global variant of the entity-tag pattern (lib/notes.ts keeps the
  *  single-match one): FE-201, P-101A, PSV-1002 … The trailing lookahead
@@ -217,8 +218,11 @@ export async function adoptDocument(input: AdoptInput): Promise<{ ok: boolean; e
     updated_at: nowIso,
   };
   if (input.newNumber) patch.document_number = input.newNumber;
-  const { error } = await supabase.from("documents").update(patch).eq("id", input.docId);
-  if (error) return { ok: false, error: error.message };
+  // Moving a document into a library is Admin's and Document Control's (the
+  // database keeps it so). A move it didn't keep is said, not passed over.
+  const { data: moved, error } = await supabase.from("documents").update(patch).eq("id", input.docId).select("id");
+  if (error && !refusedByDatabase(error)) return { ok: false, error: error.message };
+  if (error || !moved?.length) return { ok: false, error: "Adopting a document into a library needs Admin or Document Control." };
 
   // Keep the project tracking the document after it leaves the intake folder.
   await supabase.from("project_documents")

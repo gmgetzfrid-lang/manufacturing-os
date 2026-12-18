@@ -21,7 +21,7 @@ import type { PackageAsset } from "@/lib/equipmentFiles";
 import type { FindDoc } from "@/lib/findEverywhere";
 import { drawingsOnFile } from "@/lib/stepOutDrawings";
 
-export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMissing, onFile, ownFolder, inPkg, busy, error, note, onAdd, onFiles, onOpen, filing }: {
+export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMissing, onFile, withheld = 0, ownFolder, inPkg, busy, error, note, onAdd, onFiles, onOpen, filing }: {
   orgId: string;
   /** The package's equipment in the registry (undefined while it loads). */
   asset: PackageAsset | null | undefined;
@@ -34,6 +34,8 @@ export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMi
   onFile: FindDoc[] | null;
   /** Its own folder in Equipment Files (null: none kept for it). */
   ownFolder: string | null;
+  /** How many more are on file that this person isn't let read: said. */
+  withheld?: number;
   /** The documents already in the package. */
   inPkg: Set<string>;
   /** The builder's own busy words, error and note: what an add or a filing says. */
@@ -54,7 +56,7 @@ export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMi
   const show = () => { setTried(true); onOpen?.(); setOpen(true); };
 
   const loading = !failed && (asset === undefined || (!!asset && onFile === null));
-  const say = !failed && asset && onFile ? drawingsOnFile({ tag: asset.tag, docs: onFile, ownFolder, inPkg }) : null;
+  const say = !failed && asset && onFile ? drawingsOnFile({ tag: asset.tag, docs: onFile, ownFolder, inPkg, withheld }) : null;
   const missing = say?.missing ?? [];
   const addAll = async () => { setTried(true); setAdding(true); try { await onAdd(missing); } finally { setAdding(false); } };
   // The one add names what it puts in ("Add D-2001"): the words before it
@@ -87,7 +89,7 @@ export default function StepOutDrawings({ orgId, asset, failed, onRetry, assetMi
         {error && <ErrorNote title={error} />}
         {note && !busy && <p role="status" className="text-body text-[var(--color-text)]">{note}</p>}
         {filing}
-        <AddFromApp orgId={orgId} asset={asset} failed={failed} assetMissing={assetMissing} onFile={onFile} inPkg={inPkg} onAdd={onAdd} onDone={() => setOpen(false)} onFiles={onFiles} busy={busy} />
+        <AddFromApp orgId={orgId} asset={asset} failed={failed} assetMissing={assetMissing} onFile={onFile} withheld={withheld} inPkg={inPkg} onAdd={onAdd} onDone={() => setOpen(false)} onFiles={onFiles} busy={busy} />
       </FormSheet>
     </>
   );

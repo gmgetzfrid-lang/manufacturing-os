@@ -117,9 +117,15 @@ export async function removeTeamMember(teamId: string, uid: string): Promise<voi
   if (error) throw error;
 }
 
+/** Team ids the given user belongs to, or null when they couldn't be read
+ *  (for a rule that must not take "couldn't read" for "in no team"). */
+export async function readMyTeamIds(uid: string): Promise<string[] | null> {
+  const { data, error } = await supabase.from("team_members").select("team_id").eq("uid", uid);
+  if (error) return null;
+  return (data ?? []).map((r) => (r as { team_id: string }).team_id);
+}
+
 /** Team ids the given user belongs to — used to populate the ACL principal. */
 export async function getMyTeamIds(uid: string): Promise<string[]> {
-  const { data, error } = await supabase.from("team_members").select("team_id").eq("uid", uid);
-  if (error) return [];
-  return (data ?? []).map((r) => (r as { team_id: string }).team_id);
+  return (await readMyTeamIds(uid)) ?? [];
 }

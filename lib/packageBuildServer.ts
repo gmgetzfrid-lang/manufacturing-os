@@ -184,7 +184,7 @@ export function serverDeps(orgId: string, keptMaterials: unknown, more: { drawin
 // ── The copy, kept ─────────────────────────────────────────────────────
 
 /** Bump when the copy itself changes (a new look): every kept copy is built again. */
-const COPY_FORMAT = "view-3";   // 2: the step-out's unit is filled in; 3: its hours and man-hours are both shown
+const COPY_FORMAT = "view-4";   // 2: the step-out's unit is filled in; 3: its hours and man-hours are both shown; 4: its head count is shown
 
 /** Where a package's phone copy is kept (one per package, replaced when it changes). */
 export const viewCopyPath = (orgId: string, projectId: string, key: string) =>

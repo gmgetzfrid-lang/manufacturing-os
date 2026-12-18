@@ -30,8 +30,11 @@ interface OrgMember { uid: string; display_name: string | null; email: string | 
 const TEAM_COLORS = ["#4f46e5", "#2563eb", "#0d9488", "#059669", "#ea580c", "#dc2626", "#0891b2", "#7c3aed"];
 
 export default function AdminTeamsPage() {
-  const { activeRole, activeOrgId, uid } = useRole();
+  const { activeRole, activeOrgId, uid, hasAnyRole } = useRole();
   const isAdmin = activeRole === "Admin" || activeRole === "Manager";
+  // Giving a library to a department makes its supervisor the library's
+  // owner: Admin's and Document Control's to do (the database keeps it so).
+  const canGiveLibraries = hasAnyRole(["Admin", "DocCtrl"]);
 
   const [teams, setTeams] = useState<Team[]>([]);
   const [members, setMembers] = useState<OrgMember[]>([]);
@@ -283,8 +286,13 @@ export default function AdminTeamsPage() {
                     </select>
                   </FormRow>
                   {/* Two facts about the team: space between them, no rule. */}
-                  <FormRow label="Owns libraries" hint="Pick a library to give it to this department.">
-                    <div className="flex flex-wrap gap-1.5">
+                  <FormRow label="Owns libraries" hint={canGiveLibraries ? "Pick a library to give it to this department." : "Admin or Document Control picks which libraries a department owns."}>
+                    {!canGiveLibraries && (
+                      <p className="text-body text-[var(--color-text)]">
+                        {libraries.filter((l) => l.owner_team_id === selected.id).map((l) => l.name).join(", ") || <span className="text-[var(--color-text-muted)]">None yet.</span>}
+                      </p>
+                    )}
+                    {canGiveLibraries && <div className="flex flex-wrap gap-1.5">
                       {libraries.map((l) => {
                         const owned = l.owner_team_id === selected.id;
                         const otherTeam = !!l.owner_team_id && l.owner_team_id !== selected.id;
@@ -297,7 +305,7 @@ export default function AdminTeamsPage() {
                         );
                       })}
                       {libraries.length === 0 && <span className="text-body text-[var(--color-text-muted)]">No libraries yet.</span>}
-                    </div>
+                    </div>}
                   </FormRow>
                 </div>
 

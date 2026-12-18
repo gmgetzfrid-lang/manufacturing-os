@@ -18,8 +18,9 @@ import { field as fieldCls } from "@/components/admin/kit";
 import { useFind } from "@/components/find/useFind";
 import { assetWords, type PackageAsset } from "@/lib/equipmentFiles";
 import { docName, equipLabel, type FindDoc } from "@/lib/findEverywhere";
+import { heldBack } from "@/lib/stepOutDrawings";
 
-export default function AddFromApp({ orgId, asset, failed, assetMissing, onFile, inPkg, onAdd, onDone, onFiles, busy }: {
+export default function AddFromApp({ orgId, asset, failed, assetMissing, onFile, withheld = 0, inPkg, onAdd, onDone, onFiles, busy }: {
   orgId: string;
   /** The package's equipment in the registry (undefined while it loads). */
   asset: PackageAsset | null | undefined;
@@ -29,6 +30,8 @@ export default function AddFromApp({ orgId, asset, failed, assetMissing, onFile,
   assetMissing: string | null;
   /** What's on file for it (null while it loads). */
   onFile: FindDoc[] | null;
+  /** How many more are on file that this person isn't let read: said. */
+  withheld?: number;
   inPkg: Set<string>;
   onAdd: (docs: FindDoc[]) => Promise<void>;
   onDone: () => void;
@@ -91,7 +94,8 @@ export default function AddFromApp({ orgId, asset, failed, assetMissing, onFile,
         {failed && <p role="status" className="text-body text-[var(--color-text-muted)]">Couldn&apos;t read what&apos;s on file for this equipment. Search below{onFiles ? ", or add its drawings from this computer" : ""}.</p>}
         {!failed && asset === null && <p className="text-body text-[var(--color-text-muted)]">{assetMissing ? `${assetMissing} isn't in the equipment registry, so nothing is on file for it. Search below; an admin can add it to the registry.` : "This work is on a whole unit, not one piece of equipment. Search below."}</p>}
         {asset && onFile === null && <p role="status" className="text-body text-[var(--color-text-muted)] inline-flex items-center gap-1.5"><Loader2 aria-hidden className="w-4 h-4 animate-spin" />Looking for its drawings…</p>}
-        {!failed && asset && onFile && !onFile.length && <p className="text-body text-[var(--color-text-muted)]">Nothing is on file for {asset.tag} yet. {onFiles ? "Add its drawings below" : "Drop its drawings on the package"} and the app offers to file them to {asset.tag} for good.</p>}
+        {!failed && asset && onFile && withheld > 0 && <p role="status" className="text-body text-[var(--color-text-muted)]">{heldBack(withheld, asset.tag, onFile.length > 0)}</p>}
+        {!failed && asset && onFile && !onFile.length && !withheld && <p className="text-body text-[var(--color-text-muted)]">Nothing is on file for {asset.tag} yet. {onFiles ? "Add its drawings below" : "Drop its drawings on the package"} and the app offers to file them to {asset.tag} for good.</p>}
         {asset && onFile && onFile.length > 0 && (
           <ul className="max-h-64 overflow-y-auto custom-scrollbar">{onFile.map((d) => <Row key={d.id} d={d} sub={why(d)} />)}</ul>
         )}

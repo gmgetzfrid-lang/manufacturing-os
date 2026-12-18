@@ -14,6 +14,7 @@ import type { DocumentRecord, DocumentVersion, AssetTag } from "@/types/schema";
 import {
   type ActorContext,
   type Compensation,
+  assertMayMakeDocsIn,
   createNewDocWithFirstVersion,
   markSupersededAndLink,
   copyActiveHoldsToDoc,
@@ -105,6 +106,9 @@ async function mergeDocumentsInner(
   let targetDocumentId: string;
 
   if (target.kind === "create_new") {
+    // The merged document is a new document in that library: who may add
+    // there is asked before anything is uploaded or written.
+    await assertMayMakeDocsIn({ orgId, libraryId: target.libraryId, collectionId: null, uid: actorUserId });
     const r = await createNewDocWithFirstVersion({
       orgId,
       libraryId: target.libraryId,

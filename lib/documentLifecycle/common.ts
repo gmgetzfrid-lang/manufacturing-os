@@ -8,6 +8,8 @@
 import { supabase } from "@/lib/supabase";
 import { uploadToPath, makeLibraryStoragePath } from "@/lib/storage";
 import { logRevisionEvent, logHoldEvent } from "@/lib/audit";
+import { ADD_REFUSED, assertMayAdd, refusedByDatabase } from "@/lib/libraryAddRule";
+import { effectiveOwnerForDocument } from "@/lib/ownership";
 import type { AssetTag } from "@/types/schema";
 
 export interface ActorContext {
@@ -126,6 +128,21 @@ export async function sha256Hex(file: File): Promise<string> {
     .join("");
 }
 
+/** A split or a merge makes new documents, so the library's "who can add
+ *  files" rule is asked first, before a file is uploaded or a row written:
+ *  the same shared check every other door asks (lib/libraryAddRule.ts). The
+ *  owner of the folder or library they land in may too, as the database has
+ *  it (they split and merge their own). Throws with the refusal in words. */
+export async function assertMayMakeDocsIn(input: { orgId: string; libraryId: string; collectionId?: string | null; uid: string }): Promise<void> {
+  try {
+    await assertMayAdd(supabase, { orgId: input.orgId, libraryId: input.libraryId, folderId: input.collectionId ?? null, uid: input.uid });
+  } catch (refused) {
+    const owner = await effectiveOwnerForDocument({ collectionId: input.collectionId ?? null, libraryId: input.libraryId }).catch(() => null);
+    if (owner?.userId && owner.userId === input.uid) return;
+    throw refused;
+  }
+}
+
 /** Insert a brand-new document row + first version row + set
  *  current_version_id, all in one go. Returns the inserted document id.
  *  This is the building block used by split and merge to materialize
@@ -186,7 +203,9 @@ export async function createNewDocWithFirstVersion(input: {
     })
     .select("id")
     .single();
-  if (docErr || !docData) throw new Error(docErr?.message || "Failed to create new document");
+  // A split or merge makes new documents: the library's "who can add" rule
+  // holds here too (the database keeps it), said in plain words.
+  if (docErr || !docData) throw new Error(refusedByDatabase(docErr) ? ADD_REFUSED : docErr?.message || "Failed to create new document");
   const newDocId = (docData as { id: string }).id;
 
   // Steps 2 to 4 can fail after the document row exists: park that row

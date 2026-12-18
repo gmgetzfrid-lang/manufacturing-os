@@ -122,6 +122,101 @@ export const CRAFTS: Array<{ code: string; word: string }> = [
   { code: "SAFETY", word: "Safety watch" },
 ];
 
+/** A craft as the site names it. `key` is what a step keeps for each
+ *  person and never changes, so a new name shows on every step already
+ *  written; `code` is the short name on the crew line and the printed
+ *  page; `word` the long one. */
+export interface CraftName { key: string; code: string; word: string }
+/** The crafts' names as a project keeps its own, or the whole site does. */
+export interface CraftNames { list: CraftName[]; updatedAt?: string; updatedBy?: string }
+
+/** The app's own names, used until a site or a project keeps its own. */
+export const APP_CRAFTS: CraftName[] = CRAFTS.map((c) => ({ key: c.code, code: c.code, word: c.word }));
+
+const craftKey = (c: unknown) => String(c ?? "").trim().toUpperCase();
+/** A short name as it's kept: capitals, 12 characters at most. */
+export const craftCode = (c: unknown) => craftKey(c).replace(/\s+/g, " ").slice(0, 12).trim();
+
+/** A list of names made safe to use: short names in capitals, one row for
+ *  each key, nothing blank (a row with no short name goes by its key). */
+export function cleanCrafts(list: CraftName[] | null | undefined): CraftName[] {
+  const out: CraftName[] = [];
+  const seen = new Set<string>();
+  for (const c of list ?? []) {
+    const key = craftKey(c?.key);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, code: craftCode(c.code) || craftCode(key), word: String(c.word ?? "").replace(/\s+/g, " ").trim().slice(0, 40) });
+  }
+  return out;
+}
+
+/** The names in force and whose they are: the project's own when it keeps
+ *  some, else the site's, else the app's. */
+export function craftsInForce(project?: CraftNames | null, site?: CraftNames | null): { list: CraftName[]; from: "project" | "site" | "app" } {
+  const own = cleanCrafts(project?.list);
+  if (own.length) return { list: own, from: "project" };
+  const sites = cleanCrafts(site?.list);
+  return sites.length ? { list: sites, from: "site" } : { list: APP_CRAFTS, from: "app" };
+}
+
+/** One person's craft as it's shown: its short name in the list, else as
+ *  kept (a craft since taken off the list goes by the name it was made under). */
+export function craftShown(key: string, crafts?: CraftName[] | null): string {
+  const k = craftKey(key);
+  const hit = crafts?.find((c) => craftKey(c.key) === k);
+  return hit ? craftCode(hit.code) || k : k.replace(/#\d+$/, "");
+}
+
+/** A crew as it's shown, person by person. */
+export function crewShown(crew: string[] | undefined, crafts?: CraftName[] | null): string[] {
+  return (crew ?? []).map((c) => craftShown(c, crafts)).filter(Boolean);
+}
+
+/** The step-out with every crew under the names in force: what the screen
+ *  counts and the page prints. Never saved: the steps keep their keys. */
+export function stepOutShown<T extends Pick<StepOut, "steps">>(so: T, crafts?: CraftName[] | null): T {
+  return crafts?.length ? { ...so, steps: (so.steps ?? []).map((s) => ({ ...s, crew: crewShown(s.crew, crafts) })) } : so;
+}
+
+/** The key a new craft is kept under: its short name, or that with a
+ *  number when another craft already has it as its key. */
+export function newCraftKey(code: string, taken: Iterable<string>): string {
+  const have = new Set([...taken].map(craftKey));
+  const base = craftCode(code);
+  let key = base;
+  for (let i = 2; have.has(key); i += 1) key = `${base}#${i}`;
+  return key;
+}
+
+/** The names as they are saved from the sheet: a craft keeps its key, a new
+ *  one takes its short name as its key. One taken off the list and typed
+ *  back in by the short name it had is the same craft: it gets its key
+ *  back, so the steps written with it still follow it. */
+export function namedCrafts(rows: Array<{ key: string | null; code: string; word: string }>, was: CraftName[]): CraftName[] {
+  const kept = rows.filter((r) => r.key).map((r) => r.key as string);
+  const out: CraftName[] = [];
+  for (const r of rows) {
+    const taken = [...kept, ...out.map((c) => c.key)];
+    const same = r.key ? undefined : was.find((c) => c.code === craftCode(r.code) && !taken.includes(c.key));
+    out.push({ key: r.key ?? same?.key ?? newCraftKey(r.code, taken), code: craftCode(r.code), word: r.word.trim() });
+  }
+  return out;
+}
+
+/** What stops a list of names from being saved ("" when nothing does): a
+ *  craft with no short name, or two crafts sharing one. */
+export function craftsProblem(list: Array<Pick<CraftName, "code" | "word">>): string {
+  const seen = new Set<string>();
+  for (const c of list) {
+    const code = craftCode(c.code);
+    if (!code) return c.word.trim() ? `Give ${c.word.trim()} a short name.` : "Give every craft a short name, or remove the blank row.";
+    if (seen.has(code)) return `Two crafts have the short name ${code}. Each needs its own.`;
+    seen.add(code);
+  }
+  return list.length ? "" : "Keep at least one craft.";
+}
+
 /** Steps most jobs have, by phase, to add with a tap. */
 export const COMMON_STEPS: Record<StepPhase, string[]> = {
   pre: ["Scaffold access", "Gather & stage material", "Pre-fab spools", "Set up laydown area"],
@@ -161,6 +256,34 @@ export function crewWords(crew: string[] | undefined): string {
   return crewParts(crew).join(" · ");
 }
 
+/** How many people a step's crew is, said only when the crafts don't
+ *  already say it: "3 people" for 2 MECH and 1 INSP, "" for 3 MECH (one
+ *  craft is its own count) and for no crew. */
+export function stepPeople(crew: string[] | undefined): string {
+  const parts = crewParts(crew);
+  if (parts.length < 2) return "";
+  return peopleWord(stepHeads(crew));
+}
+
+/** How many people are on a step's crew (the print's "People" column). */
+export function stepHeads(crew: string[] | undefined): number {
+  return (crew ?? []).filter((c) => String(c).trim()).length;
+}
+
+/** A step's crew with its head count: "3 people: 2 MECH · 1 INSP"; one
+ *  craft reads as it is ("3 MECH"). */
+export function crewLine(crew: string[] | undefined): string {
+  const count = stepPeople(crew);
+  return count ? `${count}: ${crewWords(crew)}` : crewWords(crew);
+}
+
+/** A count of people as it reads: "1 person", "6 people"; with the most
+ *  it can be: "6, up to 8 people". */
+export function peopleWord(n: number, upTo = n): string {
+  const last = upTo > n ? upTo : n;
+  return `${upTo > n ? `${n}, up to ${upTo}` : n} ${last === 1 ? "person" : "people"}`;
+}
+
 /** The steps in print order: phase by phase, each phase as entered. */
 export function orderedSteps(steps: JobStep[] | undefined): JobStep[] {
   const rank: Record<StepPhase, number> = { pre: 0, during: 1, post: 2 };
@@ -184,13 +307,41 @@ export interface StepOutTotals {
   clockByPhase: Record<StepPhase, number>;
   clockByPhaseUpTo: Record<StepPhase, number>;
   decisions: number;
+  /** The people the planned job takes: for each craft the most of it on
+   *  any one step (the steps run one after another, so the same people
+   *  move on from step to step), added up across the crafts. */
+  crew: number;
+  /** At most: with the if-needed steps, and the ways through the
+   *  decisions that together take the most people. */
+  crewUpTo: number;
+  crewByPhase: Record<StepPhase, number>;
+  crewByPhaseUpTo: Record<StepPhase, number>;
   /** Each craft on the planned path, the most man-hours first: `hours`
    *  are its man-hours (each person's hours), `clock` the hours it is on
-   *  the job (a step's hours once, however many of that craft work it).
+   *  the job (a step's hours once, however many of that craft work it),
+   *  `people` the most of it on any one step.
    *  Two crafts on the same step each count its hours, so the crafts'
    *  clocks can add to more than the job's. Crafts on steps with no hours
    *  show 0. */
-  byCraft: Array<{ craft: string; hours: number; clock: number }>;
+  byCraft: Array<{ craft: string; hours: number; clock: number; people: number }>;
+}
+
+/** The most of each craft that any one of these steps takes. */
+function crewNeed(steps: JobStep[]): Map<string, number> {
+  const need = new Map<string, number>();
+  for (const s of steps) {
+    const on = new Map<string, number>();
+    for (const c of s.crew ?? []) { const k = c.trim().toUpperCase(); if (k) on.set(k, (on.get(k) ?? 0) + 1); }
+    for (const [k, n] of on) need.set(k, Math.max(need.get(k) ?? 0, n));
+  }
+  return need;
+}
+const mostOf = (a: Map<string, number>, b: Map<string, number>) => { const m = new Map(a); for (const [k, n] of b) m.set(k, Math.max(m.get(k) ?? 0, n)); return m; };
+const headCount = (need: Map<string, number>) => [...need.values()].reduce((a, n) => a + n, 0);
+
+/** The people one way of a decision's steps take (a path's head says it). */
+export function crewCount(steps: JobStep[]): number {
+  return headCount(crewNeed(steps));
 }
 
 /** The path a step is on, when its decision and that way still exist. */
@@ -221,12 +372,16 @@ export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): St
       craft.set(k, row);
     }
   };
+  // For the head count: the steps on no decision's way, and each decision's ways.
+  const tops: Array<{ ph: StepPhase; s: JobStep }> = [];
+  const forks: Array<{ ph: StepPhase; planned: JobStep[]; ways: JobStep[][] }> = [];
   let steps = 0;
   for (const s of live) {
     if (isDecision(s)) continue;
     steps += 1;
     if (pathOf(s, decisions)) continue;
     const ph = phaseOf(s.phase);
+    tops.push({ ph, s });
     const h = stepHours(s);
     byPhaseUpTo[ph] += h;
     clockByPhaseUpTo[ph] += stepClock(s);
@@ -255,25 +410,55 @@ export function stepOutTotals(so: Pick<StepOut, "steps"> | null | undefined): St
     clockByPhase[ph] += least.clock;
     clockByPhaseUpTo[ph] += Math.max(...ways.map((w) => w.clockMost));
     for (const s of least.mine) if (!s.maybe) addCraft(s);
+    forks.push({ ph, planned: least.mine.filter((s) => !s.maybe), ways: ways.map((w) => w.mine) });
   }
+  // The people: the planned steps' crews, then the most the job can take
+  // (every if-needed step, and the ways that together take the most; with
+  // more ways than can be walked, every way at once, which is never less).
+  const crewFor = (ph?: StepPhase) => {
+    const mineT = tops.filter((t) => !ph || t.ph === ph);
+    const mineF = forks.filter((f) => !ph || f.ph === ph);
+    const planned = crewNeed([...mineT.filter((t) => !t.s.maybe).map((t) => t.s), ...mineF.flatMap((f) => f.planned)]);
+    const base = crewNeed(mineT.map((t) => t.s));
+    const needs = mineF.map((f) => f.ways.map(crewNeed));
+    let most = 0;
+    if (needs.reduce((a, w) => a * w.length, 1) <= 2048) {
+      const walk = (i: number, need: Map<string, number>) => {
+        if (i === needs.length) { most = Math.max(most, headCount(need)); return; }
+        for (const w of needs[i]) walk(i + 1, mostOf(need, w));
+      };
+      walk(0, base);
+    } else most = headCount(needs.flat().reduce(mostOf, base));
+    return { planned, crew: headCount(planned), upTo: Math.max(headCount(planned), most) };
+  };
+  const job = crewFor();
+  const inPhase = { pre: crewFor("pre"), during: crewFor("during"), post: crewFor("post") };
   const sum = (r: Record<StepPhase, number>) => r.pre + r.during + r.post;
   return {
     steps, hours: sum(byPhase), upTo: sum(byPhaseUpTo), byPhase, byPhaseUpTo,
     clock: sum(clockByPhase), clockUpTo: sum(clockByPhaseUpTo), clockByPhase, clockByPhaseUpTo, decisions: decisions.size,
-    byCraft: [...craft].map(([c, v]) => ({ craft: c, hours: v.man, clock: v.clock })).sort((a, b) => b.hours - a.hours),
+    crew: job.crew, crewUpTo: job.upTo,
+    crewByPhase: { pre: inPhase.pre.crew, during: inPhase.during.crew, post: inPhase.post.crew },
+    crewByPhaseUpTo: { pre: inPhase.pre.upTo, during: inPhase.during.upTo, post: inPhase.post.upTo },
+    byCraft: [...craft].map(([c, v]) => ({ craft: c, hours: v.man, clock: v.clock, people: job.planned.get(c) ?? 0 })).sort((a, b) => b.hours - a.hours || b.people - a.people),
   };
 }
 
-/** One craft's share as it reads, both counts named: "13 hrs · 37
- *  man-hrs"; "–" while its steps have no hours. */
-export function craftHours(c: { hours: number; clock: number }): string {
-  return c.hours > 0 ? hoursBoth(c.clock, c.hours) : "–";
+/** One craft's share as it reads, every count named: "3 people · 13 hrs ·
+ *  37 man-hrs" (its people: the most of it on any one step); the people
+ *  alone while its steps have no hours, "–" with neither. */
+export function craftHours(c: { hours: number; clock: number; people?: number }): string {
+  const people = c.people ? peopleWord(c.people) : "";
+  return [people, c.hours > 0 ? hoursBoth(c.clock, c.hours) : ""].filter(Boolean).join(" · ") || "–";
 }
+
+/** How the people are counted, said once where they show. */
+export const PEOPLE_COUNTED = "People: the most of each craft on any one step.";
 
 /** What the by-craft figures count: the planned way when the job can take
  *  more (a decision's longer way, an if-needed step). */
-export function byCraftLabel(t: Pick<StepOutTotals, "hours" | "upTo" | "clock" | "clockUpTo">): string {
-  return t.upTo > t.hours + 1e-9 || t.clockUpTo > t.clock + 1e-9 ? "By craft, as planned" : "By craft";
+export function byCraftLabel(t: Pick<StepOutTotals, "hours" | "upTo" | "clock" | "clockUpTo"> & Partial<Pick<StepOutTotals, "crew" | "crewUpTo">>): string {
+  return t.upTo > t.hours + 1e-9 || t.clockUpTo > t.clock + 1e-9 || (t.crewUpTo ?? 0) > (t.crew ?? 0) ? "By craft, as planned" : "By craft";
 }
 
 /** Hours with their most when it's more: "52", "52, up to 76". */
@@ -295,7 +480,32 @@ export function hoursLabel(hours: number, upTo = hours, unit: "hr" | "man-hr" = 
 export function hoursBoth(clock: number, manHours: number, clockUpTo = clock, manUpTo = manHours): string {
   const pair = (c: number, m: number) => `${hoursLabel(c)} · ${hoursLabel(m, m, "man-hr")}`;
   const more = clockUpTo > clock + 1e-9 || manUpTo > manHours + 1e-9;
-  return more ? `${pair(clock, manHours)}, up to ${pair(Math.max(clock, clockUpTo), Math.max(manHours, manUpTo))}` : pair(clock, manHours);
+  if (!more) return pair(clock, manHours);
+  const most = `up to ${pair(Math.max(clock, clockUpTo), Math.max(manHours, manUpTo))}`;
+  // Nothing planned for sure (only if-needed work): the most alone, never "– hrs, up to".
+  return clock < 1e-9 && manHours < 1e-9 ? most : `${pair(clock, manHours)}, ${most}`;
+}
+
+/** The crew and both counts of hours, each named: "6 people · 40 hrs ·
+ *  132 man-hrs"; with the most they can be as its own set: "6 people ·
+ *  12 hrs · 36 man-hrs, up to 8 people · 20 hrs · 54 man-hrs". No people
+ *  while no step has a crew: then it reads as hoursBoth. */
+export function crewAndHours(t: { crew: number; clock: number; man: number; crewUpTo?: number; clockUpTo?: number; manUpTo?: number }): string {
+  const crewUpTo = Math.max(t.crew, t.crewUpTo ?? t.crew), clockUpTo = Math.max(t.clock, t.clockUpTo ?? t.clock), manUpTo = Math.max(t.man, t.manUpTo ?? t.man);
+  if (!crewUpTo) return hoursBoth(t.clock, t.man, clockUpTo, manUpTo);
+  const set = (p: number, c: number, m: number) => `${peopleWord(p)} · ${hoursLabel(c)} · ${hoursLabel(m, m, "man-hr")}`;
+  const more = crewUpTo > t.crew || clockUpTo > t.clock + 1e-9 || manUpTo > t.man + 1e-9;
+  if (!more) return set(t.crew, t.clock, t.man);
+  // Nothing planned for sure (only if-needed work): the most alone, never "0 people, up to".
+  const none = !t.crew && t.clock < 1e-9 && t.man < 1e-9;
+  return none ? `up to ${set(crewUpTo, clockUpTo, manUpTo)}` : `${set(t.crew, t.clock, t.man)}, up to ${set(crewUpTo, clockUpTo, manUpTo)}`;
+}
+
+/** The job's (or one phase's) crew and hours from its totals, as crewAndHours reads. */
+export function totalsWords(t: StepOutTotals, phase?: StepPhase): string {
+  return phase
+    ? crewAndHours({ crew: t.crewByPhase[phase], crewUpTo: t.crewByPhaseUpTo[phase], clock: t.clockByPhase[phase], clockUpTo: t.clockByPhaseUpTo[phase], man: t.byPhase[phase], manUpTo: t.byPhaseUpTo[phase] })
+    : crewAndHours({ crew: t.crew, crewUpTo: t.crewUpTo, clock: t.clock, clockUpTo: t.clockUpTo, man: t.hours, manUpTo: t.upTo });
 }
 
 /** A line of the step-out as it reads: a step (with its printed number:
@@ -304,7 +514,7 @@ export function hoursBoth(clock: number, manHours: number, clockUpTo = clock, ma
 export type StepLine =
   | { kind: "step"; step: JobStep; no: string; onPath: boolean }
   | { kind: "decision"; step: JobStep }
-  | { kind: "path"; decision: JobStep; option: DecisionOption; hours: number; clock: number };
+  | { kind: "path"; decision: JobStep; option: DecisionOption; hours: number; clock: number; crew: number };
 
 /** The step-out in reading order, phase by phase: each decision followed
  *  by its paths, way by way, each with its steps. Steps are numbered on
@@ -327,7 +537,7 @@ export function stepPlan(steps: JobStep[] | undefined): Array<{ phase: StepPhase
       for (const o of s.options ?? []) {
         const mine = onIt.filter((x) => x.path!.option === o.id);
         const sure = mine.filter((x) => !x.maybe);
-        lines.push({ kind: "path", decision: s, option: o, hours: sure.reduce((a, x) => a + stepHours(x), 0), clock: sure.reduce((a, x) => a + stepClock(x), 0) });
+        lines.push({ kind: "path", decision: s, option: o, hours: sure.reduce((a, x) => a + stepHours(x), 0), clock: sure.reduce((a, x) => a + stepClock(x), 0), crew: crewCount(sure) });
         for (const x of mine) lines.push({ kind: "step", step: x, no: `${base}${String.fromCharCode(97 + (letter++ % 26))}`, onPath: true });
       }
       if (letter) n = base;

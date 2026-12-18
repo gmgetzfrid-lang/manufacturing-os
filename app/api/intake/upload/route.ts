@@ -260,7 +260,9 @@ export async function POST(req: NextRequest) {
       .from("documents").select("id, document_number, title, name, rev, current_version_id, pending_version_id")
       .eq("id", docId).eq("org_id", orgId).maybeSingle();
     if (!d) return bad("Document not found.", 404);
-    if (d.pending_version_id && !(link.allow_auto_supersede && linkAuthored)) {
+    // A trusted link replaces its own document at once only when that
+    // document has a revision someone approved in the app.
+    if (d.pending_version_id && !(link.allow_auto_supersede && linkAuthored && d.current_version_id)) {
       return bad("Your previous submission for this document is still in review - it must be approved or rejected first.", 409);
     }
     targetDoc = d as Record<string, unknown>;
@@ -305,7 +307,10 @@ export async function POST(req: NextRequest) {
   // Auto-supersede is a trusted-link shortcut for LINK-AUTHORED documents
   // only; an assigned org-authored controlled drawing ALWAYS goes through
   // review, whatever the link's trust level.
-  const autoNow = !!docId && !!link.allow_auto_supersede && linkAuthored;
+  // And only over a revision approved in the app: a document that has never
+  // been approved waits for its first approval, trusted link or not, so
+  // nothing from outside becomes a current controlled document unseen.
+  const autoNow = !!docId && !!link.allow_auto_supersede && linkAuthored && !!targetDoc?.current_version_id;
   const { data: ver, error: verErr } = await supabaseAdmin
     .from("document_versions")
     .insert({

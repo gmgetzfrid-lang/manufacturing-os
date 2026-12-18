@@ -3,9 +3,8 @@ import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { r2, R2_BUCKET } from "@/lib/r2";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { canDiscover } from "@/lib/permissions";
 import { assertSafeStorageKey } from "@/lib/storageKey";
-import type { AccessControl, NodeVisibility, Role } from "@/types/schema";
+import { fileRefusal } from "@/lib/fileAccessServer";
 
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get("authorization");
@@ -46,75 +45,14 @@ export async function GET(req: NextRequest) {
     }
 
     // Defense-in-depth (finding H7): membership alone isn't enough for a
-    // restricted document. If this key belongs to a document that is private
-    // or hidden AND the caller can't discover it under its ACL, deny — else a
-    // member could read the bytes of a doc the ACL hides from them. This only
-    // ever tightens access for private/hidden docs; normal docs are unaffected.
-    // Fail CLOSED on any lookup error: if the ACL can't be read, no URL is
+    // restricted document. A file of a private or hidden document the
+    // caller can't discover, one a "deny download" rule keeps from them, or
+    // a package's kept phone copy is refused. The other signer
+    // (/api/storage/resolve) asks the same check (lib/fileAccessServer.ts).
+    // Fail CLOSED on any lookup error: if the rules can't be read, no URL is
     // signed (a retry a moment later works once the database answers).
-    try {
-      const orgId = orgMatch[1];
-      // EVERY document whose versions use this file, not just the first: a
-      // member could otherwise add a version of their own pointing at a
-      // restricted file's key, so the check read their row instead.
-      const { data: vers, error: verErr } = await supabaseAdmin
-        .from("document_versions")
-        .select("record_id")
-        .eq("file_url", path)
-        .limit(50);
-      if (verErr) throw verErr;
-      const docIds = [...new Set(((vers ?? []) as Array<{ record_id: string | null }>).map((v) => v.record_id).filter(Boolean) as string[])];
-      const { data: docRows, error: docErr } = docIds.length
-        ? await supabaseAdmin.from("documents").select("id, visibility, acl, acl_index, org_id").in("id", docIds)
-        : { data: [], error: null };
-      if (docErr) throw docErr;
-      const docs = (docRows ?? []) as Array<{ id: string; visibility: NodeVisibility | null; acl: unknown; acl_index: unknown; org_id: string }>;
-      // Who's asking, read once (only when a document needs it).
-      let who: { roles: string[]; role: Role; teamIds: string[] } | null = null;
-      const asker = async () => {
-        if (who) return who;
-        const [{ data: mem, error: memErr }, { data: teams, error: teamsErr }] = await Promise.all([
-          supabaseAdmin.from("org_members").select("role, roles").eq("org_id", orgId).eq("uid", user.id).eq("status", "active").maybeSingle(),
-          supabaseAdmin.from("team_members").select("team_id").eq("uid", user.id),
-        ]);
-        if (memErr || teamsErr) throw memErr ?? teamsErr;
-        const role = ((mem?.role as Role | undefined) ?? "Viewer");
-        who = { role, roles: ((mem?.roles as string[] | null) ?? [role]), teamIds: (teams ?? []).map((t) => t.team_id as string) };
-        return who;
-      };
-      for (const doc of docs) {
-        const visibility = (doc.visibility ?? "normal") as NodeVisibility;
-        if (visibility === "private" || visibility === "hidden") {
-          const w = await asker();
-          const allowed = canDiscover({
-            principal: { uid: user.id, role: w.role, orgId, teamIds: w.teamIds, isActiveMember: true },
-            aclChain: [doc.acl as AccessControl | undefined],
-            visibility,
-          });
-          if (!allowed) {
-            return NextResponse.json({ error: "Not authorized for this document" }, { status: 403 });
-          }
-        }
-        // Explicit DOWNLOAD deny rules bind here too — URL issuance is the
-        // enforcement point for bytes, so an ACL "deny download" must not be
-        // routable around via a hand-built request. acl_index is
-        // chain-resolved, so inherited denies are covered.
-        const idx = (doc.acl_index as { deny?: { users?: Record<string, string[]>; roles?: Record<string, string[]>; teams?: Record<string, string[]> } } | null) ?? null;
-        const dl = idx?.deny;
-        if (dl && ((dl.users?.download?.length ?? 0) > 0 || (dl.roles?.download?.length ?? 0) > 0 || (dl.teams?.download?.length ?? 0) > 0)) {
-          const w = await asker();
-          const denied =
-            (dl.users?.download ?? []).includes(user.id) ||
-            w.roles.some((r) => (dl.roles?.download ?? []).includes(r)) ||
-            w.teamIds.some((t) => (dl.teams?.download ?? []).includes(t));
-          if (denied) {
-            return NextResponse.json({ error: "Downloading this document is denied for your account" }, { status: 403 });
-          }
-        }
-      }
-    } catch {
-      return NextResponse.json({ error: "Couldn't check access to this file. Try again." }, { status: 503 });
-    }
+    const no = await fileRefusal(orgMatch[1], user.id, path);
+    if (no) return NextResponse.json({ error: no.error }, { status: no.status });
   }
 
   // ARCHIVE-AWARE: if this key's binary was shed to an offline space archive,

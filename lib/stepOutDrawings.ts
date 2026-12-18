@@ -57,10 +57,23 @@ export interface OnFileWords<T> {
 
 /** What the step-out says about the equipment's drawings, by what's on
  *  file and what's already in the package. */
-export function drawingsOnFile<T extends OnFileDoc>(o: { tag: string; docs: T[]; ownFolder: string | null; inPkg: ReadonlySet<string> }): OnFileWords<T> {
+export function drawingsOnFile<T extends OnFileDoc>(o: { tag: string; docs: T[]; ownFolder: string | null; inPkg: ReadonlySet<string>; withheld?: number }): OnFileWords<T> {
+  const said = onFileWords(o);
+  // Documents held back from this person are said, never passed off as
+  // "nothing on file" (which would offer to file them a second time).
+  return o.withheld && o.docs.length ? { ...said, rest: `${said.rest} ${heldBack(o.withheld, o.tag, true)}` } : said;
+}
+
+/** "2 documents on file for V-4 aren't yours to read. Ask Document Control." */
+export function heldBack(n: number, tag: string, more = false): string {
+  return `${many(n, more ? "more document" : "document")} on file for ${tag} ${n === 1 ? "isn't" : "aren't"} yours to read. Ask Document Control.`;
+}
+
+function onFileWords<T extends OnFileDoc>(o: { tag: string; docs: T[]; ownFolder: string | null; inPkg: ReadonlySet<string>; withheld?: number }): OnFileWords<T> {
   const { tag, docs, inPkg } = o;
   const missing = docs.filter((d) => !inPkg.has(d.id));
   const goes = `They go in the library under ${tag} and in this package.`;
+  if (!docs.length && o.withheld) return { lead: heldBack(o.withheld, tag), rest: "Or add its drawings from this computer.", missing, more: "Add drawings" };
   if (!docs.length) return { lead: `No drawings on file for ${tag} yet.`, rest: `Add them now. ${goes}`, missing, more: "Add drawings" };
   const { own, linked } = onFileSplit(docs, o.ownFolder);
   if (own && !own.length && linked.every((d) => sheetKind(d))) {

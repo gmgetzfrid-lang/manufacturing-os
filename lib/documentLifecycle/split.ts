@@ -11,6 +11,7 @@ import { supabase } from "@/lib/supabase";
 import type { DocumentRecord, AssetTag } from "@/types/schema";
 import {
   type ActorContext,
+  assertMayMakeDocsIn,
   createNewDocWithFirstVersion,
   markSupersededAndLink,
   copyActiveHoldsToDoc,
@@ -92,6 +93,10 @@ export async function splitDocument(input: SplitDocumentInput): Promise<SplitDoc
   const actor: ActorContext = { orgId, actorUserId, actorEmail, actorRole };
   const priorSourceStatus = source.status ?? "Issued";
   const sourceId = source.id; // narrowed to string by the guard above
+
+  // The new sheets are new documents in this library: who may add there is
+  // asked before anything is uploaded or written.
+  await assertMayMakeDocsIn({ orgId, libraryId, collectionId: inheritCollectionAndSet ? (source.collectionId ?? null) : null, uid: actorUserId });
 
   return withCompensation(async (register) => {
   // 1. Materialize each new doc with its first revision.

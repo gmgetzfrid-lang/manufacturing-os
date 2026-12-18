@@ -1,7 +1,7 @@
 // What the step-out says about a package's equipment drawings, and which
 // one it starts the Drawing box with.
 import { describe, it, expect } from "vitest";
-import { drawingNo, drawingsOnFile, onFileSplit, oneDrawing, sheetKind, type OnFileDoc } from "@/lib/stepOutDrawings";
+import { drawingNo, drawingsOnFile, heldBack, onFileSplit, oneDrawing, sheetKind, type OnFileDoc } from "@/lib/stepOutDrawings";
 
 const doc = (id: string, number: string | null, title: string | null, folderId: string | null, folderName: string | null = null): OnFileDoc =>
   ({ id, number, title, name: `${id}.pdf`, folderId, folderName });
@@ -91,5 +91,14 @@ describe("what the step-out says about the drawings on file", () => {
   it("no folder kept for the equipment: nothing is called its own or linked", () => {
     const w = say([pid], [], null);
     expect(w.lead).toBe("1 document on file for V-4 isn't in the package:");
+  });
+  it("documents this person can't read are said, never passed off as nothing on file", () => {
+    const held = (docs: OnFileDoc[], withheld: number, inPkg: string[] = []) => drawingsOnFile({ tag: "V-4", docs, ownFolder: OWN, inPkg: new Set(inPkg), withheld });
+    expect(held([], 1)).toEqual({ lead: "1 document on file for V-4 isn't yours to read. Ask Document Control.", rest: "Or add its drawings from this computer.", missing: [], more: "Add drawings" });
+    expect(held([], 2).lead).toBe("2 documents on file for V-4 aren't yours to read. Ask Document Control.");
+    expect(held([ga], 2, ["ga"]).rest).toBe("The 1 document on file for V-4 is in the package. 2 more documents on file for V-4 aren't yours to read. Ask Document Control.");
+    expect(heldBack(1, "V-4", true)).toBe("1 more document on file for V-4 isn't yours to read. Ask Document Control.");
+    // None held back: the words are the same as before.
+    expect(held([], 0)).toEqual(say([]));
   });
 });

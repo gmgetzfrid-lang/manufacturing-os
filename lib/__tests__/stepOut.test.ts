@@ -3,8 +3,8 @@ import { PDFDocument, PDFArray, PDFRawStream, decodePDFRawStream } from "pdf-lib
 import { assemblePackage, contentsAfterCover, stepOutPages, type PackPart } from "@/lib/packagePdf";
 import { PROJECT_TYPES, DEFAULT_PROJECT_TYPE } from "@/lib/projectType";
 import {
-  byCraftLabel, craftHours, crewWords, hoursBoth, hoursLabel, hoursRange, hoursWord, liftingWords, orderedSteps, phasesFor, stepPlan, phraseCovered, scopePhrases, stepClock, stepHours, stepOutTotals, stepOutWithDefaults, stepsUsedElsewhere,
-  type JobStep, type StepOut,
+  APP_CRAFTS, byCraftLabel, cleanCrafts, craftHours, craftShown, craftsInForce, craftsProblem, crewAndHours, crewCount, crewLine, crewShown, crewWords, hoursBoth, hoursLabel, hoursRange, hoursWord, liftingWords, namedCrafts, newCraftKey, orderedSteps, peopleWord, phasesFor, stepOutShown, stepPlan, phraseCovered, scopePhrases, stepClock, stepHours, stepOutTotals, stepOutWithDefaults, stepPeople, stepsUsedElsewhere, totalsWords,
+  type CraftName, type JobStep, type StepOut,
 } from "@/lib/stepOut";
 import type { ScopeWO } from "@/lib/woIntake";
 
@@ -30,21 +30,23 @@ describe("step-out", () => {
     expect(t.hours).toBe(8 + 27 + 2 + 2.5 + 4);
     expect(t.byPhase).toEqual({ pre: 4, during: 37.5, post: 2 });
     // Man-hours (each person's hours), and the hours the craft is on the job.
-    expect(t.byCraft[0]).toEqual({ craft: "MECH", hours: 8 + 27 + 2 + 4, clock: 4 + 9 + 1 + 2 });
+    // Its people: the most of it on any one step (three break the flanges).
+    expect(t.byCraft[0]).toEqual({ craft: "MECH", hours: 8 + 27 + 2 + 4, clock: 4 + 9 + 1 + 2, people: 3 });
     expect(t.byCraft.map((c) => c.craft)).toEqual(expect.arrayContaining(["OPS", "SCAFF", "INSP"]));
   });
 
   it("says each craft's hours and its man-hours, each named", () => {
     const t = stepOutTotals({ steps });
     const by = Object.fromEntries(t.byCraft.map((c) => [c.craft, craftHours(c)]));
-    expect(by.MECH).toBe("16 hrs · 41 man-hrs");
-    expect(by.INSP).toBe("2.5 hrs · 2.5 man-hrs");
-    expect(by.OPS).toBe("–");                                  // on a step with no hours yet
+    expect(by.MECH).toBe("3 people · 16 hrs · 41 man-hrs");
+    expect(by.INSP).toBe("1 person · 2.5 hrs · 2.5 man-hrs");
+    expect(by.OPS).toBe("1 person");                           // on a step with no hours yet
+    expect(craftHours({ hours: 0, clock: 0 })).toBe("–");      // nothing to say
     expect(byCraftLabel(t)).toBe("By craft");
     // Two crafts on one step each count its hours once: three MECH and an
     // INSP for 4 hours is 4 hours each on the clock, 12 and 4 man-hours.
     const both = stepOutTotals({ steps: [step("a", "during", "Open and look", ["MECH", "INSP", "MECH", "mech "], 4)] });
-    expect(both.byCraft).toEqual([{ craft: "MECH", hours: 12, clock: 4 }, { craft: "INSP", hours: 4, clock: 4 }]);
+    expect(both.byCraft).toEqual([{ craft: "MECH", hours: 12, clock: 4, people: 3 }, { craft: "INSP", hours: 4, clock: 4, people: 1 }]);
     expect([both.clock, both.hours]).toEqual([4, 16]);
     // One person for one hour reads in the singular.
     expect(craftHours({ hours: 1, clock: 1 })).toBe("1 hr · 1 man-hr");
@@ -72,6 +74,12 @@ describe("step-out", () => {
   it("says the crew and hours the way they read", () => {
     expect(crewWords(["MECH", "MECH", "INSP"])).toBe("2 MECH · 1 INSP");
     expect(crewWords([])).toBe("");
+    // A step of more than one craft says its head count; one craft is its own count.
+    expect(crewLine(["MECH", "MECH", "INSP"])).toBe("3 people: 2 MECH · 1 INSP");
+    expect(stepPeople(["MECH", "MECH", "INSP"])).toBe("3 people");
+    expect(crewLine(["MECH", " ", "RIG"])).toBe("2 people: 1 MECH · 1 RIG");
+    expect(crewLine(["MECH", "MECH", "MECH"])).toBe("3 MECH");
+    expect([stepPeople(["MECH"]), stepPeople([]), crewLine([]), crewLine(undefined)]).toEqual(["", "", "", ""]);
     expect(hoursWord(0)).toBe("–");
     expect(hoursWord(null)).toBe("–");
     expect(hoursWord(2.5)).toBe("2.5");
@@ -130,12 +138,101 @@ describe("step-out", () => {
     expect(ways).toEqual([["Reuse", 6, 18], ["Swap", 10, 28]]);
     // By craft is the planned way: reuse, without the if-needed retube.
     expect(byCraftLabel(t)).toBe("By craft, as planned");
-    expect(t.byCraft).toEqual([{ craft: "MECH", hours: 18 + 18 + 8 + 1, clock: 6 + 6 + 4 + 1 }, { craft: "INSP", hours: 2, clock: 2 }]);
+    expect(t.byCraft).toEqual([{ craft: "MECH", hours: 18 + 18 + 8 + 1, clock: 6 + 6 + 4 + 1, people: 3 }, { craft: "INSP", hours: 2, clock: 2, people: 1 }]);
+    // The crew: three MECH and the inspector as planned; two welders more if the retube is needed.
+    expect([t.crew, t.crewUpTo]).toEqual([4, 6]);
+    expect(totalsWords(t)).toBe("4 people · 19 hrs · 47 man-hrs, up to 6 people · 29 hrs · 69 man-hrs");
+    expect(stepPlan(fork).flatMap((p) => p.lines).flatMap((l) => (l.kind === "path" ? [l.crew] : []))).toEqual([3, 3]);
     // Read in order: the decision, then each way with its steps (7a, 7b ...), numbering going on after.
     const lines = stepPlan(fork).flatMap((p) => p.lines).map((l) => (l.kind === "step" ? `${l.no} ${l.step.task}` : l.kind === "decision" ? `? ${l.step.task}` : `IF ${l.option.word}`));
     expect(lines).toEqual(["1 Pull bundle", "2 Inspect bundle", "? Reuse the old bundle or swap in a spare?", "IF Reuse", "3a Set old bundle", "IF Swap", "3b Get spare bundle", "3c Set new bundle", "4 Torque all flanges", "5 Retube channel head", "6 Clean up"]);
     // Decisions aren't offered as steps on other packages.
     expect(stepsUsedElsewhere([{ steps: fork }], "during")).not.toContain("Reuse the old bundle or swap in a spare?");
+  });
+
+  it("counts the crew: the most of each craft on any one step, added up across the crafts", () => {
+    // Two MECH stage it, three break the flanges, two clean up: three MECH. One each of OPS, SCAFF and INSP.
+    const t = stepOutTotals({ steps });
+    expect(t.crew).toBe(6);
+    expect(t.crewUpTo).toBe(6);
+    expect(t.crewByPhase).toEqual({ pre: 3, during: 5, post: 2 });
+    expect(totalsWords(t)).toBe("6 people · 18.5 hrs · 43.5 man-hrs");
+    expect(totalsWords(t, "pre")).toBe("3 people · 2 hrs · 4 man-hrs");
+    expect(crewCount(steps)).toBe(6);
+    expect(crewCount([])).toBe(0);
+    // The words: one person, many, and the most there can be.
+    expect([peopleWord(1), peopleWord(6), peopleWord(6, 8), peopleWord(0)]).toEqual(["1 person", "6 people", "6, up to 8 people", "0 people"]);
+    // No crew on any step yet: the hours read alone, no "0 people".
+    expect(totalsWords(stepOutTotals({ steps: [step("a", "during", "Open it", [], 4)] }))).toBe("4 hrs · – man-hrs");
+    expect(crewAndHours({ crew: 2, clock: 1, man: 2 })).toBe("2 people · 1 hr · 2 man-hrs");
+    // Only if-needed work (nothing planned for sure): the most alone, never "0 people, up to".
+    expect(crewAndHours({ crew: 0, clock: 0, man: 0, crewUpTo: 2, clockUpTo: 5, manUpTo: 10 })).toBe("up to 2 people · 5 hrs · 10 man-hrs");
+    expect(hoursBoth(0, 0, 5, 10)).toBe("up to 5 hrs · 10 man-hrs");
+    const onlyMaybe = stepOutTotals({ steps: [step("a", "during", "Open it", ["MECH"], 2), { ...step("z", "post", "Close up", ["MECH", "MECH"], 5), maybe: true }] });
+    expect(totalsWords(onlyMaybe, "post")).toBe("up to 2 people · 5 hrs · 10 man-hrs");
+    expect(totalsWords(onlyMaybe)).toBe("1 person · 2 hrs · 2 man-hrs, up to 2 people · 7 hrs · 12 man-hrs");
+    // Two decisions: the most is the ways that together take the most people, not every way at once.
+    const two: JobStep[] = [
+      step("a", "during", "Open it", ["MECH", "MECH"], 2),
+      { ...step("d1", "during", "Weld or bolt?", [], null), kind: "decision", options: [{ id: "w", word: "Weld" }, { id: "b", word: "Bolt" }] },
+      { ...step("w1", "during", "Weld the patch", ["WELD", "WELD", "WELD"], 8), path: { decision: "d1", option: "w" } },
+      { ...step("b1", "during", "Bolt the patch", ["MECH", "MECH", "MECH", "MECH"], 2), path: { decision: "d1", option: "b" } },
+      { ...step("d2", "post", "Paint or wrap?", [], null), kind: "decision", options: [{ id: "p", word: "Paint" }, { id: "i", word: "Wrap" }] },
+      { ...step("p1", "post", "Paint it", ["PAINT"], 1), path: { decision: "d2", option: "p" } },
+      { ...step("i1", "post", "Wrap it", ["INSUL", "INSUL"], 3), path: { decision: "d2", option: "i" } },
+    ];
+    const u = stepOutTotals({ steps: two });
+    // As planned (the shorter ways): bolt (4 MECH) and paint (1 PAINT).
+    expect(u.crew).toBe(5);
+    // The most: weld (2 MECH + 3 WELD) with wrap (2 INSUL) is 7; bolt with wrap is 6.
+    expect(u.crewUpTo).toBe(7);
+    expect(byCraftLabel(u)).toBe("By craft, as planned");
+  });
+
+  it("goes by the crafts' own names: the project's, else the site's, else the app's; the steps keep their keys", () => {
+    const site: CraftName[] = [{ key: "MECH", code: "fitter", word: " Pipe  fitter " }, { key: "SCAFF", code: "SCAFF", word: "Scaffold builder" }, { key: "CRANE OP", code: "OPER", word: "Crane operator" }];
+    // Made safe to use: capitals, 12 characters, one row a key, nothing blank.
+    expect(cleanCrafts([...site, { key: "mech", code: "X", word: "" }, { key: "", code: "Y", word: "" }, { key: "RIG", code: "", word: "Rigger" }])).toEqual([
+      { key: "MECH", code: "FITTER", word: "Pipe fitter" }, { key: "SCAFF", code: "SCAFF", word: "Scaffold builder" }, { key: "CRANE OP", code: "OPER", word: "Crane operator" }, { key: "RIG", code: "RIG", word: "Rigger" }]);
+    // Whose names are in force.
+    expect(craftsInForce(null, null)).toEqual({ list: APP_CRAFTS, from: "app" });
+    expect(craftsInForce(undefined, { list: site }).from).toBe("site");
+    expect(craftsInForce({ list: [{ key: "MECH", code: "MILLWRIGHT", word: "" }] }, { list: site })).toEqual({ list: [{ key: "MECH", code: "MILLWRIGHT", word: "" }], from: "project" });
+    expect(craftsInForce({ list: [] }, { list: site }).from).toBe("site");            // an empty list of its own is none
+    // Shown by name; a craft the list lacks goes by what was typed.
+    const list = craftsInForce(null, { list: site }).list;
+    expect(craftShown("mech ", list)).toBe("FITTER");
+    expect(craftShown("WELD", list)).toBe("WELD");
+    expect(craftShown("LEAD#2", list)).toBe("LEAD");                                    // taken off the list since
+    expect(crewShown(["MECH", "MECH", "CRANE OP", "WELD"], list)).toEqual(["FITTER", "FITTER", "OPER", "WELD"]);
+    expect(crewWords(crewShown(["MECH", "MECH", "CRANE OP"], list))).toBe("2 FITTER · 1 OPER");
+    // The step-out as shown is a copy: the saved steps keep each person's key.
+    const so: StepOut = { steps: [step("a", "during", "Open it", ["MECH", "MECH", "CRANE OP"], 4)] };
+    const shown = stepOutShown(so, list);
+    expect(shown.steps[0].crew).toEqual(["FITTER", "FITTER", "OPER"]);
+    expect(so.steps[0].crew).toEqual(["MECH", "MECH", "CRANE OP"]);
+    expect(stepOutTotals(shown).byCraft.map((c) => [c.craft, c.people])).toEqual([["FITTER", 2], ["OPER", 1]]);
+    expect(stepOutShown(so, null)).toBe(so);
+    // Two crafts given one name count as one craft.
+    const merged = stepOutTotals(stepOutShown({ steps: [step("a", "during", "Lift it", ["RIG", "CRANE OP"], 2)] }, [{ key: "RIG", code: "LIFT", word: "" }, { key: "CRANE OP", code: "LIFT", word: "" }]));
+    expect(merged.byCraft).toEqual([{ craft: "LIFT", hours: 4, clock: 2, people: 2 }]);
+    // A new craft's key: its short name, or that with a number when the key is taken.
+    expect(newCraftKey("lead hand", ["MECH"])).toBe("LEAD HAND");
+    expect(newCraftKey("mech", ["MECH", "MECH#2"])).toBe("MECH#3");
+    // Saved from the sheet: a craft keeps its key under a new name, a new one takes its short name.
+    const was: CraftName[] = [{ key: "MECH", code: "FITTER", word: "Pipefitter" }, { key: "RIG", code: "RIG", word: "" }];
+    expect(namedCrafts([{ key: "MECH", code: "fitter", word: " Pipefitter " }, { key: null, code: "lead", word: "" }], was))
+      .toEqual([{ key: "MECH", code: "FITTER", word: "Pipefitter" }, { key: "LEAD", code: "LEAD", word: "" }]);
+    // Taken off, then typed back in by the name it had: the same craft, so its steps still follow it.
+    expect(namedCrafts([{ key: "RIG", code: "RIG", word: "" }, { key: null, code: "Fitter", word: "" }], was).map((c) => c.key)).toEqual(["RIG", "MECH"]);
+    // A new craft named for a key another craft still holds gets a key of its own.
+    expect(namedCrafts([{ key: "MECH", code: "FITTER", word: "" }, { key: null, code: "MECH", word: "" }], was).map((c) => c.key)).toEqual(["MECH", "MECH#2"]);
+    // What stops a save.
+    expect(craftsProblem([{ code: "MECH", word: "" }, { code: "RIG", word: "Rigger" }])).toBe("");
+    expect(craftsProblem([{ code: " ", word: "Rigger" }])).toBe("Give Rigger a short name.");
+    expect(craftsProblem([{ code: "", word: "" }, { code: "RIG", word: "" }])).toBe("Give every craft a short name, or remove the blank row.");
+    expect(craftsProblem([{ code: "rig", word: "" }, { code: "RIG ", word: "" }])).toBe("Two crafts have the short name RIG. Each needs its own.");
+    expect(craftsProblem([])).toBe("Keep at least one craft.");
   });
 
   it("orders steps phase by phase, keeping the order within a phase", () => {
@@ -231,7 +328,9 @@ describe("step-out on paper", () => {
     const p2 = text(doc, 1);
     for (const s of ["STEP-OUT", "WO 900101", "V-9 (4400.01)", "12-ABC", "LIFTING", "Crane 40 ton", "Carry deck", "PRE", "JOB", "During the job", "POST", "Break (4) 3\"300 flanges", "3 MECH", "27", "Page 2 of 3",
       // Two counts, each named: hours on the clock, and man-hours.
-      "Hours", "Man-hours", "18.5 hrs", "43.5 man-hrs", "1 hr · 2 man-hrs"]) {
+      "Hours", "Man-hours", "18.5 hrs", "43.5 man-hrs", "2 people · 1 hr · 2 man-hrs",
+      // The crew, counted and named beside them: three MECH, and one each of OPS, SCAFF and INSP.
+      "6 people"]) {
       expect(p2, s).toContain(hex(s));
     }
     expect(p2).not.toContain(hex("turnaround"));
@@ -249,9 +348,11 @@ describe("step-out on paper", () => {
     const fd = await PDFDocument.load((await assemblePackage(meta, [stepOutPart(forked)])).pdf);
     const f2 = text(fd, 1);
     for (const s2 of ["Decide: Reuse or swap the bundle?", "No one knows yet if there's a spare", "Reuse", "Swap", "IF REUSE", "IF SWAP", "2a", "2b", "If needed: it fails inspection", "(6)", "(12)",
-      "12 hrs", "36 man-hrs", "up to 20 hrs · 54 man-hrs", "6 hrs · 18 man-hrs", "8 hrs · 24 man-hrs", "12 hrs · 36 man-hrs, up to 20 hrs · 54 man-hrs",
-      // By craft counts the planned way, and says so; its own pair of figures.
-      "By craft, as planned:", "12 hrs · 36 man-hrs"]) {
+      // Three counts, each named: the people, the hours on the clock, the man-hours; and the most each can be.
+      "3 people", "12 hrs", "36 man-hrs", "up to 5 people · 20 hrs · 54 man-hrs", "3 people · 6 hrs · 18 man-hrs", "3 people · 8 hrs · 24 man-hrs",
+      "3 people · 12 hrs · 36 man-hrs, up to 5 people · 20 hrs · 54 man-hrs",
+      // By craft counts the planned way, and says so; its own figures, and how the people are counted.
+      "By craft, as planned:", "3 people · 12 hrs · 36 man-hrs", "People: the most of each craft on any one step."]) {
       expect(f2, s2).toContain(hex(s2));
     }
     // On a turnaround: TAR, "During the turnaround".
@@ -322,15 +423,27 @@ describe("step-out on paper", () => {
       "18 hrs · 36 man-hrs",        // RIG: the same two steps, two of them
       "6 hrs · 18 man-hrs", "6 hrs · 12 man-hrs", "3 hrs · 6 man-hrs", "2 hrs · 2 man-hrs", "1.5 hrs · 1.5 man-hrs",
       "MECH", "RIG", "SCAFF", "CLEAN", "INSUL", "INSP", "PAINT", "NDE",
-      // A crew of two crafts: a line for each, neither cut off.
-      "3 MECH", "2 RIG"]) {
+      // A crew of two crafts: a line for each, neither cut off; how many
+      // people that is reads under its own heading, beside the hours.
+      "People", "3 MECH", "2 RIG"]) {
       expect(p2, s).toContain(hex(s));
     }
+    // (The head count is a column, never an extra line that makes the page longer.)
+    expect(p2).not.toContain(hex("5 people:"));
     expect(await stepOutPages(meta, crewed)).toBe(1);
-    // A typed craft of two words breaks at its space, never inside a word ("1 CRANE O" / "P").
-    const two = text(await PDFDocument.load((await assemblePackage(meta, [stepOutPart({ steps: [step("y", "during", "Lift the bundle", ["CRANE OP"], 4)] })])).pdf), 1);
-    expect(two).toContain(hex("1 CRANE"));
-    expect(two).not.toContain(hex("1 CRANE O"));
+    // A typed craft of two words too wide for its column breaks at its space,
+    // never inside a word ("12 WELD M" / "ACHINE"); one that fits stays whole.
+    const two = text(await PDFDocument.load((await assemblePackage(meta, [stepOutPart({ steps: [
+      step("y", "during", "Weld the nozzles", Array(12).fill("WELD MACHINE"), 4),
+      step("z", "during", "Lift the bundle", ["CRANE OP"], 4),
+      step("w", "during", "Align the pump", ["MILLWRIGHT", "MILLWRIGHT"], 4),
+      step("v", "during", "Roll the tubes", Array(12).fill("BOILERMAKER"), 4),
+    ] })])).pdf), 1);
+    expect(two).toContain(hex("12 BOILERMAKER"));
+    expect(two).toContain(hex("12 WELD"));
+    expect(two).not.toContain(hex("12 WELD M"));
+    expect(two).toContain(hex("1 CRANE OP"));
+    expect(two).toContain(hex("2 MILLWRIGHT"));
     // Two ways that take the same time, added up differently (1.1 + 2.2 and 3.3): no "up to" of the same figures.
     const same: StepOut = { steps: [
       { id: "q", phase: "during", task: "Reuse or swap?", crew: [], hours: null, kind: "decision", options: [{ id: "r", word: "Reuse" }, { id: "s", word: "Swap" }] },

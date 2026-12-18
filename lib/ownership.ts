@@ -58,12 +58,22 @@ export async function effectiveOwnerForDocument(doc: {
   return { userId: null, name: null, source: null };
 }
 
+/** An owner change the database didn't keep is said, never passed over as
+ *  if it saved: its own words when it gave some (a guard's sentence, a lost
+ *  connection), else the rule (its row rules drop the write without a word). */
+function ownerKept(res: { data: unknown[] | null; error: unknown }): void {
+  if (res.error) throw res.error;
+  if (!res.data?.length) throw new Error("Only Admin, Document Control or someone who manages its access can change the owner.");
+}
+
 /** Assign (or clear) a library's owning team/department. The team's supervisor
  *  becomes the library's effective owner. */
 export async function setLibraryOwnerTeam(input: {
   libraryId: string; orgId?: string | null; teamId: string | null; actorId: string; actorName?: string | null;
 }): Promise<void> {
-  await supabase.from("libraries").update({ owner_team_id: input.teamId }).eq("id", input.libraryId);
+  // The database keeps a library's owner to those who manage its access:
+  // a refusal is said, never passed over as if it saved.
+  ownerKept(await supabase.from("libraries").update({ owner_team_id: input.teamId }).eq("id", input.libraryId).select("id"));
   await logAuditAction({
     action: input.teamId ? "OWNER_TEAM_ASSIGNED" : "OWNER_TEAM_CLEARED",
     resourceType: "library", resourceId: input.libraryId,
@@ -127,7 +137,7 @@ export async function setOwner(input: {
   actorId: string; actorName?: string | null;
 }): Promise<void> {
   const table = input.level === "library" ? "libraries" : input.level === "collection" ? "collections" : "documents";
-  await supabase.from(table).update({ owner_user_id: input.userId, owner_name: input.name }).eq("id", input.id);
+  ownerKept(await supabase.from(table).update({ owner_user_id: input.userId, owner_name: input.name }).eq("id", input.id).select("id"));
 
   await logAuditAction({
     action: input.userId ? "OWNER_ASSIGNED" : "OWNER_CLEARED",

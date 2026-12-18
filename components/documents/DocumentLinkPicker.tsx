@@ -19,6 +19,9 @@ import { useEscapeClose } from "@/components/documents/useEscapeClose";
 
 import { friendlyError } from "@/lib/friendlyError";
 import { FieldError } from "@/components/ui/Field";
+import { useMayAdd } from "@/components/documents/useMayAdd";
+import { useRole } from "@/components/providers/RoleContext";
+import { addRefusal } from "@/lib/libraryAddRule";
 export default function DocumentLinkPicker({ orgId, userId, canManage = false, excludeIds = [], onPick, onClose }: {
   orgId: string;
   userId?: string;
@@ -62,6 +65,12 @@ export default function DocumentLinkPicker({ orgId, userId, canManage = false, e
   const [upLibraryId, setUpLibraryId] = useState("");
   const [folders, setFolders] = useState<PickerFolder[]>([]);
   const [folderId, setFolderId] = useState("");
+  // The library's own rule on who adds files: said as the library is picked.
+  const mayAdd = useMayAdd(orgId, upLibraryId || null, folderId || null);
+  // Making a library or a folder is Admin's and Document Control's (the
+  // database keeps it so): the buttons show only to them.
+  const { hasAnyRole } = useRole();
+  const canMake = canManage && hasAnyRole(["Admin", "DocCtrl"]);
   const [file, setFile] = useState<File | null>(null);
   const [docNum, setDocNum] = useState("");
   const [docTitle, setDocTitle] = useState("");
@@ -183,7 +192,7 @@ export default function DocumentLinkPicker({ orgId, userId, canManage = false, e
                   <option value="">Choose a library…</option>
                   {libraries.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
                 </select>
-                {canManage && <button onClick={addLibrary} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"><LibraryIcon className="w-3.5 h-3.5" /> New</button>}
+                {canMake && <button type="button" onClick={addLibrary} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)]"><LibraryIcon className="w-3.5 h-3.5" /> New</button>}
               </div>
             </div>
 
@@ -194,7 +203,7 @@ export default function DocumentLinkPicker({ orgId, userId, canManage = false, e
                   <option value="">{upLibraryId ? "Library root" : "Pick a library first"}</option>
                   {folders.map((f) => <option key={f.id} value={f.id}>{f.pathNames.join(" / ") || f.name}</option>)}
                 </select>
-                {canManage && <button onClick={addFolder} disabled={!upLibraryId} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"><FolderPlus className="w-3.5 h-3.5" /> New</button>}
+                {canMake && <button type="button" onClick={addFolder} disabled={!upLibraryId} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] text-body font-medium text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"><FolderPlus className="w-3.5 h-3.5" /> New</button>}
               </div>
             </div>
 
@@ -215,10 +224,11 @@ export default function DocumentLinkPicker({ orgId, userId, canManage = false, e
               </div>
             </div>
 
+            {mayAdd && !mayAdd.ok && <p role="status" className="text-body text-[var(--state-held-text)]">{mayAdd.unknown ? addRefusal(mayAdd) : `${addRefusal(mayAdd)} Pick a library you can add to, or link a document that's already there.`}</p>}
             {upError && <FieldError>{upError}</FieldError>}
 
             <div className="flex justify-end pt-1">
-              <button onClick={createAndLink} disabled={creating || !upLibraryId || !file || !docNum.trim()} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] text-body font-medium disabled:opacity-40 disabled:cursor-not-allowed">
+              <button onClick={createAndLink} disabled={creating || !upLibraryId || !file || !docNum.trim() || mayAdd?.ok === false} className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-[var(--color-accent-fg)] text-body font-medium disabled:opacity-40 disabled:cursor-not-allowed">
                 {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}{" "}{creating ? "Creating" : "Create & link"}
               </button>
             </div>

@@ -21,10 +21,9 @@ import { docsByIds, equipDocs, folderForUnit, type FindDoc } from "@/lib/findEve
 import { findPackageAssetWith, type PackageAsset } from "@/lib/packageAsset";
 import { ensureAssetFolder, loadTree, saveTree } from "@/lib/equipmentLibraryPush";
 import type { EquipmentTree } from "@/lib/equipmentLibrary";
-import { accessWords } from "@/lib/libraryAccess";
-import { canWithAclChain } from "@/lib/permissions";
-import { getMyTeamIds } from "@/lib/teams";
-import type { AccessControl, Role } from "@/types/schema";
+import { mayAddTo, type AddAnswer, type Filer } from "@/lib/libraryAddRule";
+import { readableDocIds } from "@/lib/readableDocs";
+import type { Role } from "@/types/schema";
 import type { ScopeWO } from "@/lib/woIntake";
 
 export type { PackageAsset } from "@/lib/packageAsset";
@@ -41,7 +40,15 @@ export const assetWords = (a: PackageAsset) => `${a.tag}${a.description ? ` ${a.
  *  that folder (null when the workspace keeps none for it): a document in
  *  it is filed under the equipment, any other is a sheet it's tagged on
  *  (lib/stepOutDrawings onFileSplit). */
-export async function assetDocs(orgId: string, assetId: string): Promise<{ docs: FindDoc[]; ownFolder: string | null }> {
+export async function assetDocs(orgId: string, assetId: string): Promise<{ docs: FindDoc[]; ownFolder: string | null; withheld: number }> {
+  // Only what this person may read in the library is offered (its
+  // libraries' and folders' rules, asked of the server); how many were
+  // held back is said, never passed off as "nothing on file".
+  const mayRead = async (ds: FindDoc[], ownFolder: string | null) => {
+    const ok = await readableDocIds(orgId, ds.map((d) => d.id));
+    const docs = ds.filter((d) => ok.has(d.id));
+    return { docs, ownFolder, withheld: ds.length - docs.length };
+  };
   // Current documents only: a superseded or void sheet is never offered to a package.
   const current = (ds: FindDoc[]) => ds.filter((d) => d.status !== "Superseded" && d.status !== "Void");
   // The folder map is a read like the others: when it fails the folder's documents can't be counted, so that is said too.
@@ -49,12 +56,12 @@ export async function assetDocs(orgId: string, assetId: string): Promise<{ docs:
   const [all, tree] = await Promise.all([equipDocs(orgId, assetId), loadTree(orgId)]);
   const tagged = current(all);
   const folder = tree?.assets?.[assetId] ?? null;
-  if (!folder) return { docs: tagged, ownFolder: null };
+  if (!folder) return mayRead(tagged, null);
   // A read that fails is said (the caller shows it), never passed off as "nothing on file".
   const { data, error } = await supabase.from("documents").select("id").eq("collection_id", folder).neq("status", "Archived").limit(200);
   if (error) throw new Error(error.message);
   const more = ((data ?? []) as Array<{ id: string }>).map((r) => r.id).filter((id) => !all.some((d) => d.id === id));
-  return { docs: more.length ? [...tagged, ...current(await docsByIds(more, true))] : tagged, ownFolder: folder };
+  return mayRead(more.length ? [...tagged, ...current(await docsByIds(more, true))] : tagged, folder);
 }
 
 // ── The workspace's place for equipment files ───────────────────────────
@@ -79,39 +86,14 @@ export function suggestLibrary(libs: LibraryLite[]): LibraryLite | null {
   return libs.find((l) => /equipment/i.test(l.name)) ?? libs.find((l) => /drawing/i.test(l.name)) ?? null;
 }
 
-/** Who is filing: their roles decide what they may add and make. */
-export interface Filer { uid: string; orgId: string; roles: Role[] }
+export type { Filer, AddAnswer };
 /** Admin and Document Control make folders (the database holds the same rule). */
 export const makesFolders = (roles: Role[]) => roles.some((r) => r === "Admin" || r === "DocCtrl");
 
-/** May they add files there? The library's own rules decide, the same way
- *  the library page decides (Admin and Document Control always may). When
- *  they can't, `who` says who can ("Admin and Document Control"). */
-export async function mayFileTo(libraryId: string, folderId: string | null, who: Filer): Promise<{ ok: boolean; who: string; unknown?: boolean }> {
-  const [libRes, folderRes, teamIds] = await Promise.all([
-    supabase.from("libraries").select("acl").eq("id", libraryId).maybeSingle(),
-    folderId ? supabase.from("collections").select("acl, path_ids").eq("id", folderId).maybeSingle() : Promise.resolve({ data: null }),
-    getMyTeamIds(who.uid).catch(() => [] as string[]),
-  ]);
-  // The library's rules are the only gate on adding files (the database
-  // allows members), so a library that can't be read is a no, never a yes.
-  if (libRes.error || !libRes.data) return { ok: false, who: "", unknown: true };
-  const libAcl = ((libRes.data as { acl?: AccessControl | null } | null)?.acl) ?? undefined;
-  const folder = folderRes.data as { acl?: AccessControl | null; path_ids?: string[] | null } | null;
-  const chain: Array<AccessControl | undefined> = [libAcl];
-  if (folder) {
-    const ids = folder.path_ids ?? [];
-    if (ids.length) {
-      const { data } = await supabase.from("collections").select("id, acl").in("id", ids);
-      const aclOf = new Map(((data ?? []) as Array<{ id: string; acl: AccessControl | null }>).map((c) => [c.id, c.acl ?? undefined]));
-      chain.push(...ids.map((id) => aclOf.get(id)));
-    }
-    chain.push(folder.acl ?? undefined);
-  }
-  const roles = who.roles.length ? who.roles : (["Viewer"] as Role[]);
-  const ok = roles.some((role) => canWithAclChain({ principal: { uid: who.uid, role, orgId: who.orgId, teamIds, isActiveMember: true }, action: "upload", aclChain: chain }));
-  return { ok, who: accessWords(libAcl).add };
-}
+/** May they add files there? The one shared check (lib/libraryAddRule.ts):
+ *  the library's own rules decide, the same way the library page and the
+ *  server decide. When they can't, `who` says who can. */
+export const mayFileTo = (libraryId: string, folderId: string | null, who: Filer): Promise<AddAnswer> => mayAddTo(supabase, libraryId, folderId, who);
 
 /** Where a file for this equipment goes: its own folder in Equipment Files
  *  (made when it's new since the push, by someone who may make folders;
@@ -164,15 +146,16 @@ export async function fileToAsset(input: {
   canMakeFolders?: boolean;
 }): Promise<{ documentId: string; libraryId: string; versionId: string | null; words: string; own: boolean }> {
   const where = await folderFor(input.orgId, input.place, input.asset, input.actorUserId, { canMake: input.canMakeFolders ?? false });
-  const { documentId } = await createDocumentWithFile({
+  // Made with where it came from, so document control can see it was filed
+  // from the field; and tagged with the equipment the way every document is
+  // (its page, search and the drawing reader all read the tag). Both are on
+  // the document from the start, not a second write that could be refused.
+  const { documentId, versionId } = await createDocumentWithFile({
     orgId: input.orgId, libraryId: input.place.libraryId, collectionId: where.collectionId, folderPath: where.folderPath,
     documentNumber: input.number, title: input.title || input.number, file: input.file,
+    metadata: { filed_from: input.from, filed_for: input.asset.tag }, assetTags: [{ tag: input.asset.tag }],
     actorUserId: input.actorUserId, actorEmail: input.actorEmail,
   });
-  // Where it came from, so document control can see it was filed from the
-  // field; and tagged with the equipment the way every document is (its
-  // page, search and the drawing reader all read the tag).
-  await supabase.from("documents").update({ metadata: { filed_from: input.from, filed_for: input.asset.tag }, asset_tags: [{ tag: input.asset.tag }] }).eq("id", documentId).then(() => undefined, () => undefined);
   await linkDocumentToAsset(input.orgId, documentId, input.asset.id);
   // On the project's Documents tab and in the graph with the project.
   if (input.projectId) await supabase.from("project_documents").upsert(
@@ -180,6 +163,5 @@ export async function fileToAsset(input: {
     { onConflict: "project_id,document_id", ignoreDuplicates: false },
   ).then(() => undefined, () => undefined);
   if (input.actorUserId) await linkAssetFile({ orgId: input.orgId, assetId: input.asset.id, documentId, createdBy: input.actorUserId }).catch(() => undefined);
-  const { data: d } = await supabase.from("documents").select("current_version_id").eq("id", documentId).maybeSingle();
-  return { documentId, libraryId: input.place.libraryId, versionId: (d as { current_version_id?: string | null } | null)?.current_version_id ?? null, words: where.words, own: where.own };
+  return { documentId, libraryId: input.place.libraryId, versionId, words: where.words, own: where.own };
 }

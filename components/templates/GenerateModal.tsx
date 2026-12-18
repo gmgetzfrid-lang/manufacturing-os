@@ -18,6 +18,8 @@ import { appConfirm } from "@/components/providers/DialogProvider";
 import { escapeStackBusy } from "@/hooks/useEscapeClose";
 import { friendlyError } from "@/lib/friendlyError";
 import { useRole } from "@/components/providers/RoleContext";
+import { useMayAdd } from "@/components/documents/useMayAdd";
+import { addRefusal } from "@/lib/libraryAddRule";
 import { Button } from "@/components/ui/Button";
 import { Input, Textarea, Select } from "@/components/ui/Field";
 import { supabase } from "@/lib/supabase";
@@ -47,6 +49,8 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
   // instead of (or as well as) downloading them.
   const [libraries, setLibraries] = useState<Array<{ id: string; name: string }>>([]);
   const [fileInto, setFileInto] = useState<string>("");
+  // The library's own rule on who adds files: said as the library is picked.
+  const mayFile = useMayAdd(orgId, fileInto || null, null);
   const [filing, setFiling] = useState<{ done: number; total: number } | null>(null);
   const [sheetNames, setSheetNames] = useState<string[]>([]);
   const [sheet, setSheet] = useState<string>("");
@@ -400,6 +404,7 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
                   <span className="text-[var(--color-text-muted)]">as Draft rev 0</span>
                 </div>
               )}
+              {fileInto && mayFile && !mayFile.ok && <p role="status" className="text-body text-[var(--state-held-text)]">{mayFile.unknown ? addRefusal(mayFile) : `${addRefusal(mayFile)} You can still download these.`}</p>}
               {filing && (
                 <div className="text-body font-medium text-[var(--color-text)] inline-flex items-center gap-1.5">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" /> Filing {filing.done} of {filing.total}
@@ -408,7 +413,7 @@ export default function GenerateModal({ orgId, template, onClose, onGenerated }:
               <div className="flex items-center justify-end gap-2">
                 <Button variant="secondary" onClick={onClose}>Close</Button>
                 {fileInto && (
-                  <Button variant="secondary" onClick={() => void fileIntoControl()} disabled={busy !== null}>
+                  <Button variant="secondary" onClick={() => void fileIntoControl()} disabled={busy !== null || mayFile?.ok === false}>
                     {busy === "render" && filing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
                     File {docs.length} into library
                   </Button>

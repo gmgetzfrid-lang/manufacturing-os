@@ -24,7 +24,9 @@ export async function estatePost<T>(url: string, body: unknown): Promise<T> {
     catch { throw new Error(`The connection dropped twice talking to the server (${(e as Error).message}). Check the network and try again.`); }
   }
   const data = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
-  if (!res.ok || !data) throw new Error(data?.error ?? (res.status === 503 ? "The app is offline right now (503). Reconnect and try again." : `Request failed (${res.status})`));
+  // The answer's status rides on the error, so a caller can tell a plain
+  // "no" (403, 409) from a failure worth trying again.
+  if (!res.ok || !data) throw Object.assign(new Error(data?.error ?? (res.status === 503 ? "The app is offline right now (503). Reconnect and try again." : `Request failed (${res.status})`)), { status: res.status });
   return data;
 }
 

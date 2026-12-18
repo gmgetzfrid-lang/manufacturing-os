@@ -14,7 +14,7 @@ import { applyStampToPdfDoc } from "@/lib/stamping";
 import { publicOrigin } from "@/lib/publicOrigin";
 import { assemblePackage, suggestFileName, type CoverPhoto, type PackField, type PackPart, type KitTemplates } from "@/lib/packagePdf";
 import { coverPhotos, marksToPages, type PackageKit, type WoPackage } from "@/lib/woPackagesCore";
-import { stepOutWithDefaults } from "@/lib/stepOut";
+import { craftsInForce, stepOutShown, stepOutWithDefaults, type CraftNames } from "@/lib/stepOut";
 import { bomLinesFor, bomRows } from "@/lib/bom";
 import { fillBom } from "@/lib/bomForm";
 import type { ScopeWO } from "@/lib/woIntake";
@@ -79,6 +79,9 @@ export interface BuildInput {
   group?: ScopeWO[];
   /** The kind of project: the step-out names its phases for it. */
   projectType?: ProjectType | null;
+  /** The project's own names for the crafts on the step-out's crews (the
+   *  site's, kept in the kit, when it has none). */
+  crafts?: CraftNames | null;
   onStep?: (words: string) => void;
 }
 export interface Built {
@@ -243,7 +246,8 @@ export async function buildPackageCore(input: BuildInput, deps: BuildDeps): Prom
   const unit = pkg.stepOut?.unit?.trim() || pkg.stepOut?.blank?.includes("unit") || !deps.unit ? "" : await deps.unit(input.orgId, input.projectId, input.group ?? []).catch(() => "");
   parts.unshift({
     id: "stepout", title: "Step-out", kind: "stepout", bytes: new Uint8Array(0), mime: "application/pdf",
-    stepOut: stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group: input.group, drawings: drawingNos, unit }),
+    // (Its crews under the names in force: the project's own, else the site's.)
+    stepOut: stepOutShown(stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group: input.group, drawings: drawingNos, unit }), craftsInForce(input.crafts, kit.crafts).list),
   });
 
   say("Putting the cover and contents together");

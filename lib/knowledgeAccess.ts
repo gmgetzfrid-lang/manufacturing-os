@@ -26,11 +26,14 @@ export interface KnowledgePrincipal {
   role: Role;
   isController: boolean;
   teamIds: string[];
+  /** True when the person's teams could not be read. A rule that names a
+   *  team can't be judged then, so nothing counts as readable. */
+  teamsUnread?: boolean;
 }
 
 /** Load the principal (role + teams) the ACL engine evaluates against. */
 export async function loadPrincipal(orgId: string, uid: string): Promise<KnowledgePrincipal | null> {
-  const [{ data: member }, { data: teams }] = await Promise.all([
+  const [{ data: member }, { data: teams, error: teamsError }] = await Promise.all([
     supabaseAdmin.from("org_members").select("role, roles")
       .eq("org_id", orgId).eq("uid", uid).eq("status", "active").maybeSingle(),
     supabaseAdmin.from("team_members").select("team_id").eq("uid", uid),
@@ -43,6 +46,7 @@ export async function loadPrincipal(orgId: string, uid: string): Promise<Knowled
     role: (member.role as Role) ?? ("Viewer" as Role),
     isController: roles.has("Admin") || roles.has("DocCtrl"),
     teamIds: (teams ?? []).map((t) => t.team_id as string),
+    ...(teamsError ? { teamsUnread: true } : {}),
   };
 }
 
@@ -196,22 +200,33 @@ type DocAclRow = {
 };
 
 /** Which of these CONTROLLED documents can this principal read? Evaluates
- *  the full chain (library → folder lineage → document) per doc. */
+ *  the full chain (library → folder lineage → document) per doc.
+ *
+ *  Not checked is not a yes: when the rules that decide it (the libraries,
+ *  the folders, the person's teams) could not all be read, nothing comes
+ *  back as readable. A `strict` caller is told so by a throw, to say
+ *  "couldn't check" where others simply show nothing. */
 export async function readableControlledDocIds(
   principal: KnowledgePrincipal,
   docIds: string[],
+  opts: { strict?: boolean } = {},
 ): Promise<Set<string>> {
   const readable = new Set<string>();
   if (docIds.length === 0) return readable;
   if (principal.isController) return new Set(docIds);
 
   const landscape = await loadDcLandscape(principal.orgId);
+  if (!landscape.complete || principal.teamsUnread) {
+    if (opts.strict) throw new Error("access rules not read");
+    return readable;
+  }
   const docs: DocAclRow[] = [];
   for (let i = 0; i < docIds.length; i += 100) {
-    const { data } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
       .from("documents")
       .select("id, library_id, collection_id, acl, visibility, is_private, scope, created_by")
       .in("id", docIds.slice(i, i + 100));
+    if (error && opts.strict) throw new Error("documents not read");
     docs.push(...((data ?? []) as DocAclRow[]));
   }
 

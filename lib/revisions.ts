@@ -38,6 +38,8 @@ import { letterLabelFor, openReviewRoster, invalidateDraftSignoffs, effectiveRev
 import { applyEffectiveDate } from "@/lib/effectiveDate";
 import { isEffectiveOwnerOfDocument } from "@/lib/ownership";
 import { runPostPublishSideEffects } from "@/lib/postPublish";
+import { ADD_REFUSED, assertMayAdd, newDocAccess, refusedByDatabase } from "@/lib/libraryAddRule";
+import { attachFirstFile, takeBackEmptyDocument } from "@/lib/firstFile";
 import { onDocumentIssued } from "@/lib/reviewCycles";
 import { onDocumentIssuedAck } from "@/lib/acknowledgments";
 import { recomputeRetention } from "@/lib/retention";
@@ -311,8 +313,11 @@ async function noteOverrideOnHolder(opts: {
  *
  * Distinct from revUpDocument (which publishes a new revision over an EXISTING
  * doc and is gated by per-library publish authority): this is a creation, gated
- * by library write access at the UI/RLS layer, so it does NOT run the publish
- * guard. Used by the "upload & link a drawing" flow.
+ * by the library's "who can add files" rule (lib/libraryAddRule.ts). It asks
+ * that rule itself before anything is uploaded, and the server asks it again
+ * before the file is attached, so every door that calls this (the package's
+ * filing panel, a link picker's upload, a project upload, a filed report) is
+ * held to the same rule as the library page's own upload.
  */
 export async function createDocumentWithFile(input: {
   orgId: string;
@@ -323,13 +328,27 @@ export async function createDocumentWithFile(input: {
   title?: string;
   file: File;
   status?: DocumentStatus;
+  /** Kept on the document from the start (where it was filed from). */
+  metadata?: Record<string, unknown>;
+  /** The equipment it's tagged to, from the start. */
+  assetTags?: Array<{ tag: string }>;
   actorUserId: string;
   actorEmail?: string;
-}): Promise<{ documentId: string }> {
+}): Promise<{ documentId: string; versionId: string }> {
   const now = new Date().toISOString();
   const docNum = input.documentNumber.trim();
   if (!docNum) throw new Error("A document number is required.");
   const title = input.title?.trim() || docNum;
+  const folderId = input.collectionId ?? null;
+
+  // Who may add here is the library's rule: asked before anything is
+  // uploaded or written. Refused in words that say who can.
+  await assertMayAdd(supabase, { orgId: input.orgId, libraryId: input.libraryId, folderId, uid: input.actorUserId });
+  // Stamped the way the library page stamps an upload (who sees a new
+  // document here, and the rules it carries).
+  const access = await newDocAccess(supabase, input.orgId, input.libraryId, folderId);
+  // Not read: stop, rather than add it without the library's own setting.
+  if (!access) throw new Error("Couldn't read this library's settings for new documents. Try again in a moment.");
 
   // The file goes up first: a failed upload leaves no empty document behind.
   const fileHash = await sha256Hex(input.file);
@@ -353,6 +372,9 @@ export async function createDocumentWithFile(input: {
       name: title,
       rev: "0",
       status: input.status ?? "Issued",
+      ...access,
+      ...(input.metadata ? { metadata: input.metadata } : {}),
+      ...(input.assetTags?.length ? { asset_tags: input.assetTags } : {}),
       created_at: now,
       created_by: input.actorUserId,
       updated_at: now,
@@ -360,34 +382,24 @@ export async function createDocumentWithFile(input: {
     })
     .select("id")
     .single();
-  if (docErr || !docRow) throw new Error(docErr?.message || "Failed to create document");
+  if (docErr || !docRow) throw new Error(refusedByDatabase(docErr) ? ADD_REFUSED : docErr?.message || "Failed to create document");
   const documentId = docRow.id as string;
 
-  const { data: ver, error: verErr } = await supabase
-    .from("document_versions")
-    .insert({
-      org_id: input.orgId,
-      record_id: documentId,
-      revision_label: "0",
-      file_url: uploadResult.url,
-      file_type: input.file.type || null,
-      size: uploadResult.size,
-      change_log: "Initial upload",
-      created_by: input.actorUserId,
-      created_by_name: input.actorEmail || input.actorUserId,
-      created_at: now,
-      released_at: now,
-      file_hash: fileHash,
-    })
-    .select("id")
-    .single();
-  if (verErr || !ver) {
-    // No file version: take the empty document back out rather than leave it.
-    await supabase.from("documents").delete().eq("id", documentId);
-    throw new Error(verErr?.message || "Failed to create the document's file version");
+  // The server attaches the file: it asks the library's rule again, and it
+  // is the one allowed to point a document at its first file (the database
+  // lets only Admin, Document Control and publishers do that from a browser,
+  // which used to leave everyone else's new document with no file).
+  let versionId: string;
+  try {
+    versionId = await attachFirstFile({
+      orgId: input.orgId, documentId, revisionLabel: "0", fileUrl: uploadResult.url,
+      fileType: input.file.type || null, size: uploadResult.size, fileHash, changeLog: "Initial upload",
+    });
+  } catch (e) {
+    // No file: take the empty document back out rather than leave it.
+    await takeBackEmptyDocument(documentId, input.actorUserId);
+    throw e;
   }
-
-  await supabase.from("documents").update({ current_version_id: ver.id, updated_at: now }).eq("id", documentId);
   // Seed the review clock so a new doc picks up any library/folder review cycle.
   await onDocumentIssued({ orgId: input.orgId, documentId, userId: input.actorUserId, userName: input.actorEmail });
   // Open the read-&-understood roster if an ack policy covers this new doc.
@@ -395,7 +407,7 @@ export async function createDocumentWithFile(input: {
   // Seed retention state so a doc created AFTER a library/folder retention
   // policy exists is not invisible to the retention system.
   try { await recomputeRetention(documentId); } catch { /* best-effort */ }
-  return { documentId };
+  return { documentId, versionId };
 }
 
 export async function revUpDocument(input: RevUpInput): Promise<RevUpResult> {

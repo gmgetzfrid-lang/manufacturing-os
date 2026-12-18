@@ -13,6 +13,8 @@ import { setReviewPolicy, describeInterval } from "@/lib/reviewCycles";
 import { setOwner } from "@/lib/ownership";
 import type { ReviewPolicy } from "@/types/schema";
 import { useEscapeClose } from "@/components/documents/useEscapeClose";
+import { appAlert } from "@/components/providers/DialogProvider";
+import { said } from "@/components/admin/said";
 
 export default function ReviewPolicyModal({ level, id, orgId, name, uid, userName, onClose, onSaved }: {
   level: "library" | "collection";
@@ -96,6 +98,8 @@ export default function ReviewPolicyModal({ level, id, orgId, name, uid, userNam
       };
       await setReviewPolicy({ level, id, orgId, policy, userId: uid, userName });
       onSaved?.(); onClose();
+    } catch (e) {
+      await appAlert({ title: "Couldn't save the review settings", message: said(e), tone: "danger" });
     } finally { setBusy(false); }
   };
   const remove = async () => {

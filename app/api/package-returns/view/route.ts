@@ -88,7 +88,9 @@ export async function POST(req: NextRequest) {
     // The drawings' library rows, read once: the fingerprint and a fresh
     // build both judge a drawing from them.
     const drawings = readDrawingRows(link.org_id, drawingIds);
-    const fp = await copyFingerprint({ orgId: link.org_id, projectId: link.project_id, pkg, kit, drawingIds, withRegister, keptMaterials, day, drawings });
+    // (The project's own crew names are in the fingerprint with the package:
+    // a kept copy made before a name changed is stale. The site's are in the kit.)
+    const fp = await copyFingerprint({ orgId: link.org_id, projectId: link.project_id, pkg: all.crafts ? { pkg, crafts: all.crafts } : pkg, kit, drawingIds, withRegister, keptMaterials, day, drawings });
     // Nothing in it has changed since the last phone asked: that copy.
     const kept = await keptCopy(path, fp);
     if (kept) {
@@ -99,7 +101,7 @@ export async function POST(req: NextRequest) {
     const group = Array.isArray(scope?.items) ? scope!.items.filter((x) => pkg.wos.includes(x.wo)) : undefined;
     const built = await buildPackageCore({
       orgId: link.org_id, projectId: link.project_id, projectName: String(p.name ?? "Project"), workspace: String(org?.name ?? ""),
-      pkg, kit, tz, who: { email: null }, group, projectType: projectTypeOf((p.shift_times ?? {})["projectType"], p.name),
+      pkg, kit, tz, who: { email: null }, group, projectType: projectTypeOf((p.shift_times ?? {})["projectType"], p.name), crafts: all.crafts,
       withQr: false, signed: false, copy: "view",
     }, serverDeps(link.org_id, keptMaterials, { drawings: await drawings, wos: pkg.wos }));
     const builtAt = new Date().toISOString();

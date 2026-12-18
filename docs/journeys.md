@@ -69,6 +69,14 @@ Follow the green button; each tap leads to the next.
    package.
 4. Back on Packages, "Printing and forms back": "Print N approved".
 
+In the step-out: the Steps line says people, hours and man-hours for the
+job, each craft and each phase. "Edit names" (beside the crafts) changes
+what the crafts are called: for this project, or, for an Admin, the whole
+site. The Drawing line says what is on file for the equipment; "Add
+drawings" puts them in the package. A file from the computer is offered to
+the library too, when the library lets this person add; if not, the line
+names who can and the file stays in the package.
+
 From the Overview later: "Open Packages (N to approve)" opens the Draft tab.
 
 ## Planner: review forms sent back

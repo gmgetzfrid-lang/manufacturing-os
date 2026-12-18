@@ -104,7 +104,8 @@ export async function GET(req: NextRequest) {
   const docIds = [...new Set(pkgs.flatMap((p) => p.items.filter((i) => i.kind === "drawing" && i.documentId).map((i) => i.documentId!)))];
   const current = new Map<string, { versionId: string | null; rev: string | null }>();
   if (docIds.length) {
-    const { data: docs } = await supabaseAdmin.from("documents").select("id, current_version_id").in("id", docIds);
+    // Only this workspace's documents: a package item can't name another's.
+    const { data: docs } = await supabaseAdmin.from("documents").select("id, current_version_id").eq("org_id", link.org_id).in("id", docIds);
     const vIds = ((docs ?? []) as Array<{ current_version_id: string | null }>).map((d) => d.current_version_id).filter(Boolean) as string[];
     const { data: vers } = vIds.length ? await supabaseAdmin.from("document_versions").select("id, revision_label").in("id", vIds) : { data: [] };
     const revOf = new Map(((vers ?? []) as Array<{ id: string; revision_label: string | null }>).map((v) => [v.id, v.revision_label]));

@@ -23,7 +23,9 @@ import {
 import StepOutEditor from "@/components/projects/packages/StepOutEditor";
 import PackageNavBar from "@/components/projects/packages/PackageNavBar";
 import type { PackageNav } from "@/lib/woPackages";
-import { hoursBoth, stepOutStarted, stepOutTotals, stepOutWithDefaults } from "@/lib/stepOut";
+import { craftsInForce, stepOutShown, stepOutStarted, stepOutTotals, stepOutWithDefaults, totalsWords, type CraftName } from "@/lib/stepOut";
+import type { CrewNaming } from "@/components/projects/packages/CrewNames";
+import { useRole } from "@/components/providers/RoleContext";
 import { useProjectType } from "@/lib/shiftTimesStore";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -52,13 +54,14 @@ import { orNotLoaded } from "@/components/ui/NotLoaded";
 import { bomLinesFor, changedSince } from "@/lib/bom";
 import { assetDocs, findPackageAsset, type PackageAsset } from "@/lib/equipmentFiles";
 import { docName, docsByIds, type FindDoc } from "@/lib/findEverywhere";
+import { readableDocIds } from "@/lib/readableDocs";
 import { drawingNo, oneDrawing } from "@/lib/stepOutDrawings";
 import { contentsAfterCover, contentsPages, stepOutPages } from "@/lib/packagePdf";
 import { supabase } from "@/lib/supabase";
 import { uploadToPath } from "@/lib/storage";
 import {
   COVER_PHOTOS, acceptPending, backToBlank, copyWord, coverPhotos, pageItems, putCopyBack, replaceable, undoAccept, draftPackage, groupProfile, joinPath, kitItem, markedPages, marksToPages, moveItem, newItemId, packageFilePath, packageStage, pagesToMarks, rejectPending, sayPackagesChanged,
-  setFills, updatePackage, updatePackages, type PackageKit, type PendingReturn, type PkgItem, type ProjectPackages, type SignedCopy, type WoPackage,
+  setFills, updateKit, updatePackage, updatePackages, type PackageKit, type PendingReturn, type PkgItem, type ProjectPackages, type SignedCopy, type WoPackage,
 } from "@/lib/woPackages";
 import { clearScanNotices, reopenScanNotices } from "@/lib/inAppNotifications";
 import {
@@ -110,9 +113,11 @@ const BomEditor = dynamic(orNotLoaded(() => import("@/components/projects/Materi
 const NO_PHASES: ProjectPhase[] = [];
 
 export default function PackageBuilder({
-  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, phases = NO_PHASES, canManage, group, pkgKey, listChange = null, kit, all, onClose, onMarkScope, onOpenKit, nav, openStepOut = false,
+  orgId, projectId, projectName, workspace, logoUrl, tz, uid, actorEmail, phases = NO_PHASES, canManage, group, pkgKey, listChange = null, kit, all, onClose, onMarkScope, onOpenKit, onKit, nav, openStepOut = false,
   reviewId = null, onReviewShown,
 }: {
+  /** The kit as just saved here (the site's crew names live on it). */
+  onKit?: (kit: PackageKit) => void;
   orgId: string; projectId: string; projectName: string; workspace: string; logoUrl?: string | null; tz?: string;
   /** The signed-in person (filing a file to the equipment makes a controlled document). */
   uid?: string | null;
@@ -186,6 +191,9 @@ export default function PackageBuilder({
   // The read of its equipment or its documents failed: said, with a way to
   // try again, never passed off as "nothing on file".
   const [onFileFailed, setOnFileFailed] = useState(false);
+  // On file, in a library or folder this person isn't let into: counted
+  // and said, never offered, and never passed off as "nothing on file".
+  const [withheld, setWithheld] = useState(0);
   const [lookAgain, setLookAgain] = useState(0);
   const [suggestOff, setSuggestOff] = useState(false);
   // Files offered for filing to the equipment for good ("auto": it has nothing on file).
@@ -367,7 +375,7 @@ export default function PackageBuilder({
 
   // What the app already knows about the package's equipment.
   const loadOnFile = useCallback(async (a: PackageAsset) => {
-    try { const f = await assetDocs(orgId, a.id); setOwnFolder(f.ownFolder); setOnFile(f.docs); setOnFileFailed(false); } catch { setOnFile([]); setOnFileFailed(true); }
+    try { const f = await assetDocs(orgId, a.id); setOwnFolder(f.ownFolder); setOnFile(f.docs); setWithheld(f.withheld); setOnFileFailed(false); } catch { setOnFile([]); setWithheld(0); setOnFileFailed(true); }
   }, [orgId]);
   // Keyed on the work orders, not the list's array (a new one every time
   // the list draws, which looked the equipment up again and again).
@@ -411,7 +419,32 @@ export default function PackageBuilder({
   const [stepOutOpen, setStepOutOpen] = useState(openStepOut);
   // The kind of project: the step-out's phases are named for it.
   const ptype = useProjectType(projectId, projectName);
-  const sheetKey = pkg ? JSON.stringify([pkg.items.map((i) => [i.id, i.title, i.kind, !!i.cover, !!i.path]), pkg.wos, pkg.equipment, pkg.description ?? "", pkg.status, !!kit.cover, !!kit.toc, projectName, pkg.stepOut?.updatedAt ?? "", pkg.stepOut?.steps?.length ?? 0]) : "";
+  // The names the crafts go by on this project's step-outs: its own when it
+  // keeps some, else the site's (on the kit), else the app's. The steps keep
+  // each person's craft by its key; the screen and the print show its name.
+  const { roles: myRoles } = useRole();
+  const craftsNow = craftsInForce(all.crafts, kit.crafts);
+  const craftsKey = craftsNow.list.map((c) => `${c.key}=${c.code}`).join("|");
+  const naming: CrewNaming | undefined = canManage ? {
+    list: craftsNow.list, from: craftsNow.from, canSite: myRoles.includes("Admin"), siteHasOwn: !!kit.crafts?.list?.length,
+    save: async (list: CraftName[], where: "project" | "site") => {
+      const kept = { list, updatedAt: new Date().toISOString(), updatedBy: actorEmail };
+      if (where === "site") {
+        // For the whole site: on the kit, and this project's own list goes (it would hide the site's).
+        const next = await updateKit(orgId, actorEmail, (k) => ({ ...k, crafts: kept }));
+        onKit?.(next);
+        if (all.crafts) await updatePackages(orgId, projectId, (p) => ({ ...p, crafts: undefined }));
+      } else {
+        await updatePackages(orgId, projectId, (p) => ({ ...p, crafts: kept }));
+      }
+      sayPackagesChanged(projectId);
+    },
+    useSite: async () => {
+      await updatePackages(orgId, projectId, (p) => ({ ...p, crafts: undefined }));
+      sayPackagesChanged(projectId);
+    },
+  } : undefined;
+  const sheetKey = pkg ? JSON.stringify([pkg.items.map((i) => [i.id, i.title, i.kind, !!i.cover, !!i.path]), pkg.wos, pkg.equipment, pkg.description ?? "", pkg.status, !!kit.cover, !!kit.toc, projectName, pkg.stepOut?.updatedAt ?? "", pkg.stepOut?.steps?.length ?? 0, craftsKey]) : "";
   useEffect(() => {
     if (!pkg || coverLh === undefined) return;
     let live = true;
@@ -422,7 +455,7 @@ export default function PackageBuilder({
     void Promise.all([
       contentsAfterCover(meta, [{ title: "Step-out", kind: "stepout" as const }, ...parts], shown.size, { cover: !!kit.cover, toc: !!kit.toc }),
       // Filled as the print fills it (its drawings, its unit), so the pages counted are the pages printed.
-      stepOutPages(meta, stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group, drawings: drawingNames, unit: soUnit })),
+      stepOutPages(meta, stepOutShown(stepOutWithDefaults(pkg.stepOut, { equipment: pkg.equipment, description: pkg.description, group, drawings: drawingNames, unit: soUnit }), craftsNow.list)),
     ]).then(([v, s]) => { if (live) { setTocAfter(v); setSoPages(s); } }, () => undefined);
     return () => { live = false; };
   }, [sheetKey, coverLh, soUnit, drawingNames.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -431,8 +464,10 @@ export default function PackageBuilder({
 
   if (!pkg) {
     return (
-      <Sheet onClose={onClose} nav={navBar} title={group.some((x) => /^\d/.test(x.wo)) ? `WO ${group.map((x) => x.wo).join(", ")}` : group[0].what} sub="Drafting the package from the kit…">
+      <Sheet onClose={onClose} nav={navBar} title={group.some((x) => /^\d/.test(x.wo)) ? `WO ${group.map((x) => x.wo).join(", ")}` : group[0].what} sub={canManage ? "Drafting the package from the kit…" : "No package has been built for this work yet."}>
         {error && <ErrorNote title={error} />}
+        {/* Someone who can't edit the project never drafts one: said, not left on "Drafting…". */}
+        {!canManage && <p className="text-body text-[var(--color-text-muted)]">Someone who can edit this project builds it. Until then there is nothing here to open.</p>}
       </Sheet>
     );
   }
@@ -510,7 +545,7 @@ export default function PackageBuilder({
   // offered: putting them in the library is what was asked there.
   const offerFiling = (ids: string[], asked = false) => {
     if (!ids.length || !asset || !canManage) return;
-    const none = !!onFile && onFile.length === 0 && !onFileFailed;
+    const none = !!onFile && onFile.length === 0 && !onFileFailed && !withheld;
     if (none || asked) setOffer((o) => ({ ids: [...new Set([...(o?.ids ?? []), ...ids])], auto: none }));
   };
   // A copy in a page's place: a form's signed copy, a drawing's marked-up
@@ -542,7 +577,7 @@ export default function PackageBuilder({
 
   // ── The main button, by where it stands ──
   const build = async (opts: { withQr: boolean; signed: boolean; filing?: boolean; marks?: boolean }) => buildPackagePdf({
-    orgId, projectId, projectName, workspace, logoUrl, pkg, kit, tz, who: { email: actorEmail }, group, projectType: ptype, ...opts, onStep: setStep,
+    orgId, projectId, projectName, workspace, logoUrl, pkg, kit, tz, who: { email: actorEmail }, group, projectType: ptype, crafts: all.crafts, ...opts, onStep: setStep,
   });
   // Opened in the app's drawing viewer (PackagePdfView): its marks shown as
   // marks that can still change, not printed on (marks: false).
@@ -723,13 +758,23 @@ export default function PackageBuilder({
 
   // Documents from the app: in the package as drawings, at their current revision.
   const addFromApp = async (docs: FindDoc[]) => {
-    const want = docs.filter((d) => !items.some((i) => i.documentId === d.id));
-    if (!want.length) return;
+    const asked = docs.filter((d) => !items.some((i) => i.documentId === d.id));
+    if (!asked.length) return;
     setError(null);
     try {
+      // Only what they may read in the library goes in a package (asked of
+      // the server at the add itself, whatever a list showed).
+      const ok = await readableDocIds(orgId, asked.map((d) => d.id));
+      const want = asked.filter((d) => ok.has(d.id));
+      const left = asked.length - want.length;
+      const leftOut = !left ? null : asked.length === 1 ? "That document isn't yours to read, so it wasn't added. Ask Document Control." : `${left} of ${asked.length} weren't added: they aren't yours to read. Ask Document Control.`;
+      if (!want.length) { setError(leftOut); return; }
       const { data } = await supabase.from("documents").select("id, current_version_id").in("id", want.map((d) => d.id));
       const ver = new Map(((data ?? []) as Array<{ id: string; current_version_id: string | null }>).map((r) => [r.id, r.current_version_id]));
-      await change(want.length === 1 ? "Adding the drawing" : `Adding ${want.length} drawings`, (p) => ({ ...p, items: [...p.items, ...want.filter((d) => !p.items.some((i) => i.documentId === d.id)).map((d) => ({ id: newItemId(), kind: "drawing" as const, title: docName(d), documentId: d.id, libraryId: d.libraryId, versionId: ver.get(d.id) ?? null, rev: d.rev }))] }));
+      const saved = await change(want.length === 1 ? "Adding the drawing" : `Adding ${want.length} drawings`, (p) => ({ ...p, items: [...p.items, ...want.filter((d) => !p.items.some((i) => i.documentId === d.id)).map((d) => ({ id: newItemId(), kind: "drawing" as const, title: docName(d), documentId: d.id, libraryId: d.libraryId, versionId: ver.get(d.id) ?? null, rev: d.rev }))] }));
+      // Said after the save (which clears the line as it starts); a save
+      // that failed keeps its own words.
+      if (saved && leftOut) setError(leftOut);
     } catch (e) { setError(sayError(e)); }
   };
   // Filed to the equipment: each item becomes that controlled drawing.
@@ -804,12 +849,12 @@ export default function PackageBuilder({
   // drawings, then print. Each says where it stands; the first not done is
   // where you are; each opens its part.
   const soStarted = stepOutStarted(pkg.stepOut);
-  const soTotals = stepOutTotals(pkg.stepOut);
+  const soTotals = stepOutTotals(pkg.stepOut ? stepOutShown(pkg.stepOut, craftsNow.list) : pkg.stepOut);
   const coverDone = !!kit.cover || coverPhotos(items).length > 0;
   const toList = () => document.getElementById("pb-contents")?.scrollIntoView({ behavior: "smooth", block: "start" });
   const flow: FlowStep[] = [
     { title: "Cover", done: coverDone, meta: kit.cover ? "Your kit's cover" : coverDone ? `${coverPhotos(items).length === 1 ? "Photo" : "Photos"} on it` : "Add the equipment's photo", go: toList },
-    { title: "Step-out", done: soStarted, meta: soStarted ? `${soTotals.steps} steps · ${hoursBoth(soTotals.clock, soTotals.hours, soTotals.clockUpTo, soTotals.upTo)}` : "Write the job's steps", go: () => setStepOutOpen(true) },
+    { title: "Step-out", done: soStarted, meta: soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${totalsWords(soTotals)}` : "Write the job's steps", go: () => setStepOutOpen(true) },
     { title: "Forms and drawings", done: listed.length > 0, meta: listed.length ? `${listed.length} item${listed.length === 1 ? "" : "s"}` : "Add the kit's forms and the drawings", go: toList },
     { title: pkg.status === "draft" ? "Approve and print" : "Print", done: pkg.status === "issued", meta: pkg.issuedAt ? `Printed ${when(pkg.issuedAt, tz)}` : "Preview it, then print", go: () => void preview() },
   ];
@@ -1002,7 +1047,7 @@ export default function PackageBuilder({
           <span className="min-w-0 flex-1 basis-56">
             <span className="block text-reading text-[var(--color-text)]">Step-out</span>
             <span className="block text-caption text-[var(--color-text-muted)] tabular-nums">
-              Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${hoursBoth(soTotals.clock, soTotals.hours, soTotals.clockUpTo, soTotals.upTo)}${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
+              Page {soPages > 1 ? `2 to ${1 + soPages}` : "2"} · {soStarted ? `${soTotals.steps} step${soTotals.steps === 1 ? "" : "s"} · ${totalsWords(soTotals)}${pkg.stepOut?.updatedAt ? ` · saved ${when(pkg.stepOut.updatedAt, tz)}` : ""}` : "Not written yet: the job's steps, crew and hours, so the crew knows what to expect"}
             </span>
           </span>
           {/* Nothing to read and no right to write: no button (the line above says it isn't written). */}
@@ -1189,7 +1234,7 @@ export default function PackageBuilder({
           onAdd={(ids) => { setAdding(null); void change("Adding forms", (p) => ({ ...p, items: [...p.items, ...kit.forms.filter((f) => ids.includes(f.id)).map((f) => kitItem(f))] })); }} />
       )}
       {adding === "app" && (
-        <AddFromApp orgId={orgId} asset={asset} failed={onFileFailed} assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile}
+        <AddFromApp orgId={orgId} asset={asset} failed={onFileFailed} assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile} withheld={withheld}
           inPkg={inPkgDocs} onAdd={addFromApp} onDone={() => setAdding(null)} />
       )}
 
@@ -1236,13 +1281,14 @@ export default function PackageBuilder({
             }}
             drawingsHelp={canManage && !filed ? (
               <StepOutDrawings orgId={orgId} asset={asset} failed={onFileFailed} onRetry={() => { setOnFileFailed(false); setAsset(undefined); setOnFile(null); setLookAgain((n) => n + 1); }}
-                assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile} ownFolder={ownFolder} inPkg={inPkgDocs}
+                assetMissing={group.find((x) => x.equipment)?.equipment ?? null} onFile={onFile} withheld={withheld} ownFolder={ownFolder} inPkg={inPkgDocs}
                 busy={busy} error={error} note={note} onAdd={addFromApp} onFiles={(fs) => void addFiles(fs)} onOpen={() => { setError(null); setNote(null); }} filing={filingPanel} />
             ) : null}
             coverPhoto={(() => { const p = kit.cover ? null : coverPhotos(items)[0]; return p?.path ? { path: p.path, title: p.title } : null; })()}
             others={Object.values(all.packages ?? {}).filter((p) => p.key !== key).map((p) => p.stepOut)}
             meta={{ workspace, project: projectName, wos: pkg.wos, equipment: pkg.equipment, description: pkg.description ?? "", printedAt: new Date(), timeZone: tz }}
             projectType={ptype} actorEmail={actorEmail} canEdit={canManage && !filed} onClose={() => setStepOutOpen(false)}
+            naming={naming ?? { list: craftsNow.list, from: craftsNow.from, canSite: false, siteHasOwn: !!kit.crafts?.list?.length, save: async () => undefined, useSite: async () => undefined }}
             nav={nav ? { ...nav, go: (k) => nav.go(k, { stepOut: true }) } : null} />
     )}
     {shown && <PackagePdfView key={shown.fileName + shown.mode} shown={shown} onClose={() => setShown(null)} primary={viewPrimary} secondary={viewSecondary}

@@ -20,6 +20,8 @@ import {
   assetWords, existingDoc, fileToAsset, folderFor, hasTree, listLibraries, loadEquipmentPlace, makesFolders, mayFileTo, numberFromName, saveEquipmentPlace, suggestLibrary,
   type EquipmentFilesPlace, type LibraryLite, type PackageAsset,
 } from "@/lib/equipmentFiles";
+import { addRefusal, type AddAnswer } from "@/lib/libraryAddRule";
+import { readableDocIds } from "@/lib/readableDocs";
 import { useRole } from "@/components/providers/RoleContext";
 import type { PkgItem } from "@/lib/woPackages";
 
@@ -57,7 +59,10 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
   const canMake = makesFolders(roles);
   // Making the library is Operating areas (Admin) or the site codebook (Document Control).
   const setUpHref = hasAnyRole(["Admin"]) ? "/admin/assets?equipmentFiles=1" : hasAnyRole(["DocCtrl"]) ? "/admin/codebook" : null;
-  const [may, setMay] = useState<{ ok: boolean; who: string; unknown?: boolean } | null>(null);
+  // The answer, kept with what was asked: an answer for another library or
+  // another piece of equipment is no answer here. Until this one is in, the
+  // File button stays off (a check still running is not a yes).
+  const [mayFor, setMay] = useState<(AddAnswer & { key: string }) | null>(null);
   // Equipment new since the library was set up, filed by someone who can't
   // make its folder: it goes in the nearest folder, and that's said.
   const [nearest, setNearest] = useState(false);
@@ -73,10 +78,16 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
   }, [orgId]);
   // Where they'd land, in words.
   const libId = !place || changing ? lib : place.libraryId;
+  // The place they'd go to: the workspace's own (with its folders) whenever
+  // its library is the one chosen, else the chosen library's top.
+  const target = (): EquipmentFilesPlace => (place && place.libraryId === libId ? place : { libraryId: libId, collectionId: null });
+  const askKey = `${orgId}|${libId}|${asset.id}|${uid ?? ""}`;
+  const may = mayFor && mayFor.key === askKey ? mayFor : null;
+  const NOT_KNOWN: AddAnswer = { ok: false, who: "", unknown: true };
   useEffect(() => {
-    if (!libId) { setWhere(null); setMay(null); return; }
+    if (!libId) { setWhere(null); return; }
     let on = true;
-    const p: EquipmentFilesPlace = place && !changing ? place : { libraryId: libId, collectionId: null };
+    const p = place && place.libraryId === libId ? place : { libraryId: libId, collectionId: null };
     // A preview: nothing is made here (canMake false never writes).
     void folderFor(orgId, p, asset, uid, { canMake: false }).then(async (w) => {
       if (!on) return;
@@ -85,24 +96,36 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
       setNearest(isNew && !canMake);
       // New since the push, filed by Admin or Document Control: its folder is made when it's filed.
       setWhere(isNew && canMake ? `${w.words} › a new folder for ${asset.tag}` : w.words);
-      setMay(uid ? await mayFileTo(p.libraryId, w.collectionId, { uid, orgId, roles }).catch(() => null) : null);
-    }, () => { if (on) { setWhere(null); setMay(null); } });
+      // A check that fails is not a yes.
+      const a = uid ? await mayFileTo(p.libraryId, w.collectionId, { uid, orgId, roles }).catch(() => NOT_KNOWN) : NOT_KNOWN;
+      if (on) setMay({ ...a, key: askKey });
+    }, () => { if (on) { setWhere(null); setMay({ ...NOT_KNOWN, key: askKey }); } });
     return () => { on = false; };
-  }, [orgId, libId, place, changing, asset, uid, canMake, roles]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- askKey is made of orgId, libId, asset and uid
+  }, [orgId, libId, place, asset, uid, canMake, roles]);
 
   const chosen = items.filter((it) => pick[it.id]?.on);
   const asking = place === null || changing;
   // Equipment Files isn't set up (and nobody picked a library for now): that comes first.
   const setUpFirst = place === null && !forNow;
+  // The library doesn't let this person add (known, not "couldn't check").
+  const cant = !setUpFirst && !!may && !may.ok && !may.unknown;
 
   const go = async () => {
     if (!uid) { setErr("Sign in again to file documents."); return; }
     if (!libId) { setErr("Pick the library equipment files go in."); return; }
     setErr(null); setBusy("Filing");
-    const p: EquipmentFilesPlace = asking ? { libraryId: libId, collectionId: null } : place!;
+    const p = target();
     try {
-      // The workspace's place is set by Admin or Document Control; anyone else files there this once.
-      if (asking && canMake) { await saveEquipmentPlace(orgId, p); setPlace(p); setChanging(false); }
+      // Asked again as they press: the rule may have changed since this
+      // opened. (The filing itself asks once more, and so does the server.)
+      const spot = await folderFor(orgId, p, asset, uid, { canMake: false });
+      const again = await mayFileTo(p.libraryId, spot.collectionId, { uid, orgId, roles }).catch(() => NOT_KNOWN);
+      if (!again.ok) { setMay({ ...again, key: askKey }); return; }
+      // The workspace's place is set by Admin or Document Control; anyone else
+      // files there this once. Choosing the same library again keeps its folders.
+      if (asking && canMake && p !== place) { await saveEquipmentPlace(orgId, p); setPlace(p); }
+      if (changing) setChanging(false);
       const done: Filed[] = [];
       const clash: typeof taken = {};
       let words = where ?? "";
@@ -112,7 +135,14 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
         if (!it.path) continue;
         setBusy(`Filing ${i + 1} of ${chosen.length}`);
         const there = await existingDoc(orgId, number);
-        if (there) { clash[it.id] = there; continue; }
+        if (there) {
+          // The number is taken. That document is offered in this file's
+          // place only when it has a file and is theirs to read.
+          const mine = !!there.currentVersionId && (await readableDocIds(orgId, [there.id])).has(there.id);
+          if (mine) clash[it.id] = there;
+          else setErr(`${number} is already the number of a document ${there.currentVersionId ? "that isn't yours to read" : "with no file yet"}. Give this file another number, or ask Document Control.`);
+          continue;
+        }
         const bytes = await fetchStored(it.path);
         const file = new File([bytes as BlobPart], `${number}.${it.mime === "image/png" ? "png" : it.mime === "image/jpeg" ? "jpg" : "pdf"}`, { type: it.mime || "application/pdf" });
         const r = await fileToAsset({ orgId, place: p, asset, file, number, title: number, from, projectId, actorUserId: uid, actorEmail, canMakeFolders: canMake });
@@ -132,6 +162,12 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
     if (!t) return;
     setBusy("Adding"); setErr(null);
     try {
+      // Checked again at the swap: the package's own copy is deleted after
+      // it, so the document must have a file and be theirs to read.
+      if (!t.currentVersionId || !(await readableDocIds(orgId, [t.id])).has(t.id)) {
+        setErr("That document can't stand in for this file. Give this file another number, or ask Document Control.");
+        return;
+      }
       await onFiled([{ itemId: it.id, documentId: t.id, libraryId: t.libraryId, versionId: t.currentVersionId, rev: t.rev, title: pick[it.id]?.number || it.title, deletePath: it.path }], "");
       if (it.path) void deleteFile(it.path).catch(() => undefined);
       setTaken((x) => { const n = { ...x }; delete n[it.id]; return n; });
@@ -141,8 +177,8 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
   return (
     <section aria-label={`File to ${asset.tag}`} className="rounded-lg border border-[var(--color-border-strong)] p-3 grid gap-3">
       <div>
-        <h3 className="text-body font-semibold text-[var(--color-text)]">{nothingOnFile ? `${asset.tag} has no drawings on file yet. File these to it for good?` : `File to ${assetWords(asset)} for good?`}</h3>
-        <p className="text-body text-[var(--color-text-muted)]">They become controlled documents{where && !setUpFirst ? ` in ${where}` : ""}, tagged to {asset.tag}. Anyone looking at {asset.tag}, the library and the next package find them, at their current revision.</p>
+        <h3 className="text-body font-semibold text-[var(--color-text)]">{cant ? `Filing these to ${assetWords(asset)} for good` : nothingOnFile ? `${asset.tag} has no drawings on file yet. File these to it for good?` : `File to ${assetWords(asset)} for good?`}</h3>
+        <p className="text-body text-[var(--color-text-muted)]">{cant ? "Once filed, they" : "They"} become controlled documents{where && !setUpFirst ? ` in ${where}` : ""}, tagged to {asset.tag}. Anyone looking at {asset.tag}, the library and the next package find them, at their current revision.</p>
       </div>
 
       {place === undefined ? <p role="status" className="text-body text-[var(--color-text-muted)]">Checking where equipment files go…</p>
@@ -171,11 +207,14 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
             {nearest && may?.ok !== false && <p className="text-body text-[var(--color-text-muted)]">{asset.tag} has no folder of its own yet, and only Admin or Document Control make folders. It goes here, tagged to {asset.tag}, and shows on {asset.tag}&apos;s page; {asset.tag} gets its own folder the next time an admin updates the library.</p>}
           </div>
         )}
-      {may && !may.ok && !setUpFirst && (
-        <p role="status" className="text-body text-[var(--state-held-text)]">{may.unknown ? "Couldn't check who can add files to this library. Try again in a moment." : `Only ${may.who} can add files to this library. Ask one of them to file it; it stays in this package until then.`}</p>
+      {!setUpFirst && place !== undefined && !!libId && (may === null
+        ? <p role="status" className="text-body text-[var(--color-text-muted)]">Checking who can add files to this library…</p>
+        : !may.ok && <p role="status" className="text-body text-[var(--state-held-text)]">{may.unknown ? addRefusal(may) : `${addRefusal(may)} Ask one of them to file it; it stays in this package until then.`}</p>
       )}
 
-      <ul className="grid gap-2">
+      {/* Someone the library doesn't let add is told who can, and nothing
+          here asks them for a number or shows a button that can't work. */}
+      {!cant && <ul className="grid gap-2">
         {items.map((it) => {
           const p = pick[it.id] ?? { on: false, number: it.title };
           const t = taken[it.id];
@@ -197,12 +236,12 @@ export default function FileToAsset({ orgId, projectId, asset, items, nothingOnF
             </li>
           );
         })}
-      </ul>
+      </ul>}
 
       {err && <p className="text-body font-medium text-[var(--state-overdue-text)]">{err}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="secondary" onClick={() => void go()} loading={!!busy} disabled={!chosen.length || !libId || place === undefined || setUpFirst || may?.ok === false}><Check className="w-4 h-4" /> {busy && busy !== "Filing" ? busy : `File ${chosen.length || ""} to ${asset.tag}`.replace("  ", " ")}</Button>
-        <Button variant="ghost" onClick={onCancel} disabled={!!busy}>Not now</Button>
+        {!cant && <Button variant="secondary" onClick={() => void go()} loading={!!busy} disabled={!chosen.length || !libId || place === undefined || setUpFirst || may?.ok !== true}><Check className="w-4 h-4" /> {busy && busy !== "Filing" ? busy : `File ${chosen.length || ""} to ${asset.tag}`.replace("  ", " ")}</Button>}
+        <Button variant={cant ? "secondary" : "ghost"} onClick={onCancel} disabled={!!busy}>{cant ? "OK" : "Not now"}</Button>
       </div>
     </section>
   );

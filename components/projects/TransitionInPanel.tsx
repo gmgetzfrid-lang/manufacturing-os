@@ -22,6 +22,7 @@ import {
 } from "@/lib/transitionIn";
 import { sayError } from "@/components/projects/sayError";
 import { SkeletonRows } from "@/components/ui/Skeleton";
+import { useRole } from "@/components/providers/RoleContext";
 
 export default function TransitionInPanel({ orgId, projectId, intakeCollectionId, canManage, uid, userEmail, onFlagCollision }: {
   orgId: string; projectId: string; intakeCollectionId: string; canManage: boolean;
@@ -29,6 +30,11 @@ export default function TransitionInPanel({ orgId, projectId, intakeCollectionId
   /** EXT4 hook: raise a drafting ticket for a colliding/overlapping sheet. */
   onFlagCollision?: (candidate: TransitionCandidate, impact: TransitionImpact) => void;
 }) {
+  // Adopting moves a document into a library: Admin's and Document
+  // Control's, like every other move (the database keeps it so). The
+  // project's owner sees what came in and who adopts it.
+  const { hasAnyRole } = useRole();
+  const canAdopt = canManage && hasAnyRole(["Admin", "DocCtrl"]);
   const [candidates, setCandidates] = useState<TransitionCandidate[]>([]);
   const [impacts, setImpacts] = useState<Map<string, TransitionImpact>>(new Map());
   const [loading, setLoading] = useState(true);
@@ -165,7 +171,10 @@ export default function TransitionInPanel({ orgId, projectId, intakeCollectionId
 
       {msg && <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-2)]/50 px-3 py-2 text-caption font-medium text-[var(--color-text)]">{msg}</div>}
 
-      {canManage && (
+      {canManage && !canAdopt && candidates.length > 0 && (
+        <p className="text-body text-[var(--color-text-muted)]">Admin or Document Control adopts these into a library. Ask one of them when a set is ready.</p>
+      )}
+      {canAdopt && (
         <div className="flex items-center gap-2 flex-wrap rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface-2)]/40 p-2.5">
           <span className="text-caption font-medium text-[var(--color-text-muted)]">Adopt into</span>
           <select value={destLib} onChange={(e) => setDestLib(e.target.value)} aria-label="Adopt into library" className="h-7 pointer-coarse:h-11 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2 text-caption">
@@ -241,7 +250,7 @@ export default function TransitionInPanel({ orgId, projectId, intakeCollectionId
                     <div className="text-[var(--color-text-faint)] italic">No equipment tags found in the number or title. It can still be adopted; links can be added later.</div>
                   )}
 
-                  {canManage && (
+                  {canAdopt && (
                     <div className="flex items-center gap-2 flex-wrap">
                       <input
                         aria-label="New document number"

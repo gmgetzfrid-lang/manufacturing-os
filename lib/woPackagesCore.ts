@@ -2,7 +2,7 @@
 // rules (no database, no browser), shared by the app and the server routes
 // contractors' returns go through. The story is in lib/woPackages.ts.
 
-import type { StepOut } from "@/lib/stepOut";
+import type { CraftNames, StepOut } from "@/lib/stepOut";
 import { isTypedItem, type ScopeWO } from "@/lib/woIntake";
 import type { FieldPlacement, TocCols } from "@/lib/packagePdf";
 
@@ -33,6 +33,9 @@ export interface PackageKit {
   cover: (KitFile & { fields?: FieldPlacement[] }) | null;
   toc: (KitFile & { region?: { x: number; y: number; w: number; h: number; cols?: TocCols } }) | null;
   forms: KitForm[];
+  /** The site's own names for the crafts on a step-out's crews, for every
+   *  project that keeps none of its own (lib/stepOut craftsInForce). */
+  crafts?: CraftNames;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -160,6 +163,9 @@ export interface ProjectPackages {
   packages: Record<string, WoPackage>;
   /** How the packages take scans from outside (crew code, closing date). */
   returns?: ReturnsSettings;
+  /** This project's own names for the crafts on its step-outs' crews
+   *  (unset: the site's, else the app's). */
+  crafts?: CraftNames;
 }
 export const EMPTY_PROJECT_PACKAGES: ProjectPackages = { packages: {} };
 

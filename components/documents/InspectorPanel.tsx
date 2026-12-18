@@ -897,6 +897,7 @@ export default function InspectorPanel({
             doc={selectedDoc}
             orgId={orgId}
             canManage={canPublishEff}
+            canSetOwner={canManage}
             uid={uid}
             userName={userEmail}
           />

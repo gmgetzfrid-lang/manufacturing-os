@@ -881,7 +881,7 @@ export default function ScopeList({ orgId, projectId, projectName, phases = NO_P
         const g = groupsByKey.get(building) ?? (scope.items.some((x) => x.wo === building) ? packageGroup(scope.items, building) : null);
         return g ? (
           <PackageBuilder key={building} orgId={orgId} projectId={projectId} projectName={projectName} workspace={workspace} logoUrl={logoUrl} tz={tz} actorEmail={actorEmail} canManage={canManage}
-            uid={uid} phases={phases} group={g} pkgKey={building} listChange={listChanges.find((c) => c.key === building) ?? null} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit}
+            uid={uid} phases={phases} group={g} pkgKey={building} listChange={listChanges.find((c) => c.key === building) ?? null} kit={kit} all={pkgs} onClose={closePackage} onOpenKit={openKit} onKit={setKit}
             nav={navIn(walk ?? liveWalk, building, openPackage)} openStepOut={soFirst}
             reviewId={reviewing} onReviewShown={reviewShown}
             onMarkScope={(what) => markScope(g.map((x) => x.wo), what)} />

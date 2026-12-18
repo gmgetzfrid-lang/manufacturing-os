@@ -99,7 +99,9 @@ import RouteLoader from "@/components/ui/RouteLoader";
 import { listItems as listCollectionItems } from "@/lib/collections";
 import { buildAclIndexFromChain } from "@/lib/acl";
 import { canDiscover, canWithAclChain, isControllerRole, canPublishOnLibrary } from "@/lib/permissions";
-import { getMyTeamIds } from "@/lib/teams";
+import { ADD_REFUSED, addAnswer, addRefusal, mayAddTo, refusedByDatabase, type AddAnswer } from "@/lib/libraryAddRule";
+import { attachFirstFile, isFinalRefusal, takeBackEmptyDocument } from "@/lib/firstFile";
+import { readMyTeamIds } from "@/lib/teams";
 import {
   createFolder,
   listenLibraryFolders,
@@ -322,7 +324,7 @@ export default function LibraryExplorerPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const pathname = usePathname();
-  const { activeOrgId, activeRole, uid, userEmail, hasAnyRole } = useRole();
+  const { activeOrgId, activeRole, roles: myRoles, uid, userEmail, hasAnyRole } = useRole();
 
   const libraryId = params.libraryId as string;
 
@@ -595,6 +597,8 @@ export default function LibraryExplorerPage() {
   // and their own drop targets, so they never light it up. The whole drop
   // comes here, so a dropped folder keeps its subfolders.
   const handleDropEvent = (e: React.DragEvent) => {
+    // Not theirs to add to: said at once, before a tree is read.
+    if (library && !mayAddHere.ok) { setError(cantAddWords); return; }
     // Entries must be captured SYNCHRONOUSLY — the DataTransferItemList is
     // dead once the handler returns. Dropped FOLDERS are traversed and their
     // subtree recreated; plain files take the classic path.
@@ -639,6 +643,7 @@ export default function LibraryExplorerPage() {
       return;
     }
     if (!activeOrgId || !uid || !library) return;
+    if (!mayAddHere.ok) { setError(cantAddWords); return; }
     uploadFolderPlanRef.current = null;
     const map = new Map<File, string[]>();
     const hasTree = pathed.some((p) => p.relPath.length > 0);
@@ -2230,10 +2235,13 @@ export default function LibraryExplorerPage() {
   );
 
   const [myTeamIds, setMyTeamIds] = useState<string[]>([]);
+  // Known only once they are read: "couldn't read" is never taken for "in
+  // no team" where a rule names a team (who may add files).
+  const [teamsKnown, setTeamsKnown] = useState(false);
   useEffect(() => {
-    if (!uid) { setMyTeamIds([]); return; }
+    if (!uid) { setMyTeamIds([]); setTeamsKnown(false); return; }
     let cancelled = false;
-    getMyTeamIds(uid).then((ids) => { if (!cancelled) setMyTeamIds(ids); }).catch(() => { /* noop */ });
+    readMyTeamIds(uid).then((ids) => { if (!cancelled) { setMyTeamIds(ids ?? []); setTeamsKnown(ids !== null); } }).catch(() => { /* noop */ });
     return () => { cancelled = true; };
   }, [uid]);
 
@@ -2270,6 +2278,20 @@ export default function LibraryExplorerPage() {
     },
     [folderMap, library?.acl]
   );
+
+  // May this person add files here? The library's own rule with this
+  // folder's, by the one shared check (lib/libraryAddRule.ts): the same
+  // answer the package's filing panel gives and the server holds when the
+  // file is attached. It gates the Upload button, a drop and the upload.
+  const mayAddHere = useMemo(
+    () => addAnswer(
+      { uid: uid ?? "", orgId: activeOrgId ?? "", roles: myRoles.length ? myRoles : [activeRole], teamIds: teamsKnown ? myTeamIds : null },
+      library?.acl,
+      [...(currentFolder?.pathIds ?? []).map((id) => folderMap.get(id)?.acl), currentFolder?.acl],
+    ),
+    [uid, activeOrgId, myRoles, activeRole, myTeamIds, teamsKnown, library?.acl, currentFolder, folderMap],
+  );
+  const cantAddWords = `${addRefusal(mayAddHere)} You can still open, read and send what's here.`;
 
   const buildDocChain = useCallback(
     (docRecord?: DocumentRecord | null): AccessControl[] => {
@@ -3125,6 +3147,7 @@ export default function LibraryExplorerPage() {
       setError("Still loading the library: pick the file again in a moment.");
       return;
     }
+    if (!mayAddHere.ok) { setError(cantAddWords); return; }
     uploadPathsRef.current = new Map(); // flat upload — no tree to recreate
     uploadFolderPlanRef.current = null;
     // OS metadata junk (.DS_Store & friends) is filtered on the folder path;
@@ -3176,6 +3199,9 @@ export default function LibraryExplorerPage() {
         })).catch(() => undefined);
     };
     if (!activeOrgId || !uid || !library) return;
+    // The rule again as the upload starts (the server holds it too, when each
+    // file is attached): nothing is sent for someone who may not add here.
+    if (!mayAddHere.ok) { setError(cantAddWords); return; }
     // Never send a file twice: anything that already landed from this
     // staged batch is skipped, whatever the window still lists.
     items = items.filter((it) => !landedFilesRef.current.has(it.file));
@@ -3338,10 +3364,31 @@ export default function LibraryExplorerPage() {
         return { item, docNumber: candidate, original };
       });
 
+      // Each folder a file lands in has its own say on who adds files (a
+      // dropped folder files into its subfolders). Asked once a folder,
+      // before anything is uploaded: a no is final and is never tried again,
+      // so no stored file or empty record is left behind for it.
+      const mayByFolder = new Map<string, Promise<AddAnswer>>();
+      const mayAddIn = (folderId: string | null): Promise<AddAnswer> => {
+        const k = folderId ?? "";
+        let p = mayByFolder.get(k);
+        if (!p) {
+          p = mayAddTo(supabase, libraryId, folderId, { uid, orgId: activeOrgId, roles: myRoles.length ? myRoles : [activeRole] });
+          mayByFolder.set(k, p);
+          // "Couldn't check" is asked again on the next try.
+          void p.then((a) => { if (a.unknown) mayByFolder.delete(k); });
+        }
+        return p;
+      };
+
       // ── Upload + insert one file ─────────────────────────────────
       const uploadOne = async (entry: { item: StagedItem; docNumber: string }, sig: AbortSignal | undefined = signal) => {
         const { item, docNumber } = entry;
         const file = item.file;
+        if (!isController) {
+          const may = await mayAddIn(targetFolderFor(file));
+          if (!may.ok) throw Object.assign(new Error(addRefusal(may)), { final: !may.unknown });
+        }
         const subPath = pathByFile.get(file) ?? [];
         const storagePath = makeLibraryStoragePath({
           orgId: activeOrgId,
@@ -3398,7 +3445,10 @@ export default function LibraryExplorerPage() {
           updated_by: uid,
         }).select("id").single();
 
-        if (docErr || !newDoc) throw new Error(docErr?.message || "Failed to create document record");
+        if (docErr || !newDoc) {
+          if (refusedByDatabase(docErr)) throw Object.assign(new Error(ADD_REFUSED), { final: true });
+          throw new Error(docErr?.message || "Failed to create document record");
+        }
 
         const versionRow = {
           org_id: activeOrgId,
@@ -3416,48 +3466,52 @@ export default function LibraryExplorerPage() {
         };
         let newVersion: { id: string } | null = null;
         let verErr: { message: string } | null = null;
-        if (!versionsViaServerRef.current) {
+        // Who gives the document its file. Admin and Document Control save it
+        // straight from the browser (the database lets them point a document
+        // at a file, and a 1,100-file folder stays fast). Everyone else goes
+        // through the server, which asks the library's "who can add files"
+        // rule and then attaches it: the database refuses their pointer, which
+        // used to leave their upload saved but not linked.
+        const viaServer = () => attachFirstFile({
+          orgId: activeOrgId, documentId: newDoc.id as string, revisionLabel: versionRow.revision_label,
+          fileUrl: versionRow.file_url, fileType: versionRow.file_type, size: versionRow.size, fileHash: versionRow.file_hash,
+        });
+        let savedHere = false;
+        let verFinal = false;
+        if (isController && !versionsViaServerRef.current) {
           const r = await supabase.from("document_versions").insert(versionRow).select("id").single();
           newVersion = r.data as { id: string } | null;
           verErr = r.error;
+          savedHere = !!newVersion;
           // A database row-rule loop refuses every browser insert. Switch
           // this and every later file to the server route for the session.
           if (verErr && (/infinite recursion/i.test(verErr.message) || (r.error as { code?: string } | null)?.code === "42P17")) {
             versionsViaServerRef.current = true;
           }
         }
-        if (versionsViaServerRef.current && !newVersion) {
-          try {
-            const { data: { session } } = await supabase.auth.getSession();
-            const res = await fetch("/api/documents/attach-version", {
-              method: "POST",
-              headers: { "content-type": "application/json", authorization: `Bearer ${session?.access_token ?? ""}` },
-              body: JSON.stringify({
-                orgId: activeOrgId, documentId: newDoc.id, revisionLabel: versionRow.revision_label,
-                fileUrl: versionRow.file_url, fileType: versionRow.file_type, size: versionRow.size,
-                fileHash: versionRow.file_hash,
-              }),
-            });
-            const out = (await res.json().catch(() => null)) as { versionId?: string; error?: string } | null;
-            if (res.ok && out?.versionId) { newVersion = { id: out.versionId }; verErr = null; }
-            else verErr = { message: out?.error ?? `HTTP ${res.status}` };
-          } catch (e) { verErr = { message: (e as Error).message }; }
+        if (!newVersion && (!isController || versionsViaServerRef.current)) {
+          try { newVersion = { id: await viaServer() }; verErr = null; }
+          catch (e) { verErr = { message: (e as Error).message }; verFinal = isFinalRefusal(e); }
         }
 
         if (verErr || !newVersion) {
           // Don't leave a document with no file behind — a retry would add a
-          // second one next to it.
-          await supabase.from("documents").delete().eq("id", newDoc.id).then(() => undefined, () => undefined);
-          throw new Error(verErr?.message || "Failed to create document version");
+          // second one next to it. (Admin and Document Control delete it;
+          // for anyone else it is put away as Archived, its number free.)
+          await takeBackEmptyDocument(newDoc.id as string, uid);
+          // A plain "no" from the server is final: the same file is not sent
+          // again (see the rounds below).
+          throw Object.assign(new Error(verErr?.message || "Failed to create document version"), { final: verFinal });
         }
 
-        if (!versionsViaServerRef.current) {
-          // Point the document at its file. One quiet retry; if it still
-          // fails the batch says so (the file and record are both saved).
+        if (savedHere) {
+          // Point the document at its file. One quiet retry, then the server
+          // (it points at the revision just saved); if that fails too the
+          // batch says so (the file and record are both saved).
           const point = () => supabase.from("documents").update({ current_version_id: newVersion!.id }).eq("id", newDoc.id);
           let { error: ptrErr } = await point();
           if (ptrErr) ({ error: ptrErr } = await point());
-          if (ptrErr) unlinked.push(file.name);
+          if (ptrErr) await viaServer().catch(() => unlinked.push(file.name));
         }
         createdDocIds.push(newDoc.id as string);
         landedFiles.push(file);
@@ -3485,7 +3539,7 @@ export default function LibraryExplorerPage() {
       // gets "Try again" on the corner card with the same file. Safe to
       // repeat: a failed file leaves no record behind (see uploadOne).
       const runPool = async (entries: typeof resolved, offerRetry = false) => {
-        const failed: Array<{ entry: (typeof resolved)[number]; reason: string }> = [];
+        const failed: Array<{ entry: (typeof resolved)[number]; reason: string; final: boolean }> = [];
         let nextIdx = 0;
         const worker = async () => {
           for (;;) {
@@ -3513,20 +3567,26 @@ export default function LibraryExplorerPage() {
             } catch (err) {
               inFlight.delete(entry.item.file);
               report();
-              failed.push({ entry: entries[idx], reason: (err as Error)?.message ?? "unknown error" });
+              failed.push({ entry: entries[idx], reason: (err as Error)?.message ?? "unknown error", final: isFinalRefusal(err) });
             }
           }
         };
         await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, entries.length) }, worker));
         return failed;
       };
-      let failedRound = await runPool(resolved);
+      // A plain "no" (the library's rule, a file that is already a
+      // document's) is kept as it is; only failures worth another try
+      // (a dropped connection, a busy server) go round again.
+      const refused: Awaited<ReturnType<typeof runPool>> = [];
+      const sift = (fails: Awaited<ReturnType<typeof runPool>>) => { refused.push(...fails.filter((f) => f.final)); return fails.filter((f) => !f.final); };
+      let failedRound = sift(await runPool(resolved));
       for (let round = 1; round <= 2 && failedRound.length > 0 && !stopped; round++) {
         await new Promise((r) => setTimeout(r, 2000 * round));
         if (signal?.aborted) { stopped = true; break; }
-        failedRound = await runPool(failedRound.map((f) => f.entry), round === 2);
+        failedRound = sift(await runPool(failedRound.map((f) => f.entry), round === 2));
       }
-      const failures = failedRound.map((f) => ({ name: f.entry.item.file.name, reason: f.reason }));
+      const failures = [...refused, ...failedRound].map((f) => ({ name: f.entry.item.file.name, reason: f.reason }));
+      const onlyRefused = refused.length > 0 && failedRound.length === 0;
       const landed = landedFiles.length - alreadyHere.length;
       const notStarted = resolved.length - landed - failures.length;
       if (landed > 0) {
@@ -3549,7 +3609,9 @@ export default function LibraryExplorerPage() {
         if (failures.length > 0) {
           const sample = failures.slice(0, 3).map((f) => `${f.name} (${f.reason})`).join("; ");
           const more = failures.length > 3 ? `, +${failures.length - 3} more` : "";
-          notes.push(`${failures.length} file${failures.length === 1 ? "" : "s"} still did not upload after several tries: ${sample}${more}.`);
+          notes.push(onlyRefused
+            ? `${failures.length} file${failures.length === 1 ? " was" : "s were"} not added: ${sample}${more}.`
+            : `${failures.length} file${failures.length === 1 ? "" : "s"} still did not upload after several tries: ${sample}${more}.`);
         }
         // The window stays open holding ONLY what didn't land, and says so
         // in the window itself.
@@ -4146,16 +4208,23 @@ export default function LibraryExplorerPage() {
       <button
         type="button"
         onClick={() => setUploadMenuOpen((v) => !v)}
-        className={`${libraryAskOn ? heroQuiet : heroPrimary} w-full`}
-        title="Upload files or a whole folder"
-        aria-haspopup="menu"
+        className={`${libraryAskOn || !mayAddHere.ok ? heroQuiet : heroPrimary} w-full`}
+        title={mayAddHere.ok ? "Upload files or a whole folder" : "Who can add files here"}
+        aria-haspopup={mayAddHere.ok ? "menu" : "dialog"}
         aria-expanded={uploadMenuOpen}
       >
         <UploadCloud className="w-4 h-4" />
         Upload {noun.many}
         <ChevronDown className="w-4 h-4 opacity-80" />
       </button>
-      {uploadMenuOpen && (
+      {uploadMenuOpen && !mayAddHere.ok && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setUploadMenuOpen(false)} />
+          {/* Not theirs to add to: the button says who can, and offers nothing it would refuse. */}
+          <p role="status" className="ui-float ui-float-in absolute right-0 top-full mt-2 max-sm:top-auto max-sm:bottom-full max-sm:mb-2 max-sm:left-0 sm:w-72 bg-[var(--color-surface)] text-body text-[var(--color-text)] border border-[var(--color-border)] rounded-xl z-40 px-3 py-2.5 text-left">{cantAddWords}</p>
+        </>
+      )}
+      {uploadMenuOpen && mayAddHere.ok && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setUploadMenuOpen(false)} />
           <div role="menu" className="ui-float ui-float-in absolute right-0 top-full mt-2 max-sm:top-auto max-sm:bottom-full max-sm:mb-2 max-sm:left-0 sm:w-72 bg-[var(--color-surface)] text-[var(--color-text)] border border-[var(--color-border)] rounded-xl z-40 overflow-hidden text-left">

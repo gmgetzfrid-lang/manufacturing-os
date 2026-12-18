@@ -15,6 +15,8 @@ import {
   type ProjectFileHome, type StrayFile,
 } from "@/lib/projectUpload";
 import { sayError } from "@/components/projects/sayError";
+import { useMayAdd } from "@/components/documents/useMayAdd";
+import { addRefusal } from "@/lib/libraryAddRule";
 import HelpTooltip from "@/components/ui/HelpTooltip";
 import { controlClass } from "@/components/ui/Field";
 
@@ -45,6 +47,9 @@ export default function ProjectFilePlace({ orgId, projectId, uid, canManage, hom
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState<"folders" | "create" | "save" | "move" | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // The library's own rule on who adds files: said here, where the place is
+  // picked, not only when a file is refused later.
+  const may = useMayAdd(orgId, open ? lib : null, folder);
   const [strays, setStrays] = useState<StrayFile[]>([]);
   const [moved, setMoved] = useState<number | null>(null);
 
@@ -196,6 +201,7 @@ export default function ProjectFilePlace({ orgId, projectId, uid, canManage, hom
             </div>
           )}
 
+          {lib && may && !may.ok && <p role="status" className="text-body text-[var(--state-held-text)]">{may.unknown ? addRefusal(may) : `${addRefusal(may)} Files you attach in this project won't save there until one of them adds you, or picks the place.`}</p>}
           {err && <div role="alert" className="text-body font-medium text-[var(--state-overdue-text)] flex items-start gap-1.5"><CircleAlert aria-hidden className="w-3.5 h-3.5 shrink-0 mt-0.5" /><span>{err}</span></div>}
           <div className="flex items-center gap-2 flex-wrap">
             <button type="button" onClick={() => void save()} disabled={!lib || !folders || busy !== null} className={pri}>

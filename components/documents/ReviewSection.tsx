@@ -17,15 +17,20 @@ import ReviewPill from "@/components/documents/ReviewPill";
 import { User2 } from "lucide-react";
 import type { DocumentRecord, ReviewPolicy } from "@/types/schema";
 import { Field } from "@/components/ui/Field";
+import { appAlert } from "@/components/providers/DialogProvider";
+import { said } from "@/components/admin/said";
 
 type Level = "document" | "collection" | "library";
 
 interface ReviewEvent { id: string; action: string; outcome: string | null; note: string | null; next_review_date: string | null; performed_by_name: string | null; performed_at: string }
 
-export default function ReviewSection({ doc, orgId, canManage, uid, userName, onChanged }: {
+export default function ReviewSection({ doc, orgId, canManage, canSetOwner = canManage, uid, userName, onChanged }: {
   doc: DocumentRecord;
   orgId: string;
   canManage: boolean;
+  /** May name the document's owner: Admin, Document Control or its current
+   *  owner (the database keeps it to them; a publish right is not enough). */
+  canSetOwner?: boolean;
   uid: string | null;
   userName?: string | null;
   onChanged?: () => void;
@@ -87,6 +92,8 @@ export default function ReviewSection({ doc, orgId, canManage, uid, userName, on
       await setOwner({ level: "document", id: doc.id, orgId, userId: u?.uid ?? null, name: u?.name ?? null, actorId: uid ?? "", actorName: userName });
       setOwnerPicking(false); setOwnerQuery(""); setOwnerHits([]);
       await load(); onChanged?.();
+    } catch (e) {
+      await appAlert({ title: "Couldn't change the owner", message: said(e), tone: "danger" });
     } finally { setBusy(false); }
   };
 
@@ -191,11 +198,11 @@ export default function ReviewSection({ doc, orgId, canManage, uid, userName, on
               Owner: <span className="font-medium">{effOwner?.name || (effOwner?.userId ? "Assigned" : "Admin / DocCtrl")}</span>
               {effOwner?.source && effOwner.source !== "document" && <span className="text-[var(--color-text-muted)]"> · from {effOwner.source === "collection" ? "folder" : "library"}</span>}
             </span>
-            {canManage && !ownerPicking && (
+            {canSetOwner && !ownerPicking && (
               <button onClick={() => setOwnerPicking(true)} className="ml-auto shrink-0 text-body text-[var(--color-accent-text)] hover:underline">{effOwner?.userId ? "Reassign" : "Assign"}</button>
             )}
           </div>
-          {canManage && ownerPicking && (
+          {canSetOwner && ownerPicking && (
             <div className="space-y-1 pb-2 border-b border-[var(--color-border)]">
               <input type="search" aria-label="Find an owner" value={ownerQuery} onChange={(e) => setOwnerQuery(e.target.value)} placeholder="Search people…" className={`${inp} w-full`} autoFocus />
               {ownerHits.length > 0 && (
